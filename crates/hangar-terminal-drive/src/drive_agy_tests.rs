@@ -195,6 +195,47 @@ async fn agy_steer_without_the_queued_hint_presses_nothing() {
     assert!(io.keys().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn agy_question_answer_drives_option_and_other_text() {
+    let screen_1 = "Qual banco usar?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let screen_2 = "Qual banco usar?\n  1. Postgres\n> 2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let screen_3 = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let done = &screen("idle.txt");
+
+    let t = target();
+    let binding = hangar_interactions::InteractionBinding {
+        key: t.key.clone(),
+        conversation: t.binding.conversation.clone(),
+        generation: t.generation,
+    };
+    let q = hangar_core::terminal_state::agy_question(screen_1).unwrap();
+    let pending = super::agy_question_interaction(&q);
+
+    // Escolha de opção numerada (SQLite = índice 1 -> linha 2).
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[screen_1, screen_2, done]);
+    let reply = control(&t, &io, &store, "op1", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "option", "indices": [1], "multi": false, "labels": ["SQLite"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Enter"]);
+
+    // Texto livre na opção "Other" (linha 3).
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let io = Screens::texts(&[screen_1, screen_3, done]);
+    let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "text", "value": "Firebird", "labels": ["Firebird"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Down", "Enter", "Firebird", "Enter"]);
+}
+
 async fn run_kimi(io: &Screens, kind: &str, payload: Value) -> RuntimeReply {
     let mut target = target();
     target.provider = hangar_transcript::Provider::Kimi;

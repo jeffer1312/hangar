@@ -517,7 +517,13 @@ impl ActivityPanel {
             ShellLine { key: p.pid.to_string(), label: p.cmd.clone(), raw: p.cmd.clone(), now: now_text, since: p.desde, task: None }
         }).collect();
         let tasks = self.activity.tasks.iter().map(|t| TaskLine {
-            mark: match t.status { TaskStatus::Completed => "✓", TaskStatus::InProgress => "◐", TaskStatus::Pending => "○" },
+            mark: match t.status {
+                TaskStatus::Completed => "✓",
+                TaskStatus::InProgress => "◐",
+                TaskStatus::Pending => "○",
+                TaskStatus::Skipped => "–",
+                TaskStatus::Failed => "✗",
+            },
             text: match (&t.status, &t.active_form) { (TaskStatus::InProgress, Some(form)) => form.clone(), _ => t.title.clone() },
             status: t.status.clone(),
         }).collect();
@@ -1172,11 +1178,13 @@ impl Render for ActivityPanel {
                 let (mark, text) = match t.status {
                     TaskStatus::InProgress => (theme::accent(), theme::text()),
                     TaskStatus::Completed => (theme::success(), theme::faint()),
+                    TaskStatus::Skipped => (theme::faint(), theme::faint()),
+                    TaskStatus::Failed => (theme::warning(), theme::warning()),
                     TaskStatus::Pending => (theme::faint(), theme::muted()),
                 };
                 div().flex().items_baseline().gap_2()
                     .child(div().w(px(14.)).flex_shrink_0().text_center().text_sm().text_color(mark).child(t.mark))
-                    .child(div().text_sm().text_color(text).when(t.status == TaskStatus::Completed, |el| el.line_through()).child(t.text.clone()))
+                    .child(div().text_sm().text_color(text).when(matches!(t.status, TaskStatus::Completed | TaskStatus::Skipped), |el| el.line_through()).child(t.text.clone()))
             })));
         }
         let empty = lines.agents.is_empty() && lines.running.is_empty() && lines.finished.is_empty() && lines.older.is_empty() && lines.uncertain.is_empty() && lines.shells.is_empty() && lines.processes.is_empty() && lines.tasks.is_empty() && self.commands.is_empty();

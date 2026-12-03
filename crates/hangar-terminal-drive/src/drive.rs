@@ -1,7 +1,8 @@
 // Entrada física da vida adotada; fila e confirmação durável pertencem ao ator.
 use super::{
-    OtherFrame, OtherIo, OtherTarget, OtherWriteGuard, PendingInteraction, kimi_approval_open,
-    kimi_picker_open, menu_interaction, read_pending_interaction,
+    OtherFrame, OtherIo, OtherTarget, OtherWriteGuard, PendingInteraction,
+    agy_question_interaction, kimi_approval_open, kimi_picker_open, menu_interaction,
+    read_pending_interaction,
 };
 use hangar_interactions::{
     ExpectedInteraction, InteractionBinding, InteractionError, InteractionKind, InteractionStore,
@@ -1145,6 +1146,128 @@ async fn approval(
         Ok(control.unknown("erro_sem_confirmacao_resposta"))
     }
 }
+async fn agy_move_cursor(control: &mut Control<'_>, mut frame: OtherFrame, want: usize) -> Result<OtherFrame, RuntimeError> {
+    for attempt in 0..4 {
+        let row = menu_cursor(&frame.text)
+            .ok_or_else(|| failure("other_terminal_cursor_unavailable"))?;
+        if row == want {
+            return Ok(frame);
+        }
+        if attempt == 3 {
+            return Err(failure("erro_opcao_nao_convergiu"));
+        }
+        for _ in 0..row.abs_diff(want) {
+            control
+                .write(if row < want { "Down" } else { "Up" }, false, false)
+                .await?;
+            control.pause(Duration::from_millis(120), false).await?;
+        }
+        frame = control.frame(false, false).await?;
+    }
+    Err(failure("erro_opcao_nao_convergiu"))
+}
+
+/// Responde uma pergunta `ask_question` do Antigravity no terminal (escolha única, múltipla ou texto livre em "Other").
+async fn agy_answer(
+    control: &mut Control<'_>,
+    payload: &Value,
+) -> Result<OtherControlOutcome, RuntimeError> {
+    let expected = control
+        .expected
+        .clone()
+        .ok_or_else(|| interaction_error(InteractionError::Missing))?;
+    if expected.target.kind != InteractionKind::Question {
+        return Err(failure("other_terminal_picker_unavailable"));
+    }
+    let mut frame = control.frame(true, false).await?;
+    let question = hangar_core::terminal_state::agy_question(&frame.text)
+        .ok_or_else(|| failure("other_terminal_picker_unavailable"))?;
+    let observed = agy_question_interaction(&question);
+    expected
+        .check(
+            &observed.target,
+            &observed.semantic,
+            expected.source_revision.as_deref(),
+        )
+        .map_err(interaction_error)?;
+    let supplied = payload["answers"]
+        .as_array()
+        .filter(|a| a.len() == 1)
+        .ok_or_else(|| failure("invalid_answers"))?;
+    let first = &supplied[0];
+    let menu_row = |opt_idx: usize| -> usize {
+        let mut pos = opt_idx + 1;
+        if question.other_option.is_some_and(|other| other <= pos) {
+            pos += 1;
+        }
+        pos
+    };
+    match first["kind"].as_str() {
+        Some("option") => {
+            let indices = first["indices"]
+                .as_array()
+                .filter(|indices| !indices.is_empty())
+                .ok_or_else(|| failure("invalid_answers"))?;
+            let indices: Vec<usize> = indices
+                .iter()
+                .map(|index| {
+                    index
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|n| *n < question.options.len())
+                        .ok_or_else(|| failure("invalid_answers"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            if indices.iter().copied().collect::<BTreeSet<_>>().len() != indices.len()
+                || (indices.len() > 1 && !question.multi_select)
+            {
+                return Err(failure("invalid_answers"));
+            }
+            if question.multi_select {
+                for index in indices {
+                    let _ = agy_move_cursor(control, frame, menu_row(index)).await?;
+                    control.write("Space", false, false).await?;
+                    control.pause(SETTLE, false).await?;
+                    frame = control.frame(false, false).await?;
+                }
+                control.write("Enter", false, true).await?;
+            } else {
+                let _ = agy_move_cursor(control, frame, menu_row(indices[0])).await?;
+                control.write("Enter", false, true).await?;
+            }
+        }
+        Some("text") => {
+            let other_row = question
+                .other_option
+                .ok_or_else(|| failure("invalid_answers"))?;
+            let text = first["value"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty() && valid_text(text, false))
+                .ok_or_else(|| failure("invalid_answers"))?;
+            let _ = agy_move_cursor(control, frame, other_row).await?;
+            control.write("Enter", false, false).await?;
+            control.pause(SETTLE, false).await?;
+            control.write(text, true, false).await?;
+            control.pause(INPUT_SETTLE, false).await?;
+            control.write("Enter", false, true).await?;
+        }
+        _ => return Err(failure("invalid_answers")),
+    }
+    control.pause(OPEN_SETTLE, true).await?;
+    let mut after = control.frame(false, true).await?;
+    if after.text.trim().is_empty() {
+        control.pause(Duration::from_millis(500), true).await?;
+        after = control.frame(false, true).await?;
+    }
+    if after.text.trim().is_empty() || hangar_core::terminal_state::agy_question(&after.text).is_some() {
+        return Ok(control.unknown("erro_sem_confirmacao_resposta"));
+    }
+    Ok(control.reply(
+        RuntimeDisposition::Accepted,
+        json!({"ok":true,"fallback":false}),
+    ))
+}
+
 async fn pi_answer(
     control: &mut Control<'_>,
     payload: &Value,
@@ -1623,6 +1746,11 @@ pub async fn control(
                 if target.provider == hangar_transcript::Provider::Kimi =>
             {
                 kimi_answer(&mut context, payload, false).await
+            }
+            "answer" | "answer_questions"
+                if target.provider == hangar_transcript::Provider::Antigravity =>
+            {
+                agy_answer(&mut context, payload).await
             }
             "answer" | "answer_questions" => pi_answer(&mut context, payload).await,
             "interrupt" => {

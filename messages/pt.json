@@ -7440,6 +7440,8 @@
   "native_tasks_pending": "a fazer",
   "native_tasks_in_progress": "em andamento",
   "native_tasks_completed": "concluída",
+  "native_tasks_skipped": "pulada",
+  "native_tasks_failed": "falhou",
   "native_table_show_chart": "Gráfico",
   "native_table_show_table": "Tabela",
   "native_decimal": ",",

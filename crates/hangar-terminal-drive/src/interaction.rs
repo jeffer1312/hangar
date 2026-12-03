@@ -105,3 +105,39 @@ pub fn menu_interaction(question: Option<String>, options: Vec<String>) -> Pendi
         approval: None,
     }
 }
+
+/// Pergunta estruturada do `agy` lida da tela do terminal: usa o mesmo formulário de perguntas (`InteractionKind::Question`)
+/// que Claude, Codex e Kimi, com a opção "Other" mapeada para o campo livre (`is_other`).
+pub fn agy_question_interaction(question: &hangar_core::terminal_state::AgyQuestion) -> PendingInteraction {
+    let options: Vec<Value> = question.options.iter().map(|label| json!({
+        "label": label,
+        "description": "",
+        "preview": "",
+    })).collect();
+    let item = json!({
+        "header": "",
+        "question": question.question,
+        "multiSelect": question.multi_select,
+        "multi_select": question.multi_select,
+        "is_other": question.other_option.is_some(),
+        "options": options,
+    });
+    let semantic = json!({
+        "provider": "antigravity",
+        "questions": [item.clone()],
+        "other_option": question.other_option,
+    });
+    PendingInteraction {
+        target: InteractionTarget {
+            kind: InteractionKind::Question,
+            request_key: format!(
+                "agy-question:{}",
+                sha1_smol::Sha1::from(semantic.to_string()).digest()
+            ),
+        },
+        semantic,
+        native_id: String::new(),
+        questions: vec![item],
+        approval: None,
+    }
+}

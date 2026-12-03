@@ -12,7 +12,7 @@ pub struct PlanReview {
 
 /// A aprovação é da chamada atual, nunca de uma resposta antiga que também mencione um plano.
 pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, provider: &str) -> Option<PlanReview> {
-    if provider != "claude" || state.state != "awaiting_input" || state.question.is_none()
+    if !matches!(provider, "claude" | "antigravity") || state.state != "awaiting_input" || state.question.is_none()
         || state.options.as_ref().is_none_or(|options| options.is_empty()) { return None; }
     let pending = state.claude_plan_pending.as_ref();
     let pending_id = pending.and_then(|p| p.get("tool_use_id")).and_then(Value::as_str).filter(|id| !id.is_empty());
@@ -27,7 +27,11 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
             path: text(pending.and_then(|p| p.get("path"))).or_else(|| text(matching.and_then(|e| e.tool_input.as_ref()?.get("planFilePath")))) });
     }
     let question = state.question.as_deref()?.trim();
-    if pending.is_none() && !(question.starts_with("Claude has written up a plan") || question == "Would you like to proceed?" || question == "Ready to code?") { return None; }
+    let plan_prompt = question.starts_with("Claude has written up a plan")
+        || question == "Would you like to proceed?"
+        || question == "Ready to code?"
+        || (provider == "antigravity" && (question.to_ascii_lowercase().contains("plan") || question.to_ascii_lowercase().contains("proceed")));
+    if pending.is_none() && !plan_prompt { return None; }
     let mut answered = HashSet::new();
     for event in events.iter().rev() {
         if event.kind == "user_msg" && !event.id.starts_with("queued-") { break; }
@@ -96,14 +100,17 @@ impl Ask {
         Self { payload, fingerprint: key.to_string(), tool_use_id: None }
     }
     pub fn codex(&self) -> bool { self.payload.provider.as_deref() == Some("codex") }
-    pub fn allows_text(&self, item: &AskItem) -> bool { !self.codex() || item.is_other || item.options.is_empty() }
-    pub fn allows_chat(&self) -> bool { !self.codex() }
+    pub fn antigravity(&self) -> bool { self.payload.provider.as_deref() == Some("antigravity") }
+    pub fn allows_text(&self, item: &AskItem) -> bool {
+        if self.codex() || self.antigravity() { item.is_other || item.options.is_empty() } else { true }
+    }
+    pub fn allows_chat(&self) -> bool { !self.codex() && !self.antigravity() }
 }
 
-/// Pi, omp e Kimi não mandam `ask_question`: a pergunta pendente é o último `tool_use` da ferramenta
-/// sem `tool_result` (mesma regra do `pendingPiQuestion` do web). Formato inesperado → None.
+/// Pi, omp, Kimi e Antigravity (fallback do transcript) não mandam `ask_question` em todo caso:
+/// a pergunta pendente é o último `tool_use` da ferramenta sem `tool_result`. Formato inesperado → None.
 pub fn ask_from_events(events: &[ChatEvent], provider: &str) -> Option<Ask> {
-    let tool = match provider { "pi" => "question", "omp" => "ask", "kimi" => "AskUserQuestion", _ => return None };
+    let tool = match provider { "pi" => "question", "omp" => "ask", "kimi" | "antigravity" => "AskUserQuestion", _ => return None };
     let mut answered = HashSet::new();
     let mut last = None;
     for event in events {
@@ -564,10 +571,13 @@ mod tests {
         assert_eq!(omp.payload.questions.len(), 1);
         assert!(omp.payload.interaction_id.is_none());
         assert_eq!(omp.payload.questions[0].options.len(), 1);
-        let kimi = ask_from_events(&[tool("tool_use", "t1", "AskUserQuestion", two)], "kimi").unwrap();
+        let kimi = ask_from_events(&[tool("tool_use", "t1", "AskUserQuestion", two.clone())], "kimi").unwrap();
         assert!(kimi.payload.questions[0].multi_select && kimi.payload.questions.len() == 2);
         assert_eq!(kimi.tool_use_id.as_deref(), Some("t1"));
         assert!(kimi.payload.request_id.is_none() && kimi.payload.provider.is_none() && kimi.payload.interaction_id.is_none());
+        let agy = ask_from_events(&[tool("tool_use", "t2", "AskUserQuestion", two)], "antigravity").unwrap();
+        assert!(agy.payload.questions[0].multi_select && agy.payload.questions.len() == 2);
+        assert_eq!(agy.tool_use_id.as_deref(), Some("t2"));
         let pi = json!({"question": "Qual?", "options": [{"label": "a", "description": "d"}]});
         let pi_ask = ask_from_events(&[tool("tool_use", "p", "question", pi.clone())], "pi").unwrap();
         assert_eq!(pi_ask.payload.questions[0].options[0].description, "d");
@@ -608,6 +618,26 @@ mod tests {
         assert_eq!(answer_body(&b, &[Pick::Options(vec![0])]).unwrap()["interaction_id"], "interaction-b");
         assert_eq!(skip_body(&a).unwrap(), json!({"request_id": 7, "interaction_id": "interaction-a"}));
         assert_eq!(skip_body(&b).unwrap()["interaction_id"], "interaction-b");
+    }
+
+    #[test]
+    fn antigravity_ask_respects_is_other_and_plan_review_accepts_exit_plan_mode() {
+        let agy_no_other = ask(Some("antigravity"), None, vec![item(false, false, &["A", "B"])]);
+        assert!(!agy_no_other.allows_text(&agy_no_other.payload.questions[0]));
+        assert!(!agy_no_other.allows_chat());
+        let agy_with_other = ask(Some("antigravity"), None, vec![item(false, true, &["A", "B"])]);
+        assert!(agy_with_other.allows_text(&agy_with_other.payload.questions[0]));
+
+        let events = vec![tool("tool_use", "agy:3:0", "ExitPlanMode", json!({"plan": "1. Fazer A\n2. Fazer B"}))];
+        let state = crate::api::dto::SessionState {
+            state: "awaiting_input".into(),
+            question: Some("Would you like to proceed?".into()),
+            options: Some(vec!["Approve".into(), "Reject".into()]),
+            ..Default::default()
+        };
+        let review = plan_review(&events, &state, "antigravity").expect("plano do Antigravity deve abrir revisão");
+        assert_eq!(review.tool_id, "agy:3:0");
+        assert_eq!(review.plan, "1. Fazer A\n2. Fazer B");
     }
 
     #[test]

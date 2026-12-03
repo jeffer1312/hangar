@@ -1,5 +1,5 @@
 //! A tela do `agy` capturada de verdade (agy 1.5.15, 23/11/2026).
-use hangar_core::terminal_state::{AGY_TERMS_OPTIONS, AgyTerms, AgyTermsFocus, AgyTermsKey, agy_analyze, agy_login_screen, agy_onboarding_list, agy_terms, agy_terms_key};
+use hangar_core::terminal_state::{AGY_TERMS_OPTIONS, AgyQuestion, AgyTerms, AgyTermsFocus, AgyTermsKey, agy_analyze, agy_login_screen, agy_onboarding_list, agy_question, agy_terms, agy_terms_key};
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy").join(name)).unwrap()
@@ -106,6 +106,29 @@ fn the_terms_screen_is_a_question_and_the_hangar_reads_the_checkbox_and_the_focu
     assert_eq!(agy_terms(&fixture("terms-done.txt")), Some(AgyTerms { checked: true, focus: AgyTermsFocus::Done }));
     assert_eq!(agy_terms(&fixture("idle.txt")), None);
     assert_eq!(agy_terms(&fixture("permission.txt")), None);
+}
+
+#[test]
+fn agy_question_separates_ask_question_from_permissions_and_extracts_other() {
+    assert_eq!(agy_question(&fixture("permission.txt")), None);
+    assert_eq!(agy_question(&fixture("terms.txt")), None);
+    assert_eq!(agy_question(&fixture("onboarding-colors.txt")), None);
+
+    let single = "Qual banco de dados prefere?\n> 1. (Recommended) Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    assert_eq!(agy_question(single), Some(AgyQuestion {
+        question: "Qual banco de dados prefere?".into(),
+        options: vec!["(Recommended) Postgres".into(), "SQLite".into()],
+        other_option: Some(3),
+        multi_select: false,
+    }));
+
+    let multi = "Quais módulos incluir?\n> 1. [ ] Backend\n  2. [ ] Frontend\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle · Enter Submit\n";
+    assert_eq!(agy_question(multi), Some(AgyQuestion {
+        question: "Quais módulos incluir?".into(),
+        options: vec!["Backend".into(), "Frontend".into()],
+        other_option: Some(3),
+        multi_select: true,
+    }));
 }
 
 /// Antes dos Termos, o primeiro uso pede o esquema de cores: as opções vêm da coluna da esquerda, sem a amostra.

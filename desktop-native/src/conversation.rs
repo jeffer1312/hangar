@@ -75,7 +75,7 @@ pub fn is_search(name: Option<&str>) -> bool {
     matches!(name, Some("WebSearch" | "WebFetch" | "ToolSearch"))
 }
 
-fn is_task_call(name: Option<&str>) -> bool { matches!(name, Some("TaskCreate" | "TaskUpdate")) }
+fn is_task_call(name: Option<&str>) -> bool { matches!(name, Some("TaskCreate" | "TaskUpdate" | "TodoWrite")) }
 
 pub(crate) fn is_codex_agent_spawn(name: Option<&str>) -> bool {
     matches!(name, Some("spawn_agent" | "collaboration.spawn_agent" | "multi_agent.spawn_agent" | "functions.spawn_agent"))
@@ -194,7 +194,7 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TaskStatus { Pending, InProgress, Completed }
+pub enum TaskStatus { Pending, InProgress, Completed, Skipped, Failed }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
@@ -229,12 +229,26 @@ pub fn fold_tasks(events: &[ChatEvent], paired: &HashMap<usize, usize>) -> Vec<T
                     "pending" => task.status = TaskStatus::Pending,
                     "in_progress" => task.status = TaskStatus::InProgress,
                     "completed" => task.status = TaskStatus::Completed,
+                    "skipped" => task.status = TaskStatus::Skipped,
+                    "failed" => task.status = TaskStatus::Failed,
                     _ => {}
                 }
                 for (key, field) in [("subject", &mut task.subject), ("description", &mut task.description), ("activeForm", &mut task.active_form)] {
                     let value = text(key);
                     if !value.is_empty() { *field = value; }
                 }
+            }
+            Some("TodoWrite") => {
+                let Some(items) = whole_list(event.tool_input.as_ref(), "todos", "content") else { continue };
+                order = items.into_iter().filter(|(_, deleted)| !deleted).enumerate().map(|(idx, (item, _))| {
+                    (false, Task {
+                        key: format!("todo:{idx}"),
+                        subject: item.title,
+                        description: String::new(),
+                        active_form: item.active_form.unwrap_or_default(),
+                        status: item.status,
+                    })
+                }).collect();
             }
             _ => {}
         }
@@ -322,11 +336,13 @@ impl Activity {
     }
 }
 
-/// `pending` para o que não for um dos três outros, como o `normStatus` do web; `None` é a tarefa apagada.
+/// `pending` para o que não for um dos estados conhecidos; `None` é a tarefa apagada.
 fn task_status(value: Option<&Value>) -> Option<TaskStatus> {
     match value.and_then(Value::as_str) {
         Some("in_progress") => Some(TaskStatus::InProgress),
         Some("completed") => Some(TaskStatus::Completed),
+        Some("skipped") => Some(TaskStatus::Skipped),
+        Some("failed") => Some(TaskStatus::Failed),
         Some("deleted") => None,
         _ => Some(TaskStatus::Pending),
     }
@@ -1195,6 +1211,29 @@ mod tests {
         assert_eq!(titles(&todo), vec![("A".into(), TaskStatus::Completed)]);
         todo.push(task("i", "9", "update_plan", json!({"plan": [{"step": "P", "status": "in_progress"}, {"nope": 1}]})));
         assert_eq!(titles(&todo), vec![("P".into(), TaskStatus::InProgress)]);
+    }
+
+    #[test]
+    fn todowrite_folds_into_inline_tasks_with_skipped_and_failed_states() {
+        let events = vec![
+            with_input(call("u1", "t1", "TodoWrite"), json!({
+                "todos": [
+                    {"content": "Ler código", "status": "completed"},
+                    {"content": "Aplicar patch", "status": "in_progress"},
+                    {"content": "Etapa opcional", "status": "skipped"},
+                    {"content": "Etapa com erro", "status": "failed"}
+                ]
+            })),
+            answered("r1", "t1", "OK"),
+        ];
+        let items = super::build(&events, View::for_look(ToolLook::Chips, ThinkingTools::Search, true), &HashSet::new());
+        assert_eq!(items.len(), 1);
+        let Item::Tasks { tasks, .. } = &items[0] else { panic!("esperava Item::Tasks, veio {:?}", items[0]) };
+        assert_eq!(tasks.len(), 4);
+        assert_eq!(tasks[0].status, TaskStatus::Completed);
+        assert_eq!(tasks[1].status, TaskStatus::InProgress);
+        assert_eq!(tasks[2].status, TaskStatus::Skipped);
+        assert_eq!(tasks[3].status, TaskStatus::Failed);
     }
 
     #[test]

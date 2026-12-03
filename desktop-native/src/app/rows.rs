@@ -459,7 +459,7 @@ impl Hangar {
     /// Lista de tarefas do agente, no lugar das chamadas TaskCreate/TaskUpdate: anel de progresso, quanto falta
     /// e os passos. O passo em andamento mostra o que o agente diz que está fazendo.
     pub(super) fn render_tasks(&mut self, row: &str, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
-        let done = tasks.iter().filter(|t| t.status == TaskStatus::Completed).count();
+        let done = tasks.iter().filter(|t| matches!(t.status, TaskStatus::Completed | TaskStatus::Skipped)).count();
         let left = tasks.len() - done;
         let label = if left == 0 { tr("tasks_all_done") } else { counted("tasks_left", left) };
         let minimized_key = format!("{row}#min");
@@ -484,12 +484,20 @@ impl Hangar {
                 TaskStatus::Pending => chrome::small_icon(IconName::CircleDashed, 14., theme::faint()).into_any_element(),
                 TaskStatus::InProgress => chrome::Spinner::new(SharedString::from(format!("{key}-spin")), IconName::LoaderCircle, px(14.), theme::accent()).into_any_element(),
                 TaskStatus::Completed => chrome::small_icon(IconName::CircleCheck, 14., theme::success()).into_any_element(),
+                TaskStatus::Skipped => chrome::small_icon(IconName::Minus, 14., theme::faint()).into_any_element(),
+                TaskStatus::Failed => chrome::small_icon(IconName::CircleX, 14., theme::warning()).into_any_element(),
             };
             let active = task.status == TaskStatus::InProgress;
             let subject = if task.subject.is_empty() { tr("tasks_untitled") } else { task.subject.clone() };
             let shown = if active && !task.active_form.is_empty() { task.active_form.clone() } else { subject.clone() };
             let has_description = !task.description.is_empty();
-            let state = tr(match task.status { TaskStatus::Pending => "tasks_pending", TaskStatus::InProgress => "tasks_in_progress", TaskStatus::Completed => "tasks_completed" });
+            let state = tr(match task.status {
+                TaskStatus::Pending => "tasks_pending",
+                TaskStatus::InProgress => "tasks_in_progress",
+                TaskStatus::Completed => "tasks_completed",
+                TaskStatus::Skipped => "tasks_skipped",
+                TaskStatus::Failed => "tasks_failed",
+            });
             let toggle = key.clone();
             div().flex().flex_col()
                 .child(Button::new(SharedString::from(format!("{row}-step-{}", task.key)))
@@ -500,7 +508,13 @@ impl Hangar {
                     .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
                         .child(glyph)
                         .child(div().flex_1().min_w_0().truncate()
-                            .text_color(match task.status { TaskStatus::Completed => theme::muted(), TaskStatus::InProgress => theme::accent_text(), _ => theme::text() })
+                            .text_color(match task.status {
+                                TaskStatus::Completed | TaskStatus::Skipped => theme::muted(),
+                                TaskStatus::InProgress => theme::accent_text(),
+                                TaskStatus::Failed => theme::warning(),
+                                TaskStatus::Pending => theme::text(),
+                            })
+                            .when(task.status == TaskStatus::Skipped, |el| el.line_through())
                             .child(shown)))
                     .when(has_description, |el| el.on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)))))
                 .when(open && has_description, |el| el.child(div().pl(px(28.)).pr(px(6.)).pb(px(4.)).text_size(px(12.5))
