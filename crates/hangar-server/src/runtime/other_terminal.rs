@@ -147,6 +147,143 @@ mod tests {
         assert_eq!(*snapshots.borrow(), first);
         assert!(!seen.has_changed().unwrap(), "rodada sem mudança republicou o retrato");
     }
+
+    #[tokio::test]
+    async fn confirm_releases_stale_antigravity_write_barrier_when_idle_and_composer_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.provider = hangar_transcript::Provider::Antigravity;
+        target.transcript = root.path().join("transcript_full.jsonl");
+        std::fs::write(&target.transcript, b"").unwrap();
+        target.state_path = root.path().join("state.json");
+        target.lease_path = root.path().join("state.lock");
+        target.projection_dir = root.path().join("queue");
+
+        let now = clock().epoch_s;
+        let mut initial = super::super::queue::State::new(&target.key, target.generation, &target.name, vec![]);
+        initial.rows.push(json!({
+            "id": "e1",
+            "text": "mensagem incerta",
+            "ts": now - 60.0,
+            "delivered": true,
+            "dispatched_ts": now - 60.0,
+        }));
+        initial.rows.push(json!({
+            "id": "e2",
+            "text": "proxima na fila",
+            "ts": now - 10.0,
+            "delivered": false,
+        }));
+        let store = super::super::queue::Store::open(&target.state_path, &target.projection_dir, initial).unwrap();
+        let queue = Arc::new(QueueActor::start(
+            store,
+            super::super::queue::acquire_lease(&target.lease_path).unwrap(),
+        ));
+        let op = "other-send:e1";
+        let old_clock = super::super::protocol::ClockSample { monotonic_s: 0.0, epoch_s: now - 60.0 };
+        queue.exec(target.generation, "prep", old_clock, Action::Prepare {
+            id: op.into(),
+            entry_id: Some("e1".into()),
+            payload: json!({"kind": "input", "payload": {"text": "mensagem incerta", "conversation": target.binding.conversation, "_terminal_generation": target.generation}}),
+        }).await.unwrap();
+        queue.exec(target.generation, "bind", old_clock, Action::BindDispatch {
+            id: op.into(),
+            cursor: json!({"conversation": target.binding.conversation, "offset": 0}),
+        }).await.unwrap();
+        queue.exec(target.generation, "begin", old_clock, Action::BeginDispatch {
+            id: op.into(),
+            wire_id: "w1".into(),
+            staged: true,
+        }).await.unwrap();
+        queue.exec(target.generation, "write", old_clock, Action::MarkWriting {
+            id: op.into(),
+            wire_id: "w1".into(),
+        }).await.unwrap();
+        queue.exec(target.generation, "finish", old_clock, Action::Finish {
+            id: op.into(),
+            status: super::super::queue::Status::Unknown,
+            result: json!({"operation_id": op, "disposition": "unknown", "payload": {"code": "other_terminal_delivery_unconfirmed", "stage": "write"}}),
+        }).await.unwrap();
+        assert!(queue.snapshot().await.unwrap().terminal_write_blocked(&target.binding.conversation));
+
+        let receipt = Arc::new(std::sync::Mutex::new(super::super::receipt::ReceiptIndex::new(
+            target.provider.as_str(),
+            &target.binding.conversation,
+        )));
+        let (snapshots, _) = tokio::sync::watch::channel(json!({
+            "key": target.key,
+            "generation": target.generation,
+            "view": {"public_state": {"state": "idle"}}
+        }));
+
+        // Sem observação válida (`None`), nunca autoriza desistir nem soltar a barreira.
+        confirm(&target, &queue, &receipt, &snapshots, None).await.unwrap();
+        assert!(queue.snapshot().await.unwrap().terminal_write_blocked(&target.binding.conversation));
+
+        // Com texto ainda preso no composer, não desiste nem solta a barreira.
+        let busy_frame = OtherFrame::from_styled(
+            "──────────────────────────────\n> mensagem incerta\n──────────────────────────────\n? for shortcuts   auto · Gemini 4 Neon · high\n".into()
+        );
+        confirm(&target, &queue, &receipt, &snapshots, Some(&busy_frame)).await.unwrap();
+        assert!(queue.snapshot().await.unwrap().terminal_write_blocked(&target.binding.conversation));
+
+        // Com o composer vazio e agente parado há >30s, desiste da incerta e destrava a fila.
+        let empty_frame = OtherFrame::from_styled(
+            "──────────────────────────────\n> \n──────────────────────────────\n? for shortcuts   auto · Gemini 4 Neon · high\n".into()
+        );
+        confirm(&target, &queue, &receipt, &snapshots, Some(&empty_frame)).await.unwrap();
+        let after = queue.snapshot().await.unwrap();
+        assert!(!after.terminal_write_blocked(&target.binding.conversation), "barreira deve cair com composer vazio e agente parado");
+        assert_eq!(after.rows[0]["desistiu"], json!(true));
+        assert_eq!(after.rows[1]["delivered"], json!(false), "próxima mensagem segue pronta para drenar");
+    }
+
+    #[tokio::test]
+    async fn antigravity_gives_up_an_unproved_entry_only_when_idle_with_the_composer_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.provider = hangar_transcript::Provider::Antigravity;
+        target.transcript = root.path().join("transcript_full.jsonl");
+        std::fs::write(&target.transcript, b"").unwrap();
+        let store = super::super::queue::Store::open(
+            &root.path().join("state.json"),
+            &root.path().join("queue"),
+            super::super::queue::State::new(&target.key, target.generation, &target.name, vec![]),
+        ).unwrap();
+        let queue = Arc::new(QueueActor::start(
+            store,
+            super::super::queue::acquire_lease(&root.path().join("state.lock")).unwrap(),
+        ));
+        queue.exec(target.generation, "append", clock(), Action::Append {
+            text: "aceita sem prova".into(),
+            delivered: true,
+            ts: Some(1.0),
+            pre_transcript: false,
+            entry_id: Some("lost".into()),
+        }).await.unwrap();
+        let receipt = Arc::new(std::sync::Mutex::new(super::super::receipt::ReceiptIndex::new(
+            target.provider.as_str(),
+            &target.binding.conversation,
+        )));
+        let view = |state: &str| json!({"key": target.key, "generation": target.generation, "view": {"public_state": {"state": state}}});
+        let (snapshots, _) = tokio::sync::watch::channel(view("awaiting_input"));
+        let empty_frame = OtherFrame::from_styled(
+            "──────────────────────────────\n> \n──────────────────────────────\n? for shortcuts   auto · Gemini 4 Neon · high\n".into()
+        );
+        let busy_frame = OtherFrame::from_styled(
+            "──────────────────────────────\n> aceita sem prova\n──────────────────────────────\n? for shortcuts   auto · Gemini 4 Neon · high\n".into()
+        );
+
+        confirm(&target, &queue, &receipt, &snapshots, Some(&empty_frame)).await.unwrap();
+        assert_ne!(queue.snapshot().await.unwrap().rows[0]["desistiu"], json!(true), "esperando resposta, a linha não vira desistida");
+
+        snapshots.send_replace(view("idle"));
+        confirm(&target, &queue, &receipt, &snapshots, Some(&busy_frame)).await.unwrap();
+        assert_ne!(queue.snapshot().await.unwrap().rows[0]["desistiu"], json!(true), "texto ainda na caixa não vira desistido");
+
+        confirm(&target, &queue, &receipt, &snapshots, Some(&empty_frame)).await.unwrap();
+        assert_eq!(queue.snapshot().await.unwrap().rows[0]["desistiu"], json!(true));
+    }
 }
 
 use super::{
@@ -327,6 +464,7 @@ impl OtherHandle {
             )));
             let mut tick = Box::pin(tokio::time::sleep(Duration::ZERO));
             let mut interested = false;
+            let mut observed_at: Option<tokio::time::Instant> = None;
             let flight = Arc::new(AtomicBool::new(false));
             loop {
                 let message = tokio::select! {
@@ -335,15 +473,24 @@ impl OtherHandle {
                         let next=options.preview.as_ref().is_some_and(|preview|preview.interested(&target));
                         if interested && !next {if let Some(preview)=&options.preview {preview.forget(&target);}let mut value=live.borrow().as_deref().cloned().unwrap_or_default();value.preview.clear();value.preview_flags=None;live.send_replace(Some(Arc::new(value)));}
                         interested=next;
-                        if let Err(error)=observer.round(&target,&options,&io,&live,&snapshots,&frames,interested).await {
-                            tracing::warn!(code=%error.code,"observação sem prova; conserva o último retrato");
-                            if matches!(error.code.as_str(),"other_terminal_life_changed"|"other_terminal_conversation_changed"|"other_terminal_conversation_unavailable") && !flight.swap(true,Ordering::SeqCst) {
-                                if let Some(registry)=options.registry.as_ref().and_then(std::sync::Weak::upgrade) {let name=target.name.clone();let flight=flight.clone();tokio::spawn(async move {let _=registry.reconcile_other(&name).await;flight.store(false,Ordering::SeqCst);});}else{flight.store(false,Ordering::SeqCst);}
+                        let round_ok = match observer.round(&target,&options,&io,&live,&snapshots,&frames,interested).await {
+                            Ok(()) => {
+                                observed_at = Some(tokio::time::Instant::now());
+                                true
                             }
-                        }
+                            Err(error) => {
+                                observed_at = None;
+                                tracing::warn!(code=%error.code,"observação sem prova; conserva o último retrato");
+                                if matches!(error.code.as_str(),"other_terminal_life_changed"|"other_terminal_conversation_changed"|"other_terminal_conversation_unavailable") && !flight.swap(true,Ordering::SeqCst) {
+                                    if let Some(registry)=options.registry.as_ref().and_then(std::sync::Weak::upgrade) {let name=target.name.clone();let flight=flight.clone();tokio::spawn(async move {let _=registry.reconcile_other(&name).await;flight.store(false,Ordering::SeqCst);});}else{flight.store(false,Ordering::SeqCst);}
+                                }
+                                false
+                            }
+                        };
                         let frame=frames.borrow().clone();
                         if let Err(error)=dispatch::drain(&target,&queue,&options,&io,&snapshots,frame.as_deref(), &mut deferred_episode).await {tracing::warn!(code=%error.code,"drenagem espera prova; não redigita");}
-                        let _=confirm(&target,&queue,&receipt,&snapshots).await;
+                        let confirm_frame = round_ok.then_some(frame.as_deref()).flatten();
+                        let _=confirm(&target,&queue,&receipt,&snapshots,confirm_frame).await;
                         let cadence=if interested {Duration::from_millis(if live.borrow().as_ref().is_some_and(|state|state.public_state["state"]=="working") {150}else{750})}else{options.tick};
                         tick.as_mut().reset(tokio::time::Instant::now()+cadence);
                         continue;
@@ -535,7 +682,12 @@ impl OtherHandle {
                     }
                     Message::Query { kind, response } => {
                         let value = match kind.as_str() {
-                            "confirm" => confirm(&target, &queue, &receipt, &snapshots).await,
+                            "confirm" => {
+                                let fresh_limit = options.tick.saturating_mul(2).max(Duration::from_secs(5));
+                                let fresh = observed_at.is_some_and(|at| at.elapsed() <= fresh_limit);
+                                let frame = fresh.then(|| frames.borrow().clone()).flatten();
+                                confirm(&target, &queue, &receipt, &snapshots, frame.as_deref()).await
+                            }
                             "drain" => {
                                 let frame = frames.borrow().clone();
                                 dispatch::drain(
@@ -973,11 +1125,28 @@ fn inbox_line(target: &OtherTarget, inbox: &crate::provider_models::inbox::Store
 fn question_payload(questions: &[Value]) -> Vec<Value> {
     questions.iter().map(|question|json!({"header":question["header"].as_str().unwrap_or(""),"question":question["question"].as_str().unwrap_or(""),"multiSelect":question["multiSelect"].as_bool().unwrap_or(false),"options":question["options"].as_array().into_iter().flatten().map(|option|json!({"label":option["label"].as_str().unwrap_or(""),"description":option["description"].as_str().unwrap_or(""),"preview":option["preview"].as_str().unwrap_or("")})).collect::<Vec<_>>()})).collect()
 }
+const UNPROVED_GIVE_UP_AFTER: f64 = 30.0;
+
+/// Só libera a desistência de uma entrega incerta quando a caixa do terminal foi lida e está vazia:
+/// se o texto ainda está no prompt, desistir deixaria o rascunho preso no terminal.
+fn composer_free_for_give_up(target: &OtherTarget, frame: Option<&OtherFrame>) -> bool {
+    let Some(frame) = frame else { return false };
+    let pane = hangar_other_terminal_policy::CapturedPane {
+        text: &frame.text,
+        typed: frame.typed.as_deref(),
+        styled: frame.styled.as_deref(),
+        editor: frame.editor.as_deref(),
+    };
+    hangar_other_terminal_policy::composer(target.provider, pane)
+        .is_some_and(|composer| composer.content.trim().is_empty() && composer.placeholders.is_empty())
+}
+
 async fn confirm(
     target: &OtherTarget,
     queue: &Arc<QueueActor>,
     receipt: &Arc<std::sync::Mutex<super::receipt::ReceiptIndex>>,
     snapshot: &tokio::sync::watch::Sender<Value>,
+    frame: Option<&OtherFrame>,
 ) -> Result<Value, RuntimeError> {
     let state = queue.snapshot().await.map_err(|_| failed("queue_io"))?;
     receipt.lock().map_err(|_| failed("receipt_panic"))?.set_other_rows(state);
@@ -990,14 +1159,58 @@ async fn confirm(
         clock(),
     )
     .await?;
-    if target.provider == hangar_transcript::Provider::Kimi
-        && snapshot.borrow()["view"]["public_state"]["state"] != "working" {
-        let state = queue.snapshot().await.map_err(|_| failed("queue_io"))?;
-        let sample = clock();
-        if state.unproved_due(sample.epoch_s, 30.0) {
-            queue.exec(target.generation, &format!("other-unproved:{}", state.next_seq), sample,
-                Action::GiveUpUnproved {now:sample.epoch_s, grace:30.0}).await.map_err(|_| failed("queue_io"))?;
+    let public_state = snapshot.borrow()["view"]["public_state"]["state"].as_str().map(str::to_owned);
+    let state = queue.snapshot().await.map_err(|_| failed("queue_io"))?;
+    let sample = clock();
+    let blocked = state.terminal_write_blocked(&target.binding.conversation);
+    let composer_free = || public_state.as_deref() == Some("idle") && composer_free_for_give_up(target, frame);
+    // Entrega incerta que segue sem prova depois do prazo, com o agente parado e a caixa vazia, é
+    // desistida sozinha (sem reenviar), soltando a `terminal_write_barrier` para a fila voltar a andar.
+    if blocked && composer_free() {
+        let owner = state.runtime_state["terminal_write_barrier"]["operation_id"].as_str();
+        let entry = owner
+            .and_then(|id| state.operations.get(id))
+            .and_then(|op| op.entry_id.clone())
+            // Trava sem dona gravada: a incerta que segura a escrita, nunca outra linha à espera de prova.
+            .or_else(|| {
+                state.operations.iter()
+                    .find(|(key, op)| !key.starts_with("call::") && op.status == super::queue::Status::Unknown
+                        && op.entry_id.is_some() && op.payload["kind"] == "input")
+                    .and_then(|(_, op)| op.entry_id.clone())
+            });
+        if let Some(entry_id) = entry {
+            let dispatched = state.rows.iter()
+                .find(|row| row["id"].as_str() == Some(entry_id.as_str()))
+                .and_then(|row| ["attempt_ts", "dispatched_ts", "claimed_ts", "ts"].iter().find_map(|key| row[*key].as_f64()));
+            if dispatched.is_some_and(|ts| sample.epoch_s - ts >= UNPROVED_GIVE_UP_AFTER) {
+                let given = queue.exec(
+                    target.generation,
+                    &format!("other-give-up:{entry_id}:{}", state.next_seq),
+                    sample,
+                    Action::GiveUp { entry_id: entry_id.clone() },
+                ).await.map_err(|_| failed("queue_io"))?;
+                if given == json!(true) {
+                    tracing::warn!(
+                        key = %target.key,
+                        session = %target.name,
+                        code = "delivery_given_up",
+                        entry = %entry_id,
+                        "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
+                    );
+                }
+            }
         }
+    }
+    // Entrega aceita sem prova, só sem a trava: o Kimi desiste fora de `working`; o Antigravity só parado e com a
+    // caixa lida vazia, senão o texto ainda no prompt viraria "não chegou" e a pessoa o mandaria de novo.
+    let unproved_allowed = || match target.provider {
+        hangar_transcript::Provider::Kimi => public_state.as_deref() != Some("working"),
+        hangar_transcript::Provider::Antigravity => composer_free(),
+        _ => false,
+    };
+    if !blocked && state.unproved_due(sample.epoch_s, UNPROVED_GIVE_UP_AFTER) && unproved_allowed() {
+        queue.exec(target.generation, &format!("other-unproved:{}", state.next_seq), sample,
+            Action::GiveUpUnproved { now: sample.epoch_s, grace: UNPROVED_GIVE_UP_AFTER }).await.map_err(|_| failed("queue_io"))?;
     }
     publish_snapshot(target, queue, snapshot, None).await?;
     Ok(json!({"confirmed":confirmed.len()+legacy}))

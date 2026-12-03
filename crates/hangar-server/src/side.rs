@@ -241,8 +241,16 @@ impl SideCtx {
     pub(crate) async fn info(&self, name: &str) -> Result<Option<InternalInfo>, crate::locate::InfoFailed> {
         if let Some(runtime) = self.runtime.get() && let Some(info) = runtime.claude_info(name).await { return Ok(Some(info)); }
         if let Some(runtime) = self.runtime.get() {
+            // Sessão já adotada com conversa definitiva: lê direto sem disputar `ensure_other`,
+            // evitando 503 (`session_transfer_busy`) quando `/history` e `/events` chegam juntos.
+            if let Some(info) = runtime.other_ready_info(name).await { return Ok(Some(info)); }
             if let Some(Err(error)) = runtime.ensure_other(name).await {
+                // Porta de entrada ocupada por outra leitura ou troca: os dados que o registro já tem servem.
+                if error.code == "session_transfer_busy" && let Some(info) = runtime.other_info(name).await {
+                    return Ok(Some(info));
+                }
                 if error.code != "other_terminal_starting" {
+                    tracing::warn!(session = %name, code = %error.code, "ensure_other falhou ao resolver dados da sessão");
                     return Err(crate::locate::InfoFailed("other_terminal_binding_unavailable"));
                 }
             }

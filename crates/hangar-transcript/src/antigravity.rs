@@ -50,6 +50,26 @@ impl AgyStream {
         Self { pending: VecDeque::new(), place: path.and_then(hangar_antigravity::paths::place_of_transcript) }
     }
 
+    /// Semeia apenas a fila de chamadas pendentes a partir de uma linha anterior ao corte de leitura, sem
+    /// emitir eventos: garante o pareamento dos `GENERIC` quando o leitor começa no meio de um lote paralelo.
+    pub fn seed(&mut self, value: &Value) {
+        let Some(step) = value["step_index"].as_u64() else { return };
+        match value["type"].as_str() {
+            Some("USER_INPUT" | "CHECKPOINT") => self.pending.clear(),
+            Some("PLANNER_RESPONSE") => {
+                self.pending.clear();
+                for (n, call) in value["tool_calls"].as_array().into_iter().flatten().enumerate() {
+                    let id = format!("agy:{step}:{n}");
+                    self.pending.push_back((id, call["name"].as_str().map(str::to_owned), killed_subagents(call)));
+                }
+            }
+            Some("GENERIC" | "RUN_COMMAND") => {
+                self.pending.pop_front();
+            }
+            _ => {}
+        }
+    }
+
     pub fn feed(&mut self, value: &Value) -> Vec<ChatEvent> {
         let Some(step) = value["step_index"].as_u64() else { return Vec::new() };
         let ts = value["created_at"].as_str().and_then(|t| py::iso_timestamp(&t.replace('Z', "+00:00")));
@@ -97,7 +117,12 @@ impl AgyStream {
                     }
                     launched
                 });
-                events.push(ChatEvent { ts, tool_use_id: call, result: Some(content.to_owned()), is_error: Some(failed),
+                let result_text = if tool.as_deref() == Some("call_mcp_tool") {
+                    strip_agy_timestamps(content)
+                } else {
+                    content
+                };
+                events.push(ChatEvent { ts, tool_use_id: call, result: Some(result_text.to_owned()), is_error: Some(failed),
                     bg_agent_id: launched, ..event(ChatKind::ToolResult, format!("res:agy:{step}")) });
                 // Subagente encerrado não manda relatório: o cartão dele fecha aqui.
                 // A saída diz quantos saíram, não quais: só fecha quando bate com os pedidos.
@@ -230,6 +255,22 @@ fn user_request(content: &str) -> String {
     let rest = &content[start + REQUEST_OPEN.len()..];
     let end = rest.find(REQUEST_CLOSE).unwrap_or(rest.len());
     py::strip(&rest[..end]).to_owned()
+}
+
+/// O wrapper do `agy` prefixa `Created At: …` e `Completed At: …` antes do JSON devolvido por uma tool MCP.
+/// Retirar essas linhas iniciais deixa o JSON puro para o cartão de página (`html_render`) e os demais clientes.
+fn strip_agy_timestamps(content: &str) -> &str {
+    let mut rest = content;
+    loop {
+        let Some((line, after)) = rest.split_once('\n') else { break };
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.starts_with("Created At: ") || trimmed.starts_with("Completed At: ") {
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    rest
 }
 
 /// Mesmo nome e entrada do transcript, para o cliente casar o bloco ao vivo com o definitivo.
@@ -540,5 +581,58 @@ mod tests {
         assert_eq!(events[0].kind, ChatKind::AssistantMsg);
         assert_eq!(events[0].text.as_deref(), Some("ok prova 1"));
         assert_eq!(events[0].cache_read, Some(12));
+    }
+
+    #[test]
+    fn seeded_stream_pairs_parallel_generic_outputs_without_orphans() {
+        let planner = json!({
+            "step_index": 40,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "echo 1"}},
+                {"name": "run_command", "args": {"CommandLine": "echo 2"}},
+                {"name": "run_command", "args": {"CommandLine": "echo 3"}}
+            ]
+        });
+        let g1 = json!({"step_index": 41, "type": "GENERIC", "status": "DONE", "content": "1"});
+        let g2 = json!({"step_index": 42, "type": "GENERIC", "status": "DONE", "content": "2"});
+        let g3 = json!({"step_index": 43, "type": "GENERIC", "status": "DONE", "content": "3"});
+
+        let mut stream = AgyStream::for_transcript(None);
+        stream.seed(&planner);
+        stream.seed(&g1);
+        let ev2 = stream.feed(&g2);
+        let ev3 = stream.feed(&g3);
+        assert_eq!(ev2[0].tool_use_id.as_deref(), Some("agy:40:1"));
+        assert_eq!(ev3[0].tool_use_id.as_deref(), Some("agy:40:2"));
+    }
+
+    #[test]
+    fn call_mcp_tool_html_render_unwraps_name_and_strips_timestamp_header() {
+        let call = json!({
+            "step_index": 75,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [{
+                "name": "call_mcp_tool",
+                "args": {
+                    "ServerName": "hangar",
+                    "ToolName": "html_render",
+                    "Arguments": {"draft": false, "title": "Mock", "html": "<p>ok</p>"}
+                }
+            }]
+        });
+        let result = json!({
+            "step_index": 76,
+            "type": "GENERIC",
+            "status": "DONE",
+            "content": "Created At: 2026-12-02T20:59:22-03:00\nCompleted At: 2026-12-02T20:59:24-03:00\n{\"hangar_page\":{\"id\":\"abc\",\"title\":\"Mock\"}}"
+        });
+        let events = feed_all(&[call, result]);
+        assert_eq!(events[0].tool_name.as_deref(), Some("mcp__hangar__html_render"));
+        assert_eq!(events[0].tool_input.as_ref().unwrap()["title"], "Mock");
+        assert_eq!(events[1].tool_use_id.as_deref(), Some("agy:75:0"));
+        assert_eq!(events[1].result.as_deref(), Some("{\"hangar_page\":{\"id\":\"abc\",\"title\":\"Mock\"}}"));
     }
 }

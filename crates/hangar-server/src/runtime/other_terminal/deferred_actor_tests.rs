@@ -122,7 +122,7 @@ async fn idle_kimi_only_writes_the_queue_when_an_entry_is_overdue() {
     )));
     let snapshot = tokio::sync::watch::channel(json!({})).0;
     let before = queue.snapshot().await.unwrap().next_seq;
-    confirm(&target, &queue, &receipt, &snapshot).await.unwrap();
+    confirm(&target, &queue, &receipt, &snapshot, None).await.unwrap();
     assert_eq!(
         queue.snapshot().await.unwrap().next_seq,
         before,
@@ -143,7 +143,7 @@ async fn idle_kimi_only_writes_the_queue_when_an_entry_is_overdue() {
         )
         .await
         .unwrap();
-    confirm(&target, &queue, &receipt, &snapshot).await.unwrap();
+    confirm(&target, &queue, &receipt, &snapshot, None).await.unwrap();
     let state = queue.snapshot().await.unwrap();
     assert_eq!(state.rows[0]["desistiu"], true, "a vencida deixou de ser desistida");
 }
@@ -168,7 +168,7 @@ async fn confirm_republishes_the_snapshot_only_when_the_queue_changed() {
         &target.binding.conversation,
     )));
     let (snapshot, mut seen) = tokio::sync::watch::channel(snapshot_value(&target, &[], None));
-    confirm(&target, &queue, &receipt, &snapshot).await.unwrap();
+    confirm(&target, &queue, &receipt, &snapshot, None).await.unwrap();
     assert!(!seen.has_changed().unwrap(), "fila igual republicou o retrato");
     queue
         .exec(
@@ -185,7 +185,7 @@ async fn confirm_republishes_the_snapshot_only_when_the_queue_changed() {
         )
         .await
         .unwrap();
-    confirm(&target, &queue, &receipt, &snapshot).await.unwrap();
+    confirm(&target, &queue, &receipt, &snapshot, None).await.unwrap();
     assert!(seen.has_changed().unwrap());
     assert_eq!(seen.borrow_and_update()["queue"][0]["id"], "entry");
 }
