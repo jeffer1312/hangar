@@ -1164,7 +1164,6 @@ async fn confirm(
     let sample = clock();
     let blocked = state.terminal_write_blocked(&target.binding.conversation);
     let composer_free = || public_state.as_deref() == Some("idle") && composer_free_for_give_up(target, frame);
-    let mut given_up = false;
     // Entrega incerta que segue sem prova depois do prazo, com o agente parado e a caixa vazia, é
     // desistida sozinha (sem reenviar), soltando a `terminal_write_barrier` para a fila voltar a andar.
     if blocked && composer_free() {
@@ -1191,7 +1190,6 @@ async fn confirm(
                     Action::GiveUp { entry_id: entry_id.clone() },
                 ).await.map_err(|_| failed("queue_io"))?;
                 if given == json!(true) {
-                    given_up = true;
                     tracing::warn!(
                         key = %target.key,
                         session = %target.name,
@@ -1203,14 +1201,14 @@ async fn confirm(
             }
         }
     }
-    // Entrega aceita sem prova: o Kimi desiste parado como antes; o Antigravity só sem a trava, parado e com a
+    // Entrega aceita sem prova, só sem a trava: o Kimi desiste fora de `working`; o Antigravity só parado e com a
     // caixa lida vazia, senão o texto ainda no prompt viraria "não chegou" e a pessoa o mandaria de novo.
     let unproved_allowed = || match target.provider {
         hangar_transcript::Provider::Kimi => public_state.as_deref() != Some("working"),
-        hangar_transcript::Provider::Antigravity => !blocked && composer_free(),
+        hangar_transcript::Provider::Antigravity => composer_free(),
         _ => false,
     };
-    if !given_up && state.unproved_due(sample.epoch_s, UNPROVED_GIVE_UP_AFTER) && unproved_allowed() {
+    if !blocked && state.unproved_due(sample.epoch_s, UNPROVED_GIVE_UP_AFTER) && unproved_allowed() {
         queue.exec(target.generation, &format!("other-unproved:{}", state.next_seq), sample,
             Action::GiveUpUnproved { now: sample.epoch_s, grace: UNPROVED_GIVE_UP_AFTER }).await.map_err(|_| failed("queue_io"))?;
     }
