@@ -40,9 +40,11 @@ pub fn keeps(current: Option<&str>, new: &str) -> bool { current.is_some_and(|cu
 
 /// Registro do aviso tirado da tela: o diário recebe o código e o detalhe que a tela teria mostrado (uma
 /// vez por minuto por sessão e código), e o log também.
-pub fn report_hidden(diag: &crate::diag::DiagClient, session: &str, code: &str, detail: Option<&str>) {
+/// `cause`: motivo fechado de `WARN_CAUSES` que o contador `server_warn` leva; o detalhe nunca é lido.
+pub fn report_hidden(diag: &crate::diag::DiagClient, session: &str, code: &str, detail: Option<&str>, cause: Option<hangar_core::warn_cause::WarnCause>) {
     if crate::warn_limit::allow(Some(session), &format!("problem_hidden:{code}")) {
-        tracing::warn!(session, code, detail, "aviso de diagnóstico fora da tela");
+        let cause = cause.as_ref().map(|cause| cause as &(dyn std::error::Error + 'static));
+        tracing::warn!(session, code, detail, cause, "aviso de diagnóstico fora da tela");
         if let Some((code, cause)) = health(code, detail) {
             crate::telemetry_hooks::report_health(code, cause, hangar_usage_diary::Severity::Warn, Some(session), Vec::new(), None);
         }

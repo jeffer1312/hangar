@@ -228,21 +228,23 @@ impl RuntimeFeed {
         if self.sent.generation != Some(generation) {
             self.sent = Sent { generation: Some(generation), ..Sent::default() };
         }
-        let runtime_binding = if self.claude {
-            match &self.registry {
-                Some(registry) => match registry.interaction_binding_readonly(&self.name).await {
-                    Ok(binding) if binding.conversation == source.1.key => Some(binding),
-                    _ => {
-                        if crate::warn_limit::allow(Some(&self.name), "state_feed_binding_unavailable") {
-                            tracing::warn!(session = self.name.as_str(), code = "state_feed_binding_unavailable", "estado: vínculo da rodada não confirmado");
-                        }
-                        None
-                    }
-                },
-                None => None,
-            }
-        } else { None };
+        let runtime_check = match (&self.registry, self.claude) {
+            (Some(registry), true) => Some(match registry.interaction_binding_checked(&self.name).await {
+                Ok(binding) if binding.conversation == source.1.key => Ok(binding),
+                Ok(_) => Err("conversation_mismatch"),
+                Err(cause) => Err(cause),
+            }),
+            _ => None,
+        };
+        let runtime_binding = runtime_check.clone().and_then(Result::ok);
         let value = self.live.as_mut().map(|rx| rx.borrow_and_update().clone());
+        // Sessão parada não tem ator nem entrada no registro: sem vínculo é o normal dela.
+        if let Some(Err(cause)) = runtime_check && matches!(value, Some(Some(_)))
+            && crate::warn_limit::allow(Some(&self.name), "state_feed_binding_unavailable") {
+            let cause = hangar_core::warn_cause::WarnCause::new(cause);
+            tracing::warn!(session = self.name.as_str(), code = "state_feed_binding_unavailable",
+                cause = &cause as &dyn std::error::Error, "estado: vínculo da rodada não confirmado");
+        }
         let observed_binding = value.as_ref().and_then(|live| live.as_ref()).and_then(|live| live.binding.as_ref());
         let interaction_unavailable = self.claude && self.registry.is_some() && runtime_binding.is_none();
         let display_binding_confirmed = if interaction_unavailable {
@@ -267,22 +269,29 @@ impl RuntimeFeed {
             value.as_ref().and_then(|live| live.as_ref()).is_some_and(|live| live.binding.as_ref() != Some(binding)));
         if live_binding_changed { self.plugin_reading = None; }
         // Sem estado provado, nada sai: a tela fica com o último, sem `idle` inventado, e o motivo vai ao diário.
-        let unproven = |code: &str, message: &str| {
-            crate::problem_gate::report_hidden(hub.diag(), &self.name, code, Some(message));
+        let unproven = |code: &str, cause: Option<&'static str>, message: &str| {
+            crate::problem_gate::report_hidden(hub.diag(), &self.name, code, Some(message), cause.map(hangar_core::warn_cause::WarnCause::new));
             true
         };
+        // Causa fechada de `WARN_CAUSES` para o vínculo que a vista do ator traz.
+        let view_cause = |binding: Option<&crate::interactions::InteractionBinding>| match binding {
+            None => Some("unbound_binding_missing"),
+            Some(binding) if binding.conversation != source.1.key => Some("conversation_mismatch"),
+            Some(_) => None,
+        };
         if other && let Some(Some(live)) = &value {
-            let matched = live.binding.as_ref().is_some_and(|binding| binding.conversation == source.1.key
-                && source.1.life.as_deref() == Some(crate::runtime::other_terminal::lifecycle_id(&binding.key, binding.generation).as_str()));
-            if !matched { return unproven("state_feed_binding_unavailable", "o estado não prova a vida desta conversa"); }
+            let cause = view_cause(live.binding.as_ref()).or_else(|| live.binding.as_ref()
+                .filter(|binding| source.1.life.as_deref() != Some(crate::runtime::other_terminal::lifecycle_id(&binding.key, binding.generation).as_str()))
+                .map(|_| "life_mismatch"));
+            if cause.is_some() { return unproven("state_feed_binding_unavailable", cause, "o estado não prova a vida desta conversa"); }
         }
         let preview_flags = value.as_ref().and_then(|live| live.as_ref()).and_then(|live| live.preview_flags).unwrap_or((true, true, true));
         let (mut state, texts) = match &value {
-            None => return unproven("runtime_absent", "o servidor não tem o runtime ligado"),
+            None => return unproven("runtime_absent", None, "o servidor não tem o runtime ligado"),
             // Sessão parada (não aberta no Rust, encerrada, ou abrindo): `idle`, como o Python. Abertura
             // que falhou e vida que acabou com erro chegam como `Some` com o erro.
             // Claude parado leva o que o sidecar diz dele; sem sidecar (ou Codex) fica o `idle` puro.
-            Some(None) if other => return unproven("other_terminal_observation_pending", "a sessão ainda não tem observação comprovada"),
+            Some(None) if other => return unproven("other_terminal_observation_pending", None, "a sessão ainda não tem observação comprovada"),
             Some(None) => match &self.parked {
                 Parked::State(state) => (state.clone(), Default::default()),
                 Parked::Hold => return true,
@@ -294,22 +303,23 @@ impl RuntimeFeed {
                 let state = if !live_binding_changed && own && let Some((code, message)) = &live.error {
                     feed_problem(&self.name, self.headless, code, message)
                 } else {
-                    return unproven("state_feed_binding_unavailable", "o estado não prova a conversa atual");
+                    let cause = if live_binding_changed { "live_binding_changed" } else { view_cause(live.binding.as_ref()).unwrap_or("display_unconfirmed") };
+                    return unproven("state_feed_binding_unavailable", Some(cause), "o estado não prova a conversa atual");
                 };
                 (state, Default::default())
             }
             Some(Some(live)) => {
                 if other && live.public_state.is_null() {
-                    return unproven("other_terminal_observation_pending", "a sessão ainda não tem observação comprovada");
+                    return unproven("other_terminal_observation_pending", None, "a sessão ainda não tem observação comprovada");
                 }
                 let mut state = if live.public_state.is_null() { idle(&self.name, self.headless) } else {
                     match serde_json::from_value(live.public_state.clone()) {
                         Ok(state) => state,
-                        Err(_) => return unproven("state_feed_invalid", "a vista do ator não é um estado"),
+                        Err(_) => return unproven("state_feed_invalid", None, "a vista do ator não é um estado"),
                     }
                 };
                 if let Some((code, message)) = &live.error {
-                    if other { crate::problem_gate::report_hidden(hub.diag(), &self.name, code, Some(message)); }
+                    if other { crate::problem_gate::report_hidden(hub.diag(), &self.name, code, Some(message), None); }
                     else {
                         state.problema = Some("runtime_falhou".into());
                         state.problema_detalhe = Some(actor_problem(code, message));
@@ -902,12 +912,85 @@ mod tests {
         assert_eq!(of(&got, "ferramenta").last().unwrap().2, json!({"text": "{}"}));
     }
 
-    fn claude_fixture() -> Fixture {
+    fn claude_fixture() -> Fixture { fixture_of("s", Provider::ClaudeHeadless, None) }
+
+    /// Nome próprio por teste: o limite de avisos é global por (sessão, código).
+    fn fixture_of(name: &str, provider: Provider, life: Option<String>) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let ctx = test_ctx();
-        let binding = Binding { provider: Provider::ClaudeHeadless, jsonl: dir.path().join("sid.jsonl"), key: "sid".into(), headless: false, life: None };
-        let lease = ctx.hubs.acquire("s", binding, &ctx);
+        let binding = Binding { provider, jsonl: dir.path().join("sid.jsonl"), key: "sid".into(), headless: false, life };
+        let lease = ctx.hubs.acquire(name, binding, &ctx);
         Fixture { _dir: dir, lease, published: Arc::default(), ctx }
+    }
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(data); Ok(data.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    impl Log { fn text(&self) -> String { String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned() } }
+
+    /// O log desta thread e o contador `server_warn` da telemetria, como no servidor.
+    fn capture_warnings() -> (Log, tracing::subscriber::DefaultGuard) {
+        use tracing_subscriber::layer::SubscriberExt;
+        crate::telemetry_hooks::installed_for_test();
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().without_time().with_ansi(false).with_writer(move || writer.clone()))
+            .with(crate::telemetry_hooks::WarnCounter);
+        (log, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// Causas contadas em `server_warn` para `state_feed_binding_unavailable`.
+    fn binding_warn_causes() -> Vec<String> {
+        crate::telemetry_hooks::installed_for_test().counters().into_iter()
+            .filter(|c| c.event == hangar_telemetry::events::Event::ServerWarn.as_str()
+                && c.dims.get("code").map(String::as_str) == Some("state_feed_binding_unavailable"))
+            .filter_map(|c| c.dims.get("cause").cloned()).collect()
+    }
+
+    /// Claude parado não tem ator nem entrada no registro: é o normal dele, não vínculo perdido.
+    #[tokio::test]
+    async fn parked_claude_does_not_warn_that_the_binding_is_unavailable() {
+        let f = fixture_of("parked-no-warn", Provider::ClaudeHeadless, None);
+        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("feed-parked-no-warn".into()));
+        let (log, _guard) = capture_warnings();
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(registry.live("parked-no-warn")), f.published.clone(), None)
+            .with_registry(Some(registry));
+        assert!(feed.round().await);
+        assert!(!log.text().contains("state_feed_binding_unavailable"), "{}", log.text());
+    }
+
+    /// Ator vivo sem entrada no registro: o aviso da rodada e o estado não provado dizem a causa fechada.
+    #[tokio::test]
+    async fn unproven_claude_binding_reports_its_closed_cause() {
+        use crate::interactions::InteractionBinding;
+        let f = fixture_of("unbound-cause", Provider::ClaudeHeadless, None);
+        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("feed-unbound-cause".into()));
+        let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
+        let (_tx, rx) = channel(Some(LiveState { binding: Some(binding), ..live("working") }));
+        let (_log, _guard) = capture_warnings();
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None).with_registry(Some(registry));
+        assert!(feed.round().await);
+        let causes = binding_warn_causes();
+        for cause in ["no_runtime_entry", "display_unconfirmed"] {
+            assert!(causes.iter().any(|c| c == cause), "falta {cause} em {causes:?}");
+        }
+    }
+
+    /// Pi com estado de outra vida: a causa diz que a vida não bate.
+    #[tokio::test]
+    async fn other_terminal_life_mismatch_reports_its_closed_cause() {
+        use crate::interactions::InteractionBinding;
+        let f = fixture_of("life-cause", Provider::Pi, Some("outra-vida".into()));
+        let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
+        let (_tx, rx) = channel(Some(LiveState { binding: Some(binding), ..live("working") }));
+        let (_log, _guard) = capture_warnings();
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None);
+        assert!(feed.round().await);
+        assert!(binding_warn_causes().iter().any(|c| c == "life_mismatch"), "{:?}", binding_warn_causes());
     }
 
     #[tokio::test(start_paused = true)]

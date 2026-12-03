@@ -320,7 +320,11 @@ código fixo da lista `WARN_CODES` (os `code = "…"` do próprio código, como 
 processo que morreu (`lock_abandoned`), causas fechadas de domínio (`empty_file`, `json_invalid`, `mcp_servers_invalid`,
 `env_invalid`, `file_changed`, `file_displaced`, `not_migrated`, `config_unreadable`, `accounts_unavailable`,
 `target_unavailable`, recusas `queue_*` da fila do runtime e classes de divergência do psmux) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
-`http_5xx`). Aviso que traz o erro só como texto sai `other`. Só esses nomes saem: a mensagem, o texto do erro, os
+`http_5xx`). O `state_feed_binding_unavailable` (o estado de uma sessão aberta não provou a conversa) diz qual conferência
+recusou: sem entrada da sessão no registro (`no_runtime_entry`), as recusas `unbound_*` da entrada (as mesmas da tabela
+acima), vínculo de outra conversa (`conversation_mismatch`), de outra vida do Pi, omp, Kimi ou Antigravity
+(`life_mismatch`), a vista do ator de outra vida que a do registro (`live_binding_changed`) ou a vista do ator sem o retrato
+do registro que a confirme (`display_unconfirmed`). Sessão Claude sem terminal parada, sem ator, não conta. Aviso que traz o erro só como texto sai `other`. Só esses nomes saem: a mensagem, o texto do erro, os
 outros campos e o nome da sessão nunca são lidos.
 
 ### Falhas e trilha
