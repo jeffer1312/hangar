@@ -672,6 +672,7 @@ impl Saved {
         if let Some((root, copy)) = &self.root {
             // Pastas de nome único ao lado do catálogo: nada que já exista ali é apagado.
             let parent = root.parent().ok_or("Catálogo sem pasta")?;
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             let temporary = |prefix: &str| tempfile::Builder::new().prefix(prefix).tempdir_in(parent).map_err(|e| e.to_string());
             let fresh = temporary(".hangar-restore-")?;
             clone_tree(copy, &fresh.path().join("catalog")).map_err(|e| e.to_string())?;
@@ -684,7 +685,7 @@ impl Saved {
             if let Err(error) = std::fs::rename(fresh.path().join("catalog"), root) {
                 // Sem volta, a cópia antiga fica onde está em vez de sumir com a pasta temporária.
                 if moved && std::fs::rename(&old, root).is_err() {
-                    let _ = aside.keep();
+                    return Err(format!("{error}; a cópia anterior ficou em {}", aside.keep().join("catalog").display()));
                 }
                 return Err(error.to_string());
             }
