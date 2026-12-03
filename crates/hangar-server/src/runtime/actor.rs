@@ -1451,9 +1451,25 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 }
                 Effect::Stop { .. } => { closed.store(true,Ordering::Release); },
                 Effect::UsageLimit { limit } => {
-                    if let Some(registry) = engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade) { 
-                        registry.usage_limit(super::gateway::LimitHit { name:target.name.clone(),provider:target.provider.clone(),
-                            account:target.metadata["config_dir"].as_str().filter(|dir|!dir.is_empty()).map(str::to_owned),limit });
+                    if let Some(registry) = engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade) {
+                        let account = match target.provider.as_str() {
+                            "claude" => target.metadata["config_dir"].as_str(),
+                            "codex" => target.metadata["codex_home"]
+                                .as_str()
+                                .or_else(|| target.metadata["codex_account"].as_str()),
+                            "antigravity" => target.metadata["gemini_home"]
+                                .as_str()
+                                .or_else(|| target.metadata["config_dir"].as_str()),
+                            _ => target.metadata["config_dir"].as_str(),
+                        }
+                        .filter(|dir| !dir.is_empty())
+                        .map(str::to_owned);
+                        registry.usage_limit(super::gateway::LimitHit {
+                            name: target.name.clone(),
+                            provider: target.provider.clone(),
+                            account,
+                            limit,
+                        });
                     }
                 },
                 Effect::AuthFailed { code } => {

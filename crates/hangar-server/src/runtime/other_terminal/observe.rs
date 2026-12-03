@@ -12,6 +12,10 @@ pub(super) struct Observation {
     pub now: f64,
     /// O rodapé do `agy`: modelo e esforço vão ao retrato, que a lista lê.
     pub footer: Option<crate::terminal_state::AgyFooter>,
+    /// Erro de cota/rate-limit no `wire.jsonl` do Kimi no turno atual.
+    pub kimi_limit_error: Option<String>,
+    /// ID de credencial `kimi:<provider>` resolvido a partir da conversa/config do Kimi.
+    pub kimi_account: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct FileCache {
@@ -175,6 +179,17 @@ pub(super) fn read(
     } else {
         vec![]
     };
+    let mut kimi_limit_error = None;
+    let mut kimi_account = None;
+    if target.provider == hangar_transcript::Provider::Kimi
+        && let Ok(facts) = cache.kimi_wire.read(&target.transcript).cloned()
+    {
+        kimi_limit_error = facts.limit_error.clone();
+        let config = cache.kimi_config.get(&target.dirs.kimi_home.join("config.toml"), |bytes| {
+            std::str::from_utf8(bytes).ok()?.parse().ok()
+        });
+        kimi_account = super::kimi_status::credential_id(&facts, config);
+    }
     Ok(Observation {
         state,
         memory: reduced.memory,
@@ -183,6 +198,8 @@ pub(super) fn read(
         marker: marker.map(|marker| (marker.state, marker.ts)),
         now,
         footer,
+        kimi_limit_error,
+        kimi_account,
     })
 }
 

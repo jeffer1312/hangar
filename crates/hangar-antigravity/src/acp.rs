@@ -62,6 +62,61 @@ pub fn failure_text(message: &str) -> String {
     message.chars().take(300).collect()
 }
 
+/// Indica se a mensagem de erro do Antigravity (crua ou formatada por `failure_text`) representa esgotamento de cota.
+pub fn is_quota_limit_error(message: &str) -> bool {
+    let trimmed = message.trim();
+    trimmed.contains("RESOURCE_EXHAUSTED")
+        || trimmed.contains("HTTP 429")
+        || trimmed.contains("ResourceExhausted")
+        || trimmed.starts_with("Cota do Antigravity esgotada")
+}
+
+/// Extrai em segundos o tempo até o reset informado em uma mensagem de erro de cota do Antigravity.
+pub fn quota_limit_reset_secs(message: &str) -> Option<f64> {
+    if !is_quota_limit_error(message) {
+        return None;
+    }
+    let after = message
+        .split("Resets in ")
+        .nth(1)
+        .or_else(|| message.split("volta em ").nth(1))?;
+    let token = after
+        .split(|c: char| matches!(c, '.' | ',' | '\n' | '\r') || c.is_whitespace())
+        .next()
+        .filter(|s| !s.is_empty())?;
+    parse_duration_secs(token)
+}
+
+fn parse_duration_secs(token: &str) -> Option<f64> {
+    let mut total = 0.0_f64;
+    let mut number = String::new();
+    let mut matched = false;
+    for ch in token.chars() {
+        if ch.is_ascii_digit() {
+            number.push(ch);
+            continue;
+        }
+        if number.is_empty() {
+            return None;
+        }
+        let value: f64 = number.parse().ok()?;
+        number.clear();
+        let mult = match ch {
+            'd' => 86_400.0,
+            'h' => 3_600.0,
+            'm' => 60.0,
+            's' => 1.0,
+            _ => return None,
+        };
+        total += value * mult;
+        matched = true;
+    }
+    if !number.is_empty() || !matched || !total.is_finite() || total <= 0.0 {
+        return None;
+    }
+    Some(total)
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Out {
     Write(String),
@@ -406,5 +461,32 @@ mod tests {
         assert_eq!(v["result"]["outcome"]["optionId"], "deny");
         let Out::Write(text) = Session::answer_permission(&Value::String("2".into()), None) else { panic!() };
         assert!(text.contains(r#""outcome":"cancelled""#));
+    }
+
+    #[test]
+    fn quota_limit_detection_and_reset_duration_parsing() {
+        let raw_full = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 3h5m1s.";
+        assert!(is_quota_limit_error(raw_full));
+        assert_eq!(quota_limit_reset_secs(raw_full), Some(3.0 * 3600.0 + 5.0 * 60.0 + 1.0));
+
+        assert!(is_quota_limit_error("transport error (HTTP 429): Resets in 45m."));
+        assert_eq!(quota_limit_reset_secs("transport error (HTTP 429): Resets in 45m."), Some(45.0 * 60.0));
+
+        assert_eq!(quota_limit_reset_secs("RESOURCE_EXHAUSTED: Resets in 12s"), Some(12.0));
+        assert_eq!(quota_limit_reset_secs("RESOURCE_EXHAUSTED: Resets in 1d2h."), Some(86400.0 + 7200.0));
+
+        assert!(is_quota_limit_error("HTTP 429 Too Many Requests"));
+        assert_eq!(quota_limit_reset_secs("HTTP 429 Too Many Requests"), None);
+
+        // Texto já formatado por `failure_text` (como vem em `TurnFailed` e `AgyLiveTool::failure`).
+        let formatted = failure_text(raw_full);
+        assert!(is_quota_limit_error(&formatted));
+        assert_eq!(quota_limit_reset_secs(&formatted), Some(3.0 * 3600.0 + 5.0 * 60.0 + 1.0));
+        assert!(is_quota_limit_error("Cota do Antigravity esgotada"));
+        assert_eq!(quota_limit_reset_secs("Cota do Antigravity esgotada"), None);
+
+        // Erro de rede não é limite de cota.
+        assert!(!is_quota_limit_error("request failed: Bad Gateway"));
+        assert_eq!(quota_limit_reset_secs("request failed: Bad Gateway"), None);
     }
 }

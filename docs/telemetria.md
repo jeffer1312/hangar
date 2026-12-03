@@ -67,9 +67,9 @@ e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anteri
 `provider` é `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity` ou `other`.
 
 Entre as ações contadas estão `session.auto_continue`, `session.baton`, `session.rename_suggestion`,
-`session.codex_permissions`, `session.mod_press`, `placement.clone`, `plugins.update`, `plugins.enable`,
+`session.codex_permissions`, `session.mod_press`, `placement.clone`, `limit_switch.config`, `plugins.update`, `plugins.enable`,
 `plugins.disable`, `plugins.uninstall`, `plugins.marketplace_add`, `integrations.add` e `resource_catalog`.
-O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `servidores` e `work_review`.
+O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `servidores` e `work_review`, e no celular inclui `config.limit-switch`.
 
 ### Erros
 

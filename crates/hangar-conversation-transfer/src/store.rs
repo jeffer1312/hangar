@@ -38,6 +38,7 @@ const META_FIELDS: &[&str] = &[
     "pane_pid",
     "tool_output_token_limit",
     "transfer_id",
+    "images_omitted",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +90,8 @@ pub struct TransferRecord {
     pub destination_meta: Option<Value>,
     pub boundary: Option<ImportBoundary>,
     pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_pending: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -231,7 +234,22 @@ impl Store {
         source_path: &Path,
         selected_uuids: Vec<String>,
     ) -> Result<TransferRecord> {
+        self.capture_snapshot_with_provider(record, source_path, "claude", selected_uuids)
+    }
+
+    /// Captura o snapshot privado da origem informando o provedor de origem.
+    ///
+    /// # Errors
+    /// Recusa fase inválida, provedor desconhecido ou erro de leitura/gravação.
+    pub fn capture_snapshot_with_provider(
+        &self,
+        record: &TransferRecord,
+        source_path: &Path,
+        provider: &str,
+        selected_uuids: Vec<String>,
+    ) -> Result<TransferRecord> {
         if record.phase != TransferPhase::SourceStopped
+            || !valid_source_provider(provider)
             || selected_uuids.iter().any(String::is_empty)
         {
             return Err(invalid());
@@ -264,7 +282,7 @@ impl Store {
         }
         captured.source = Some(ConversationSource {
             path: path.to_string_lossy().into_owned(),
-            provider: "claude".into(),
+            provider: provider.to_owned(),
             digest: hash,
             selected_uuids,
         });
@@ -272,16 +290,71 @@ impl Store {
         self.save_locked(&captured)?;
         Ok(captured)
     }
+
+    /// Grava o dossiê pendente para entrega inline no primeiro turno do destino.
+    ///
+    /// # Errors
+    /// Recusa identificador inválido, dossiê vazio ou erro de persistência.
+    pub fn set_inline_pending(&self, id: &str, dossier: String) -> Result<bool> {
+        if dossier.is_empty() {
+            return Err(invalid());
+        }
+        let id = canonical_id(id)?;
+        let _lock = self.lock()?;
+        let Some(mut record) = self.load(&id)? else {
+            return Ok(false);
+        };
+        record.inline_pending = Some(dossier);
+        record.validate()?;
+        self.save_locked(&record)?;
+        Ok(true)
+    }
+
+    /// Limpa o dossiê pendente após confirmação da entrega inline.
+    ///
+    /// # Errors
+    /// Recusa identificador inválido ou erro de leitura/gravação.
+    pub fn clear_inline_pending(&self, id: &str) -> Result<bool> {
+        let id = canonical_id(id)?;
+        let _lock = self.lock()?;
+        let Some(mut record) = self.load(&id)? else {
+            return Ok(false);
+        };
+        if record.inline_pending.is_none() {
+            return Ok(false);
+        }
+        record.inline_pending = None;
+        record.validate()?;
+        self.save_locked(&record)?;
+        Ok(true)
+    }
+
+    /// Consome e limpa atomicamente o dossiê pendente de um registro.
+    ///
+    /// # Errors
+    /// Recusa identificador inválido ou erro de leitura/gravação.
+    pub fn take_inline_pending(&self, id: &str) -> Result<Option<String>> {
+        let id = canonical_id(id)?;
+        let _lock = self.lock()?;
+        let Some(mut record) = self.load(&id)? else {
+            return Ok(None);
+        };
+        let pending = record.inline_pending.take();
+        if pending.is_some() {
+            record.validate()?;
+            self.save_locked(&record)?;
+        }
+        Ok(pending)
+    }
     pub fn for_thread(&self, home: &str, thread: &str) -> Result<Option<TransferRecord>> {
         let key = thread_key(home, thread);
         for id in self.index_ids("thread", &key)?.into_iter().rev() {
-            if let Some(record) = self.load(&id)? {
-                if record
+            if let Some(record) = self.load(&id)?
+                && record
                     .destination()
                     .is_some_and(|(h, t)| thread_key(h, t) == key)
-                {
-                    return Ok(Some(record));
-                }
+            {
+                return Ok(Some(record));
             }
         }
         Ok(None)
@@ -320,17 +393,17 @@ impl Store {
             }
         }
         for id in self.index_ids("session", name)?.into_iter().rev() {
-            if let Some(record) = self.load(&id)? {
-                if record.name == name {
-                    let association =
-                        if parked && life.is_none() && meta.is_none() && !record.phase.terminal() {
-                            Some(record.source_life.as_str())
-                        } else {
-                            life
-                        };
-                    if record.belongs(association, meta, source_path) {
-                        return Ok(Some(record));
-                    }
+            if let Some(record) = self.load(&id)?
+                && record.name == name
+            {
+                let association =
+                    if parked && life.is_none() && meta.is_none() && !record.phase.terminal() {
+                        Some(record.source_life.as_str())
+                    } else {
+                        life
+                    };
+                if record.belongs(association, meta, source_path) {
+                    return Ok(Some(record));
                 }
             }
         }
@@ -340,10 +413,11 @@ impl Store {
     pub fn incomplete_for_session(&self, name: &str) -> Result<Vec<TransferRecord>> {
         let mut records = Vec::new();
         for id in self.index_ids("session", name)? {
-            if let Some(record) = self.load(&id)? {
-                if record.name == name && !record.phase.terminal() {
-                    records.push(record);
-                }
+            if let Some(record) = self.load(&id)?
+                && record.name == name
+                && !record.phase.terminal()
+            {
+                records.push(record);
             }
         }
         Ok(records)
@@ -478,6 +552,7 @@ impl TransferRecord {
         if self.name.is_empty()
             || self.source_life.is_empty()
             || self.error_code.as_ref().is_some_and(String::is_empty)
+            || self.inline_pending.as_ref().is_some_and(String::is_empty)
         {
             return Err(invalid());
         }
@@ -485,14 +560,13 @@ impl TransferRecord {
         if let Some(d) = &self.destination_meta {
             metadata(d)?;
         }
-        if let Some(s) = &self.source {
-            if s.path.is_empty()
-                || s.provider != "claude"
+        if let Some(s) = &self.source
+            && (s.path.is_empty()
+                || !valid_source_provider(&s.provider)
                 || !valid_digest(&s.digest)
-                || s.selected_uuids.iter().any(String::is_empty)
-            {
-                return Err(invalid());
-            }
+                || s.selected_uuids.iter().any(String::is_empty))
+        {
+            return Err(invalid());
         }
         if let Some(b) = &self.boundary {
             if b.thread_id.is_empty()
@@ -641,6 +715,9 @@ pub fn map_permission(meta: &Value) -> Result<(&'static str, &'static str)> {
 fn invalid() -> TransferError {
     TransferError::new("session_transfer_invalid_record")
 }
+fn valid_source_provider(provider: &str) -> bool {
+    matches!(provider, "claude" | "antigravity" | "codex" | "kimi")
+}
 fn valid_digest(v: &str) -> bool {
     v.len() == 64
         && v.bytes()
@@ -656,7 +733,7 @@ fn metadata(value: &Value) -> Result<()> {
             continue;
         }
         let valid = match key.as_str() {
-            "headless" | "jev" => item.is_boolean(),
+            "headless" | "jev" | "images_omitted" => item.is_boolean(),
             "context_window"
             | "app_pid"
             | "tui_pid"
@@ -734,7 +811,7 @@ fn resolve(path: &Path) -> PathBuf {
 
 fn decode_record(raw: &[u8], id: &str) -> Result<TransferRecord> {
     let value: Value = serde_json::from_slice(raw)?;
-    let fields = [
+    let required = [
         "id",
         "name",
         "source_life",
@@ -746,7 +823,11 @@ fn decode_record(raw: &[u8], id: &str) -> Result<TransferRecord> {
         "error_code",
     ];
     let object = value.as_object().ok_or_else(invalid)?;
-    if object.len() != fields.len() || fields.iter().any(|field| !object.contains_key(*field)) {
+    if required.iter().any(|field| !object.contains_key(*field))
+        || object
+            .keys()
+            .any(|key| !required.contains(&key.as_str()) && key != "inline_pending")
+    {
         return Err(invalid());
     }
     let mut record: TransferRecord = serde_json::from_value(value)?;
@@ -755,4 +836,46 @@ fn decode_record(raw: &[u8], id: &str) -> Result<TransferRecord> {
         return Err(invalid());
     }
     Ok(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_accepts_images_omitted_boolean_in_destination_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("transfers"));
+        let id = "11111111-1111-4111-8111-111111111111";
+        let record = TransferRecord {
+            id: id.into(),
+            name: "sess-img".into(),
+            source_life: "k:old".into(),
+            phase: TransferPhase::Complete,
+            source: None,
+            origin_meta: json!({"provider": "claude", "key": "old"}),
+            destination_meta: Some(json!({
+                "provider": "antigravity",
+                "key": "new",
+                "lifecycle_id": "k:new",
+                "images_omitted": true
+            })),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        };
+        store.save(&record).expect("images_omitted booleano deve ser aceito em Store::save");
+        let loaded = store.load(id).unwrap().unwrap();
+        assert_eq!(loaded.destination_meta.unwrap()["images_omitted"], json!(true));
+
+        let invalid_record = TransferRecord {
+            destination_meta: Some(json!({
+                "provider": "antigravity",
+                "key": "new",
+                "images_omitted": "sim"
+            })),
+            ..record
+        };
+        assert!(store.save(&invalid_record).is_err(), "images_omitted não booleano deve falhar");
+    }
 }

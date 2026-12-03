@@ -18,6 +18,14 @@ pub(super) async fn drain(
     initial: Option<&OtherFrame>,
     episode: &mut deferred_episode::DeferredEpisode,
 ) -> Result<Value, RuntimeError> {
+    if options
+        .registry
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+        .is_some_and(|registry| registry.queue_held(&target.name))
+    {
+        return Ok(json!({"attempted": false, "held": true}));
+    }
     let native = native::drain(target, queue, options, io, snapshot).await?;
     if native["attempted"] == true {
         return Ok(native);
@@ -294,6 +302,42 @@ pub(in crate::runtime) async fn send_opening(
         drain(&target, queue, options, &io, &snapshot, Some(&frame), &mut episode).await?;
         Ok(())
     }.await;
+    io.release().await;
+    result
+}
+
+/// Aplica o modo de permissão ainda na janela `Opening` (antes do primeiro prompt criar conversa).
+pub(in crate::runtime) async fn set_opening_permission_mode(
+    opening: &OtherOpening,
+    options: &OtherOptions,
+    mode: &str,
+) -> Result<bool, RuntimeError> {
+    let Some(target) = opening.input_target() else {
+        return Ok(false);
+    };
+    let io: Arc<dyn OtherIo> = options
+        .io_override
+        .clone()
+        .unwrap_or_else(|| Arc::new(ProcessOtherIo::new(&target, options)));
+    let result = async {
+        if !io.prove(&target).await? {
+            return Err(failed("other_terminal_life_changed"));
+        }
+        let frame = io.capture().await?;
+        let id = format!("opening-mode:{}", crate::mods::state::random_hex(8));
+        let outcome = drive::control(
+            &target,
+            &*io,
+            &options.interactions,
+            &id,
+            "set_permission_mode",
+            &json!({"mode": mode}),
+            Some(&frame),
+        )
+        .await?;
+        Ok(outcome.reply.disposition == Disposition::Accepted)
+    }
+    .await;
     io.release().await;
     result
 }

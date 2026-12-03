@@ -1005,7 +1005,11 @@ struct Turn { events: Vec<ChatEvent>, whole: bool }
 /// Mensagem do usuário escrita por alguém. O "continue" que o Hangar manda sozinho depois de uma queda não
 /// é pedido de ninguém: o turno é o da mensagem antes dele. O `child_status` lê o turno por ela também.
 pub(crate) fn user_request(e: &ChatEvent) -> bool {
-    e.kind == ChatKind::UserMsg && !hangar_auto_continue::text::is_auto_continue(e.text.as_deref().unwrap_or_default())
+    if e.kind != ChatKind::UserMsg {
+        return false;
+    }
+    let stripped = hangar_conversation_transfer::strip_inline_dossier(e.text.as_deref().unwrap_or_default());
+    !hangar_auto_continue::text::is_auto_continue(&stripped)
 }
 
 /// Lê para trás crescendo a janela até achar a última mensagem do usuário. `Err` = não achada no teto de
@@ -2500,5 +2504,18 @@ mod tests {
         let cut = message("f", &long, "k1");
         assert!(cut.starts_with(&format!("[de: f] {}", "é".repeat(MAX_CHARS))));
         assert!(cut.ends_with("(cortado; o resto pela tool child_status, offset 8000, answer_key k1)"), "{cut}");
+    }
+
+    #[test]
+    fn user_request_ignores_auto_continue_after_inline_dossier() {
+        let event = ChatEvent {
+            kind: ChatKind::UserMsg,
+            text: Some(format!(
+                "<hangar-handoff-context from=\"claude\" transfer_id=\"t1\">\nResumo.\n</hangar-handoff-context>\n\n{}",
+                hangar_auto_continue::text::LIMIT
+            )),
+            ..ChatEvent::default()
+        };
+        assert!(!user_request(&event), "dossiê inline + CONTINUE não é pedido humano");
     }
 }

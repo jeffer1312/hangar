@@ -448,7 +448,7 @@ fn portable_claude_history_keeps_the_full_source_and_hides_the_injected_copy() {
         phase:hangar_conversation_transfer::TransferPhase::Complete,
         source:Some(hangar_conversation_transfer::ConversationSource {path:source.to_string_lossy().into_owned(),provider:"claude".into(),digest:sha(&source_bytes),selected_uuids:vec!["user".into(),"answer".into()]}),
         origin_meta:json!({"provider":"antigravity","key":"key"}),destination_meta:Some(json!({"provider":"claude","jsonl":destination,"session_id":"destination","key":"key","lifecycle_id":"k:key"})),
-        boundary:Some(hangar_conversation_transfer::ImportBoundary {thread_id:"destination".into(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:Vec::new(),prefix_digest:Some(sha(&prefix))}),error_code:None};
+        boundary:Some(hangar_conversation_transfer::ImportBoundary {thread_id:"destination".into(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:Vec::new(),prefix_digest:Some(sha(&prefix))}),error_code:None,inline_pending:None};
     hangar_conversation_transfer::Store::new(dir.path().join(".hangar/conversation-transfers")).save(&record).unwrap();
     let mut row:SessionRow = serde_json::from_value(json!({"name":"conversation","provider":"claude","jsonl":destination,"conta":"claude:/old-account","transfer_id":id})).unwrap();
     let mut info = InternalInfo {provider:"claude".into(),jsonl:Some(destination.clone()),session_key:"destination".into(),history:json!({}),headless:true,lifecycle_id:Some("k:key".into()),cwd:None};
@@ -495,7 +495,7 @@ fn transferred_codex_history_survives_a_session_rename() {
     Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {id:id.into(),name:"original".into(),source_life:"k:key".into(),phase:TransferPhase::Complete,
         source:Some(ConversationSource {path:source.to_string_lossy().into_owned(),provider:"claude".into(),digest:sha(&raw),selected_uuids:vec!["root".into()]}),
         origin_meta:json!({"provider":"claude","key":"key"}),destination_meta:Some(json!({"provider":"codex","codex_home":owner,"thread_id":"thread"})),
-        boundary:Some(ImportBoundary {thread_id:"thread".into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:vec!["seed".into()],prefix_digest:Some(sha(&prefix))}),error_code:None}).unwrap();
+        boundary:Some(ImportBoundary {thread_id:"thread".into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:vec!["seed".into()],prefix_digest:Some(sha(&prefix))}),error_code:None,inline_pending:None}).unwrap();
     let info:InternalInfo=serde_json::from_value(json!({"provider":"codex","jsonl":path,"session_key":"thread","history":{}})).unwrap();
     let events=published_history(home,"renamed",&info,20).unwrap().unwrap();
     assert_eq!(events.iter().filter_map(|event|event.text.as_deref()).collect::<Vec<_>>(),["Pedido na origem","Continuação no Codex"]);
@@ -513,7 +513,7 @@ fn transferred_history_is_composed_while_the_destination_is_publishing() {
     Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {id:id.into(),name:"original".into(),source_life:"k:key".into(),phase:TransferPhase::Publishing,
         source:Some(ConversationSource {path:source.to_string_lossy().into_owned(),provider:"claude".into(),digest:sha(&raw),selected_uuids:vec!["root".into()]}),
         origin_meta:json!({"provider":"claude","key":"key"}),destination_meta:Some(json!({"provider":"codex","codex_home":owner,"thread_id":"thread"})),
-        boundary:Some(ImportBoundary {thread_id:"thread".into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:vec!["seed".into()],prefix_digest:Some(sha(&prefix))}),error_code:None}).unwrap();
+        boundary:Some(ImportBoundary {thread_id:"thread".into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:vec!["seed".into()],prefix_digest:Some(sha(&prefix))}),error_code:None,inline_pending:None}).unwrap();
     let info:InternalInfo=serde_json::from_value(json!({"provider":"codex","jsonl":path,"session_key":"thread","history":{}})).unwrap();
     let events=published_history(home,"original",&info,20).unwrap().expect("a publicação já tem a fronteira");
     assert_eq!(events.iter().filter_map(|event|event.text.as_deref()).collect::<Vec<_>>(),["Pedido na origem","Continuação no Codex"]);
@@ -527,4 +527,345 @@ fn handoff_divider_says_when_the_images_stayed_behind() {
     let divider = handoff_divider(&without,"id");
     assert!(!divider.handoff.as_ref().unwrap().images_omitted);
     assert!(serde_json::to_value(&divider).unwrap()["handoff"].get("images_omitted").is_none(),"divisor sem imagens fica com o formato de antes");
+}
+
+#[test]
+fn published_history_and_live_context_compose_and_strip_inline_dossier_for_antigravity_and_kimi() {
+    use hangar_conversation_transfer::{
+        ConversationSource, ImportBoundary, Store, TransferPhase, TransferRecord,
+    };
+
+    // Caso 1: origem Codex -> destino Antigravity
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let source = home.join("source_codex.jsonl");
+    let source_bytes = encoded(&[
+        json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Pedido no Codex"}]}}),
+        json!({"uuid":"a1","parentUuid":"u1","type":"assistant","timestamp":"2026-12-02T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Resposta no Codex"}]}}),
+    ]);
+    std::fs::write(&source, &source_bytes).unwrap();
+
+    let agy_conv = "904fd70e-847b-49ed-9999-a13d7a4d9a98";
+    let agy_dir = home.join(agy_conv).join(".system_generated/logs");
+    std::fs::create_dir_all(&agy_dir).unwrap();
+    let agy_path = agy_dir.join("transcript_full.jsonl");
+    let inline_prompt = "<hangar-handoff-context transfer_id=\"22222222-2222-4222-8222-222222222222\">\nContexto interno da troca\n</hangar-handoff-context>\n\nContinue o módulo B";
+    let agy_bytes = encoded(&[
+        json!({"step_index":0,"type":"USER_INPUT","created_at":"2026-12-02T10:01:00Z","content":format!("<USER_REQUEST>{inline_prompt}</USER_REQUEST>")}),
+        json!({"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-02T10:01:05Z","content":"Seguindo no Antigravity"}),
+    ]);
+    std::fs::write(&agy_path, &agy_bytes).unwrap();
+
+    let agy_id = "22222222-2222-4222-8222-222222222222";
+    Store::new(home.join(".hangar/conversation-transfers"))
+        .save(&TransferRecord {
+            id: agy_id.into(),
+            name: "sess-agy".into(),
+            source_life: "k:key1".into(),
+            phase: TransferPhase::Complete,
+            source: Some(ConversationSource {
+                path: source.to_string_lossy().into_owned(),
+                provider: "codex".into(),
+                digest: sha(&source_bytes),
+                selected_uuids: vec!["u1".into(), "a1".into()],
+            }),
+            origin_meta: json!({"provider":"codex","model":"gpt-6.2-sol","key":"key1"}),
+            destination_meta: Some(json!({"provider":"antigravity","model":"gemini-4-neon","key":"key1","lifecycle_id":"k:key1"})),
+            boundary: Some(ImportBoundary {
+                thread_id: agy_conv.into(),
+                rollout_path: agy_path.to_string_lossy().into_owned(),
+                min_offset: 0,
+                imported_item_ids: Vec::new(),
+                prefix_digest: None,
+            }),
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+
+    let agy_info = InternalInfo {
+        provider: "antigravity".into(),
+        jsonl: Some(agy_path.clone()),
+        session_key: agy_conv.into(),
+        history: json!({}),
+        headless: true,
+        lifecycle_id: Some("k:key1".into()),
+        cwd: None,
+    };
+    let events = published_history(home, "sess-agy", &agy_info, 20)
+        .unwrap()
+        .expect("histórico composto do Antigravity");
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(kinds, ["user_msg", "assistant_msg", "handoff", "user_msg", "assistant_msg"]);
+    let texts: Vec<&str> = events.iter().filter_map(|e| e.text.as_deref()).collect();
+    assert_eq!(texts, ["Pedido no Codex", "Resposta no Codex", "Continue o módulo B", "Seguindo no Antigravity"]);
+    let divider = events[2].handoff.as_ref().expect("divisor handoff");
+    assert_eq!(divider.from_provider.as_deref(), Some("codex"));
+    assert_eq!(divider.to_provider.as_deref(), Some("antigravity"));
+
+    // SSE ao vivo (LiveContext) também limpa o dossiê inline do evento UserMsg
+    let live_filter = LiveContext::new(home.into(), "sess-agy".into())
+        .filter(&agy_path)
+        .unwrap()
+        .expect("LiveFilter do Antigravity");
+    let mut live_user = ChatEvent {
+        kind: ChatKind::UserMsg,
+        id: "u-live".into(),
+        text: Some(inline_prompt.into()),
+        ..ChatEvent::default()
+    };
+    live_filter.decorate(&mut live_user);
+    assert_eq!(live_user.text.as_deref(), Some("Continue o módulo B"));
+
+    // Caso 2: origem Antigravity -> destino Kimi (sem boundary, achado pela sessão/vida)
+    let kimi_dir = home.join("kimi-sessions/hash/session_12345678-1234-4234-8234-123456789abc/agents/main");
+    std::fs::create_dir_all(&kimi_dir).unwrap();
+    let kimi_path = kimi_dir.join("wire.jsonl");
+    let kimi_prompt = "<hangar-handoff-context transfer_id=\"33333333-3333-4333-8333-333333333333\">\nDossiê Kimi\n</hangar-handoff-context>\n\nRode os testes";
+    let kimi_bytes = encoded(&[
+        json!({"type":"context.append_message","time":1767225700000_i64,"message":{"id":"m1","role":"user","origin":{"kind":"user"},"content":[{"type":"text","text":kimi_prompt}]}}),
+        json!({"type":"context.append_loop_event","time":1767225705000_i64,"event":{"uuid":"e1","type":"content.part","part":{"type":"text","text":"Testes rodando no Kimi"}}}),
+    ]);
+    std::fs::write(&kimi_path, &kimi_bytes).unwrap();
+    let kimi_id = "33333333-3333-4333-8333-333333333333";
+    Store::new(home.join(".hangar/conversation-transfers"))
+        .save(&TransferRecord {
+            id: kimi_id.into(),
+            name: "sess-kimi".into(),
+            source_life: "k:key2".into(),
+            phase: TransferPhase::Complete,
+            source: Some(ConversationSource {
+                path: source.to_string_lossy().into_owned(),
+                provider: "antigravity".into(),
+                digest: sha(&source_bytes),
+                selected_uuids: vec!["u1".into(), "a1".into()],
+            }),
+            origin_meta: json!({"provider":"antigravity","model":"gemini-4-neon","key":"key2"}),
+            destination_meta: Some(json!({"provider":"kimi","model":"kimi-k3.1","key":"key2","lifecycle_id":"k:key2"})),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+
+    let kimi_info = InternalInfo {
+        provider: "kimi".into(),
+        jsonl: Some(kimi_path.clone()),
+        session_key: "session_12345678-1234-4234-8234-123456789abc".into(),
+        history: json!({}),
+        headless: false,
+        lifecycle_id: Some("k:key2".into()),
+        cwd: None,
+    };
+    let kimi_events = published_history(home, "sess-kimi", &kimi_info, 20)
+        .unwrap()
+        .expect("histórico composto do Kimi");
+    let kimi_kinds: Vec<&str> = kimi_events.iter().map(|e| e.kind.as_str()).collect();
+    assert_eq!(kimi_kinds, ["user_msg", "assistant_msg", "handoff", "user_msg", "assistant_msg"]);
+    let kimi_texts: Vec<&str> = kimi_events.iter().filter_map(|e| e.text.as_deref()).collect();
+    assert_eq!(kimi_texts, ["Pedido no Codex", "Resposta no Codex", "Rode os testes", "Testes rodando no Kimi"]);
+
+    let kimi_live = LiveContext::new(home.into(), "sess-kimi".into())
+        .filter(&kimi_path)
+        .unwrap()
+        .expect("LiveFilter do Kimi");
+    let mut kimi_user = ChatEvent {
+        kind: ChatKind::UserMsg,
+        id: "k-live".into(),
+        text: Some(kimi_prompt.into()),
+        ..ChatEvent::default()
+    };
+    kimi_live.decorate(&mut kimi_user);
+    assert_eq!(kimi_user.text.as_deref(), Some("Rode os testes"));
+}
+
+#[test]
+fn codex_transfer_history_accepts_codex_antigravity_and_kimi_sources() {
+    use hangar_conversation_transfer::{
+        ConversationSource, ImportBoundary, Store, TransferPhase, TransferRecord,
+    };
+    for source_provider in ["antigravity", "kimi", "codex"] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let owner = home.join("account");
+        std::fs::create_dir_all(&owner).unwrap();
+        let source = home.join("source.jsonl");
+        let raw = encoded(&[json!({"uuid":"root","parentUuid":null,"type":"user","message":{"role":"user","content":"Pedido na origem"}})]);
+        std::fs::write(&source, &raw).unwrap();
+        let path = owner.join("thread.jsonl");
+        let prefix = encoded(&[
+            json!({"type":"session_meta","payload":{"id":"thread"}}),
+            json!({"type":"response_item","payload":{"id":"seed","type":"message","role":"user","content":[{"type":"input_text","text":"cópia injetada"}]}}),
+        ]);
+        let mut native = prefix.clone();
+        native.extend(encoded(&[
+            json!({"type":"response_item","payload":{"id":"new","type":"message","role":"assistant","content":[{"type":"output_text","text":"Continuação no Codex"}]}}),
+        ]));
+        std::fs::write(&path, native).unwrap();
+        let id = "44444444-4444-4444-8444-444444444444";
+        Store::new(home.join(".hangar/conversation-transfers"))
+            .save(&TransferRecord {
+                id: id.into(),
+                name: "original".into(),
+                source_life: "k:key".into(),
+                phase: TransferPhase::Complete,
+                source: Some(ConversationSource {
+                    path: source.to_string_lossy().into_owned(),
+                    provider: source_provider.into(),
+                    digest: sha(&raw),
+                    selected_uuids: vec!["root".into()],
+                }),
+                origin_meta: json!({"provider":source_provider,"key":"key"}),
+                destination_meta: Some(json!({"provider":"codex","codex_home":owner,"thread_id":"thread"})),
+                boundary: Some(ImportBoundary {
+                    thread_id: "thread".into(),
+                    rollout_path: path.to_string_lossy().into_owned(),
+                    min_offset: prefix.len() as u64,
+                    imported_item_ids: vec!["seed".into()],
+                    prefix_digest: Some(sha(&prefix)),
+                }),
+                error_code: None,
+                inline_pending: None,
+            })
+            .unwrap();
+        let info: InternalInfo = serde_json::from_value(json!({"provider":"codex","jsonl":path,"session_key":"thread","history":{}})).unwrap();
+        let events = published_history(home, "original", &info, 20)
+            .unwrap()
+            .unwrap_or_else(|| panic!("histórico composto para origem {source_provider}"));
+        let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["user_msg", "handoff", "assistant_msg"], "origem {source_provider}");
+        let texts: Vec<&str> = events.iter().filter_map(|e| e.text.as_deref()).collect();
+        assert_eq!(texts, ["Pedido na origem", "Continuação no Codex"], "origem {source_provider}");
+    }
+}
+
+#[test]
+fn inline_transfer_validates_lifecycle_and_binds_boundary_against_recreated_session_and_clear() {
+    use hangar_conversation_transfer::{
+        ConversationSource, Store, TransferPhase, TransferRecord,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let source = home.join("source.jsonl");
+    let source_bytes = encoded(&[
+        json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Antes da troca"}]}}),
+        json!({"uuid":"a1","parentUuid":"u1","type":"assistant","timestamp":"2026-12-02T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Resposta antiga"}]}}),
+    ]);
+    std::fs::write(&source, &source_bytes).unwrap();
+
+    let id = "44444444-4444-4444-8444-444444444444";
+    let dst_key = "0123456789abcdef0123456789abcdef";
+    let store = Store::new(home.join(".hangar/conversation-transfers"));
+    store
+        .save(&TransferRecord {
+            id: id.into(),
+            name: "sess-recreate".into(),
+            source_life: "k:src-old".into(),
+            phase: TransferPhase::Complete,
+            source: Some(ConversationSource {
+                path: source.to_string_lossy().into_owned(),
+                provider: "claude".into(),
+                digest: sha(&source_bytes),
+                selected_uuids: vec!["u1".into(), "a1".into()],
+            }),
+            origin_meta: json!({"provider":"claude","model":"opus","key":"src-old"}),
+            destination_meta: Some(json!({
+                "provider": "kimi",
+                "model": "kimi-k3.1",
+                "key": dst_key,
+                "lifecycle_id": format!("k:{dst_key}"),
+                "images_omitted": true
+            })),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+
+    let conv1_dir = home.join("kimi-sessions/h/session_11111111-1111-4111-8111-111111111111/agents/main");
+    std::fs::create_dir_all(&conv1_dir).unwrap();
+    let conv1_path = conv1_dir.join("wire.jsonl");
+    std::fs::write(
+        &conv1_path,
+        encoded(&[
+            json!({"type":"context.append_message","time":1767225700000_i64,"message":{"id":"m1","role":"user","origin":{"kind":"user"},"content":[{"type":"text","text":"Novo turno"}]}}),
+        ]),
+    )
+    .unwrap();
+
+    // Sessão recriada com o mesmo nome, mas outra lifecycle_id/key, NUNCA pode herdar histórico antigo.
+    let recreated_info = InternalInfo {
+        provider: "kimi".into(),
+        jsonl: Some(conv1_path.clone()),
+        session_key: "session_11111111-1111-4111-8111-111111111111".into(),
+        history: json!({}),
+        headless: false,
+        lifecycle_id: Some("k:fedcba9876543210fedcba9876543210:g:1".into()),
+        cwd: None,
+    };
+    assert!(
+        published_history(home, "sess-recreate", &recreated_info, 20)
+            .unwrap()
+            .is_none(),
+        "sessão recriada com outra lifecycle_id não pode casar com transferência antiga"
+    );
+    assert!(
+        LiveContext::new(home.into(), "sess-recreate".into())
+            .with_lifecycle(Some("k:fedcba9876543210fedcba9876543210:g:1".into()))
+            .filter(&conv1_path)
+            .unwrap()
+            .is_none(),
+        "LiveContext com outra lifecycle_id não pode casar com transferência antiga"
+    );
+
+    // A sessão real (lifecycle compatível com geração) casa, expõe images_omitted no divisor e fixa boundary.thread_id.
+    let real_life = format!("k:{dst_key}:g:1");
+    let real_info = InternalInfo {
+        lifecycle_id: Some(real_life.clone()),
+        ..recreated_info.clone()
+    };
+    let events = published_history(home, "sess-recreate", &real_info, 20)
+        .unwrap()
+        .expect("sessão real com mesma chave deve compor histórico");
+    let divider = events.iter().find_map(|e| e.handoff.as_ref()).expect("divisor handoff");
+    assert!(divider.images_omitted, "HandoffDivider deve propagar images_omitted");
+
+    let saved = store.load(id).unwrap().unwrap();
+    assert_eq!(
+        saved.boundary.as_ref().map(|b| b.thread_id.as_str()),
+        Some("session_11111111-1111-4111-8111-111111111111"),
+        "boundary.thread_id deve ser persistido assim que a conversa real for descoberta"
+    );
+
+    // Após /clear na mesma vida, surge uma conversa nova que NÃO pode herdar o histórico antigo.
+    let conv2_dir = home.join("kimi-sessions/h/session_22222222-2222-4222-8222-222222222222/agents/main");
+    std::fs::create_dir_all(&conv2_dir).unwrap();
+    let conv2_path = conv2_dir.join("wire.jsonl");
+    std::fs::write(
+        &conv2_path,
+        encoded(&[
+            json!({"type":"context.append_message","time":1767225800000_i64,"message":{"id":"m2","role":"user","origin":{"kind":"user"},"content":[{"type":"text","text":"Depois do clear"}]}}),
+        ]),
+    )
+    .unwrap();
+    let after_clear = InternalInfo {
+        jsonl: Some(conv2_path.clone()),
+        session_key: "session_22222222-2222-4222-8222-222222222222".into(),
+        ..real_info
+    };
+    assert!(
+        published_history(home, "sess-recreate", &after_clear, 20)
+            .unwrap()
+            .is_none(),
+        "conversa pós-/clear não pode herdar histórico da transferência anterior"
+    );
+    assert!(
+        LiveContext::new(home.into(), "sess-recreate".into())
+            .with_lifecycle(Some(real_life))
+            .filter(&conv2_path)
+            .unwrap()
+            .is_none(),
+        "LiveContext pós-/clear não pode herdar filtro da transferência anterior"
+    );
 }

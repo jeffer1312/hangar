@@ -12,7 +12,43 @@ pub(crate) struct WireFacts {
     pub effort: Option<String>,
     pub tokens: Option<f64>,
     pub permission: Option<String>,
+    /// Último erro de limite/cota (HTTP 429, rate limit, quota) no turno atual do agente principal.
+    pub limit_error: Option<String>,
     seen_main: bool,
+}
+
+fn kimi_limit_message(event: &Value) -> Option<String> {
+    let kind = event["type"].as_str().unwrap_or("");
+    let status = event["statusCode"]
+        .as_u64()
+        .or_else(|| event["status_code"].as_u64())
+        .or_else(|| event["status"].as_u64())
+        .or_else(|| event["error"]["status"].as_u64())
+        .or_else(|| event["error"]["code"].as_u64());
+    let text = event["message"]
+        .as_str()
+        .or_else(|| event["error"].as_str())
+        .or_else(|| event["error"]["message"].as_str())
+        .or_else(|| event["detail"].as_str())
+        .or_else(|| event["reason"].as_str())
+        .unwrap_or("");
+    let lower = text.to_ascii_lowercase();
+    let kind_is_error = kind.contains("error") || kind.contains("failed") || kind == "turn.ended";
+    if status == Some(429) {
+        return Some(if text.is_empty() { "http_429".to_owned() } else { text.chars().take(160).collect() });
+    }
+    if kind_is_error
+        && (lower.contains("429")
+            || lower.contains("rate limit")
+            || lower.contains("rate_limit")
+            || lower.contains("too many requests")
+            || lower.contains("quota")
+            || lower.contains("usage_limit")
+            || lower.contains("resource_exhausted"))
+    {
+        return Some(text.chars().take(160).collect());
+    }
+    None
 }
 
 impl WireFacts {
@@ -29,6 +65,21 @@ impl WireFacts {
             self.permission = Some("manual".into());
         }
         match event["type"].as_str() {
+            Some("turn.prompt" | "turn.steer") => {
+                self.limit_error = None;
+            }
+            Some("context.append_message")
+                if event["message"]["role"].as_str() == Some("assistant")
+                    || event["role"].as_str() == Some("assistant") =>
+            {
+                self.limit_error = None;
+            }
+            Some("context.append_loop_event")
+                if event["event"]["type"].as_str() == Some("content.part")
+                    && event["event"]["part"]["type"].as_str() == Some("text") =>
+            {
+                self.limit_error = None;
+            }
             Some("permission.set_mode") => {
                 self.permission = event["mode"].as_str().filter(|mode| ["manual", "yolo", "auto"].contains(mode)).map(str::to_owned);
             }
@@ -48,9 +99,30 @@ impl WireFacts {
                     self.tokens = Some(tokens);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(msg) = kimi_limit_message(&event) {
+                    self.limit_error = Some(msg);
+                }
+            }
         }
     }
+}
+
+/// Resolve o ID de credencial `kimi:<provider>` do modelo ativo na conversa ou do `default_model`.
+pub(crate) fn credential_id(facts: &WireFacts, config: Option<&toml::Table>) -> Option<String> {
+    let config = config?;
+    let models = config.get("models")?.as_table()?;
+    let alias = facts
+        .alias
+        .as_deref()
+        .or_else(|| config.get("default_model").and_then(toml::Value::as_str))?;
+    let provider = models
+        .get(alias)?
+        .as_table()?
+        .get("provider")?
+        .as_str()
+        .filter(|p| !p.is_empty())?;
+    Some(format!("kimi:{provider}"))
 }
 
 const BLOCK: usize = 256 * 1024;
@@ -335,5 +407,43 @@ mod tests {
         let expired = json!({"kimi:managed:kimi-code":{"cota":{"estado":"expirada","janelas":[{"rotulo":"5h","pct":90.0}]}}});
         let no_quota = WireFacts { tokens: None, ..facts };
         assert_eq!(line(&no_quota, Some(&config), Some(&expired), 1000.0).as_deref(), Some("🤖 K3-256k (high)"));
+    }
+
+    #[test]
+    fn limit_error_clears_after_assistant_message_or_text_content_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wire.jsonl");
+        let lines = [
+            json!({"type": "turn.error", "agentId": "main", "statusCode": 429, "message": "HTTP 429 rate limit"}),
+            json!({
+                "type": "context.append_message",
+                "agentId": "main",
+                "message": {"id": "a1", "role": "assistant", "content": [{"type": "text", "text": "Pronto"}]}
+            }),
+        ];
+        std::fs::write(&path, format!("{}\n", lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n"))).unwrap();
+        let mut tail = WireTail::default();
+        assert_eq!(
+            tail.read(&path).unwrap().limit_error,
+            None,
+            "resposta real do assistente em message.role deve limpar limit_error"
+        );
+
+        let path2 = dir.path().join("wire2.jsonl");
+        let lines2 = [
+            json!({"type": "turn.error", "agentId": "main", "statusCode": 429, "message": "HTTP 429 rate limit"}),
+            json!({
+                "type": "context.append_loop_event",
+                "agentId": "main",
+                "event": {"type": "content.part", "uuid": "u1", "part": {"type": "text", "text": "Seguindo"}}
+            }),
+        ];
+        std::fs::write(&path2, format!("{}\n", lines2.iter().map(Value::to_string).collect::<Vec<_>>().join("\n"))).unwrap();
+        let mut tail2 = WireTail::default();
+        assert_eq!(
+            tail2.read(&path2).unwrap().limit_error,
+            None,
+            "content.part de texto do assistente deve limpar limit_error"
+        );
     }
 }

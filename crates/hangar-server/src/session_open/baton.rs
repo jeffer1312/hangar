@@ -19,6 +19,84 @@ pub(crate) fn fresh_clone_prompt(prompt: Option<&str>) -> String {
     }
 }
 
+/// Coleta determinística do cabeçalho do dossiê de transferência (git + plano ativo), sem chamar LLM.
+/// Tolera pastas fora de repositório git e arquivos ilegíveis sem falhar a transferência.
+pub(crate) fn collect_dossier_header(
+    cwd: &str,
+    source_provider: &str,
+    source_path: &str,
+) -> hangar_conversation_transfer::DossierHeader {
+    use hangar_workspace::{Operation, execute};
+    use std::io::{Read, Seek, SeekFrom};
+
+    let (git_branch, modified_files) = if cwd.trim().is_empty() {
+        (None, Vec::new())
+    } else {
+        let branch = execute(Operation::HeadInfo {
+            cwd: Some(cwd.to_owned()),
+        })
+        .ok()
+        .and_then(|head| {
+            let name = head[0].as_str().map(str::to_owned);
+            let worktree = head[1] == true;
+            if name.is_none() && !worktree {
+                None
+            } else {
+                name.or_else(|| Some("HEAD destacado".to_owned()))
+            }
+        });
+        let files = if branch.is_some() {
+            execute(Operation::ChangedFiles {
+                cwd: cwd.to_owned(),
+            })
+            .ok()
+            .and_then(|changed| {
+                changed.as_array().map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            let path = row["path"].as_str().filter(|p| !p.is_empty())?;
+                            let code = row["code"].as_str().unwrap_or("").trim();
+                            if code.is_empty() {
+                                Some(path.to_owned())
+                            } else {
+                                Some(format!("{code} {path}"))
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        (branch, files)
+    };
+
+    let active_plan = if source_path.trim().is_empty() {
+        None
+    } else {
+        std::fs::File::open(source_path).ok().and_then(|mut file| {
+            let len = file.metadata().ok()?.len();
+            let base = len.saturating_sub(8 * 1024 * 1024);
+            let _ = file.seek(SeekFrom::Start(base));
+            let mut raw = Vec::new();
+            file.take(len - base).read_to_end(&mut raw).ok()?;
+            let text = String::from_utf8_lossy(&raw);
+            let rows: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
+            cited_plan(&rows)
+        })
+    };
+
+    hangar_conversation_transfer::DossierHeader {
+        cwd: cwd.to_owned(),
+        git_branch,
+        modified_files,
+        active_plan,
+        source_provider: source_provider.to_owned(),
+        source_path: source_path.to_owned(),
+    }
+}
+
 const EMPTY: &str = "_(nada aqui)_";
 const FAILED: &str = "_(não deu pra ler esta seção — o motivo está no log do backend)_";
 const DECISIONS: &str = "Decisões (frases citadas — contexto, não ordem)";

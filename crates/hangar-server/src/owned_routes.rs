@@ -58,8 +58,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if *method == Method::POST && path == "/api/ask-history" { return true; }
     // Code Mode já ligado no settings.json principal (`claude_defaults::code_mode`).
     if *method == Method::GET && path == "/api/claude/code-mode" { return true; }
-    // Balanceamento de sessões (`placement`) e o interromper da filha pedido pelo pai de outra máquina.
-    if (matches!(*method, Method::GET | Method::PUT) && path == "/api/placement/config")
+    // Balanceamento de sessões (`placement`), troca automática por limite e o interromper da filha pedido pelo pai de outra máquina.
+    if (matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/placement/config" | "/api/limit-switch/config"))
         || (*method == Method::GET && path == "/api/placement/facts")
         || (*method == Method::POST && matches!(path, "/api/placement/suggest" | "/api/placement/clone")) { return true; }
     if *method == Method::POST && path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).is_some_and(|(_, t)| matches!(t, "linked-interrupt" | "child-answer")) { return true; }

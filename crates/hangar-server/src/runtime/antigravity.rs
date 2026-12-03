@@ -897,12 +897,23 @@ impl Engine {
             return;
         }
         if let Some(detail) = failure {
+            if acp::is_quota_limit_error(&detail) {
+                let resets_at = acp::quota_limit_reset_secs(&detail).map(|secs| self.clock.epoch_s + secs);
+                effects.push(Effect::UsageLimit {
+                    limit: UsageLimit { window: "antigravity".into(), resets_at },
+                });
+            }
             self.put_problem("headless_turno_erro",Some(detail.chars().take(300).collect()));
         } else {
             if self.state.problema.as_deref() == Some("headless_turno_erro") { self.state.problema = None; self.state.problema_detalhe = None; }
             match line["result"]["stopReason"].as_str() {
                 // O agy só usa `refusal` para a cota esgotada.
-                Some("refusal") => self.put_problem("headless_turno_erro",Some("Cota do Antigravity esgotada".into())),
+                Some("refusal") => {
+                    self.put_problem("headless_turno_erro",Some("Cota do Antigravity esgotada".into()));
+                    effects.push(Effect::UsageLimit {
+                        limit: UsageLimit { window: "antigravity".into(), resets_at: None },
+                    });
+                }
                 Some("max_tokens") => self.note("O turno parou no limite de tokens da resposta.".into(),effects),
                 Some("max_turn_requests") => self.note("O turno parou no limite de passos do Antigravity.".into(),effects),
                 _ => {}
@@ -1759,5 +1770,47 @@ mod tests {
         assert_eq!(replies(&done),[("sm".to_owned(),Disposition::Accepted)]);
         assert!(done.iter().any(|e|matches!(e,Effect::Policy { payload,.. } if payload["model"] == "gemini-4-neon-xhigh")));
         assert_eq!(command(&mut engine,"sx",OperationKind::SetModel,json!({"model":"nao-existe"})).unwrap_err().code,"antigravity_model_invalid");
+    }
+
+    #[test]
+    fn quota_limit_or_refusal_emits_usage_limit_effect_and_network_error_does_not() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "in1", OperationKind::Input, json!({"text": "a"})).unwrap();
+        written(&mut engine, "in1");
+        let quota = "\n⚠ agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 3h5m1s.\n";
+        let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":quota}}}});
+        feed(&mut engine, chunk, 2.0);
+        let ended = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 1000.0);
+        assert!(
+            ended.iter().any(|e| matches!(
+                e,
+                Effect::UsageLimit { limit }
+                    if limit.window == "antigravity" && limit.resets_at == Some(1000.0 + 3.0 * 3600.0 + 5.0 * 60.0 + 1.0)
+            )),
+            "esperava Effect::UsageLimit com reset calculado: {ended:?}"
+        );
+
+        command(&mut engine, "in2", OperationKind::Input, json!({"text": "b"})).unwrap();
+        written(&mut engine, "in2");
+        let refusal = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"refusal"}}), 2000.0);
+        assert!(
+            refusal.iter().any(|e| matches!(
+                e,
+                Effect::UsageLimit { limit }
+                    if limit.window == "antigravity" && limit.resets_at.is_none()
+            )),
+            "stopReason refusal deve emitir Effect::UsageLimit: {refusal:?}"
+        );
+
+        command(&mut engine, "in3", OperationKind::Input, json!({"text": "c"})).unwrap();
+        written(&mut engine, "in3");
+        let net = "\n⚠ agent executor error: generating and executing: request failed: Post \"https://x\": Bad Gateway\n";
+        let net_chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":net}}}});
+        feed(&mut engine, net_chunk, 2001.0);
+        let net_end = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 2002.0);
+        assert!(
+            !net_end.iter().any(|e| matches!(e, Effect::UsageLimit { .. })),
+            "erro de rede não deve emitir Effect::UsageLimit: {net_end:?}"
+        );
     }
 }

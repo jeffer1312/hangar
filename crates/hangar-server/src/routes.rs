@@ -1086,6 +1086,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/session-options", axum::routing::get(crate::session_defaults::handle_options).put(crate::session_defaults::handle_options))
         // Regras do balanceamento: só o dono, nunca repassadas (o Python não tem a rota).
         .route("/api/placement/config", axum::routing::get(crate::placement::routes::config).put(crate::placement::routes::config))
+        // Configuração da troca automática por limite: só o dono, nunca na porta 8766.
+        .route("/api/limit-switch/config", axum::routing::get(crate::session_write::limit_switch_routes::config).put(crate::session_write::limit_switch_routes::config))
         .route("/api/placement/facts", get(crate::placement::facts::facts))
         .route("/api/placement/suggest", axum::routing::post(crate::placement::suggest::suggest))
         .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))
@@ -1788,7 +1790,20 @@ pub(crate) async fn history(
     // Antes de qualquer repasse: sessão em erro ainda sem transcript também é reaberta.
     st.request_reopen(&name);
     if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
-        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!([]));
+        let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
+        let log_name = name.clone();
+        let events = match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, limit)).await {
+            Ok(Ok(events)) => events,
+            Ok(Err(e)) => {
+                tracing::warn!(session = %name, kind = ?e.kind(), "history sem jsonl no Rust falhou");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
+            }
+            Err(e) => {
+                tracing::warn!(session = %name, panic = e.is_panic(), cancelled = e.is_cancelled(), "history sem jsonl no Rust caiu");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
+            }
+        };
+        let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(events));
         cors(req.headers(), response.headers_mut());
         return response;
     }
@@ -1805,9 +1820,11 @@ pub(crate) async fn history(
     tracing::debug!(session = %name, req = %diag_req(&req), "history");
     let inm = req.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let log_name = name.clone();
-    // Conversa que veio de outro agente: o divisor marca onde o Codex assumiu.
-    let handoff_home = (matches!(hreq.provider, crate::transcript::Provider::Codex | crate::transcript::Provider::Claude))
-        .then(|| st.state.runtime.get().map(|runtime| runtime.codex_environment().home)).flatten();
+    // Conversa que veio de outro agente: o divisor marca onde o destino assumiu.
+    let handoff_home = history_handoff_home(
+        hreq.provider,
+        st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
+    );
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<(Option<String>, Option<Vec<u8>>)> {
         let etag = history_etag(&hreq);
         if etag.is_some() && etag == inm {
@@ -1855,6 +1872,42 @@ pub(crate) async fn history(
     }
     cors(req.headers(), resp.headers_mut());
     resp
+}
+
+fn history_handoff_home(
+    provider: crate::transcript::Provider,
+    home: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    matches!(
+        provider,
+        crate::transcript::Provider::Codex
+            | crate::transcript::Provider::Claude
+            | crate::transcript::Provider::Antigravity
+            | crate::transcript::Provider::Kimi
+    )
+    .then_some(home)
+    .flatten()
+}
+
+fn history_without_jsonl(
+    home: Option<&std::path::Path>,
+    name: &str,
+    info: &InternalInfo,
+    limit: Option<usize>,
+) -> std::io::Result<Vec<hangar_api::chat::ChatEvent>> {
+    if !matches!(info.provider.as_str(), "antigravity" | "kimi") {
+        return Ok(Vec::new());
+    }
+    let Some(home) = home else {
+        return Ok(Vec::new());
+    };
+    Ok(crate::speech::history::transfer_history::published_history(
+        home,
+        name,
+        info,
+        limit.unwrap_or(usize::MAX),
+    )?
+    .unwrap_or_default())
 }
 
 pub(crate) async fn events(
@@ -2344,5 +2397,74 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(diag_req(&r), "x".repeat(32));
+    }
+
+    #[test]
+    fn history_helpers_compose_antigravity_and_kimi_with_and_without_jsonl() {
+        use hangar_conversation_transfer::{
+            ConversationSource, Store, TransferPhase, TransferRecord, digest,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+
+        assert!(
+            history_handoff_home(crate::transcript::Provider::Antigravity, Some(home.to_path_buf())).is_some(),
+            "handoff_home deve incluir Antigravity"
+        );
+        assert!(
+            history_handoff_home(crate::transcript::Provider::Kimi, Some(home.to_path_buf())).is_some(),
+            "handoff_home deve incluir Kimi"
+        );
+
+        let src = home.join("source.jsonl");
+        let bytes = format!(
+            "{}\n{}\n",
+            serde_json::json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Contexto inicial"}]}}),
+            serde_json::json!({"uuid":"a1","parentUuid":"u1","type":"assistant","timestamp":"2026-12-02T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Resposta inicial"}]}}),
+        )
+        .into_bytes();
+        std::fs::write(&src, &bytes).unwrap();
+
+        for (provider, name, id) in [
+            ("antigravity", "sess-agy-no-jsonl", "aaaaaaaa-1111-4111-8111-111111111111"),
+            ("kimi", "sess-kimi-no-jsonl", "bbbbbbbb-1111-4111-8111-111111111111"),
+        ] {
+            Store::new(home.join(".hangar/conversation-transfers"))
+                .save(&TransferRecord {
+                    id: id.into(),
+                    name: name.into(),
+                    source_life: "k:src1".into(),
+                    phase: TransferPhase::Complete,
+                    source: Some(ConversationSource {
+                        path: src.to_string_lossy().into_owned(),
+                        provider: "claude".into(),
+                        digest: digest(&bytes),
+                        selected_uuids: vec!["u1".into(), "a1".into()],
+                    }),
+                    origin_meta: serde_json::json!({"provider":"claude","model":"opus","key":"src1"}),
+                    destination_meta: Some(serde_json::json!({"provider":provider,"model":"next","key":"dst1","lifecycle_id":"k:dst1"})),
+                    boundary: None,
+                    error_code: None,
+                    inline_pending: None,
+                })
+                .unwrap();
+
+            let info = InternalInfo {
+                provider: provider.into(),
+                jsonl: None,
+                session_key: String::new(),
+                history: serde_json::json!({}),
+                headless: provider == "antigravity",
+                lifecycle_id: Some("k:dst1".into()),
+                cwd: None,
+            };
+            let events = history_without_jsonl(Some(home), name, &info, Some(50)).unwrap();
+            let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+            assert_eq!(
+                kinds,
+                ["user_msg", "assistant_msg", "handoff"],
+                "GET /history sem jsonl deve devolver histórico transferido para {provider}"
+            );
+        }
     }
 }

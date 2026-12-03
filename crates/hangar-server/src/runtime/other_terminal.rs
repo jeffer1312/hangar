@@ -3,13 +3,13 @@ use std::path::PathBuf;
 mod io;
 pub use io::ProcessOtherIo;
 mod dispatch;
-pub(in crate::runtime) use dispatch::send_opening;
+pub(in crate::runtime) use dispatch::{send_opening, set_opening_permission_mode};
 mod deferred_episode;
 mod native;
 mod observe;
 pub(crate) use hangar_agy_live::{STATUS_UNREADABLE as AGY_LIVE_STATUS_UNREADABLE, SUBAGENTS_UNREADABLE as AGY_LIVE_SUBAGENTS_UNREADABLE,
     TRANSCRIPT_UNREADABLE as AGY_LIVE_TRANSCRIPT_UNREADABLE};
-mod kimi_status;
+pub(crate) mod kimi_status;
 pub(in crate::runtime) mod storage;
 pub(in crate::runtime) mod targets;
 pub use hangar_terminal_drive::{
@@ -284,6 +284,152 @@ mod tests {
         confirm(&target, &queue, &receipt, &snapshots, Some(&empty_frame)).await.unwrap();
         assert_eq!(queue.snapshot().await.unwrap().rows[0]["desistiu"], json!(true));
     }
+
+    #[tokio::test]
+    async fn antigravity_terminal_quota_failure_emits_limit_hit_once_per_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.name = "ag-term".into();
+        target.provider = hangar_transcript::Provider::Antigravity;
+        target.dirs.home = root.path().to_path_buf();
+        let brain = root.path().join(".gemini/antigravity-cli/brain/46681654-ba5a-46ec-a3c2-46e13eb2fafc/.system_generated/logs");
+        std::fs::create_dir_all(&brain).unwrap();
+        target.transcript = brain.join("transcript_full.jsonl");
+        std::fs::write(
+            &target.transcript,
+            "{\"type\":\"USER_INPUT\",\"content\":\"oi\"}\n{\"type\":\"ERROR_MESSAGE\",\"error\":\"API error (attempt 1): RESOURCE_EXHAUSTED. Resets in 45m.\"}\n",
+        ).unwrap();
+
+        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
+        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
+        registry.set_limit_sink(sink);
+
+        let mut options = OtherOptions::new(
+            crate::terminal_control::TerminalPool::new(),
+            crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(crate::interactions::InteractionStore::default()),
+        );
+        options.registry = Some(Arc::downgrade(&registry));
+        let mut observer = Observer::new(&target, &options).unwrap();
+        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
+        let live = tokio::sync::watch::channel(None).0;
+        let snapshots = tokio::sync::watch::channel(snapshot_value(&target, &[], None)).0;
+        let frames = tokio::sync::watch::channel(None).0;
+
+        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
+        let hit = hits.try_recv().expect("esperava LimitHit para Antigravity com terminal");
+        assert_eq!(hit.name, "ag-term");
+        assert_eq!(hit.provider, "antigravity");
+        assert!(hit.account.as_deref().is_some_and(|a| a.starts_with("antigravity:")));
+        assert_eq!(hit.limit.window, "antigravity");
+        assert!(hit.limit.resets_at.is_some());
+
+        // Segunda rodada no mesmo erro parado não deve emitir novamente.
+        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
+        assert!(hits.try_recv().is_err(), "mesmo erro no mesmo turno não deve repetir LimitHit");
+    }
+
+    #[tokio::test]
+    async fn kimi_terminal_wire_rate_limit_emits_limit_hit_once_per_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.name = "kimi-term".into();
+        target.provider = hangar_transcript::Provider::Kimi;
+        target.dirs.home = root.path().to_path_buf();
+        target.dirs.kimi_home = root.path().join(".kimi-code");
+        std::fs::create_dir_all(&target.dirs.kimi_home).unwrap();
+        std::fs::write(
+            target.dirs.kimi_home.join("config.toml"),
+            "[models.\"kimi-code/k3\"]\nprovider = \"managed:kimi-code\"\n",
+        ).unwrap();
+        target.transcript = root.path().join("wire.jsonl");
+        std::fs::write(
+            &target.transcript,
+            concat!(
+                "{\"type\":\"profile.bind\",\"agentId\":\"main\",\"modelAlias\":\"kimi-code/k3\"}\n",
+                "{\"type\":\"turn.prompt\",\"agentId\":\"main\",\"time\":1000000}\n",
+                "{\"type\":\"api.error\",\"agentId\":\"main\",\"statusCode\":429,\"message\":\"HTTP 429 rate limit exceeded\"}\n",
+                "{\"type\":\"turn.ended\",\"agentId\":\"main\",\"time\":1001000}\n"
+            ),
+        ).unwrap();
+
+        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
+        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
+        registry.set_limit_sink(sink);
+
+        let mut options = OtherOptions::new(
+            crate::terminal_control::TerminalPool::new(),
+            crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(crate::interactions::InteractionStore::default()),
+        );
+        options.registry = Some(Arc::downgrade(&registry));
+        let mut observer = Observer::new(&target, &options).unwrap();
+        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
+        let live = tokio::sync::watch::channel(None).0;
+        let snapshots = tokio::sync::watch::channel(snapshot_value(&target, &[], None)).0;
+        let frames = tokio::sync::watch::channel(None).0;
+
+        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
+        let hit = hits.try_recv().expect("esperava LimitHit para Kimi com terminal");
+        assert_eq!(hit.name, "kimi-term");
+        assert_eq!(hit.provider, "kimi");
+        assert_eq!(hit.account.as_deref(), Some("kimi:managed:kimi-code"));
+        assert_eq!(hit.limit.window, "kimi");
+
+        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
+        assert!(hits.try_recv().is_err(), "mesmo erro no Kimi não deve repetir LimitHit");
+    }
+
+    #[tokio::test]
+    async fn kimi_terminal_recovered_429_does_not_emit_limit_hit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.name = "kimi-recovered".into();
+        target.provider = hangar_transcript::Provider::Kimi;
+        target.dirs.home = root.path().to_path_buf();
+        target.dirs.kimi_home = root.path().join(".kimi-code");
+        std::fs::create_dir_all(&target.dirs.kimi_home).unwrap();
+        std::fs::write(
+            target.dirs.kimi_home.join("config.toml"),
+            "[models.\"kimi-code/k3\"]\nprovider = \"managed:kimi-code\"\n",
+        ).unwrap();
+        target.transcript = root.path().join("wire.jsonl");
+        std::fs::write(
+            &target.transcript,
+            concat!(
+                "{\"type\":\"profile.bind\",\"agentId\":\"main\",\"modelAlias\":\"kimi-code/k3\"}\n",
+                "{\"type\":\"turn.prompt\",\"agentId\":\"main\",\"time\":1000000}\n",
+                "{\"type\":\"api.error\",\"agentId\":\"main\",\"statusCode\":429,\"message\":\"HTTP 429 rate limit exceeded\"}\n",
+                "{\"type\":\"context.append_message\",\"agentId\":\"main\",\"message\":{\"id\":\"a1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Concluído\"}]}}\n",
+                "{\"type\":\"turn.ended\",\"agentId\":\"main\",\"time\":1001000}\n"
+            ),
+        ).unwrap();
+
+        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
+        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
+        registry.set_limit_sink(sink);
+
+        let mut options = OtherOptions::new(
+            crate::terminal_control::TerminalPool::new(),
+            crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(crate::interactions::InteractionStore::default()),
+        );
+        options.registry = Some(Arc::downgrade(&registry));
+        let mut observer = Observer::new(&target, &options).unwrap();
+        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
+        let live = tokio::sync::watch::channel(None).0;
+        let snapshots = tokio::sync::watch::channel(snapshot_value(&target, &[], None)).0;
+        let frames = tokio::sync::watch::channel(None).0;
+
+        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
+        assert!(
+            hits.try_recv().is_err(),
+            "erro 429 intermediário seguido de resposta real do assistente não pode disparar LimitHit"
+        );
+    }
 }
 
 use super::{
@@ -427,6 +573,7 @@ enum Message {
         kind: String,
         response: oneshot::Sender<Result<Value, RuntimeError>>,
     },
+    LimitProblem(Option<(String, String)>),
     Stop(oneshot::Sender<Result<(), RuntimeError>>),
 }
 #[derive(Clone)]
@@ -488,7 +635,25 @@ impl OtherHandle {
                             }
                         };
                         let frame=frames.borrow().clone();
-                        if let Err(error)=dispatch::drain(&target,&queue,&options,&io,&snapshots,frame.as_deref(), &mut deferred_episode).await {tracing::warn!(code=%error.code,"drenagem espera prova; não redigita");}
+                        let held = options
+                            .registry
+                            .as_ref()
+                            .and_then(std::sync::Weak::upgrade)
+                            .is_some_and(|registry| registry.queue_held(&target.name));
+                        if !held
+                            && let Err(error) = dispatch::drain(
+                                &target,
+                                &queue,
+                                &options,
+                                &io,
+                                &snapshots,
+                                frame.as_deref(),
+                                &mut deferred_episode,
+                            )
+                            .await
+                        {
+                            tracing::warn!(code=%error.code,"drenagem espera prova; não redigita");
+                        }
                         let confirm_frame = round_ok.then_some(frame.as_deref()).flatten();
                         let _=confirm(&target,&queue,&receipt,&snapshots,confirm_frame).await;
                         let cadence=if interested {Duration::from_millis(if live.borrow().as_ref().is_some_and(|state|state.public_state["state"]=="working") {150}else{750})}else{options.tick};
@@ -532,6 +697,18 @@ impl OtherHandle {
                                         .await
                                     {
                                         Ok(_) => {
+                                            if options
+                                                .registry
+                                                .as_ref()
+                                                .and_then(std::sync::Weak::upgrade)
+                                                .is_some_and(|registry| registry.queue_held(&target.name))
+                                            {
+                                                return Ok(RuntimeReply {
+                                                    operation_id: id,
+                                                    disposition: Disposition::Deferred,
+                                                    payload: json!({"code": "queue_held"}),
+                                                });
+                                            }
                                             let frame = frames.borrow().clone();
                                             match dispatch::drain(
                                                 &target,
@@ -555,10 +732,25 @@ impl OtherHandle {
                                     None => Err(failed("invalid_text")),
                                 }
                             } else {
-                                let mut payload = payload;
+                                let payload = payload;
                                 let mut control = kind.as_str();
                                 if matches!(control, "steer_entry" | "steer_queue" | "steer_first")
                                 {
+                                    if options
+                                        .registry
+                                        .as_ref()
+                                        .and_then(std::sync::Weak::upgrade)
+                                        .is_some_and(|registry| registry.queue_held(&target.name))
+                                    {
+                                        return Ok(RuntimeReply {
+                                            operation_id: id.clone(),
+                                            disposition: Disposition::Rejected,
+                                            payload: json!({
+                                                "error": "a sessão está trocando de agente",
+                                                "code": "session_transfer_busy",
+                                            }),
+                                        });
+                                    }
                                     // O C-s orienta a fila interna da TUI, que só tem as linhas já digitadas.
                                     if let Some(entry) = payload["entry_id"].as_str() {
                                         let state =
@@ -716,6 +908,38 @@ impl OtherHandle {
                         };
                         let _ = response.send(value);
                     }
+                    Message::LimitProblem(problem) => {
+                        observer.limit_problem = problem.clone();
+                        let prior = live.borrow().clone();
+                        if let Some(prior) = prior {
+                            let mut next = (*prior).clone();
+                            match problem {
+                                Some((code, detail)) => {
+                                    next.public_state["problema"] = json!(code);
+                                    next.public_state["problema_detalhe"] = json!(detail);
+                                }
+                                None => {
+                                    if next.public_state["problema"]
+                                        .as_str()
+                                        .is_some_and(|code| code.starts_with("limit_switch_"))
+                                    {
+                                        next.public_state["problema"] = Value::Null;
+                                        next.public_state["problema_detalhe"] = Value::Null;
+                                    }
+                                }
+                            }
+                            let public_state = next.public_state.clone();
+                            snapshots.send_if_modified(|view| {
+                                if view["view"]["public_state"] != public_state {
+                                    view["view"]["public_state"] = public_state;
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            live.send_replace(Some(Arc::new(next)));
+                        }
+                    }
                     Message::Stop(response) => {
                         let _ = response.send(Ok(()));
                         break;
@@ -814,6 +1038,12 @@ impl OtherHandle {
     pub async fn ensure_projection(&self) -> Result<Value, RuntimeError> {
         self.query("projection").await
     }
+    pub async fn show_limit_problem(&self, problem: Option<(String, String)>) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = self.tx.send(Message::LimitProblem(problem)).await;
+    }
     pub async fn stop(&self) -> Result<(), RuntimeError> {
         let mut task = self.task.lock().await;
         let Some(task) = task.take() else {
@@ -907,6 +1137,10 @@ struct Observer {
     in_progress: bool,
     /// A faixa ao vivo do `agy`, que o sem terminal recebe pelo ACP.
     agy_tool: Arc<std::sync::Mutex<hangar_agy_live::AgyLiveTool>>,
+    /// Último limite já emitido para o vigia neste turno (`working_revision`, chave).
+    limit_emitted: Option<(u64, String)>,
+    /// Aviso publicado pelo vigia da troca automática quando não houve destino com folga ou houve falha.
+    limit_problem: Option<(String, String)>,
 }
 impl Observer {
     fn new(target: &OtherTarget, options: &OtherOptions) -> Result<Self, RuntimeError> {
@@ -927,6 +1161,8 @@ impl Observer {
             working_revision: 0,
             in_progress: false,
             agy_tool: Arc::new(std::sync::Mutex::new(Default::default())),
+            limit_emitted: None,
+            limit_problem: None,
         })
     }
     async fn round(
@@ -971,6 +1207,7 @@ impl Observer {
                     || self.in_progress && observed.state.state == "awaiting_input";
                 if progress && !self.in_progress {
                     self.working_revision = self.working_revision.saturating_add(1);
+                    self.limit_problem = None;
                 }
                 self.in_progress = progress;
                 if crate::telemetry_hooks::speed_awaits_ready(&target.name) && (observed.state.state == "working" || drive::ready(target, &frame) && !drive::blocked(target, &frame)) {
@@ -988,8 +1225,57 @@ impl Observer {
                         });
                     if let Some(detail) = failure {
                         observed.state.problema = Some("headless_turno_erro".into());
-                        observed.state.problema_detalhe = Some(detail);
+                        observed.state.problema_detalhe = Some(detail.clone());
+                        if hangar_antigravity::acp::is_quota_limit_error(&detail)
+                            && self.limit_emitted.as_ref() != Some(&(self.working_revision, detail.clone()))
+                        {
+                            self.limit_emitted = Some((self.working_revision, detail.clone()));
+                            if let Some(registry) = options.registry.as_ref().and_then(std::sync::Weak::upgrade) {
+                                let resets_at = hangar_antigravity::acp::quota_limit_reset_secs(&detail)
+                                    .map(|secs| observed.now + secs);
+                                let gemini_dir = hangar_antigravity::Account::default().gemini_dir(&target.dirs.home);
+                                let account = format!(
+                                    "antigravity:{}",
+                                    crate::accounts::catalog::resolved(&gemini_dir).display(),
+                                );
+                                registry.usage_limit(super::gateway::LimitHit {
+                                    name: target.name.clone(),
+                                    provider: "antigravity".into(),
+                                    account: Some(account),
+                                    limit: super::protocol::UsageLimit {
+                                        window: "antigravity".into(),
+                                        resets_at,
+                                    },
+                                });
+                            }
+                        }
                     }
+                }
+                if target.provider == hangar_transcript::Provider::Kimi && observed.state.state == "idle" {
+                    let kimi_key = observed
+                        .kimi_limit_error
+                        .clone()
+                        .or_else(|| observed.state.limited.then(|| observed.state.limit_reset.clone().unwrap_or_else(|| "limited".into())));
+                    if let Some(key) = kimi_key
+                        && self.limit_emitted.as_ref() != Some(&(self.working_revision, key.clone()))
+                    {
+                        self.limit_emitted = Some((self.working_revision, key));
+                        if let Some(registry) = options.registry.as_ref().and_then(std::sync::Weak::upgrade) {
+                            registry.usage_limit(super::gateway::LimitHit {
+                                name: target.name.clone(),
+                                provider: "kimi".into(),
+                                account: observed.kimi_account.clone(),
+                                limit: super::protocol::UsageLimit {
+                                    window: "kimi".into(),
+                                    resets_at: None,
+                                },
+                            });
+                        }
+                    }
+                }
+                if let Some((code, detail)) = &self.limit_problem {
+                    observed.state.problema = Some(code.clone());
+                    observed.state.problema_detalhe = Some(detail.clone());
                 }
                 let prior = live.borrow().clone();
                 let mut next = super::protocol::LiveState {

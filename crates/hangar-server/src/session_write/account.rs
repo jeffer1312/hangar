@@ -49,7 +49,7 @@ fn logged_in(path:&str) -> bool { crate::accounts::claude_refresh::has_login(Pat
 
 /// O pedido de `POST /conta`: exatamente um destino; `config_dir` e `engine_account` são o corpo inteiro.
 #[derive(Debug,PartialEq)]
-enum Target { ConfigDir(String), EngineAccount(String), Codex }
+enum Target { ConfigDir(String), EngineAccount(String), Transfer }
 
 fn target(bytes:&[u8]) -> Option<Target> {
     let Value::Object(body)=serde_json::from_slice::<Value>(bytes).ok()? else {return None};
@@ -58,7 +58,7 @@ fn target(bytes:&[u8]) -> Option<Target> {
     if chosen!=1 {return None;}
     let known=["config_dir","credential_id","engine_account","source_life","source_jsonl","model","effort","when_idle"];
     if body.keys().any(|k|!known.contains(&k.as_str())) {return None;}
-    if present("credential_id") {return Some(Target::Codex);}
+    if present("credential_id") {return Some(Target::Transfer);}
     let field=if present("config_dir") {"config_dir"} else {"engine_account"};
     if body.keys().any(|k|k!=field) {return None;}
     let value=body[field].as_str()?.to_owned();
@@ -215,36 +215,25 @@ pub async fn switch_route(State(st):State<Arc<AppState>>,ConnectInfo(peer):Conne
     let (parts,body)=req.into_parts();
     let Ok(bytes)=to_bytes(body,BODY_LIMIT).await else {return too_large(&parts.headers)};
     let asked=target(&bytes);
-    if matches!(asked,Some(Target::Codex)) && runtime.writable(&name).await.is_some_and(|source|source.provider == "antigravity") {
-        let request = match serde_json::from_slice::<crate::runtime::claude_reopen::transfer::Request>(&bytes) {
-            Ok(request) if request.valid() && !request.when_idle => request,
-            _ => return super::invalid_body(&parts.headers),
-        };
-        let (st2,owned) = (st.clone(),name.clone());
-        let outcome = tokio::spawn(async move { transfer_now(&st2,&runtime,&owned,request).await }).await
-            .unwrap_or_else(|_|Err(hangar_conversation_transfer::TransferError::new("session_transfer_failed").with_status(500)));
-        st.list.invalidate();
-        return match outcome {Ok(body)=>reply(Some(&parts.headers),StatusCode::OK,body),Err(error)=>transfer_refusal(&parts.headers,error)};
-    }
-    // A troca de agente à espera leva a conversa ao Codex: outra conta do Claude agora passaria por cima dela.
+    // A troca de agente à espera leva a conversa ao destino escolhido: outra conta do Claude agora passaria por cima dela.
     if matches!(asked,Some(Target::ConfigDir(_) | Target::EngineAccount(_))) && runtime.handoff_held(&name) {
         return transfer_refusal(&parts.headers,hangar_conversation_transfer::TransferError::new("session_transfer_busy"));
     }
     // A transferência exige uma origem acordada e confirmada.
-    if asked==Some(Target::Codex) && runtime.asleep(&name).await.is_some() {
+    if asked==Some(Target::Transfer) && runtime.asleep(&name).await.is_some() {
         return reply(Some(&parts.headers),StatusCode::CONFLICT,detail_body("erro_sessao_adormecida",
             "a sessão está adormecida; mande uma mensagem para ela acordar e transfira depois",json!({})));
     }
     let destination=match asked {
         Some(Target::ConfigDir(dir))=>dir,
-        // A troca de provedor usa a mesma porta exclusiva do ciclo de vida.
-        Some(Target::Codex)=>{
+        // A troca de provedor usa a mesma porta exclusiva do ciclo de vida (todos os 4 harnesses).
+        Some(Target::Transfer)=>{
             let request=match serde_json::from_slice::<crate::runtime::claude_reopen::transfer::Request>(&bytes) {
                 Ok(request) if request.valid()=>request,
                 _=>return super::invalid_body(&parts.headers),
             };
             if request.when_idle {
-                if !matches!(runtime.claude_spec(&name).await,Some(Ok(_))) {
+                if !matches!(runtime.session_spec_for_transfer(&name).await,Some(Ok(_))) {
                     return transfer_refusal(&parts.headers,hangar_conversation_transfer::TransferError::new("session_transfer_source_changed"));
                 }
                 return super::handoff::start(st.clone(),runtime,name,request,&parts.headers).await;
@@ -347,8 +336,9 @@ mod tests {
     fn only_one_destination_and_the_whole_legacy_body() {
         assert_eq!(target(br#"{"config_dir":"/h/.claude-b"}"#),Some(Target::ConfigDir("/h/.claude-b".into())));
         assert_eq!(target(br#"{"engine_account":"acc"}"#),Some(Target::EngineAccount("acc".into())));
-        assert_eq!(target(br#"{"credential_id":"codex:x","source_life":"k:a","source_jsonl":"/j"}"#),Some(Target::Codex));
-        assert_eq!(target(br#"{"credential_id":"codex:x","source_life":"k:a","source_jsonl":"/j","model":"m","when_idle":true}"#),Some(Target::Codex));
+        assert_eq!(target(br#"{"credential_id":"codex:x","source_life":"k:a","source_jsonl":"/j"}"#),Some(Target::Transfer));
+        assert_eq!(target(br#"{"credential_id":"antigravity:/g","source_life":"k:a","source_jsonl":"/j","model":"m","when_idle":true}"#),Some(Target::Transfer));
+        assert_eq!(target(br#"{"credential_id":"kimi:default","source_life":"k:a","source_jsonl":"/j","when_idle":true}"#),Some(Target::Transfer));
         for bad in [&br#"{"config_dir":"/a","engine_account":"b"}"#[..],br#"{"config_dir":"/a","model":"m"}"#,br#"{}"#,br#"{"x":1}"#] {
             assert_eq!(target(bad),None,"{}",String::from_utf8_lossy(bad));
         }

@@ -316,7 +316,7 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
             Origin::Antigravity(account) => {
                 let mut item = line(id, "antigravity", "oauth", natural, aliases, &quota);
                 item["path"] = json!(account.gemini_dir(&service.env.home).to_string_lossy());
-                item["login"] = json!({"loggedIn": super::antigravity::cached_signed(account, &service.env.home)});
+                item["login"] = json!({"estado": "ok", "loggedIn": super::antigravity::cached_signed(account, &service.env.home)});
                 out.push(item);
             }
         }
@@ -356,11 +356,13 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
             }
         }
     }
-    for Listed { id, .. } in listed.iter().filter(|l| matches!(l.origin, Origin::Kimi) && quota.contains_key(&l.id)) {
+    for Listed { id, natural: listed_natural, .. } in listed.iter().filter(|l| matches!(l.origin, Origin::Kimi)) {
         let suffix = id.split_once(':').map_or("", |(_, tail)| tail);
-        // O nome é o da linha da cota, como no Python: a fonte só sabe o rótulo cru.
-        let row = &quota[id.as_str()];
-        let natural = if other::falsy(&row["label"]) { json!(suffix) } else { row["label"].clone() };
+        // O nome vem da linha da cota quando existe; sem leitura de cota prévia, usa o rótulo natural da fonte.
+        let natural = quota
+            .get(id.as_str())
+            .filter(|row| !other::falsy(&row["label"]))
+            .map_or_else(|| listed_natural.clone(), |row| row["label"].clone());
         let mut item = line(id, "chave", "api_key", &natural, aliases, &quota);
         item["usos"] = json!(["kimi_cli"]);
         item["gerenciada"] = json!(managed_block(kimi, suffix));
@@ -440,5 +442,57 @@ mod tests {
         assert_eq!((&odd["estado"], &odd["loggedIn"]), (&json!("indisponivel"), &Value::Null));
         let off = codex_login(&json!({"status":"disconnected"}), false);
         assert_eq!((&off["estado"], &off["loggedIn"], &off["motivo"]), (&json!("ok"), &json!(false), &Value::Null));
+    }
+
+    #[tokio::test]
+    async fn antigravity_emits_login_estado_ok_and_kimi_appears_without_cached_quota() {
+        use crate::{accounts::environment::AccountEnvironment, auth::TrustedHosts, config::Config, routes::AppState};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().canonicalize().expect("canonicalize");
+        // Pasta de dados do Antigravity padrão para a linha aparecer.
+        std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).expect("mkdir agy");
+        // Provedor Kimi configurado no config.toml sem nenhuma cota em cache (porta fechada para não sair à rede).
+        let kimi_dir = home.join(".kimi-code");
+        std::fs::create_dir_all(&kimi_dir).expect("mkdir kimi");
+        std::fs::write(
+            kimi_dir.join("config.toml"),
+            "[providers.\"managed:kimi-code\"]\ntype = \"kimi\"\nbase_url = \"http://127.0.0.1:1/coding/v1\"\napi_key = \"sk-kimi-test-123456\"\n",
+        )
+        .expect("write kimi config");
+
+        let mut state = AppState::new(Config {
+            listen: "127.0.0.1:0".parse().expect("listen"),
+            internal_secret: "s".into(),
+            auth_token: "owner".into(),
+            log_path: None,
+            trusted: TrustedHosts::parse("127.0.0.1"),
+        });
+        state.accounts = AccountService::new(AccountEnvironment::from_map(
+            [
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+                ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
+            ]
+            .into(),
+        ));
+        let response = public(Arc::new(state), Request::new(axum::body::Body::empty())).await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("body");
+        let rows: Vec<Value> = serde_json::from_slice(&body).expect("json");
+
+        let agy = rows
+            .iter()
+            .find(|r| r["tipo"] == "antigravity")
+            .expect("linha Antigravity deve aparecer");
+        assert_eq!(agy["login"]["estado"], "ok", "Antigravity deve emitir login.estado == ok: {agy}");
+
+        let kimi = rows
+            .iter()
+            .find(|r| r["id"] == "kimi:managed:kimi-code")
+            .expect("Kimi configurado deve aparecer mesmo sem cota em cache");
+        assert_eq!(kimi["tipo"], "chave");
+        assert_eq!(kimi["usos"], json!(["kimi_cli"]));
+        assert!(
+            kimi["cota"].is_null() || kimi["cota"]["estado"] != "lida",
+            "sem leitura prévia bem-sucedida, Kimi ainda deve aparecer na lista: {kimi}"
+        );
     }
 }

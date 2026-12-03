@@ -52,6 +52,8 @@ enum Life {
     /// Com terminal e sem conversa provada (aberto sem id): só o pane, sem entrada aqui.
     Bare { pane_pid:i64 },
     Antigravity { transcript:PathBuf, meta:Option<Value>, root:i64 },
+    Codex { rollout:PathBuf, meta:Value, codex_home:PathBuf, headless:bool, root:i64, pids:Vec<i64> },
+    Kimi { transcript:PathBuf, root:i64 },
 }
 
 /// A sessão Claude como está: o spec dela (gravado ⊕ observado), a conversa, a chave, a geração da fila
@@ -647,6 +649,61 @@ impl RuntimeRegistry {
         Some(self.claude_current(name,BusyCheck::Skip,false).await.map(|current|current.spec))
     }
 
+    /// Spec da sessão `name` para qualquer um dos 4 harnesses suportados na transferência
+    /// (`Claude`, `Antigravity`, `Codex`, `Kimi`), sem exigir que esteja ociosa.
+    pub async fn session_spec_for_transfer(&self, name: &str) -> Option<Result<SessionSpec, RuntimeError>> {
+        if let Some(claude) = self.claude_spec(name).await {
+            return Some(claude);
+        }
+        let env = self.codex_environment();
+        if let Some(open) = self.writable(name).await {
+            let key = open.key.clone();
+            let provider = open.provider.clone();
+            if !matches!(provider.as_str(), "antigravity" | "codex" | "kimi") {
+                return None;
+            }
+            let home = env.home.clone();
+            let read = tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &key))
+                .await
+                .map_err(|_| refused("session_spec_read", "a leitura do registro da sessão foi interrompida"));
+            match read {
+                Ok(Ok(Some(spec))) => return Some(Ok(spec)),
+                Ok(Err(_)) | Err(_) => return Some(Err(refused("session_spec_read", "o registro da sessão não foi lido"))),
+                Ok(Ok(None)) => {}
+            }
+            if provider == "codex" {
+                let path = super::codex_sidecar::path(&super::codex_sidecar::dir(&env.home), name);
+                if let Ok(Ok(Some(meta))) = tokio::task::spawn_blocking(move || super::codex_sidecar::read(&path)).await {
+                    let meta_val = Value::Object(meta);
+                    let spec = transfer::codex_spec_from_meta(name, &open.key, &meta_val);
+                    return Some(Ok(spec));
+                }
+            }
+            if provider == "kimi"
+                && let Some(info) = self.other_info(name).await
+            {
+                let spec = transfer::kimi_spec_from_info(name, &open.key, &info);
+                return Some(Ok(spec));
+            }
+            return Some(Err(refused("session_spec_read", "a sessão não possui registro de abertura")));
+        }
+        // Fallback para sessão em abertura (Kimi/Antigravity terminal) ou sidecar em disco.
+        let home = env.home.clone();
+        let owned = name.to_owned();
+        if let Ok(Ok(Some(spec))) = tokio::task::spawn_blocking(move || crate::session_open::record::live(&home, &owned)).await
+            && matches!(
+                spec.provider,
+                crate::session_open::AgentProvider::Claude
+                    | crate::session_open::AgentProvider::Antigravity
+                    | crate::session_open::AgentProvider::Codex
+                    | crate::session_open::AgentProvider::Kimi
+            )
+        {
+            return Some(Ok(spec));
+        }
+        None
+    }
+
     /// O que o fork do `/btw` precisa da sessão Claude com terminal `name`, nas chaves do sidecar sem
     /// terminal: a conversa de agora do pane, a pasta, a conta, o modelo e o motor.
     pub async fn claude_fork_meta(&self,name:&str) -> Result<Value,RuntimeError> {
@@ -1055,7 +1112,7 @@ impl RuntimeRegistry {
         let (transcript, terminal_life) = match &current.life {
             Life::Terminal { target } => (PathBuf::from(&target.transcript), Some(format!("t:{}", target.binding.created))),
             Life::Headless { .. } => (super::claude_launch::transcript(&self.codex_environment(), &current.spec, &current.sid), None),
-            Life::Bare { .. } | Life::Antigravity { .. } => return Err(changed()),
+            Life::Bare { .. } | Life::Antigravity { .. } | Life::Codex { .. } | Life::Kimi { .. } => return Err(changed()),
         };
         if source.lifecycle_id != format!("k:{}", current.spec.key) && terminal_life.as_deref() != Some(source.lifecycle_id.as_str()) {
             return Err(changed());
@@ -1261,6 +1318,55 @@ impl RuntimeRegistry {
                     self.stop_other_for_switch(name).await.map_err(Stop::Alive)?;
                 }
                 stop_tree(lives).await.map_err(Stop::Alive)?;
+            },
+            Life::Kimi { root, .. } => {
+                let lives = if *root > 0 { tree(*root).map_err(before)? } else { Vec::new() };
+                self.stop_other_for_switch(name).await.map_err(Stop::Alive)?;
+                stop_tree(lives).await.map_err(Stop::Alive)?;
+            },
+            Life::Codex { meta, headless, root, pids, .. } => {
+                let mut lives = Vec::new();
+                for pid in pids.iter().copied().chain((*root > 0).then_some(*root)) {
+                    if pid > 0 && let Ok(found) = tree(pid) {
+                        for entry in found {
+                            if !lives.iter().any(|(existing, _)| *existing == entry.0) {
+                                lives.push(entry);
+                            }
+                        }
+                    }
+                }
+                let dir = super::codex_sidecar::dir(&self.codex_environment().home);
+                if *headless {
+                    self.close_with_kill(&key, current.generation).await.map_err(Stop::Alive)?;
+                    if let Some(cano) = meta.get("cano").cloned().filter(|v| v.is_object()).and_then(|v| serde_json::from_value::<super::process::Cano>(v).ok()) {
+                        let _ = super::process::kill(&cano, &key, &dir).await;
+                    }
+                    stop_tree(lives).await.map_err(Stop::Alive)?;
+                } else {
+                    self.close(&key, current.generation).await.map_err(Stop::Alive)?;
+                    if let Some(watcher) = self.watcher_ref() {
+                        let session = crate::session_open::terminal::target(cfg!(windows), name);
+                        let _ = watcher.mux_text(&["kill-session", "-t", &session]).await;
+                    }
+                    stop_tree(lives).await.map_err(Stop::Alive)?;
+                }
+                let owned = name.to_owned();
+                let removed = tokio::task::spawn_blocking(move || {
+                    super::codex_sidecar::locked(&dir, &owned, |path| {
+                        let token = super::codex_sidecar::load(path)
+                            .and_then(|m| m.get(super::codex_sidecar::WS_TOKEN_FILE).and_then(Value::as_str).map(str::to_owned));
+                        match std::fs::remove_file(path) {
+                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                            _ => {
+                                super::codex_sidecar::remove_ws_token(&dir, token.as_deref());
+                                Ok(())
+                            }
+                        }
+                    })
+                }).await;
+                if !matches!(removed, Ok(Ok(()))) {
+                    return Err(Stop::After(refused("lifecycle_sidecar_io", "o arquivo da sessão Codex não pôde ser removido")));
+                }
             },
             Life::Terminal { target }=>{
                 let io=crate::terminal_input::ProcessIo::default();
