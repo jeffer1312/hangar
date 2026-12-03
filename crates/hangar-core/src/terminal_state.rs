@@ -788,6 +788,11 @@ fn agy_is_other_option(option: &str) -> bool {
         || lower.starts_with("other:")
         || lower == "other..."
         || lower == "other…"
+        || lower == "write-in"
+        || lower.starts_with("write-in.")
+        || lower.starts_with("write-in…")
+        || lower.starts_with("write-in ")
+        || lower.starts_with("write-in:")
         || lower.starts_with("type something")
 }
 
@@ -868,8 +873,11 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
             checked.push(is_checked);
         }
     }
-    // Sem "Other" e sem multi-select só vira pergunta quando não parece menu genérico de confirmação.
-    if options.is_empty() || (other_option.is_none() && !multi_select) {
+    let has_question_banner = lines[..first].iter().rposition(|l| agy_is_separator(l))
+        .and_then(|sep| lines[..sep].iter().rev().find(|l| !trim(l).is_empty()))
+        .is_some_and(|l| trim(l) == "Question");
+    // Sem "Other"/"Write-in", sem multi-select e sem o cabeçalho "Question", não assume que é formulário de pergunta.
+    if options.is_empty() || (other_option.is_none() && !multi_select && !has_question_banner) {
         return None;
     }
     Some(AgyQuestion { question, options, checked, other_option, multi_select })
