@@ -6778,6 +6778,11 @@ impl Hangar {
                 pieces
             }
             None if !blank || (files.is_none() && thumbs.is_none()) => {
+                // Os trechos de quando a resposta tinha letras não ficam de sobra: a citação procuraria neles.
+                if self.rich.contains_key(&format!("{id}#q0")) {
+                    let prefix = format!("{id}#q");
+                    self.rich.retain(|key, _| !key.starts_with(&prefix));
+                }
                 let view = self.text_view(&id, &id, markdown, cx);
                 let runner = (plain && id != PREVIEW).then(|| cx.weak_entity());
                 // A resposta assentada desenha o Mermaid; a prévia e as outras linhas deixam o bloco como código.
