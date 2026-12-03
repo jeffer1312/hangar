@@ -493,7 +493,10 @@ impl Hangar {
                     self.action_feedback.insert(key, (tr("shortcut_busy"), true));
                 } else {
                     let known = self.known_event_ids();
-                    self.deliver(key, text, String::new(), false, known, None, cx);
+                    if self.deliver(key.clone(), text.clone(), String::new(), false, known, None, cx) {
+                        self.delivery.mark_history(&key, text);
+                        self.reset_input_history_nav(&key.server, &key.name);
+                    }
                 }
             }
             // Sempre pelo backend, também com a sessão nesta máquina: é ele quem cria o terminal escondido que vira
