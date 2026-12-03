@@ -321,7 +321,7 @@ mod tests {
         let hit = hits.try_recv().expect("esperava LimitHit para Antigravity com terminal");
         assert_eq!(hit.name, "ag-term");
         assert_eq!(hit.provider, "antigravity");
-        assert!(hit.account.as_deref().is_some_and(|a| a.starts_with("antigravity:")));
+        assert_eq!(hit.account, None, "a conta vem do spec no vigia, não do alvo");
         assert_eq!(hit.limit.window, "antigravity");
         assert!(hit.limit.resets_at.is_some());
 
@@ -1233,15 +1233,12 @@ impl Observer {
                             if let Some(registry) = options.registry.as_ref().and_then(std::sync::Weak::upgrade) {
                                 let resets_at = hangar_antigravity::acp::quota_limit_reset_secs(&detail)
                                     .map(|secs| observed.now + secs);
-                                let gemini_dir = hangar_antigravity::Account::default().gemini_dir(&target.dirs.home);
-                                let account = format!(
-                                    "antigravity:{}",
-                                    crate::accounts::catalog::resolved(&gemini_dir).display(),
-                                );
+                                // Sem a conta: o alvo não sabe em qual conta do Antigravity a sessão roda, e o vigia
+                                // a tira do spec.
                                 registry.usage_limit(super::gateway::LimitHit {
                                     name: target.name.clone(),
                                     provider: "antigravity".into(),
-                                    account: Some(account),
+                                    account: None,
                                     limit: super::protocol::UsageLimit {
                                         window: "antigravity".into(),
                                         resets_at,

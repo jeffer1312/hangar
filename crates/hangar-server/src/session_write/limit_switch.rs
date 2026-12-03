@@ -537,9 +537,6 @@ impl Switcher {
             return Outcome::Stayed("limit_switch_not_supported");
         };
         let config = host.config().await;
-        if !config.enabled {
-            return Outcome::Stayed("limit_switch_disabled");
-        }
         let spec = match host.spec(&hit.name).await {
             None=>return Outcome::Stayed("limit_switch_not_rust"),
             Some(Err(code))=>return Outcome::Failed(code),
@@ -567,6 +564,9 @@ impl Switcher {
         }
         // A conta que bateu o limite fica gasta para as outras sessões mesmo barrada; a sessão fica onde está.
         self.spent.mark_limit(&current_id,reset,now,&hit.limit.window);
+        if !config.enabled {
+            return Outcome::Stayed("limit_switch_disabled");
+        }
         if let Some(cap) = self.capped(host,&hit.name,gate) { return Outcome::Capped(cap); }
         self.move_away(host,&hit.name,&spec,hit_harness,&current_id,&config).await
     }
@@ -971,6 +971,32 @@ fn kimi_provider_for_alias(table: &toml::Table, alias: &str) -> Option<String> {
         .map(|provider| format!("kimi:{provider}"))
 }
 
+/// O alias que leva o Kimi ao provedor `credential_id`: o padrão salvo, se for dele; senão o `default_model` ou o
+/// primeiro alias do provedor. `None`: nenhum alias usa esse provedor.
+fn kimi_alias_for(
+    env: &crate::accounts::environment::AccountEnvironment,
+    credential_id: &str,
+    saved: Option<&str>,
+) -> Option<String> {
+    let cfg = crate::accounts::quotas::other::load(env);
+    let table = cfg.kimi_text.as_deref().and_then(|text| text.parse::<toml::Table>().ok())?;
+    let of_provider = |alias: &str| kimi_provider_for_alias(&table, alias).as_deref() == Some(credential_id);
+    let default = table.get("default_model").and_then(toml::Value::as_str);
+    [saved, default]
+        .into_iter()
+        .flatten()
+        .find(|alias| of_provider(*alias))
+        .map(str::to_owned)
+        .or_else(|| {
+            table
+                .get("models")
+                .and_then(toml::Value::as_table)?
+                .keys()
+                .find(|alias| of_provider(alias.as_str()))
+                .cloned()
+        })
+}
+
 fn default_kimi_credential_id(env: &crate::accounts::environment::AccountEnvironment) -> String {
     resolve_kimi_credential_id(env, None, None)
 }
@@ -1074,12 +1100,8 @@ impl Host for Native {
                 (AgentProvider::Claude, _) => {
                     format!("claude:{}", resolved_path(&self.account_dir(spec.account.config_dir())))
                 }
-                (AgentProvider::Antigravity, _) => {
-                    let dir = spec
-                        .account
-                        .config_dir()
-                        .map(std::path::PathBuf::from)
-                        .unwrap_or_else(|| hangar_antigravity::Account::default().gemini_dir(&env.home));
+                (AgentProvider::Antigravity, account) => {
+                    let dir = crate::session_open::agents::agy_account(account).gemini_dir(&env.home);
                     format!("antigravity:{}", resolved_path(&dir.to_string_lossy()))
                 }
                 (AgentProvider::Codex, account) => {
@@ -1163,8 +1185,10 @@ impl Host for Native {
             let mut out = Vec::new();
             let env = self.st.accounts.env.clone();
 
-            // 1. Contas Claude
-            if let Ok(catalog) = self.st.accounts.claude_catalog() {
+            // 1. Contas Claude. Sem a lista, a troca falha: seguir sem elas mandaria a sessão a outro agente
+            // com conta Claude de folga.
+            let catalog = self.st.accounts.claude_catalog().map_err(|error| error.code.to_string())?;
+            {
                 for row in catalog.as_array().into_iter().flatten() {
                     let Some(path) = row["path"].as_str() else { continue };
                     let label = row["label"].as_str().unwrap_or(path).to_owned();
@@ -1288,6 +1312,16 @@ impl Host for Native {
     }
     fn transfer<'a>(&'a self, name: &'a str, credential_id: &'a str, model: Option<String>, effort: Option<String>) -> BoxFuture<'a, Reopen> {
         Box::pin(async move {
+            // No Kimi a conta é o provedor do alias: sem um alias dele, a sessão reabriria no provedor esgotado.
+            let model = if credential_id.starts_with("kimi:") {
+                let (env, cred, saved) = (self.st.accounts.env.clone(), credential_id.to_owned(), model);
+                match tokio::task::spawn_blocking(move || kimi_alias_for(&env, &cred, saved.as_deref())).await {
+                    Ok(Some(alias)) => Some(alias),
+                    _ => return Reopen::Failed("session_transfer_unknown_account".into()),
+                }
+            } else {
+                model
+            };
             let outcome = super::relaunch::during_life_change(
                 &self.st,
                 name,
@@ -2383,9 +2417,11 @@ mod tests {
     async fn multi_harness_disabled_config_stays_without_switching() {
         let fake = Fake::new("/a", vec![quota("/a", 100.0), quota("/c", 10.0)]);
         fake.config.lock().unwrap().enabled = false;
-        Switcher::default().handle(&fake, hit("/a", 2000.0)).await;
+        let switcher = Switcher::default();
+        switcher.handle(&fake, hit("/a", 2000.0)).await;
         assert_eq!(fake.log(), vec!["release"]);
         assert_eq!(fake.diary(), vec!["limit_switch_disabled"]);
+        assert!(switcher.spent.is_spent("/a", 1500.0), "desligada, a conta que bateu o limite fica gasta para as sessões novas");
     }
 
     #[tokio::test]
@@ -2736,6 +2772,38 @@ mod tests {
             resolve_kimi_credential_id(&env, None, None),
             "kimi:managed:kimi-code"
         );
+    }
+
+    #[test]
+    fn kimi_alias_for_picks_an_alias_of_the_target_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let kimi_dir = dir.path().join(".kimi-code");
+        std::fs::create_dir_all(&kimi_dir).unwrap();
+        std::fs::write(
+            kimi_dir.join("config.toml"),
+            concat!(
+                "default_model = \"kimi-code/default\"\n",
+                "[models.\"kimi-code/default\"]\n",
+                "provider = \"managed:kimi-code\"\n",
+                "[models.\"custom/alt\"]\n",
+                "provider = \"custom:openrouter\"\n",
+            ),
+        )
+        .unwrap();
+        let home_str = dir.path().to_string_lossy().into_owned();
+        let env = crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home_str.as_str()),
+            ("USERPROFILE", home_str.as_str()),
+        ]);
+
+        assert_eq!(
+            kimi_alias_for(&env, "kimi:custom:openrouter", Some("kimi-code/default")).as_deref(),
+            Some("custom/alt"),
+            "o padrão salvo de outro provedor reabriria no provedor esgotado"
+        );
+        assert_eq!(kimi_alias_for(&env, "kimi:custom:openrouter", Some("custom/alt")).as_deref(), Some("custom/alt"));
+        assert_eq!(kimi_alias_for(&env, "kimi:managed:kimi-code", None).as_deref(), Some("kimi-code/default"));
+        assert_eq!(kimi_alias_for(&env, "kimi:managed:outro", None), None);
     }
 
     #[tokio::test]

@@ -6489,7 +6489,8 @@ sessão.
   `LimitSwitchConfig` (`enabled`, `allow_cross_harness`, `harness_order`, `disabled_accounts`), validação
   sem duplicatas nem ausências dos quatro harnesses, persistência atômica em `~/.hangar/limit-switch.json`
   e decisão pura (`decide`). A decisão prioriza sempre outra conta elegível (logada, habilitada, não
-  marcada como gasta e com uso abaixo do teto, preferindo cota medida menor) no mesmo harness; sem
+  marcada como gasta e com uso abaixo do teto, preferindo cota medida menor; conta Claude só com cota
+  lida, como na abertura) no mesmo harness; sem
   folga ali e com `allow_cross_harness` ligado, percorre `harness_order` (padrão
   `Claude → Antigravity → Codex → Kimi`).
 - **Configuração HTTP (`GET`/`PUT /api/limit-switch/config`):** rota exclusiva do dono (`gate` +

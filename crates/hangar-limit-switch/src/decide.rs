@@ -109,6 +109,8 @@ fn best_in_harness(
                     best_measured = Some((candidate, pct));
                 }
             }
+            // Conta Claude sem cota lida fica fora, como na abertura (`quotas::suggestion`): ela pode estar cheia.
+            None if harness == Harness::Claude => {}
             None => {
                 if first_unread.is_none() {
                     first_unread = Some(candidate);
@@ -366,17 +368,35 @@ mod tests {
     fn decide_falls_back_to_first_unread_logged_in_candidate() {
         let config = LimitSwitchConfig::default();
         let candidates = vec![
-            candidate("claude:no-login", Harness::Claude, false, false, None),
-            candidate("claude:first-unread", Harness::Claude, true, false, None),
-            candidate("claude:second-unread", Harness::Claude, true, false, None),
+            candidate("kimi:no-login", Harness::Kimi, false, false, None),
+            candidate("kimi:first-unread", Harness::Kimi, true, false, None),
+            candidate("kimi:second-unread", Harness::Kimi, true, false, None),
         ];
 
         assert_eq!(
-            decide(&config, Harness::Claude, "claude:a", &candidates, FULL_PCT),
+            decide(&config, Harness::Kimi, "kimi:a", &candidates, FULL_PCT),
             Decision::Switch {
                 target: candidates[1].clone(),
                 cross_harness: false,
             }
+        );
+    }
+
+    #[test]
+    fn decide_never_picks_a_claude_account_without_a_read_quota() {
+        let config = LimitSwitchConfig {
+            allow_cross_harness: false,
+            ..LimitSwitchConfig::default()
+        };
+        let candidates = vec![candidate("claude:unread", Harness::Claude, true, false, None)];
+
+        assert_eq!(
+            decide(&config, Harness::Claude, "claude:a", &candidates, FULL_PCT),
+            Decision::Stay("limit_switch_no_room")
+        );
+        assert_eq!(
+            decide(&LimitSwitchConfig::default(), Harness::Codex, "codex:a", &candidates, FULL_PCT),
+            Decision::Stay("limit_switch_no_room")
         );
     }
 
