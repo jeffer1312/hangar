@@ -1758,6 +1758,14 @@ com snapshot, digest e fronteira conferidos; não são reconstruídas dos evento
 A decisão aprovada bloqueia mutações durante transferência e mantém o redirecionamento nativo
 de worktrees na retomada. Sem Rust não há reserva Python: o transporte autenticado preexistente
 conserva seu 503; a rota retirada sem esse transporte recebe o 404/405 padrão daquela porta.
+
+**Link `file://` codificado também é citação (03/12/2026).** O Antigravity cita arquivos como
+`[a](file:///home/u/%C3%81rea%20de%20trabalho/a.pdf)`, e o app nativo pede o caminho decodificado
+(`/home/u/Área de trabalho/a.pdf`), que não aparece escrito assim na conversa: Abrir e Baixar davam
+403 em todo caminho com espaço ou acento. A checagem (`hangar-workspace`, `citations.rs`) passou a
+aceitar também um link `file://` cuja forma decodificada (sem host local, sem `#`/`?`, com `%XX`)
+seja exatamente o caminho pedido. Só o caminho inteiro vale; um link para `a (1).pdf` não autoriza
+`a.pdf`. Decisão do dono no PR #692.
 `/api/uso` também foi retirado inteiro do Python, incluindo dimensões não
 Git; o relatório Rust completo permanece. A versão do processo Python é publicada pelo Rust a
 partir da raiz do mesmo comando lançador, vinculada ao PID e nascimento; sem vínculo confirmado,
