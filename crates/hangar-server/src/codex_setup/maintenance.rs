@@ -32,6 +32,12 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
     let mut default_waits = false;
     let hooks = service.hooks_changed.swap(false, Ordering::SeqCst);
     let mut missed = false;
+    // A rodada em curso pode ter lido a escolha anterior; as adicionais copiam o que a padrão gravou.
+    if hooks && let Err(error) = service.round_after_current("personal_hooks").await {
+        tracing::warn!(code = "codex_personal_hooks_round", %error, "a escolha dos hooks não chegou à conta padrão");
+        service.hooks_changed.store(true, Ordering::SeqCst);
+        return;
+    }
     for account in accounts {
         // A primeira vez de uma conta é da abertura, que a espera.
         if !AccountService::prepared(&account) { continue; }
@@ -56,11 +62,13 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         // Refazer a adicional começa pela rodada da padrão, que está em uso.
         if !(service.sync_enabled() || hooks) || default_waits { continue; }
         match service.accounts.refresh(&account, bridge.clone()).await {
-            Ok(status) if status["status"] == "error" => {
-                missed = true;
-                tracing::warn!(code = "codex_maintenance_failed", account = %account.id, "conta Codex não foi atualizada ao fundo");
+            // Parcial pode ser justo a cópia dos hooks: a escolha espera a próxima passada.
+            Ok(status) => {
+                missed |= status["status"] != "ready";
+                if status["status"] == "error" {
+                    tracing::warn!(code = "codex_maintenance_failed", account = %account.id, "conta Codex não foi atualizada ao fundo");
+                }
             }
-            Ok(_) => {}
             Err(error) => {
                 missed = true;
                 tracing::warn!(code = error.code, account = %account.id, "conta Codex não foi atualizada ao fundo");

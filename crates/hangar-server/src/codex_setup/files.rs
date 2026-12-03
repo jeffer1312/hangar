@@ -90,19 +90,33 @@ pub fn backup(path: &Path, raw: &[u8], root: &Path) -> Result<(), Error> {
 pub fn backup_version(path: &Path, raw: &[u8], root: &Path) -> Result<(), Error> {
     restricted_directory(root)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    let target = root.join(format!("{name}.{}.bak", hash(raw)));
+    if target.exists() {
+        return Ok(());
     }
-    match options.open(root.join(format!("{name}.{}.bak", hash(raw)))) {
-        Ok(mut file) => file.write_all(raw)?,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e.into()),
+    // Só a cópia inteira ganha o nome final: uma pela metade nunca passaria por backup feito.
+    let mut temporary = tempfile::Builder::new().prefix(".hangar-backup-").tempfile_in(root)?;
+    temporary.write_all(raw)?;
+    temporary.as_file().sync_all()?;
+    match temporary.persist_noclobber(&target) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error.into()),
     }
-    Ok(())
+}
+#[cfg(test)]
+mod backup_version_tests {
+    #[test]
+    fn each_version_is_kept_whole_and_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, root) = (dir.path().join("hooks.json"), dir.path().join("backups"));
+        for raw in [&b"a"[..], b"b", b"a"] {
+            super::backup_version(&file, raw, &root).unwrap();
+        }
+        let mut saved: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| std::fs::read(e.unwrap().path()).unwrap()).collect();
+        saved.sort();
+        assert_eq!(saved, vec![b"a".to_vec(), b"b".to_vec()]);
+    }
 }
 pub fn write(
     path: &Path,

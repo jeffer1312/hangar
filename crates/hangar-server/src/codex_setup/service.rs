@@ -98,6 +98,12 @@ impl Service {
         }
         self.status()
     }
+    /// Uma rodada da padrão que começou depois da que está em curso: ela já leu o que foi gravado antes.
+    pub(crate) async fn round_after_current(self:&Arc<Self>,reason:&str)->Result<(),String>{
+        if let Some(round)=self.current_round().filter(|round|round.result.borrow().is_none()){Self::wait_round(round).await?;}
+        let (status,round)=self.start_round(reason,false)?;crate::orchestration::codec::discard(status);
+        Self::wait_round(round).await
+    }
     fn current_round(&self)->Option<Round>{self.rounds.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     async fn wait_round(mut round:Round)->Result<(),String>{loop{if let Some(result)=round.result.borrow().clone(){return result;}round.result.changed().await.map_err(|_|"rodada Codex interrompida".to_owned())?;}}
     #[cfg(test)]
