@@ -59,6 +59,7 @@ impl Hangar {
                 });
             }
             (Background::Desktop, Wallpaper::Glass) if !NATIVE_GLASS => {
+                if let Some(old) = crate::effects::clear() { cx.drop_image(old, Some(window)); }
                 let Some(api) = self.desktop_api() else { return self.fail_backdrop(tr("settings_desktop_offline"), window, cx) };
                 // A mesma foto não é decodificada de novo: a releitura acontece a cada volta do foco.
                 let current = self.backdrop.as_ref().map(|(sig, _)| *sig);
@@ -79,6 +80,7 @@ impl Hangar {
             _ => {
                 self.backdrop_pending = false;
                 self.set_backdrop(None, window, cx);
+                if let Some(old) = crate::effects::clear() { cx.drop_image(old, Some(window)); }
                 self.backdrop_note = None;
             }
         }
@@ -123,7 +125,7 @@ impl Hangar {
         cx.notify();
     }
 
-    fn set_backdrop(&mut self, next: Option<(u64, Arc<RenderImage>)>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_backdrop(&mut self, next: Option<(u64, Arc<RenderImage>)>, window: &mut Window, cx: &mut Context<Self>) {
         theme::set_backdrop_ready(next.is_some());
         if let Some((_, old)) = std::mem::replace(&mut self.backdrop, next) { cx.drop_image(old, Some(window)); }
     }

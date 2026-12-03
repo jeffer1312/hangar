@@ -4,18 +4,74 @@ use std::path::Path;
 
 type LoadedImage = Arc<std::sync::Mutex<Option<Result<Arc<RenderImage>, gpui_kit::ImageCacheError>>>>;
 
+/// Teto em bytes das imagens decodificadas de um documento aberto no leitor.
+const BUDGET: usize = 32 * 1024 * 1024;
+const ERROR_BYTES: usize = 1024;
+
+struct Entry {
+    loaded: LoadedImage,
+    bytes: usize,
+    touched: u64,
+}
+
+#[derive(Default)]
+struct State {
+    entries: HashMap<String, Entry>,
+    bytes: usize,
+    tick: u64,
+    evicted: Vec<Arc<RenderImage>>,
+}
+
 #[derive(Clone)]
 pub(super) struct ReaderImages {
-    cache: Arc<std::sync::Mutex<HashMap<String, LoadedImage>>>,
+    cache: Arc<std::sync::Mutex<State>>,
+    budget: usize,
     // O servidor tem 8 vagas de leitura e recusa o excedente na hora; a falha ficaria guardada no cache.
     fetches: Arc<tokio::sync::Semaphore>,
 }
 
 impl Default for ReaderImages {
-    fn default() -> Self { Self { cache: Arc::default(), fetches: Arc::new(tokio::sync::Semaphore::new(4)) } }
+    fn default() -> Self { Self::with_budget(BUDGET) }
 }
 
 impl ReaderImages {
+    fn with_budget(budget: usize) -> Self {
+        Self { cache: Arc::default(), budget, fetches: Arc::new(tokio::sync::Semaphore::new(4)) }
+    }
+
+    fn finish(state: &std::sync::Mutex<State>, budget: usize, key: &str, target: &LoadedImage,
+        result: Result<Arc<RenderImage>, gpui_kit::ImageCacheError>) {
+        let cost = match &result {
+            Ok(image) => crate::media::image_bytes(image),
+            Err(_) => ERROR_BYTES,
+        };
+        if let Ok(mut slot) = target.lock() { *slot = Some(result); }
+        let Ok(mut guard) = state.lock() else { return };
+        let state = &mut *guard;
+        let Some(entry) = state.entries.get_mut(key) else {
+            // A entrada já saiu do cache (ex.: aba fechada ou evicted): devolve a imagem para o atlas soltar.
+            if let Ok(mut slot) = target.lock() && let Some(Ok(image)) = slot.take() { state.evicted.push(image); }
+            return;
+        };
+        if !Arc::ptr_eq(&entry.loaded, target) { return; }
+        state.bytes = state.bytes.saturating_sub(entry.bytes).saturating_add(cost);
+        entry.bytes = cost;
+        state.tick += 1;
+        entry.touched = state.tick;
+        while state.bytes > budget {
+            let Some(victim) = state.entries.iter()
+                .filter(|(k, e)| k.as_str() != key && e.bytes > 0)
+                .min_by_key(|(_, e)| e.touched)
+                .map(|(k, _)| k.clone()) else { break };
+            if let Some(old) = state.entries.remove(&victim) {
+                state.bytes = state.bytes.saturating_sub(old.bytes);
+                if let Ok(slot) = old.loaded.lock() && let Some(Ok(image)) = slot.as_ref() {
+                    state.evicted.push(image.clone());
+                }
+            }
+        }
+    }
+
     fn read_local(root: &Path, path: &str) -> Result<Vec<u8>, String> {
         use std::io::Read;
         let opened = hangar_workspace::files::open_root_file(root, path).map_err(|error| error.detail.to_string())?;
@@ -28,7 +84,7 @@ impl ReaderImages {
     pub fn mapper(&self, document: String, external: bool, root: Option<PathBuf>, api: Option<Api>, name: String,
         runtime: Arc<Runtime>, tx: async_channel::Sender<Envelope>, connection: u64, id: u64)
         -> impl Fn(&gpui_kit::SharedUri) -> Option<ImageSource> + Send + Sync + 'static {
-        let (cache, fetches) = (self.cache.clone(), self.fetches.clone());
+        let (cache, budget, fetches) = (self.cache.clone(), self.budget, self.fetches.clone());
         move |uri| {
             let (path, source) = match url::Url::parse(uri).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some()) {
                 Some(url) => (url.to_string(), Source::Remote(url.to_string())),
@@ -43,10 +99,16 @@ impl ReaderImages {
                 (Source::Workspace(_), Some(root)) => format!("{connection}\0{}\0{path}", root.display()),
                 _ => format!("{connection}\0{name}\0{path}"),
             };
-            let mut cache = cache.lock().ok()?;
-            let loaded = cache.entry(key).or_insert_with(|| {
+            let mut state = cache.lock().ok()?;
+            state.tick += 1;
+            let tick = state.tick;
+            let loaded = if let Some(entry) = state.entries.get_mut(&key) {
+                entry.touched = tick;
+                entry.loaded.clone()
+            } else {
                 let loaded: LoadedImage = Arc::default();
-                let (target, tx, api, name, fetches) = (loaded.clone(), tx.clone(), api.clone(), name.clone(), fetches.clone());
+                let (target, cache_ref, key_owned, tx, api, name, fetches) =
+                    (loaded.clone(), cache.clone(), key.clone(), tx.clone(), api.clone(), name.clone(), fetches.clone());
                 let local = root.clone().filter(|_| matches!(source, Source::Workspace(_)));
                 runtime.spawn(async move {
                     let bytes = match (local, source) {
@@ -65,23 +127,38 @@ impl ReaderImages {
                             .await.ok().flatten().ok_or_else(|| tr(UNREADABLE_PICTURE)),
                         Err(error) => Err(error),
                     }.map_err(|error| gpui_kit::ImageCacheError::Io(Arc::new(std::io::Error::other(error))));
-                    if let Ok(mut target) = target.lock() { *target = Some(result); }
+                    Self::finish(&cache_ref, budget, &key_owned, &target, result);
                     let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImageReady(id)) }).await;
                 });
+                state.entries.insert(key, Entry { loaded: loaded.clone(), bytes: 0, touched: tick });
                 loaded
-            }).clone();
+            };
             Some(ImageSource::Custom(Arc::new(move |_, _| loaded.lock().ok().and_then(|loaded| loaded.clone()))))
         }
     }
 
+    pub fn drop_evicted(&self, window: &mut Window, cx: &mut App) {
+        let evicted = match self.cache.lock() {
+            Ok(mut state) => std::mem::take(&mut state.evicted),
+            Err(_) => return,
+        };
+        for image in evicted { cx.drop_image(image, Some(window)); }
+    }
+
     pub fn release(&self, window: &mut Window, cx: &mut App) {
-        if let Ok(cache) = self.cache.lock() {
-            for loaded in cache.values() {
-                if let Ok(loaded) = loaded.lock() {
-                    if let Some(Ok(image)) = loaded.as_ref() { cx.drop_image(image.clone(), Some(window)); }
-                }
+        let (entries, evicted) = match self.cache.lock() {
+            Ok(mut state) => {
+                state.bytes = 0;
+                (state.entries.drain().map(|(_, e)| e.loaded).collect::<Vec<_>>(), std::mem::take(&mut state.evicted))
+            }
+            Err(_) => return,
+        };
+        for loaded in entries {
+            if let Ok(loaded) = loaded.lock() && let Some(Ok(image)) = loaded.as_ref() {
+                cx.drop_image(image.clone(), Some(window));
             }
         }
+        for image in evicted { cx.drop_image(image, Some(window)); }
     }
 }
 
@@ -105,7 +182,7 @@ mod tests {
             assert_eq!(envelope.connection, 3);
             assert!(matches!(envelope.payload, Payload::FileView(FileReply::ReaderImageReady(41))));
             let cache = images.cache.lock().unwrap();
-            let loaded = cache.iter().find(|(key, _)| key.ends_with(path)).unwrap().1.lock().unwrap();
+            let loaded = cache.entries.iter().find(|(key, _)| key.ends_with(path)).unwrap().1.loaded.lock().unwrap();
             assert_eq!(loaded.as_ref().unwrap().is_ok(), succeeds);
         }
         drop(mapper);
@@ -173,6 +250,36 @@ mod tests {
         let peak = peak.load(Ordering::SeqCst);
         // O cliente HTTP às vezes repete uma requisição: a folga entre 4 e 8 absorve isso.
         assert!(peak < 8, "o servidor tem 8 vagas de leitura e recusa o excedente na hora; pico {peak}");
+    }
+
+    #[test]
+    fn budget_evicts_oldest_reader_images_and_queues_atlas_drop() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("hangar-reader-budget-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        for name in ["a.png", "b.png", "c.png"] {
+            image::RgbaImage::new(16, 16).save(root.join("docs").join(name)).unwrap(); // 1024 B RGBA cada
+        }
+        let images = ReaderImages::with_budget(2048); // cabem 2 de 16×16
+        let runtime = Arc::new(Runtime::new().unwrap());
+        let (tx, rx) = async_channel::unbounded();
+        let mapper = images.mapper("docs/guide.md".into(), false, Some(root.clone()), None, "fixture".into(), runtime.clone(), tx, 1, 7);
+        let wait = || runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap() });
+        assert!(mapper(&"a.png".into()).is_some()); wait();
+        assert!(mapper(&"b.png".into()).is_some()); wait();
+        // Acessa `a.png` de novo para ela ficar mais recente que `b.png`.
+        assert!(mapper(&"a.png".into()).is_some());
+        assert!(mapper(&"c.png".into()).is_some()); wait();
+        let state = images.cache.lock().unwrap();
+        assert!(state.bytes <= 2048);
+        assert_eq!(state.entries.len(), 2);
+        assert!(state.entries.keys().any(|k| k.ends_with("docs/a.png")));
+        assert!(state.entries.keys().any(|k| k.ends_with("docs/c.png")));
+        assert!(!state.entries.keys().any(|k| k.ends_with("docs/b.png")));
+        assert_eq!(state.evicted.len(), 1);
+        drop(state);
+        drop(mapper);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

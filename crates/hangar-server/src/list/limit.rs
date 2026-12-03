@@ -36,6 +36,9 @@ fn file_stop_at(path: &Path) -> Option<((StopKind, Option<String>, Option<f64>),
 }
 
 impl LimitWatch {
+    /// Remove o histórico da sessão encerrada para não reter entradas órfãs nem contaminar nome reusado.
+    pub fn forget(&mut self, name: &str) { self.0.remove(name); }
+
     /// O aviso novo da sessão parada, para o vigia. `agent_started`: quando o agente desta vida nasceu.
     pub fn seen(&mut self, row: &SessionRow, agent_started: Option<f64>, now: f64) -> Option<UsageLimit> {
         self.fresh(row, agent_started, NO_START_LIMIT, |path| limit_switch::file_limit_at(path, now))

@@ -256,8 +256,10 @@ pub struct ListBridge {
     /// Listas do dono abertas no hub: o retrato pedido de fora manda a mesma contagem, senão a
     /// pergunta ao Python alternaria de chave e a presença do app mudaria a cada pedido.
     owner_clients: AtomicU32,
-    /// Última rodada em que cada nome estava na lista: sumido há `FORGET_AFTER`, os caches dele saem.
-    seen: Mutex<HashMap<String, Instant>>,
+    /// Última rodada em que cada nome estava na lista (e a chave do spec, quando conhecida): sumido há `FORGET_AFTER`, os caches dele saem.
+    seen: Mutex<HashMap<String, (Instant, Option<String>)>>,
+    /// Hubs de conversa para limpar páginas recentes (`RecentPages`) quando uma sessão encerra.
+    hubs: std::sync::OnceLock<crate::side::WeakHubs>,
     /// Trava assíncrona = um por vez: quem chega durante a varredura espera e reaproveita o resultado.
     discovery: tokio::sync::Mutex<Option<Discovery>>,
     snapshot: tokio::sync::Mutex<Option<Snapshot>>,
@@ -310,7 +312,7 @@ impl ListBridge {
         caches.classify.with(|c| c.hooks.set_demoted(demoted.clone()));
         let nav = Arc::new(crate::nav_requests::NavStore::load(env.dirs.as_ref().map(|d| d.home.as_path())));
         Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
-            shares: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
+            shares: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(), hubs: std::sync::OnceLock::new(),
             discovery: tokio::sync::Mutex::new(None),
             snapshot: tokio::sync::Mutex::new(None), last_good: Mutex::default(), git_running: Arc::default(),
             git_slots: Arc::new(tokio::sync::Semaphore::new(GIT_SLOTS)), epoch: AtomicU64::new(0),
@@ -354,6 +356,8 @@ impl ListBridge {
             self.facts.diag.report("rust.list_failed", "", "list_runtime_twice", "retrato do runtime ligado duas vezes; vale o primeiro");
         }
     }
+
+    pub fn bind_hubs(&self, hubs: crate::side::WeakHubs) { let _ = self.hubs.set(hubs); }
 
     pub fn set_plugin_runtime(&self, runtime: Arc<crate::runtime::gateway::RuntimeRegistry>) {
         self.caches.classify.apply({ let runtime = runtime.clone(); move |c| c.classifier.set_plugin_runtime(runtime) });
@@ -1017,11 +1021,13 @@ impl ListBridge {
     fn prune_gone(&self, rows: &[SessionRow], now: Instant) {
         let mut seen = lock(&self.seen);
         for row in rows {
-            seen.insert(row.name.clone(), now);
+            let key = super::links::runtime_key(row.lifecycle_id.as_deref()).map(str::to_owned)
+                .or_else(|| seen.get(&row.name).and_then(|(_, k)| k.clone()));
+            seen.insert(row.name.clone(), (now, key));
         }
-        let expired: Vec<String> = seen.iter().filter(|(_, at)| now.duration_since(**at) >= FORGET_AFTER).map(|(n, _)| n.clone()).collect();
+        let expired: Vec<String> = seen.iter().filter(|(_, (at, _))| now.duration_since(*at) >= FORGET_AFTER).map(|(n, _)| n.clone()).collect();
+        drop(seen);
         for name in expired {
-            seen.remove(&name);
             self.forget(&name);
         }
     }
@@ -1050,10 +1056,28 @@ impl ListBridge {
     pub fn forget(&self, name: &str) {
         self.nav.forget(name);
         lock(&self.plugin_projection).remove(name);
+        lock(&self.problems).remove(name);
+        if let Some(hubs) = self.hubs.get().and_then(crate::side::WeakHubs::upgrade) { hubs.forget_pages(name); }
+        crate::dictation::rename_suggestion::forget_pane_key(name);
+        if let Some((_, Some(key))) = lock(&self.seen).remove(name) && let Some(dirs) = self.env.dirs.as_ref() {
+            crate::session_description::forget(&dirs.home, &key);
+            crate::dictation::rename_suggestion::forget(&dirs.home, &key);
+        }
         let c = &self.caches;
         let n = name.to_owned();
         c.resolver.apply({ let n = n.clone(); move |r| r.forget(&n) });
-        c.decor.apply({ let n = n.clone(); move |d| { d.context.forget(&n); d.replies.forget(&n); } });
+        c.decor.apply({
+            let n = n.clone();
+            move |d| {
+                d.context.forget(&n);
+                d.agy.forget(&n);
+                d.replies.forget(&n);
+                d.limits.forget(&n);
+                d.refusals.forget(&n);
+                d.stops.forget(&n);
+                d.tools.forget(&n);
+            }
+        });
         c.classify.apply(move |k| k.classifier.forget(&n));
     }
 

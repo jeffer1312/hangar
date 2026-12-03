@@ -233,10 +233,14 @@ fn fit(picture: DynamicImage, w: u32, h: u32, effect: Option<(crate::effects::Ba
     pixels
 }
 
+pub(crate) fn image_bytes(image: &RenderImage) -> usize {
+    (0..image.frame_count()).filter_map(|n| image.as_bytes(n)).map(<[u8]>::len).sum()
+}
+
 // Falha pesa pouco mas pesa: link quebrado repetido também não cresce sem fim.
 fn cost(state: &MediaState) -> usize {
     match state {
-        MediaState::Image(image) => (0..image.frame_count()).filter_map(|n| image.as_bytes(n)).map(<[u8]>::len).sum(),
+        MediaState::Image(image) => image_bytes(image),
         MediaState::Failed(_) => 1024,
         MediaState::Loading => 0,
     }
@@ -323,6 +327,19 @@ impl<K: Eq + Hash + Clone + std::fmt::Debug> MediaCache<K> {
         true
     }
 
+    /// Mantém apenas as chaves que satisfazem `keep` e devolve as imagens removidas para liberar do atlas da GPU.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) -> Vec<Arc<RenderImage>> {
+        let mut evicted = Vec::new();
+        let bytes = &mut self.bytes;
+        self.map.retain(|key, entry| {
+            if keep(key) { return true; }
+            *bytes -= cost(&entry.state);
+            if let MediaState::Image(image) = &entry.state { evicted.push(image.clone()); }
+            false
+        });
+        evicted
+    }
+
     /// Esvazia tudo (inclusive o que estava "Carregando") e devolve as imagens para liberar.
     pub fn clear(&mut self) -> Vec<Arc<RenderImage>> {
         self.bytes = 0;
@@ -365,6 +382,18 @@ mod tests {
         assert_eq!(evicted.len(), 1);
         assert!(cache.contains(&0) && cache.contains(&1) && !cache.contains(&2));
         assert!(cache.bytes <= BUDGET);
+    }
+
+    #[test]
+    fn retain_drops_unmatched_entries_and_updates_byte_accounting() {
+        let mut cache = MediaCache::new();
+        cache.insert(("s1", 1), picture(16));
+        cache.insert(("s2", 1), picture(16));
+        cache.insert(("s2", 2), MediaState::Failed("err".into()));
+        let evicted = cache.retain(|(session, _)| *session == "s1");
+        assert_eq!(evicted.len(), 1);
+        assert!(cache.contains(&("s1", 1)) && !cache.contains(&("s2", 1)) && !cache.contains(&("s2", 2)));
+        assert_eq!(cache.bytes, 16 * 16 * 4);
     }
 
     #[test]

@@ -173,8 +173,8 @@ fn zoom(view: View, image: (f32, f32), limit: (f32, f32), anchor: (f32, f32), fa
 /// Imagens inteiras já abertas no visor, fora do atlas da GPU: reabrir a mesma não busca nem decodifica de novo.
 pub(super) type FullImages = std::rc::Rc<std::cell::RefCell<media::MediaCache<(SessionKey, Source)>>>;
 
-/// ponytail: ~8 capturas de tela de 1920×1080 decodificadas; sai a aberta há mais tempo. Subir se reabrir antigas pesar.
-const FULL_BUDGET: usize = 64 * 1024 * 1024;
+/// ~4 capturas de tela de 1920×1080 decodificadas; sai a aberta há mais tempo (e tudo sai ao trocar de sessão ou na bandeja).
+const FULL_BUDGET: usize = 32 * 1024 * 1024;
 
 pub(super) fn full_images() -> FullImages { std::rc::Rc::new(std::cell::RefCell::new(media::MediaCache::with_budget(FULL_BUDGET))) }
 

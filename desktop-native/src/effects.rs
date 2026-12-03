@@ -15,11 +15,23 @@ pub const CHOICES: [(BackgroundEffect, &str); 5] = [
 ];
 
 type Entry = ((BackgroundEffect, bool), Arc<RenderImage>);
-// ponytail: só a fonte atual e suas oito variantes; várias imagens simultâneas pediriam teto por bytes.
-static CACHE: Mutex<(Vec<u8>, Vec<Entry>)> = Mutex::new((Vec::new(), Vec::new()));
+
+struct Cached {
+    digest: [u8; 32],
+    entry: Option<Entry>,
+}
+
+/// Retém apenas a variante ativa e o digest SHA-256 do arquivo fonte (sem segurar os bytes crus nem variantes antigas).
+static CACHE: Mutex<Cached> = Mutex::new(Cached { digest: [0; 32], entry: None });
 
 fn key(effect: BackgroundEffect, light: bool) -> (BackgroundEffect, bool) {
     (effect, light && !matches!(effect, BackgroundEffect::None | BackgroundEffect::Dither))
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+    out
 }
 
 /// Bloqueante; serializa também pedidos simultâneos da mesma variante.
@@ -27,18 +39,26 @@ pub fn load(path: &Path, effect: BackgroundEffect, light: bool) -> Result<Arc<Re
     if std::fs::metadata(path).map_err(|_| "backdrop_missing")?.len() > crate::media::BACKDROP_MAX_BYTES { return Err("backdrop_too_big"); }
     let bytes = std::fs::read(path).map_err(|_| "backdrop_missing")?;
     if bytes.len() as u64 > crate::media::BACKDROP_MAX_BYTES { return Err("backdrop_too_big"); }
+    let digest = sha256(&bytes);
     let key = key(effect, light);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.0 != bytes { *cache = (bytes, Vec::new()); }
-    if let Some((_, image)) = cache.1.iter().find(|(k, _)| *k == key) { return Ok(image.clone()); }
-    let image = crate::media::decode(&cache.0, 2560, 2560, Some(key)).ok_or("backdrop_invalid")?;
-    cache.1.push((key, image.clone()));
+    if cache.digest == digest && let Some((k, image)) = &cache.entry && *k == key { return Ok(image.clone()); }
+    let image = crate::media::decode(&bytes, 2560, 2560, Some(key)).ok_or("backdrop_invalid")?;
+    cache.digest = digest;
+    cache.entry = Some((key, image.clone()));
     Ok(image)
+}
+
+/// Solta a variante guardada (troca para fundo Liso ou janela escondida na bandeja).
+pub fn clear() -> Option<Arc<RenderImage>> {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.digest = [0; 32];
+    cache.entry.take().map(|(_, image)| image)
 }
 
 /// A textura na tela já é esta variante? Trava ocupada responde não, e quem chama recarrega.
 pub fn shows(image: &Arc<RenderImage>, effect: BackgroundEffect, light: bool) -> bool {
-    CACHE.try_lock().is_ok_and(|cache| cache.1.iter().any(|(k, cached)| *k == key(effect, light) && Arc::ptr_eq(cached, image)))
+    CACHE.try_lock().is_ok_and(|cache| cache.entry.as_ref().is_some_and(|(k, cached)| *k == key(effect, light) && Arc::ptr_eq(cached, image)))
 }
 
 pub fn apply(source: RgbaImage, effect: BackgroundEffect, light: bool) -> RgbaImage {
@@ -99,6 +119,9 @@ mod tests {
         assert!(shows(&ascii, BackgroundEffect::Ascii, false) && !shows(&ascii, BackgroundEffect::Ascii, true));
         let dither = load(&path, BackgroundEffect::Dither, false).unwrap();
         assert!(shows(&dither, BackgroundEffect::Dither, true));
+        assert!(!shows(&ascii, BackgroundEffect::Ascii, false), "o cache retém apenas a variante ativa");
+        assert!(clear().is_some());
+        assert!(!shows(&dither, BackgroundEffect::Dither, true));
         std::fs::remove_file(path).unwrap();
     }
 

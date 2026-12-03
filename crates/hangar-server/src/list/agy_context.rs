@@ -88,9 +88,19 @@ pub struct AgyContextCache {
     entries: Capped<String, (Option<FileKey>, Reading)>,
     /// A janela e o modelo que a statusline gravou, por arquivo (`hangar-status/<id>.json`) e versão dele.
     windows: Capped<std::path::PathBuf, (FileKey, Option<(u64, Option<String>)>)>,
+    /// Último `(jsonl, status_path)` visto por nome de sessão, para limpar entradas quando a sessão fecha.
+    by_name: Capped<String, (String, Option<std::path::PathBuf>)>,
 }
 
 impl AgyContextCache {
+    /// Remove do cache os caminhos associados à sessão encerrada `name`.
+    pub fn forget(&mut self, name: &str) {
+        if let Some((jsonl, status_path)) = self.by_name.remove(name) {
+            self.entries.remove(&jsonl);
+            if let Some(path) = status_path { self.windows.remove(&path); }
+        }
+    }
+
     /// Preenche `context` e `model` da linha; `row.model` chega com o do rodapé (ou vazio).
     /// `live` é o retrato do ator sem terminal: o ACP diz o modelo escolhido e o contexto com a janela.
     pub fn decorate(&mut self, row: &mut SessionRow, pricing_dir: &Path, live: Option<&Value>) {
@@ -109,21 +119,21 @@ impl AgyContextCache {
 
     /// A janela que a statusline do `agy` gravou para a conversa do transcript (`brain/<id>/…` →
     /// `hangar-status/<id>.json`), relida só quando o arquivo muda.
-    fn status_window(&mut self, transcript: &Path) -> Option<(u64, Option<String>)> {
-        let (brain, conversation) = hangar_antigravity::paths::place_of_transcript(transcript)?;
-        let data = brain.parent()?;
-        let path = hangar_antigravity::status::path(data, &conversation)?;
-        let version = std::fs::metadata(&path).ok().and_then(|metadata| file_key(&metadata))?;
-        if let Some((seen, window)) = self.windows.get(&path) && *seen == version { return window.clone(); }
+    fn status_window(&mut self, transcript: &Path) -> (Option<std::path::PathBuf>, Option<(u64, Option<String>)>) {
+        let Some((brain, conversation)) = hangar_antigravity::paths::place_of_transcript(transcript) else { return (None, None) };
+        let Some(data) = brain.parent() else { return (None, None) };
+        let Some(path) = hangar_antigravity::status::path(data, &conversation) else { return (None, None) };
+        let Some(version) = std::fs::metadata(&path).ok().and_then(|metadata| file_key(&metadata)) else { return (Some(path), None) };
+        if let Some((seen, window)) = self.windows.get(&path) && *seen == version { return (Some(path), window.clone()); }
         // Arquivo que não abriu ou fora do formato não fica guardado como "sem janela": a rodada seguinte relê.
-        let status = hangar_antigravity::status::read(data, &conversation)?;
+        let Some(status) = hangar_antigravity::status::read(data, &conversation) else { return (Some(path), None) };
         let window = hangar_antigravity::status::window(&status).map(|window| (window, status["model"].as_str().map(str::to_owned)));
-        self.windows.insert(path, (version, window.clone()));
-        window
+        self.windows.insert(path.clone(), (version, window.clone()));
+        (Some(path), window)
     }
 
     fn from_transcript(&mut self, row: &mut SessionRow, pricing_dir: &Path, jsonl: String) {
-        let status = self.status_window(Path::new(&jsonl));
+        let (status_path, status) = self.status_window(Path::new(&jsonl));
         let version = std::fs::metadata(&jsonl).ok().and_then(|metadata| file_key(&metadata));
         let cached = self.entries.get(&jsonl).filter(|(seen, _)| version.is_some() && *seen == version).map(|(_, reading)| reading.clone());
         let reading = match cached {
@@ -138,10 +148,11 @@ impl AgyContextCache {
                         None
                     }
                 };
-                self.entries.insert(jsonl, (version, reading.clone()));
+                self.entries.insert(jsonl.clone(), (version, reading.clone()));
                 reading
             }
         };
+        self.by_name.insert(row.name.clone(), (jsonl, status_path));
         let answered = reading.as_ref().and_then(|(_, model)| model.as_deref());
         row.model = row_model(row.model.as_deref(), answered);
         // A janela gravada vale para o modelo dela: trocado o modelo, até a statusline seguinte, vale a do models.dev.
@@ -224,6 +235,8 @@ mod tests {
         cache.decorate(&mut row, &pricing, None);
         assert_eq!(row.context, Some(ContextUse { used: 9395, window: 1048576 }), "a janela do modelo base vale para o esforço");
         assert_eq!(row.model.as_deref(), Some("gemini-4-neon-medium"), "o rodapé novo vence o transcript antigo");
+        cache.forget("agy");
+        assert!(cache.entries.is_empty() && cache.by_name.is_empty(), "forget limpa entradas da sessão encerrada");
     }
 
     /// Com terminal a janela vem da statusline do `agy`, gravada ao lado da conversa, mesmo com modelo fora do models.dev.

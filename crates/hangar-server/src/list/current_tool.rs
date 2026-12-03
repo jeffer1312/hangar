@@ -18,6 +18,12 @@ struct Read { jsonl: String, version: Option<FileKey>, provider: String, tool: O
 pub struct ToolSource { read: Capped<String, Read>, last: Capped<String, CurrentTool> }
 
 impl ToolSource {
+    /// Remove o estado da sessão encerrada.
+    pub fn forget(&mut self, name: &str) {
+        self.read.remove(name);
+        self.last.remove(name);
+    }
+
     /// `views`: retrato do runtime por nome. `whole`: rodada inteira, a única que conta como volta; a parcial (arquivo
     /// que mudou) só repete o que já entrou.
     pub fn fill(&mut self, rows: &mut [SessionRow], views: Option<&BTreeMap<String, Value>>, whole: bool) {

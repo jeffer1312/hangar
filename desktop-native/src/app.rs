@@ -1978,6 +1978,8 @@ impl Hangar {
         self.list_state.reset(0);
         self.follow_reset();
         let key = self.session_server().and_then(|server| SessionKey::for_open_chat(&server, &session));
+        // Libera miniaturas e imagens em tela cheia das sessões anteriores, mantendo a sessão atual fluida.
+        self.prune_session_media(key.as_ref(), window, cx);
         let draft = key.as_ref().and_then(|key| self.drafts.get(key).cloned()).unwrap_or_default();
         self.expanded = key.as_ref().and_then(|key| self.kept_expanded.get(key).cloned()).unwrap_or_default();
         self.composer.update(cx, |input, cx| input.set_value(draft, window, cx));
@@ -2094,11 +2096,11 @@ impl Hangar {
         self.reset_details();
         self.cancel_preview_drop();
         self.clear_visible_preview();
-        // Sem sessão aberta, nada da conversa anterior fica de pé: textos preparados, páginas e o Chromium delas.
+        // Sem sessão aberta, nada da conversa anterior fica de pé: textos preparados, páginas, mídias e o Chromium delas.
         self.rich.clear();
         self.pages.clear(cx);
+        self.prune_session_media(None, window, cx);
         self.sync_rows(cx);
-        self.pages.warm(false, window, cx);
         self.error = None;
         self.loading = false;
         self.chat_online = false;
@@ -2372,7 +2374,7 @@ impl Hangar {
                     }
                     self.remote_changed(&key, window, cx);
                     // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção.
-                    self.forget_closed(&key, &gone);
+                    self.forget_closed(&key, &gone, cx);
                     if live { self.live_changed(&key, window, cx); }
                     if let Some(locked) = keyring && self.set_keyring(&key, locked, window, cx) {
                         self.redraw(panes::Area::Nav, cx);
@@ -2615,8 +2617,6 @@ impl Hangar {
                                 self.clear_visible_preview();
                             }
                         }
-                        let has_pages = self.chat.events.iter().any(|event| conversation::is_page_call(event.tool_name.as_deref()));
-                        self.pages.warm(has_pages, window, cx);
                         let first = !self.history_installed;
                         // A janela inteira que veio por baixo da primeira página.
                         keep_end = !first && limit == HISTORY_PAGE;
@@ -2980,7 +2980,7 @@ impl Hangar {
         }
         // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção; a que troca de conta segue nela.
         let server = self.active_key();
-        self.forget_closed(&server, &gone);
+        self.forget_closed(&server, &gone, cx);
         self.forget_closed_questions(&server, &gone);
         self.sidebar_sessions_changed(window, cx);
         self.tour_planner.list_read();
@@ -3056,6 +3056,9 @@ impl Hangar {
                     self.reset_details();
                     self.cancel_preview_drop();
                     self.clear_visible_preview();
+                    self.rich.clear();
+                    self.pages.clear(cx);
+                    self.prune_session_media(None, window, cx);
                     self.loading = false;
                     self.chat_online = false;
                     if !target.is_some_and(|t| self.lost_while_renaming(&t)) { self.error = Some(tr("session_gone")); }
@@ -3278,7 +3281,6 @@ impl Hangar {
             }
             ChatUpdate::Page(page, ts) => {
                 self.chat.add_pending_page(page, ts);
-                self.pages.warm(true, window, cx);
             }
             ChatUpdate::Question(ask) => if self.chat.update_ask(ask) {
                 self.ask_form = AskForm::default();
@@ -4967,7 +4969,30 @@ impl Hangar {
         }
     }
 
+    /// Retém em `media`, `media_reveal` e `full_images` só o que pertence à sessão `keep` (`None` limpa tudo).
+    pub(super) fn prune_session_media(&mut self, keep: Option<&SessionKey>, window: &mut Window, cx: &mut Context<Self>) {
+        let evicted = match keep {
+            Some(key) => self.media.retain(|(owner, _)| owner == key),
+            None => self.media.clear(),
+        };
+        for image in evicted { cx.drop_image(image, Some(window)); }
+        let full_evicted = match keep {
+            Some(key) => self.full_images.borrow_mut().retain(|(owner, _)| owner == key),
+            None => self.full_images.borrow_mut().clear(),
+        };
+        for image in full_evicted { cx.drop_image(image, Some(window)); }
+        let mut reveal_drop = Vec::new();
+        self.media_reveal.retain(|(owner, _), (_, _, frames)| {
+            if keep.is_some_and(|key| owner == key) { return true; }
+            reveal_drop.extend(frames.drain(..));
+            false
+        });
+        for frame in reveal_drop { cx.drop_image(frame, Some(window)); }
+    }
+
     fn text_view(&mut self, key: &str, row: &str, source: String, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        /// Teto de `TextViewState` simultâneos (cada um mantém tasks async e canais): cobre a janela visível com folga.
+        const RICH_MAX: usize = 48;
         self.render_tick += 1;
         if let Some(rich) = self.rich.get_mut(key) {
             rich.touched = self.render_tick;
@@ -4977,7 +5002,7 @@ impl Hangar {
             }
             return rich.view.clone();
         }
-        if self.rich.len() >= 240 {
+        if self.rich.len() >= RICH_MAX {
             if let Some(old) = self.rich.iter().min_by_key(|(_, v)| v.touched).map(|(id, _)| id.clone()) { self.rich.remove(&old); }
         }
         let view = cx.new(|cx| TextViewState::markdown(&source, cx));
