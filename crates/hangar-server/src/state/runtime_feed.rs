@@ -238,8 +238,9 @@ impl RuntimeFeed {
         };
         let runtime_binding = runtime_check.clone().and_then(Result::ok);
         let value = self.live.as_mut().map(|rx| rx.borrow_and_update().clone());
-        // Sessão parada não tem ator nem entrada no registro: sem vínculo é o normal dela.
-        if let Some(Err(cause)) = runtime_check && matches!(value, Some(Some(_)))
+        // Sessão parada (sem entrada) ou abrindo (entrada sem estado do ator): sem vínculo é o normal dela.
+        if let Some(Err(cause)) = runtime_check
+            && (matches!(value, Some(Some(_))) || !matches!(cause, "no_runtime_entry" | "unbound_live_missing"))
             && crate::warn_limit::allow(Some(&self.name), "state_feed_binding_unavailable") {
             let cause = hangar_core::warn_cause::WarnCause::new(cause);
             tracing::warn!(session = self.name.as_str(), code = "state_feed_binding_unavailable",

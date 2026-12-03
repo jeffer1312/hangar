@@ -324,7 +324,7 @@ processo que morreu (`lock_abandoned`), causas fechadas de domínio (`empty_file
 recusou: sem entrada da sessão no registro (`no_runtime_entry`), as recusas `unbound_*` da entrada (as mesmas da tabela
 acima), vínculo de outra conversa (`conversation_mismatch`), de outra vida do Pi, omp, Kimi ou Antigravity
 (`life_mismatch`), a vista do ator de outra vida que a do registro (`live_binding_changed`) ou a vista do ator sem o retrato
-do registro que a confirme (`display_unconfirmed`). Sessão Claude sem terminal parada, sem ator, não conta. Aviso que traz o erro só como texto sai `other`. Só esses nomes saem: a mensagem, o texto do erro, os
+do registro que a confirme (`display_unconfirmed`). Sessão Claude sem terminal parada (sem entrada no registro) ou abrindo (sem estado do ator) não conta. Aviso que traz o erro só como texto sai `other`. Só esses nomes saem: a mensagem, o texto do erro, os
 outros campos e o nome da sessão nunca são lidos.
 
 ### Falhas e trilha
