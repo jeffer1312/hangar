@@ -47,6 +47,8 @@ const EVENT: &str = "rust.link_return_failed";
 const ASK_CHARS: usize = 300;
 /// Resposta dada na filha, no recado ao pai, em `char`.
 const ANSWER_CHARS: usize = 1000;
+/// Texto da filha antes da pergunta, no recado ao pai, em `char`.
+const CONTEXT_CHARS: usize = 1200;
 /// Eventos do fim da conversa da filha onde a resposta da pergunta fechada é procurada.
 const ANSWER_WINDOW: usize = 200;
 /// Marca, no `metadata.source` do AskUserQuestion do pai, da pergunta que repassa a de uma filha.
@@ -256,6 +258,8 @@ struct Watcher {
     parked: HashMap<String, Resolving>,
     /// Pais Claude nesta rodada: só eles repassam por `AskUserQuestion` com a marca.
     claude_parents: HashSet<String>,
+    /// Texto da filha antes da pergunta, lido uma vez por `interaction_id`; `None` = não havia ou não leu.
+    question_context: HashMap<String, (String, Option<String>)>,
 }
 
 impl Watcher {
@@ -287,6 +291,7 @@ impl Watcher {
         self.closed.retain(|n, _| present(n));
         self.closing.retain(|n, _| present(n));
         self.parked.retain(|n, _| present(n));
+        self.question_context.retain(|n, _| present(n));
         self.rate.forget_old(now);
         self.question_rate.forget_old(now);
         // Já na primeira vista: o registro criado aqui só deixa voltar resposta posterior a ele.
@@ -390,6 +395,7 @@ impl Watcher {
         let child = &row.name;
         let Some(id) = open_interaction(row) else {
             self.asking.remove(child);
+            self.question_context.remove(child);
             if let Some(queued) = &link.asked_queue_id { return QuestionStep::Cancel(queued.clone()); }
             if link.asked_key.is_some() {
                 // Fechada depois de avisada nesta vigia, ou fechada há `SETTLE`: logo depois do reinício o pedido ainda
@@ -410,7 +416,8 @@ impl Watcher {
         };
         let relay = row.linked_by.as_ref().is_some_and(|parent| self.claude_parents.contains(parent));
         let reask = reask(link, row);
-        let text = question_message(child, &id, row, kind, relay, reask);
+        let context = self.question_context.get(child).filter(|(seen, _)| *seen == id).and_then(|(_, text)| text.as_deref());
+        let text = question_message(child, &id, row, kind, relay, reask, context);
         let asked = match self.notified.get(child) {
             Some(notified) => *notified == id,
             // Vigia nova (reinício): o ID antigo morreu, vale a chave gravada, que o reinício não muda.
@@ -452,6 +459,15 @@ impl Watcher {
             Some(id) if self.notified.get(child).map(String::as_str) != Some(id) => interaction_kind(st, child, id).await,
             _ => None,
         };
+        // Lido antes da decisão pura, que não lê disco; só a pergunta leva o texto, e a chave dela é só o ID.
+        if kind == Some(InteractionKind::Question) && let Some(id) = id.as_deref()
+            && self.question_context.get(child).is_none_or(|(seen, _)| seen != id) {
+            let context = read_context(row).await.unwrap_or_else(|e| {
+                report(st, child, "link_question_context_unreadable", "texto da filha antes da pergunta ilegível; o aviso sai sem ele", &io_kind(&e));
+                Some(None)
+            });
+            if let Some(context) = context { self.question_context.insert(child.to_owned(), (id.to_owned(), context)); }
+        }
         match self.question_step(row, link, kind.as_ref(), now) {
             QuestionStep::Wait | QuestionStep::Skip => {}
             QuestionStep::Limited => {
@@ -709,13 +725,38 @@ fn cut(text: &str, max: usize) -> String {
     cut
 }
 
-/// Perguntas abertas como (texto, opções): o formulário inteiro quando há, senão a pergunta da linha.
-fn asked_items(row: &SessionRow) -> Vec<(String, Vec<String>)> {
+/// Perguntas abertas como (texto, opções como (rótulo, descrição)): o formulário inteiro quando há, senão a pergunta
+/// da linha, sem descrição.
+fn asked_items(row: &SessionRow) -> Vec<(String, Vec<(String, String)>)> {
     let form = row.ask_form.clone().and_then(|form| serde_json::from_value::<hangar_api::ask::AskQuestion>(form).ok());
     match form.filter(|form| !form.questions.is_empty()) {
-        Some(form) => form.questions.into_iter().map(|q| (q.question, q.options.into_iter().map(|o| o.label).collect())).collect(),
-        None => vec![(row.question.clone().unwrap_or_default(), row.options.clone().unwrap_or_default())],
+        Some(form) => form.questions.into_iter().map(|q| (q.question, q.options.into_iter().map(|o| (o.label, o.description)).collect())).collect(),
+        None => vec![(row.question.clone().unwrap_or_default(),
+            row.options.clone().unwrap_or_default().into_iter().map(|label| (label, String::new())).collect())],
     }
+}
+
+/// Texto da filha logo antes da pergunta `call`, no mesmo turno; sem a chamada lida, o último do turno.
+/// `None` quando a chamada ainda não está na janela lida: quem chama lê de novo na próxima volta.
+fn context_of(events: &[ChatEvent], call: Option<&str>) -> Option<Option<String>> {
+    let call = call?;
+    let end = events.iter().rposition(|e| e.kind == ChatKind::ToolUse && e.tool_use_id.as_deref() == Some(call))?;
+    // Só o texto colado à chamada: outra ferramenta no meio é de outra pergunta do mesmo turno.
+    Some(events[..end].iter().rev().take_while(|e| !matches!(e.kind, ChatKind::UserMsg | ChatKind::ToolUse | ChatKind::ToolResult))
+        .find(|e| e.kind == ChatKind::AssistantMsg)
+        .and_then(|e| e.text.as_deref()).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned))
+}
+
+/// Pela mesma leitura da cauda do `read_closure`, sem tocar na varredura guardada do turno.
+async fn read_context(row: &SessionRow) -> io::Result<Option<Option<String>>> {
+    let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.clone().filter(|j| !j.is_empty())) else { return Ok(Some(None)) };
+    let call = question_call(row);
+    blocking(move || {
+        let events = merged_history_capped(&HistoryRequest {
+            provider, jsonl: PathBuf::from(jsonl), queue: None, limit: Some(ANSWER_WINDOW), tail_window: TAIL_WINDOW,
+        }, MAX_READ)?;
+        Ok(context_of(&events, call.as_deref()))
+    }).await
 }
 
 /// A pergunta aberta diante do aviso gravado: outra chamada é nova; a mesma chamada com outro ID (reinício, filha
@@ -741,7 +782,8 @@ fn reask(link: &LinkReturn, row: &SessionRow) -> Reask {
 }
 
 /// Só a pergunta (`Question`) convida o pai a responder; menu, plano e permissão são do dono.
-fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask) -> String {
+fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask,
+    context: Option<&str>) -> String {
     if kind != Some(&InteractionKind::Question) {
         let text = row.question.as_deref().or(row.label.as_deref()).filter(|t| !t.trim().is_empty()).unwrap_or("sem texto");
         return format!("[de: {child}] pedido esperando o dono: {}. O dono decide no app.", cut(text, ASK_CHARS));
@@ -755,13 +797,20 @@ fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&Inter
     };
     for (n, (question, options)) in items.iter().enumerate() {
         if items.len() > 1 { text.push_str(&format!("\n{}) {}", n + 1, cut(question, ASK_CHARS))); } else { text.push_str(&format!(" {}", cut(question, ASK_CHARS))); }
-        for (i, option) in options.iter().enumerate() { text.push_str(&format!("\n{}. {}", i + 1, cut(option, ASK_CHARS))); }
+        for (i, (label, description)) in options.iter().enumerate() {
+            text.push_str(&format!("\n{}. {}", i + 1, cut(label, ASK_CHARS)));
+            if !description.trim().is_empty() { text.push_str(&format!(" — {}", cut(description, ASK_CHARS))); }
+        }
+    }
+    if let Some(context) = context.filter(|context| !context.trim().is_empty()) {
+        text.push_str(&format!("\nContexto da filha:\n{}", cut(context, CONTEXT_CHARS)));
     }
     text.push_str(&format!("\nResponda com child_answer (alvo {child}, interaction_id {id})."));
     text.push_str(&format!("\nSem a tool child_answer: {ANSWER_COMMAND} {child} {id} <n.º da opção | \"{}resposta livre\">.", hangar_delegation::answer::TEXT_PREFIX));
     text.push_str("\nPergunta de senha ou token não se responde por child_answer nem pelo comando: fica com o dono, na filha.");
     if let Some(call) = question_call(row).filter(|_| relay) {
-        text.push_str(&format!("\nSe for perguntar ao dono, use AskUserQuestion com metadata {{source: \"{RELAY_SOURCE}{call}\"}}."));
+        text.push_str(&format!("\nSe for perguntar ao dono, use AskUserQuestion com metadata {{source: \"{RELAY_SOURCE}{call}\"}} e leve \
+            na pergunta o contexto da filha (o texto dela antes da pergunta e a descrição de cada opção), não só um resumo."));
     }
     text
 }
@@ -2059,9 +2108,48 @@ mod tests {
     fn a_long_question_is_cut_at_300_chars() {
         let long = "é".repeat(ASK_CHARS + 10);
         let row = waiting("q1", &long, &[]);
-        let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), true, Reask::New);
+        let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), true, Reask::New, None);
         assert!(text.contains(&format!("{}…", "é".repeat(ASK_CHARS))), "{text}");
         assert!(!text.contains(&"é".repeat(ASK_CHARS + 1)));
+    }
+
+    /// O pai lê a descrição de cada opção e o texto da filha antes da pergunta, cortado; sem texto, o bloco não sai.
+    #[tokio::test(start_paused = true)]
+    async fn the_notice_carries_the_option_descriptions_and_the_child_context() {
+        let question = Some(&InteractionKind::Question);
+        let mut row = asking("q1", "toolu_1");
+        row.ask_form = Some(serde_json::json!({"interaction_id": "q1", "tool_use_id": "toolu_1", "questions": [{"header": "h",
+            "question": "Qual pasta?", "options": [{"label": "src", "description": "o código"}, {"label": "docs", "description": " "}]}]}));
+        let text = question_message("f", "q1", &row, question, false, Reask::New, Some("Achei duas pastas.\nA src tem o código."));
+        assert!(text.starts_with("[de: f] pergunta (interaction_id q1): Qual pasta?\n1. src — o código\n2. docs\n\
+            Contexto da filha:\nAchei duas pastas.\nA src tem o código.\nResponda com child_answer (alvo f, interaction_id q1)."), "{text}");
+        let long = "é".repeat(CONTEXT_CHARS + 5);
+        let cut = question_message("f", "q1", &row, question, false, Reask::New, Some(&long));
+        assert!(cut.contains(&format!("{}…", "é".repeat(CONTEXT_CHARS))) && !cut.contains(&"é".repeat(CONTEXT_CHARS + 1)), "{cut}");
+        assert!(!question_message("f", "q1", &row, question, false, Reask::New, Some("  ")).contains("Contexto da filha"));
+        // A decisão usa o texto lido para esta interação, nunca o de outra.
+        let mut w = Watcher::default();
+        w.question_context.insert("f".into(), ("q0".into(), Some("de outra pergunta".into())));
+        w.question_step(&row, &linked(), question, Instant::now());
+        let QuestionStep::Send(text) = w.question_step(&row, &linked(), question, Instant::now() + SETTLE) else { panic!("esperava Send") };
+        assert!(!text.contains("Contexto da filha"), "{text}");
+        let mut w = Watcher::default();
+        w.question_context.insert("f".into(), ("q1".into(), Some("explico as opções".into())));
+        w.question_step(&row, &linked(), question, Instant::now());
+        let QuestionStep::Send(text) = w.question_step(&row, &linked(), question, Instant::now() + SETTLE) else { panic!("esperava Send") };
+        assert!(text.contains("\nContexto da filha:\nexplico as opções\n"), "{text}");
+        // O texto vem do turno da pergunta, logo antes da chamada; turno sem texto não pega o do anterior.
+        let events = vec![ev(ChatKind::UserMsg, "faz"), ev(ChatKind::AssistantMsg, "antes"), ev(ChatKind::AssistantMsg, "explico as opções"),
+            call("AskUserQuestion", "toolu_1")];
+        assert_eq!(context_of(&events, Some("toolu_1")), Some(Some("explico as opções".into())));
+        assert_eq!(context_of(&events, None), None);
+        assert_eq!(context_of(&events, Some("toolu_2")), None);
+        let bare = vec![ev(ChatKind::AssistantMsg, "de outro turno"), ev(ChatKind::UserMsg, "faz"), call("AskUserQuestion", "toolu_1")];
+        assert_eq!(context_of(&bare, Some("toolu_1")), Some(None));
+        // Segunda pergunta do turno sem texto próprio não herda o da primeira.
+        let second = vec![ev(ChatKind::UserMsg, "faz"), ev(ChatKind::AssistantMsg, "explico a primeira"), call("AskUserQuestion", "toolu_1"),
+            ev(ChatKind::ToolResult, "A"), call("AskUserQuestion", "toolu_2")];
+        assert_eq!(context_of(&second, Some("toolu_2")), Some(None));
     }
 
     fn only_notifies(text: &str, asked: &str) {
@@ -2258,12 +2346,13 @@ mod tests {
 
     #[test]
     fn the_notice_names_the_relay_source_by_the_call() {
-        let text = question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), true, Reask::New);
-        assert!(text.ends_with("\nSe for perguntar ao dono, use AskUserQuestion com metadata {source: \"hangar-child:toolu_1\"}."), "{text}");
+        let text = question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), true, Reask::New, None);
+        assert!(text.ends_with("\nSe for perguntar ao dono, use AskUserQuestion com metadata {source: \"hangar-child:toolu_1\"} e leve na \
+            pergunta o contexto da filha (o texto dela antes da pergunta e a descrição de cada opção), não só um resumo."), "{text}");
         // Sem a chamada não há como casar o repasse: a linha não sai.
-        assert!(!question_message("f", "q1", &waiting("q1", "x", &[]), Some(&InteractionKind::Question), true, Reask::New).contains("metadata"));
+        assert!(!question_message("f", "q1", &waiting("q1", "x", &[]), Some(&InteractionKind::Question), true, Reask::New, None).contains("metadata"));
         // Pai sem `AskUserQuestion` (Codex, Pi, omp, Kimi): a linha não sai.
-        assert!(!question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New).contains("metadata"));
+        assert!(!question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New, None).contains("metadata"));
         let mut w = Watcher::default();
         let QuestionStep::Send(text) = settled_step(&asking("q1", "toolu_1"), Some(&InteractionKind::Question), Instant::now()) else { panic!("esperava Send") };
         assert!(!text.contains("metadata"), "pai fora de `claude_parents`: {text}");
