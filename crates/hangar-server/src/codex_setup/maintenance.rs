@@ -14,8 +14,9 @@ pub(crate) async fn run(state: Arc<AppState>) {
         return;
     };
     let mut waiting = HashMap::new();
+    let mut retries = 0;
     loop {
-        pass(&service, &bridge, &mut waiting).await;
+        pass(&service, &bridge, &mut waiting, &mut retries).await;
         tokio::select! {
             () = sleep(schedule::EVERY) => {}
             () = async { sleep(schedule::MIN_GAP).await; service.wake.notified().await } => {}
@@ -23,7 +24,11 @@ pub(crate) async fn run(state: Arc<AppState>) {
     }
 }
 
-async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut HashMap<AccountKey, Instant>) {
+/// Conta parcial que não sai disso não pede rodada nova para sempre.
+const PARTIAL_RETRIES: u8 = 3;
+
+/// `retries` = passadas seguidas em que só um resultado parcial segurou a escolha dos hooks.
+async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut HashMap<AccountKey, Instant>, retries: &mut u8) {
     let Ok(mut accounts) = service.accounts.snapshot(Provider::Codex) else {
         tracing::warn!(code = "codex_maintenance_accounts", "contas Codex ilegíveis; manutenção adiada");
         return;
@@ -31,12 +36,12 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
     accounts.sort_by_key(|account| !account.is_default);
     let mut default_waits = false;
     let hooks = service.hooks_changed.swap(false, Ordering::SeqCst);
-    let mut missed = false;
+    let (mut missed, mut partial) = (false, false);
     // A rodada em curso pode ter lido a escolha anterior; as adicionais copiam o que a padrão gravou.
     if hooks && let Err(error) = service.round_after_current("personal_hooks").await {
         tracing::warn!(code = "codex_personal_hooks_round", %error, "a escolha dos hooks não chegou à conta padrão");
-        service.hooks_changed.store(true, Ordering::SeqCst);
-        return;
+        default_waits = true;
+        missed = true;
     }
     for account in accounts {
         // A primeira vez de uma conta é da abertura, que a espera.
@@ -64,8 +69,9 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         match service.accounts.refresh(&account, bridge.clone()).await {
             // Parcial pode ser justo a cópia dos hooks: a escolha espera a próxima passada.
             Ok(status) => {
-                missed |= status["status"] != "ready";
+                partial |= status["status"] == "partial";
                 if status["status"] == "error" {
+                    missed = true;
                     tracing::warn!(code = "codex_maintenance_failed", account = %account.id, "conta Codex não foi atualizada ao fundo");
                 }
             }
@@ -75,5 +81,7 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
             }
         }
     }
-    if hooks && missed { service.hooks_changed.store(true, Ordering::SeqCst); }
+    let retry = missed || (partial && *retries < PARTIAL_RETRIES);
+    *retries = if hooks && retry && !missed { *retries + 1 } else { 0 };
+    if hooks && retry { service.hooks_changed.store(true, Ordering::SeqCst); }
 }
