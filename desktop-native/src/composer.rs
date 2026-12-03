@@ -8,6 +8,14 @@ const SUGGEST_MAX: usize = 8;
 
 const INPUT_HISTORY_MAX: usize = 10;
 
+#[derive(Default)]
+enum SeedState {
+    #[default]
+    None,
+    Partial { source: String, had_entries: bool },
+    Complete(String),
+}
+
 /// Últimos envios do campo; os rascunhos da navegação não alteram o que foi enviado.
 #[derive(Default)]
 pub struct InputHistory {
@@ -16,7 +24,7 @@ pub struct InputHistory {
     position: Option<u64>,
     draft: String,
     next_id: u64,
-    seeded: Option<(String, bool)>,
+    seeded: SeedState,
 }
 
 impl InputHistory {
@@ -37,28 +45,36 @@ impl InputHistory {
     /// Semeia o histórico com as mensagens do usuário já carregadas da conversa, sem duplicar envios locais nem
     /// perder rascunho ou edição em curso.
     pub fn seed(&mut self, source: &str, prior: &[String], complete: bool) {
-        if source.is_empty() || matches!(&self.seeded, Some((seen, true)) if seen == source) { return; }
+        if source.is_empty() || matches!(&self.seeded, SeedState::Complete(seen) if seen == source) { return; }
+        let same_partial_with_entries = matches!(&self.seeded, SeedState::Partial { source: seen, had_entries: true } if seen == source);
         let prior: Vec<&str> = prior.iter().map(String::as_str).filter(|text| !text.trim().is_empty()).collect();
-        let room = INPUT_HISTORY_MAX.saturating_sub(self.entries.len());
-        if room > 0 && !prior.is_empty() {
+        if !prior.is_empty() {
             let live: Vec<&str> = self.entries.iter().map(|(_, text)| text.as_str()).collect();
-            let before = if live.is_empty() {
-                &prior[..]
+            let same_text = |a: &&str, b: &&str| a.trim() == b.trim();
+            let (before, after): (&[&str], &[&str]) = if live.is_empty() {
+                (&prior[..], &[])
             } else {
                 let max_overlap = prior.len().min(live.len());
                 let suffix_overlap = (1..=max_overlap).rev().find(|&len| {
-                    prior[prior.len() - len..].iter().zip(&live[..len]).all(|(a, b)| a.trim() == b.trim())
+                    prior[prior.len() - len..].iter().zip(&live[..len]).all(|(a, b)| same_text(a, b))
                 });
                 if let Some(len) = suffix_overlap {
-                    &prior[..prior.len() - len]
+                    (&prior[..prior.len() - len], &[])
                 } else if let Some(at) = prior.windows(live.len()).rposition(|window| {
-                    window.iter().zip(&live).all(|(a, b)| a.trim() == b.trim())
+                    window.iter().zip(&live).all(|(a, b)| same_text(a, b))
                 }) {
-                    &prior[..at]
+                    (&prior[..at], &prior[at + live.len()..])
+                } else if let Some(len) = (1..=max_overlap).rev().find(|&len| {
+                    live[live.len() - len..].iter().zip(&prior[..len]).all(|(a, b)| same_text(a, b))
+                }) {
+                    (&[], &prior[len..])
+                } else if same_partial_with_entries {
+                    (&[], &prior[..])
                 } else {
-                    &prior[..]
+                    (&prior[..], &[])
                 }
             };
+            let room = INPUT_HISTORY_MAX.saturating_sub(self.entries.len());
             let take = before.len().min(room);
             if take > 0 {
                 let mut prepended = Vec::with_capacity(take + self.entries.len());
@@ -69,8 +85,16 @@ impl InputHistory {
                 prepended.append(&mut self.entries);
                 self.entries = prepended;
             }
+            for &text in after {
+                self.record(text);
+            }
         }
-        self.seeded = Some((source.to_owned(), complete || self.entries.len() >= INPUT_HISTORY_MAX));
+        let had_entries = same_partial_with_entries || !prior.is_empty();
+        self.seeded = if complete || self.entries.len() >= INPUT_HISTORY_MAX {
+            SeedState::Complete(source.to_owned())
+        } else {
+            SeedState::Partial { source: source.to_owned(), had_entries }
+        };
     }
 
     pub fn navigate(&mut self, previous: bool, current: &str) -> Option<String> {
@@ -989,8 +1013,20 @@ mod tests {
             text = partial.navigate(true, &text).unwrap();
             seen.push(text.clone());
         }
-        let expected: Vec<String> = (1..=10).rev().map(|n| format!("Mensagem {n}")).collect();
+        let expected: Vec<String> = (3..=12).rev().map(|n| format!("Mensagem {n}")).collect();
         assert_eq!(seen, expected);
+
+        // Janela fixa da prévia avançando (`[A, B]` -> `[B, C]`) anexa só `C` em ordem cronológica, sem duplicar `B`.
+        let mut sliding = InputHistory::default();
+        sliding.seed("/brain/f/transcript_full.jsonl", &["A".into(), "B".into()], false);
+        sliding.seed("/brain/f/transcript_full.jsonl", &["B".into(), "C".into()], false);
+        assert_eq!(sliding.navigate(true, "rascunho").as_deref(), Some("C"));
+        assert_eq!(sliding.navigate(true, "C").as_deref(), Some("B"));
+        assert_eq!(sliding.navigate(true, "B").as_deref(), Some("A"));
+        assert_eq!(sliding.navigate(true, "A").as_deref(), Some("A"));
+        assert_eq!(sliding.navigate(false, "A").as_deref(), Some("B"));
+        assert_eq!(sliding.navigate(false, "B").as_deref(), Some("C"));
+        assert_eq!(sliding.navigate(false, "C").as_deref(), Some("rascunho"));
     }
 
     #[test]

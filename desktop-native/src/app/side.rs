@@ -495,7 +495,6 @@ impl Hangar {
                     let known = self.known_event_ids();
                     if self.deliver(key.clone(), text.clone(), String::new(), false, known, None, cx) {
                         self.delivery.mark_history(&key, text);
-                        self.reset_input_history_nav(&key.server, &key.name);
                     }
                 }
             }

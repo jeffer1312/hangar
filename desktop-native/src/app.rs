@@ -2599,7 +2599,7 @@ impl Hangar {
                             if let Some(key) = self.selected_key() && let Some(arrived) = self.delivery.confirm_history(&key, &events) {
                                 self.uncertain_arrived(&key, arrived, window, cx);
                             }
-                            self.seed_input_history(&events, !self.has_older || limit >= HISTORY_PAGE);
+                            self.seed_input_history(&events, !self.has_older);
                             self.chat.merge_history(events);
                             api::open_trace(|| "history merged".into());
                             if self.chat.preview.text.is_empty() {
