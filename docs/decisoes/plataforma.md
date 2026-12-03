@@ -4243,7 +4243,8 @@ reserva não gasta cota.
 - Vida: renovação a cada 30 s, expira em 90 s sem renovação e em 10 min no máximo (configuração
   velha); 1 por tela (`client_id`), 3 por servidor.
 - Conta sem login (`erro_conta_sem_login`): o cliente para de pedir naquela conta até a pessoa
-  escolher outra ou sair da tela e voltar. Sem isso o nativo renovava a recusa a cada 30 s (797 vezes
+  escolher outra ou sair da tela e voltar; no nativo, confere de novo a cada 5 min, porque o login
+  costuma ser feito no terminal com a tela aberta. Sem isso o nativo renovava a recusa a cada 30 s (797 vezes
   num dia numa máquina Windows, telemetria de 02 e 03/12/2026), e cada pedido também gravava
   `open_quota_unknown`, porque o `resolve_open` lê a cota antes de o começo da abertura recusar o
   login. O PWA e o Expo (`PrewarmReserve`) já esperavam o corpo mudar depois de qualquer 4xx.

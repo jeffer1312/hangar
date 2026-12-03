@@ -8,6 +8,8 @@ const DEBOUNCE: Duration = Duration::from_millis(600);
 /// O servidor solta a reserva sem renovação em 90 s.
 const RENEW: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(200);
+/// Conta recusada por falta de login: confere de novo devagar, porque o login pode acontecer no terminal.
+const RECHECK: Duration = Duration::from_secs(300);
 
 /// O pedido de reserva: a máquina e o corpo da criação sem nome.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,15 +26,16 @@ pub(super) enum Step { Idle, Put, Release }
 #[derive(Default)]
 pub(super) struct Plan {
     want: Option<Want>, since: Option<Duration>, sent: Option<Duration>, held: Option<String>,
-    /// Máquina e conta que o servidor recusou por falta de login.
-    refused: Option<(String, Value)>,
+    /// Máquina e conta que o servidor recusou por falta de login, e quando.
+    refused: Option<((String, Value), Duration)>,
 }
 
 impl Plan {
     pub(super) fn step(&mut self, want: Option<Want>, now: Duration) -> Step {
         if want != self.want { (self.want, self.since, self.sent) = (want, Some(now), None); }
-        // Sair da tela (onde se faz o login) ou trocar de conta confere de novo.
-        if self.refused.as_ref().is_some_and(|refused| self.want.as_ref().is_none_or(|w| account(w) != *refused)) { self.refused = None; }
+        // Sair da tela (onde se faz o login), trocar de conta ou a pausa longa conferem de novo.
+        if self.refused.as_ref().is_some_and(|(refused, at)| now.saturating_sub(*at) >= RECHECK
+            || self.want.as_ref().is_none_or(|w| account(w) != *refused)) { self.refused = None; }
         // Sem pedido, ou o pedido em outra máquina: a reserva de lá não é trocada pelo PUT seguinte, sai antes.
         if self.held.is_some() && self.held.as_ref() != self.want.as_ref().map(|w| &w.machine) { self.held = None; return Step::Release; }
         let Some(want) = &self.want else { return Step::Idle };
@@ -47,7 +50,7 @@ impl Plan {
     }
 
     /// A conta do pedido não tem login: o mesmo pedido seria recusado de novo.
-    pub(super) fn refuse(&mut self, want: &Want) { self.refused = Some(account(want)); }
+    pub(super) fn refuse(&mut self, want: &Want, now: Duration) { self.refused = Some((account(want), now)); }
 
     /// A criação vai levar a reserva: a renovação para antes do POST, e depois dele o pedido volta a esperar a pausa.
     pub(super) fn stop(&mut self) { (self.want, self.sent) = (None, None); }
@@ -177,7 +180,7 @@ impl NewSession {
                     Ok(value) => text(&value, "id").zip(text(&value, "name")).map(|(id, name)| (want, id, name)),
                     Err(error) => {
                         crate::log_line(&format!("prewarm-pedir: {}", error.detail));
-                        if error.code.as_deref() == Some("erro_conta_sem_login") { this.prewarm.plan.refuse(&want); }
+                        if error.code.as_deref() == Some("erro_conta_sem_login") { let now = this.prewarm.born.elapsed(); this.prewarm.plan.refuse(&want, now); }
                         None
                     }
                 };
@@ -258,7 +261,7 @@ mod tests {
         let account = |dir: &str| Some(Want { machine: "m".into(), body: json!({"cwd": "/a", "config_dir": dir}) });
         plan.step(account("/semlogin"), t);
         assert_eq!(plan.step(account("/semlogin"), t + DEBOUNCE), Step::Put);
-        plan.refuse(&account("/semlogin").unwrap());
+        plan.refuse(&account("/semlogin").unwrap(), t);
         assert_eq!(plan.step(account("/semlogin"), t + DEBOUNCE + RENEW), Step::Idle, "não renova a recusada");
         // Outra pasta na mesma conta também não pede.
         let other_cwd = Some(Want { machine: "m".into(), body: json!({"cwd": "/b", "config_dir": "/semlogin"}) });
@@ -270,11 +273,24 @@ mod tests {
         // De volta à recusada: o pedido sai uma vez (ela pode ter ganhado login); recusada de novo, para.
         plan.step(account("/semlogin"), t + RENEW * 4);
         assert_eq!(plan.step(account("/semlogin"), t + RENEW * 4 + DEBOUNCE), Step::Put);
-        plan.refuse(&account("/semlogin").unwrap());
+        plan.refuse(&account("/semlogin").unwrap(), t);
         // Sair da tela (onde se faz o login) e voltar também confere de novo.
         assert_eq!(plan.step(None, t + RENEW * 5), Step::Release);
         plan.step(account("/semlogin"), t + RENEW * 6);
         assert_eq!(plan.step(account("/semlogin"), t + RENEW * 6 + DEBOUNCE), Step::Put);
+    }
+
+    #[test]
+    fn a_refused_account_is_checked_again_after_a_long_pause() {
+        let (mut plan, t) = (Plan::default(), Duration::ZERO);
+        let semlogin = want("m", "/a");
+        plan.step(semlogin.clone(), t);
+        assert_eq!(plan.step(semlogin.clone(), t + DEBOUNCE), Step::Put);
+        plan.refuse(&semlogin.clone().unwrap(), t + DEBOUNCE);
+        assert_eq!(plan.step(semlogin.clone(), t + DEBOUNCE + RECHECK - TICK), Step::Idle);
+        // O login pode ter sido feito no terminal com a tela aberta.
+        assert_eq!(plan.step(semlogin.clone(), t + DEBOUNCE + RECHECK), Step::Put);
+        assert_eq!(plan.step(semlogin, t + DEBOUNCE + RECHECK + TICK), Step::Idle);
     }
 
     #[test]
