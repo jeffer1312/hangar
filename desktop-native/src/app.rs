@@ -2461,7 +2461,11 @@ impl Hangar {
                     self.pending_chat.retain(|(update, _)| !matches!(update, ChatUpdate::State(_)));
                     self.chat_online = true;
                     self.error = None;
-                    if !self.history_started { self.load_history(cx); }
+                    if !self.history_started {
+                        let keep_hidden = self.replace_on_history && (!self.chat.events.is_empty() || !self.row_ids.is_empty());
+                        self.load_history(cx);
+                        if keep_hidden { self.loading = false; }
+                    }
                     if self.held_history.is_some() { self.arm_history_hold(window, cx); }
                 } else {
                     let back = !self.list_online;
@@ -2707,7 +2711,9 @@ impl Hangar {
                                         if this.selection == selection && this.revision == revision
                                             && this.chat_online && this.replace_on_history && !this.history_started
                                         {
+                                            let has_rows = !this.chat.events.is_empty() || !this.row_ids.is_empty();
                                             this.load_history(cx);
+                                            if has_rows { this.loading = false; }
                                         }
                                     });
                                 }).detach();
@@ -3007,15 +3013,16 @@ impl Hangar {
                     let mut moved_uploads = false;
                     if !self.drafts.contains_key(&to)
                         && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
-                    if !self.attachments.contains_key(&to)
-                        && let Some(list) = self.attachments.remove(&from) {
-                        self.attachments.insert(to.clone(), list);
-                        moved_uploads = true;
-                    }
-                    if !self.uploading.contains_key(&to)
-                        && let Some(batch) = self.uploading.remove(&from) {
-                        self.uploading.insert(to.clone(), batch);
-                        moved_uploads = true;
+                    if !self.attachments.contains_key(&to) {
+                        if let Some(list) = self.attachments.remove(&from) {
+                            self.attachments.insert(to.clone(), list);
+                            moved_uploads = true;
+                        }
+                        if !self.uploading.contains_key(&to)
+                            && let Some(batch) = self.uploading.remove(&from) {
+                            self.uploading.insert(to.clone(), batch);
+                            moved_uploads = true;
+                        }
                     }
                     // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
                     if moved_uploads || self.delivery.pending(&from) {
