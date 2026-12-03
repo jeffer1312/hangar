@@ -91,13 +91,23 @@ fn passes(d: &Path, cfg: &Value) -> Result<Vec<String>, Failure> {
         Err(fs::TryLockError::WouldBlock) => return Ok(Vec::new()),
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
     }
-    let result = locked_passes(d, cfg, &again, &lock_path, &lock);
-    // Fechar não basta: um filho que outra thread acabou de criar divide este descritor até o exec,
-    // e com ele a trava, e a passada seguinte a acharia presa.
-    if let Err(error) = lock.unlock() {
-        follow::journal_or_warn(d, &format!("advance: lock not released before closing: {error}"));
+    let lock = Held { file: lock, dir: d };
+    locked_passes(d, cfg, &again, &lock_path, &lock.file)
+}
+
+/// Fechar não basta: um filho que outra thread acabou de criar divide o descritor até o exec, e
+/// com ele a trava, e a passada seguinte a acharia presa.
+struct Held<'a> {
+    file: fs::File,
+    dir: &'a Path,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.file.unlock() {
+            follow::journal_or_warn(self.dir, &format!("advance: lock not released before closing: {error}"));
+        }
     }
-    result
 }
 
 fn locked_passes(d: &Path, cfg: &Value, again: &Path, lock_path: &Path, mut lock: &fs::File) -> Result<Vec<String>, Failure> {

@@ -10,9 +10,9 @@ impl TerminalServices for Facts {
 }
 struct IsolatedMux(String);
 impl Drop for IsolatedMux {fn drop(&mut self){let _=std::process::Command::new("tmux").args(["-L",&self.0,"kill-server"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();}}
-const FAKE_CLI:&str=r#"import os, sys, tty, termios, json, codecs
+const FAKE_CLI:&str=r#"import os, sys, tty, termios, json, codecs, subprocess
 fd=sys.stdin.fileno(); old=termios.tcgetattr(fd); tty.setraw(fd)
-text=''; incoming=''; messages=[]; stash=None
+text=sys.argv[3]; incoming=''; messages=[]; stash=None; enter_delay=float(sys.argv[2])
 def render():
  hint='  › stashed\r\n' if stash is not None else ''
  sys.stdout.write('\x1b[2J\x1b[Hhistory\r\n'+hint+'─'*40+'\r\n❯ '+text.replace('\n','\r\n')+'\r\n'+'─'*40+'\r\n⏵⏵ bypass permissions\r\n'); sys.stdout.flush()
@@ -28,9 +28,13 @@ try:
    if incoming.startswith('\x1b') and len(incoming)<6: break
    c=incoming[0]; incoming=incoming[1:]
    if c=='\r':
+    # CLI lento: a tela ainda mostra o campo de antes enquanto o Enter não é lido.
+    if enter_delay: __import__('time').sleep(enter_delay)
     # Como o Claude: Enter com o campo vazio não envia nada, e o envio devolve o guardado ao composer.
     if text:
      messages.append(text); open(sys.argv[1],'w',encoding='utf-8').write(json.dumps(messages,ensure_ascii=False)); text=''
+     # Sinal por mensagem: o teste espera a N-ésima sem sondar o recibo.
+     subprocess.run(['tmux','wait-for','-S','sent-%d'%len(messages)])
      if stash is not None: text=stash; stash=None
    elif c=='\x13':
     # Ctrl+S: uma vaga só; com texto guarda (por cima do que houver), vazio devolve.
@@ -42,7 +46,9 @@ try:
 finally: termios.tcsetattr(fd,termios.TCSADRAIN,old)
 "#;
 struct FakeCli {_dir:tempfile::TempDir,receipt:std::path::PathBuf,err:std::path::PathBuf,label:String,_guard:IsolatedMux,driver:TerminalDriver}
-async fn fake_cli() -> FakeCli {
+async fn fake_cli() -> FakeCli { fake_cli_with("0","").await }
+/// `draft`: o que o dono deixou no campo antes de o app escrever.
+async fn fake_cli_with(enter_delay:&str,draft:&str) -> FakeCli {
  let dir=tempfile::tempdir().unwrap();let cli=dir.path().join("fake_cli.py");let receipt=dir.path().join("receipt.json");let err=dir.path().join("fake_cli.err");
  std::fs::write(&cli,FAKE_CLI).unwrap();
  // Os testes rodam em paralelo no mesmo processo; o relógio do macOS tem passo de 1 µs e dois
@@ -50,7 +56,7 @@ async fn fake_cli() -> FakeCli {
  static NEXT:AtomicU32=AtomicU32::new(0);
  let label=format!("hangar-input-test-{}-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),NEXT.fetch_add(1,Ordering::Relaxed));let guard=IsolatedMux(label.clone());
  // O stderr do CLI falso vai a um arquivo: quando o pane morre cedo, é a única pista do motivo.
- let cli_cmd=format!("python3 '{}' '{}' 2>'{}'",cli.display(),receipt.display(),err.display());
+ let cli_cmd=format!("python3 '{}' '{}' '{}' '{}' 2>'{}'",cli.display(),receipt.display(),enter_delay,draft,err.display());
  // -f /dev/null: o ~/.tmux.conf de quem roda (base-index 1, por exemplo) muda o alvo =test:0.0.
  let new=Command::new("tmux").args(["-L",&label,"-f","/dev/null","new-session","-d","-s","test","-x","100","-y","40",&cli_cmd]).output().await.unwrap();assert!(new.status.success(),"new-session: {}; fake_cli stderr: {}",String::from_utf8_lossy(&new.stderr),std::fs::read_to_string(&err).unwrap_or_default());
  let meta=Command::new("tmux").args(["-L",&label,"display-message","-p","-t","=test:0.0","#{pane_id}\t#{session_created}"]).output().await.unwrap();assert!(meta.status.success());let meta=String::from_utf8(meta.stdout).unwrap();let mut fields=meta.trim().split('\t');let pane=fields.next().unwrap().to_string();let created=fields.next().unwrap().parse().unwrap();
@@ -82,6 +88,22 @@ async fn terminal_input_tmux_owner_draft_is_stashed_and_comes_back_identical() {
  let mut received:Vec<String>=vec![];
  for _ in 0..200 {received=std::fs::read(&f.receipt).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();if received.len()==2{break;}tokio::time::sleep(Duration::from_millis(10)).await;}
  assert_eq!(received,vec!["mensagem do app".to_string(),draft.to_string()]);
+}
+#[tokio::test]
+async fn terminal_input_tmux_slow_slash_command_never_sends_the_owner_draft() {
+ let f=fake_cli_with("0.05","rascunho do dono").await;let d=&f.driver;
+ // O primeiro Enter devolve o rascunho ao campo; um segundo, mandado pela tela atrasada, o enviaria.
+ for (id,text) in [("app","ok"),("clear","/clear")] {
+  let r=d.prompt(text,id).await;
+  assert_eq!(r.disposition,Disposition::Accepted,"{id}: {}; capture={:?}; fake_cli stderr: {}",r.code,d.capture().await,std::fs::read_to_string(&f.err).unwrap_or_default());
+  assert_eq!(r.draft,Some(DraftOutcome::Returned),"{id}");
+ }
+ // O dono completa e manda o rascunho: tudo o que o driver deixou na entrada do CLI chega antes.
+ assert!(std::process::Command::new("tmux").args(["-L",&f.label,"send-keys","-t","=test:0.0","-l","--","!\r"]).status().unwrap().success());
+ let sent=Command::new("tmux").args(["-L",&f.label,"wait-for","sent-3"]).status();
+ assert!(tokio::time::timeout(Duration::from_secs(10),sent).await.expect("o CLI falso não recebeu a terceira mensagem").unwrap().success());
+ let received:Vec<String>=serde_json::from_slice(&std::fs::read(&f.receipt).unwrap()).unwrap();
+ assert_eq!(received,vec!["ok","/clear","rascunho do dono!"]);
 }
 const MOUSE_CLI:&str=r#"import os, sys, tty
 fd=sys.stdin.fileno(); tty.setraw(fd)
