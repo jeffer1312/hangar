@@ -513,6 +513,127 @@ impl Store {
         self.exec_validated(generation,call_id,clock,action,hold,None)
     }
 
+    /// Executa várias ações em sequência numa única gravação durável (`persist`) e numa única
+    /// sincronização da projeção. Preserva idempotência por `call_id` e atomicidade: se qualquer
+    /// ação falhar, nem o estado em memória nem o disco mudam.
+    pub fn exec_batch(
+        &mut self,
+        generation: u64,
+        clock: ClockSample,
+        actions: Vec<(String, Action)>,
+    ) -> io::Result<Vec<Value>> {
+        self.exec_batch_held(generation, clock, actions, false)
+    }
+
+    pub fn exec_batch_held(
+        &mut self,
+        generation: u64,
+        clock: ClockSample,
+        actions: Vec<(String, Action)>,
+        hold: bool,
+    ) -> io::Result<Vec<Value>> {
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let was_held = self.held;
+        self.unfence()?;
+        let mut state = (*self.state).clone();
+        let mut results = Vec::with_capacity(actions.len());
+        let mut mutated = false;
+        let mut recovered = false;
+        let mut next_held = was_held;
+        let mut need_projection_readonly = false;
+
+        for (call_id, action) in actions {
+            if call_id.is_empty() {
+                return Err(invalid("operação da fila sem identificador"));
+            }
+            let binds = matches!(&action, Action::BindDispatch { .. } | Action::BindDispatchIfPrepared { .. });
+            let receipt_id = format!("{CALL_PREFIX}{call_id}");
+            let payload = receipt_payload(serde_json::to_value(&action)?);
+            if generation != state.generation {
+                let same_advance = matches!(&action, Action::AdvanceLifecycle { generation: next, .. }
+                    if generation.checked_add(1) == Some(*next) && *next == state.generation)
+                    && state.operations.get(&receipt_id).is_some_and(|receipt| receipt.payload == payload);
+                if !same_advance {
+                    return Err(invalid("geração da fila mudou"));
+                }
+            }
+            if let Some(previous) = state.operations.get(&receipt_id) {
+                if receipt_payload(previous.payload.clone()) != payload {
+                    return Err(invalid("identificador reutilizado com outra operação"));
+                }
+                let result = if previous.payload["kind"] == "claim_batch" {
+                    json!(previous.result.as_array().into_iter().flatten().filter_map(|claimed|
+                        state.rows.iter().find(|row| row_id(row) == row_id(claimed)).cloned()).collect::<Vec<_>>())
+                } else {
+                    previous.result.clone()
+                };
+                need_projection_readonly = true;
+                results.push(result);
+                continue;
+            }
+            let readonly = matches!(&action, Action::Load | Action::EntryDelivered { .. } | Action::EnsureProjection);
+            if readonly {
+                need_projection_readonly = true;
+            }
+            let target = match &action {
+                Action::Prepare { id, .. } | Action::BindDispatch { id, .. } | Action::BindDispatchIfPrepared { id, .. }
+                | Action::BeginDispatch { id, .. } | Action::MarkWriting { id, .. }
+                | Action::Finish { id, .. } | Action::LateRpcResolution { id, .. } | Action::ConfirmOccurrence { id, .. }
+                | Action::ReserveAsyncAnswer { entry_id: id, .. } => Some(id.clone()),
+                _ => None,
+            };
+            let targeted = target.is_some();
+            if self.recover_before_compact && !recovered && !readonly && !matches!(&action, Action::Recover) {
+                apply(&mut state, Action::Recover, clock, &call_id)?;
+                recovered = true;
+            }
+            let result = apply(&mut state, action, clock, &call_id)?;
+            if !readonly {
+                let seq = state.next_seq;
+                state.next_seq += 1;
+                if let Some(op) = target.and_then(|id| state.operations.get_mut(&id)) {
+                    op.seq = seq;
+                }
+                let mut receipt = Operation::new(&receipt_id, payload, None);
+                receipt.status = Status::Accepted;
+                receipt.result = result.clone();
+                if targeted && receipt.result.is_object() {
+                    let mut op: Operation = serde_json::from_value(receipt.result.clone())?;
+                    op.slim();
+                    receipt.result = serde_json::to_value(op)?;
+                }
+                receipt.seq = seq;
+                state.operations.insert(receipt_id, receipt);
+                mutated = true;
+                next_held = hold || (binds && next_held);
+            }
+            results.push(result);
+        }
+
+        if mutated {
+            state.compact();
+            self.fenced = true;
+            persist(&self.state_path, &mut state, &mut self.commands_hash)?;
+            if let Some(observer) = self.observer && (observer.tracks)(&state.name) {
+                for row in newly_confirmed(&self.state, &state) {
+                    (observer.delivered)(&state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
+                }
+            }
+            self.state = Arc::new(state);
+            self.fenced = false;
+            self.recover_before_compact = false;
+            self.held = next_held;
+            if !self.held {
+                self.ensure_projection()?;
+            }
+        } else if need_projection_readonly {
+            self.ensure_projection()?;
+        }
+        Ok(results)
+    }
+
     fn exec_validated(&mut self, generation:u64, call_id:&str, clock:ClockSample, action:Action, hold:bool, validate:Option<BatchValidator>) -> io::Result<Value> {
         // Lido sem zerar: ação que falha antes de gravar deixa a linha segurada para a próxima publicar.
         let was_held = self.held;
@@ -1461,6 +1582,7 @@ use hangar_core::fs::{atomic_write, read_replaced};
 pub type BatchValidator = Box<dyn FnOnce(&mut Value)->io::Result<()> + Send>;
 enum QueueMessage {
     Exec { generation:u64, call_id:String, clock:ClockSample, action:Action, hold:bool, validate:Option<BatchValidator>, reply:oneshot::Sender<io::Result<Value>> },
+    ExecBatch { generation:u64, clock:ClockSample, actions:Vec<(String, Action)>, hold:bool, reply:oneshot::Sender<io::Result<Vec<Value>>> },
     Stop,
     Snapshot(oneshot::Sender<io::Result<Arc<State>>>),
 }
@@ -1504,6 +1626,18 @@ impl QueueActor {
                             Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
                         }
                     }
+                    QueueMessage::ExecBatch { generation,clock,actions,hold,reply } => {
+                        let lease = lease.clone();
+                        let job = tokio::task::spawn_blocking(move || {
+                            let _lease = lease;
+                            let result = store.exec_batch_held(generation,clock,actions,hold);
+                            (store,result)
+                        }).await;
+                        match job {
+                            Ok((next,result)) => { store = next; let _ = reply.send(result); }
+                            Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
+                        }
+                    }
                 }
             }
         });
@@ -1524,6 +1658,17 @@ impl QueueActor {
     pub async fn exec_validated(&self,generation:u64,call_id:&str,clock:ClockSample,action:Action,hold:bool,validate:Option<BatchValidator>) -> io::Result<Value> {
         let (reply,response) = oneshot::channel();
         self.sender.send(QueueMessage::Exec { generation,call_id:call_id.into(),clock,action,hold,validate,reply }).await
+            .map_err(|_|invalid("fila encerrada"))?;
+        response.await.map_err(|_|invalid("fila encerrada sem recibo"))?
+    }
+
+    pub async fn exec_batch(&self,generation:u64,clock:ClockSample,actions:Vec<(String, Action)>) -> io::Result<Vec<Value>> {
+        self.exec_batch_held(generation,clock,actions,false).await
+    }
+
+    pub async fn exec_batch_held(&self,generation:u64,clock:ClockSample,actions:Vec<(String, Action)>,hold:bool) -> io::Result<Vec<Value>> {
+        let (reply,response) = oneshot::channel();
+        self.sender.send(QueueMessage::ExecBatch { generation,clock,actions,hold,reply }).await
             .map_err(|_|invalid("fila encerrada"))?;
         response.await.map_err(|_|invalid("fila encerrada sem recibo"))?
     }
@@ -2025,5 +2170,59 @@ mod panel_tests {
         assert_eq!(exec(&mut store,"cancel",Action::Cancel { entry_id:"t".into() }),json!("cancelled"));
         assert!(store.exec(1,"recover",clock(20.0),Action::Recover).is_ok());
         assert!(store.state().rows.is_empty());
+    }
+
+    #[test]
+    fn exec_batch_persists_all_actions_atomically_and_replays_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        let actions = vec![
+            ("b:append".into(), Action::Append { text: "oi".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("e1".into()) }),
+            ("b:prepare".into(), Action::Prepare { id: "e1".into(), payload: json!({"kind":"input"}), entry_id: Some("e1".into()) }),
+            ("b:bind".into(), Action::BindDispatch { id: "e1".into(), cursor: json!({"offset": 1}) }),
+            ("b:begin".into(), Action::BeginDispatch { id: "e1".into(), wire_id: "w1".into(), staged: false }),
+        ];
+        let first = store.exec_batch(1, clock(10.0), actions.clone()).unwrap();
+        assert_eq!(first.len(), 4);
+        assert_eq!(store.state().rows.len(), 1);
+        assert_eq!(store.state().rows[0]["delivered"], true);
+        assert_eq!(store.state().operations["e1"].status, Status::Dispatching);
+        assert!(store.state().operations.contains_key("call::b:append"));
+        assert!(store.state().operations.contains_key("call::b:begin"));
+
+        // Reexecução com os mesmos call_ids devolve os mesmos recibos sem duplicar nem avançar seq.
+        let seq_before = store.state().next_seq;
+        let replay = store.exec_batch(1, clock(11.0), actions).unwrap();
+        assert_eq!(replay.len(), 4);
+        assert_eq!(store.state().next_seq, seq_before);
+        assert_eq!(store.state().rows.len(), 1);
+
+        // Falha na segunda ação não grava a primeira nem em memória nem no disco.
+        let err = store.exec_batch(1, clock(12.0), vec![
+            ("b:append2".into(), Action::Append { text: "dois".into(), delivered: false, ts: Some(12.0), pre_transcript: false, entry_id: Some("e2".into()) }),
+            ("b:append".into(), Action::Append { text: "outro".into(), delivered: false, ts: Some(12.0), pre_transcript: false, entry_id: Some("e3".into()) }),
+        ]);
+        assert!(err.is_err());
+        assert_eq!(store.state().rows.len(), 1, "rollback completo em memória");
+        let reopened = Store::open(&dir.path().join("state.json"), dir.path(), State::new("key", 1, "session", vec![])).unwrap();
+        assert_eq!(reopened.state().rows.len(), 1, "rollback completo no disco");
+    }
+
+    #[test]
+    fn exec_batch_held_keeps_projection_held_until_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        let projection = dir.path().join("session.jsonl");
+        store.exec_batch_held(1, clock(10.0), vec![
+            ("h:append".into(), Action::Append { text: "segurada".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("h1".into()) }),
+            ("h:prepare".into(), Action::Prepare { id: "h1".into(), payload: json!({"kind":"input"}), entry_id: Some("h1".into()) }),
+        ], true).unwrap();
+        assert!(std::fs::read_to_string(&projection).unwrap().is_empty(), "hold mantém projeção sem publicar");
+
+        store.exec_batch(1, clock(11.0), vec![
+            ("h:bind".into(), Action::BindDispatch { id: "h1".into(), cursor: json!({"offset": 0}) }),
+            ("h:begin".into(), Action::BeginDispatch { id: "h1".into(), wire_id: "w1".into(), staged: false }),
+        ]).unwrap();
+        assert!(std::fs::read_to_string(&projection).unwrap().contains("segurada"), "BeginDispatch publica projeção");
     }
 }

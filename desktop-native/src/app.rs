@@ -2498,6 +2498,25 @@ impl Hangar {
                     }
                 }
             }
+            Payload::Stream(Update::Frames(batch)) => {
+                let mut all_applied = true;
+                if is_chat {
+                    let (mut any_rows, mut any_visible, mut any_tail, mut any_bottom) = (false, false, false, false);
+                    for (event, data) in batch.frames {
+                        let (applied, changed) = self.accept_chat_frame(&event, data, window, cx);
+                        all_applied &= applied;
+                        any_rows |= changed == Changed::Rows;
+                        any_visible |= !matches!(changed, Changed::Nothing | Changed::Bottom);
+                        any_tail |= changed == Changed::Tail;
+                        any_bottom |= changed == Changed::Bottom;
+                    }
+                    (rows, visible, tail) = (any_rows, any_visible, any_tail);
+                    if any_bottom { self.redraw(panes::Area::Bottom, cx); }
+                } else {
+                    visible = false;
+                }
+                let _ = batch.applied.send(all_applied);
+            }
             Payload::Stream(Update::Frame(frame)) => {
                 let applied = if is_chat {
                     let (applied, changed) = self.accept_chat_frame(&frame.event, frame.data, window, cx);
@@ -6754,9 +6773,9 @@ impl Hangar {
             }
             (markdown.clone(), *blank)
         };
-        let (label, note, user, error) = if id == PREVIEW {
+        let (label, note, note_warning, user, error) = if id == PREVIEW {
             // "Trabalhando" é da linha de baixo, que segue sob o texto chegando.
-            (tr("assistant"), None, false, false)
+            (tr("assistant"), None, false, false, false)
         } else {
             let Some(Item::Event(event_index)) = self.conversation.items.get(index) else { return div().into_any_element(); };
             let event = &self.chat.events[*event_index];
@@ -6768,26 +6787,20 @@ impl Hangar {
                     .unwrap_or_else(|| tr("notice")),
                 _ => tr("unknown"),
             };
-            let mut notes = Vec::new();
-            if (event.desistiu == Some(true) || event.id.starts_with("held:") || event.hook_error.is_some())
-                && !(event.kind == "notice" && matches!(event.text.as_deref(), Some("hook_prompt" | "hook_failed"))) {
-                notes.push(event.hook_error.clone().unwrap_or_else(|| tr("delivery_failed")));
-            }
+            let problem = self.chat.state.problema.as_deref();
             // Só entrada desistida sai da fila; o backend recusa descartar o que ainda está por entregar.
             if event.desistiu == Some(true) { discard = event.id.strip_prefix("queued-").map(str::to_owned); }
-            else if holds_queue(event, self.chat.state.problema.as_deref()) {
-                notes.push(tr("delivery_unproved"));
-                if discardable(event, self.chat.state.problema.as_deref()) { discard = event.id.strip_prefix("queued-").map(str::to_owned); }
+            else if holds_queue(event, problem) {
+                if discardable(event, problem) { discard = event.id.strip_prefix("queued-").map(str::to_owned); }
             }
-            else if let Some(note) = stuck_note(event, self.chat.state.problema.as_deref()) { notes.push(tr(note)); }
-            else if crate::queue_panel::conversation_waiting(event) {
+            else if stuck_note(event, problem).is_none() && crate::queue_panel::conversation_waiting(event) {
                 waiting = event.id.strip_prefix("queued-").map(|entry| (entry.to_owned(), self.provider().0 != "codex",
                     crate::queue_panel::label_excerpt(event.text.as_deref().unwrap_or(""))));
             }
-            else if event.queued() && event.queued_consumed != Some(true) { notes.push(tr(if event.queued_delivered == Some(true) { "delivering" } else { "queued" })); }
-            if event.is_error == Some(true) { notes.push(tr("tool_error")); }
-            (label, (!notes.is_empty()).then(|| notes.join(" · ")), event.kind == "user_msg", event.is_error == Some(true))
+            let (note, note_warning) = message_delivery_note(event, problem);
+            (label, note, note_warning, event.kind == "user_msg", event.is_error == Some(true))
         };
+        let note_color = if note_warning { theme::warning() } else { theme::muted() };
         let busy = self.selected_key().is_some_and(|key| self.flight.busy(&key));
         let discard = discard.map(|entry| Button::new(format!("discard-{id}")).small().ghost().label(tr("queue_discard")).disabled(busy)
             .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Discard(entry.clone()), entry.clone(), cx))));
@@ -6796,7 +6809,7 @@ impl Hangar {
             let card = self.render_baton_card(&id, event, card, cx);
             let row = div().id(SharedString::from(format!("message-{id}"))).w_full().flex().flex_col().gap_2().child(card)
                 .when_some(note, |el, note| el.child(div().flex().items_center().gap_2()
-                    .child(div().min_w_0().text_sm().text_color(theme::warning()).child(note))
+                    .child(div().min_w_0().text_sm().text_color(note_color).child(note))
                     .when_some(discard, |el, button| el.child(button))));
             return with_copy_menu(row, id, cx.weak_entity());
         }
@@ -6909,7 +6922,7 @@ impl Hangar {
                 else if dotted { el.child(terminal_look::assistant_text_row(content, conversation_line(false))) }
                 else { el.child(content) })
             .when_some(note, |el, note| el.child(div().flex().items_center().gap_2().when(user, |el| el.justify_end().min_h(px(24.)))
-                .child(div().min_w_0().text_sm().text_color(theme::warning()).child(note))
+                .child(div().min_w_0().text_sm().text_color(note_color).child(note))
                 .when_some(discard, |el, button| el.child(button))))
             .when_some(waiting, |el, waiting| el.child(waiting))
             .when_some(actions.filter(|_| !note_in_strip), |el, actions| el.child(actions))
@@ -8521,6 +8534,36 @@ fn stuck_note(event: &ChatEvent, problem: Option<&str>) -> Option<&'static str> 
         Some("terminal_input_no_safe_delivery") => Some("no_safe_delivery"),
         _ => None,
     }
+}
+
+/// Texto da nota sob uma mensagem e se ela é aviso real (`true` = amarelo) ou apenas estado normal
+/// em trânsito (`false` = cinza discreto, como `delivering` e `queued` sem travamento).
+fn message_delivery_note(event: &ChatEvent, problem: Option<&str>) -> (Option<String>, bool) {
+    let mut notes = Vec::new();
+    let mut warning = false;
+    if (event.desistiu == Some(true) || event.id.starts_with("held:") || event.hook_error.is_some())
+        && !(event.kind == "notice" && matches!(event.text.as_deref(), Some("hook_prompt" | "hook_failed"))) {
+        notes.push(event.hook_error.clone().unwrap_or_else(|| tr("delivery_failed")));
+        warning = true;
+    }
+    if event.desistiu == Some(true) {
+        // Já marcado acima com `delivery_failed`.
+    } else if holds_queue(event, problem) {
+        notes.push(tr("delivery_unproved"));
+        warning = true;
+    } else if let Some(note) = stuck_note(event, problem) {
+        notes.push(tr(note));
+        warning = true;
+    } else if crate::queue_panel::conversation_waiting(event) {
+        // Mostrado no bloco `waiting` dedicado ("Na conversa · Enviar agora").
+    } else if event.queued() && event.queued_consumed != Some(true) {
+        notes.push(tr(if event.queued_delivered == Some(true) { "delivering" } else { "queued" }));
+    }
+    if event.is_error == Some(true) {
+        notes.push(tr("tool_error"));
+        warning = true;
+    }
+    ((!notes.is_empty()).then(|| notes.join(" · ")), warning)
 }
 
 fn prepare_message(event: &ChatEvent, dead: &HashSet<String>) -> Prepared {
@@ -10524,6 +10567,38 @@ mod tests {
         let state = SessionState { problema: Some(STALLED.into()), ..Default::default() };
         assert!(problem_banner(&state, true).is_none(), "o painel \"Na fila\" já mostra o aviso, com o Reabrir");
         assert!(problem_banner(&state, false).is_some(), "sem o painel, a faixa mostra");
+    }
+
+    #[test]
+    fn normal_in_transit_delivery_notes_are_muted_while_problems_remain_warnings() {
+        use super::message_delivery_note;
+        let queued = |delivered: Option<bool>, consumed: Option<bool>, desistiu: Option<bool>| ChatEvent {
+            id: "queued-e1".into(),
+            kind: "user_msg".into(),
+            queued_delivered: delivered,
+            queued_consumed: consumed,
+            desistiu,
+            ..Default::default()
+        };
+        let (delivering, warn) = message_delivery_note(&queued(Some(true), None, None), None);
+        assert!(delivering.is_some());
+        assert!(!warn, "entrega normal em trânsito não deve ficar amarela");
+
+        let (waiting, warn) = message_delivery_note(&queued(Some(false), None, None), None);
+        assert!(waiting.is_some());
+        assert!(!warn, "entrada na fila sem problema não deve ficar amarela");
+
+        let (consumed, warn) = message_delivery_note(&queued(Some(true), Some(true), None), None);
+        assert!(consumed.is_none());
+        assert!(!warn);
+
+        let (unproved, warn) = message_delivery_note(&queued(Some(true), None, None), Some("terminal_input_delivery_unproved"));
+        assert!(unproved.is_some());
+        assert!(warn, "entrega sem prova que trava a fila continua amarela");
+
+        let (failed, warn) = message_delivery_note(&queued(Some(true), None, Some(true)), None);
+        assert!(failed.is_some());
+        assert!(warn, "entrada desistida continua amarela");
     }
 
     #[test]

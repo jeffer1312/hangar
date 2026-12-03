@@ -161,6 +161,13 @@ impl Services {
         let seq=self.sequence.fetch_add(1,Ordering::Relaxed);
         self.queue.exec_held(self.target.generation,&format!("terminal:{label}:{seq}"),sample(),action,hold).await.map_err(|_|error("queue_io"))
     }
+    async fn action_batch(&self,actions:Vec<(&str,Action)>)->Result<Vec<Value>,RuntimeError> {
+        let batch = actions.into_iter().map(|(label, action)| {
+            let seq = self.sequence.fetch_add(1, Ordering::Relaxed);
+            (format!("terminal:{label}:{seq}"), action)
+        }).collect();
+        self.queue.exec_batch(self.target.generation, sample(), batch).await.map_err(|_|error("queue_io"))
+    }
 }
 impl TerminalServices for Services {
     fn permission_guard<'a>(&'a self,binding:&'a TerminalBinding)->ServiceFuture<'a,()> {Box::pin(async move {
@@ -291,10 +298,14 @@ struct Executor {
     diag:crate::diag::DiagClient,
     /// Se esta vida já provou a conversa: até lá, com o agente novo, sem a prova é o Claude subindo.
     conversation_proved:bool,
+    /// Há pelo menos uma entrada na fila esperando a vez: acelera a conferência de drenagem sem acelerar o tique inteiro.
+    has_waiting:bool,
 }
 /// Leitura do tamanho do transcript enquanto uma entrega espera confirmação: só `stat`.
 const CONFIRM_POLL:Duration=Duration::from_millis(50);
 const CONFIRM_WINDOW:Duration=Duration::from_secs(30);
+/// Cadência de drenagem quando há entrada esperando o turno acabar (só com fila não vazia).
+const DRAIN_WAIT_POLL:Duration=Duration::from_millis(250);
 struct Stall {row:String,code:String,since:tokio::time::Instant,wait:Duration,next:tokio::time::Instant,surfaced:bool}
 /// Teto da espera entre tentativas: o composer que esvazia é visto na hora, e o resto (tela
 /// ilegível) não deve atrasar a mensagem muito além disso.
@@ -416,7 +427,7 @@ impl TerminalActor {
         if let Some(sender)=&status { sender.send_replace(Default::default()); }
         let modes_cache=read_modes(&target.state_path);
         let executor=Executor {batch_blocked:false,target,queue:Arc::new(queue),local,options,events,revision,sequence,receipt,deliverable:false,last_error:None,uncertain:vec![],unprovable:false,mode_unproved:false,modes_cache,uncertain_since:None,give_up_retry_at:None,loan:None,stall:None,hold:None,hold_checked:false,focus_refused:false,parked:VecDeque::new(),starting:VecDeque::new(),away:None,clear_watch:None,clear_notice:None,footer_misses:None,reconciliation:None,confirm_until:None,confirm_seen:None,
-            unproved_since:None,no_safe_delivery:false,composer_held:false,composer_read_at:None,plugin_alive:None,born:tokio::time::Instant::now(),heal_requested:None,turn_wait:None,diag:policy.diag(),conversation_proved:false};
+            unproved_since:None,no_safe_delivery:false,composer_held:false,composer_read_at:None,plugin_alive:None,born:tokio::time::Instant::now(),heal_requested:None,turn_wait:None,diag:policy.diag(),conversation_proved:false,has_waiting:false};
         let run=executor.run(receiver,closed.clone());
         let task=tokio::spawn(async move {
             let mut guard=terminal_status::PanicMark(status);
@@ -500,6 +511,9 @@ impl Executor {
     }
     fn services(&self,root:&str,attempt:&str,text:&str)->Arc<Services> {Arc::new(Services {lifecycle:self.options.lifecycle.clone(),target:self.target.clone(),queue:self.queue.clone(),local:self.local.clone(),terms:self.options.terms.clone(),root:root.into(),attempt:attempt.into(),text:text.into(),sequence:self.sequence.clone(),life_proved:AtomicBool::new(false)})}
     async fn action(&self,action:Action)->Result<Value,RuntimeError> {self.services("maintenance","maintenance","").action("queue",action).await}
+    async fn action_batch(&self,actions:Vec<Action>)->Result<Vec<Value>,RuntimeError> {
+        self.services("maintenance","maintenance","").action_batch(actions.into_iter().map(|a| ("queue", a)).collect()).await
+    }
     async fn snapshot(&self)->Result<Value,RuntimeError> {
         let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
         if state.generation!=self.target.generation{return Err(error("runtime_generation"));}
@@ -601,6 +615,10 @@ impl Executor {
                         if let Err(failure)=result {self.enter_error(failure).await?;}
                         continue;
                     }
+                    _=tokio::time::sleep(DRAIN_WAIT_POLL),if self.has_waiting && self.options.tick<Duration::from_secs(60) && !closed.load(Ordering::Acquire) && self.last_error.is_none() && !self.held() && self.parked.is_empty()=>{
+                        if let Err(failure)=self.drain_once(None,false).await {self.enter_error(failure).await?;}
+                        continue;
+                    }
                     _=tokio::time::sleep(CONFIRM_POLL),if self.confirm_until.is_some() && !closed.load(Ordering::Acquire) && self.last_error.is_none()=>{
                         if self.held() || !self.parked.is_empty() {continue;}
                         if self.confirm_until.is_some_and(|until|tokio::time::Instant::now()>=until) {self.confirm_until=None; continue;}
@@ -649,12 +667,12 @@ impl Executor {
                         Action::GiveUp {..} if field.is_none()=>Err(RuntimeError::new(GIVE_UP_COMPOSER_UNREAD,"o campo do terminal não foi lido")),
                         action@Action::GiveUp {..}=>{
                             let result=self.queue.exec(self.target.generation,&id,sample(),action).await.map_err(|_|error("queue_io"));
-                            if result.as_ref().is_ok_and(|given|*given==json!(true)) {self.release_uncertain().await;}
+                            if result.as_ref().is_ok_and(|given|*given==json!(true)) {self.release_uncertain().await; self.has_waiting=true;}
                             result
                         },
                         action=>self.queue.exec(self.target.generation,&id,sample(),action).await.map_err(|_|error("queue_io")),
                     };
-                    if result.is_ok(){if retry_batch {self.batch_blocked=false;}self.publish().await?;} let _=response.send(result);
+                    if result.is_ok(){if retry_batch {self.batch_blocked=false; self.has_waiting=true;}self.publish().await?;} let _=response.send(result);
                 },
                 Some(Message::Lifecycle {id,action,response})=> {
                     let result=self.queue.exec(self.target.generation,&id,sample(),action).await.map_err(|_|error("queue_io"));
@@ -798,9 +816,12 @@ impl Executor {
         let request=PluginRequest {id:id.clone(),text:String::new(),mode:input::PluginMode::Focus};
         let services=self.services(root,&id,"");
         let result=async {
-            services.action("focus-prepare",Action::Prepare {id:id.clone(),payload:json!({"kind":"focus"}),entry_id:None}).await?;
-            services.action("focus-dispatch",Action::BeginDispatch {id:id.clone(),wire_id:format!("terminal:{}:{id}",self.target.generation),staged:true}).await?;
-            services.writing().await.map_err(|failure|error(failure.0))?;
+            let wire = format!("terminal:{}:{id}", self.target.generation);
+            services.action_batch(vec![
+                ("focus-prepare", Action::Prepare {id:id.clone(),payload:json!({"kind":"focus"}),entry_id:None}),
+                ("focus-dispatch", Action::BeginDispatch {id:id.clone(),wire_id:wire.clone(),staged:true}),
+                ("writing", Action::MarkWriting {id:id.clone(),wire_id:wire}),
+            ]).await?;
             let reply=services.publish(&self.target.binding,request).await;
             let status=match &reply {Ok(PluginReply::Filled|PluginReply::Accepted)=>Status::Accepted,Ok(PluginReply::Unavailable|PluginReply::NotWritten)=>Status::Deferred,_=>Status::Unknown};
             services.action("focus-finish",Action::Finish {id:id.clone(),status,result:reply.as_ref().map(|reply|json!(reply)).unwrap_or_else(|failure|json!({"error_code":failure.0}))}).await?;
@@ -962,8 +983,10 @@ impl Executor {
         // modo às cegas só mudaria o que a pessoa tinha. Vai direto à reabertura.
         // `dontAsk` não sai pelo Shift+Tab sem perder o modo: também reabre sem tecla.
         let outside=matches!(&action,PermissionAction::Set {mode} if mode=="bypassPermissions") && (current=="dontAsk" || !bypass_in_cycle(self.target.metadata.agent_pid)?);
-        self.action(Action::Prepare {id:id.into(),payload:original,entry_id:None}).await?;
-        self.action(Action::BeginDispatch {id:id.into(),wire_id:format!("permission:{}:{id}",self.target.generation),staged:false}).await?;
+        self.action_batch(vec![
+            Action::Prepare {id:id.into(),payload:original,entry_id:None},
+            Action::BeginDispatch {id:id.into(),wire_id:format!("permission:{}:{id}",self.target.generation),staged:false},
+        ]).await?;
         if !memory.lock().map_err(|_|error("permission_store_poisoned"))?.begin(&tracking) {
             // Fechada no diário: a repetição do mesmo ID responde a mesma causa, não `recovered_operation`.
             let refused=reply(id,Disposition::Rejected,json!({"ok":false,"current":current,"error_code":"permission_snapshot_absent"}));
@@ -1034,8 +1057,10 @@ impl Executor {
             return Err(RuntimeError::new("erro_opcao_nao_convergiu","o terminal da sessão está ocupado com outra operação; tente de novo"));
         }
         let driver=TerminalDriver::new(self.target.binding.clone(),self.services(id,id,""),self.options.io.clone(),self.options.limits.clone());
-        self.action(Action::Prepare {id:id.into(),payload:original,entry_id:None}).await?;
-        self.action(Action::BeginDispatch {id:id.into(),wire_id:format!("model:{}:{id}",self.target.generation),staged:false}).await?;
+        self.action_batch(vec![
+            Action::Prepare {id:id.into(),payload:original,entry_id:None},
+            Action::BeginDispatch {id:id.into(),wire_id:format!("model:{}:{id}",self.target.generation),staged:false},
+        ]).await?;
         let changed=if kind=="set_engine_model" || payload["model"].as_str().is_some_and(|model|model.starts_with("claude-")) {
             self.argument_model(&driver,&payload).await
         } else {
@@ -1233,17 +1258,24 @@ impl Executor {
             else if held {reply(id,Disposition::Deferred,json!({"code":"terminal_turn_hold","queued":true,"cleanup":"not_needed"}))}
             else if prompt && !slash && !ok.is_some_and(|f|f.ready && !f.open_question || f.native.is_some()) {reply(id,Disposition::Deferred,json!({"queued":true,"cleanup":"not_needed"}))}
             else {
-                let bound=match row_id.is_some() {
-                    true=>match self.receipt.capture(&self.target.transcript) {
-                        Ok(cursor)=>self.action(Action::BindDispatch {id:id.into(),cursor:serde_json::to_value(cursor).unwrap()}).await.map(|_|()),
-                        Err(_)=>Err(error("receipt_cursor")),
+                let mut dispatch_actions = Vec::with_capacity(2);
+                let bound = match row_id.is_some() {
+                    true => match self.receipt.capture(&self.target.transcript) {
+                        Ok(cursor) => {
+                            dispatch_actions.push(Action::BindDispatch { id: id.into(), cursor: serde_json::to_value(cursor).unwrap() });
+                            Ok(())
+                        }
+                        Err(_) => Err(error("receipt_cursor")),
                     },
-                    false=>Ok(()),
+                    false => Ok(()),
                 };
                 // A entrada só escreve depois do `writing` do escritor; antes disso, cair não a deixa incerta.
-                let begun=match bound {
-                    Ok(())=>self.action(Action::BeginDispatch {id:id.into(),wire_id:format!("terminal:{}:{id}",self.target.generation),staged:kind=="input"}).await.map(|_|()),
-                    Err(failure)=>Err(failure),
+                let begun = match bound {
+                    Ok(()) => {
+                        dispatch_actions.push(Action::BeginDispatch { id: id.into(), wire_id: format!("terminal:{}:{id}", self.target.generation), staged: kind == "input" });
+                        self.action_batch(dispatch_actions).await.map(|_| ())
+                    }
+                    Err(failure) => Err(failure),
                 };
                 // Falha com a projeção segurada: a linha que ficou na fila precisa aparecer.
                 if let Err(failure)=begun {
@@ -1384,6 +1416,7 @@ impl Executor {
                 self.enter_error(error("terminal_delivery_unknown")).await?;
             }
         }else{self.last_error=None; self.uncertain.clear(); self.unprovable=false; self.publish().await?;}
+        if row_id.is_some() && result.disposition==Disposition::Deferred { self.has_waiting=true; }
         if row_id.is_some() && result.disposition==Disposition::Accepted {
             self.confirm_until=Some(tokio::time::Instant::now()+CONFIRM_WINDOW); self.confirm_seen=None;
             // Entregue com o Claude parado, ela abre um turno que a próxima espera; a orientada no meio do turno, não.
@@ -1444,6 +1477,7 @@ impl Executor {
     }
     /// Adiada antes de escrever: fecha a operação com o motivo e o devolve a quem pediu.
     async fn defer(&mut self,id:&str,payload:Value)->Result<RuntimeReply,RuntimeError> {
+        if payload["queued"]==true { self.has_waiting=true; }
         let result=reply(id,Disposition::Deferred,payload);
         self.action(Action::Finish {id:id.into(),status:Status::Deferred,result:serde_json::to_value(&result).unwrap()}).await?;
         Ok(result)
@@ -1481,19 +1515,22 @@ impl Executor {
         repeated
     }
     async fn drain_once(&mut self,mut entry:Option<String>,steer:bool)->Result<Value,RuntimeError> {
-        if self.batch_blocked && entry.is_none() {return Ok(json!({"drained":0,"batch_too_large":true}));}
-        if self.loaned() {return Ok(json!({"drained":0,"keyboard_loan":true}));}
+        if self.batch_blocked && entry.is_none() {self.has_waiting=false; return Ok(json!({"drained":0,"batch_too_large":true}));}
+        if self.loaned() {self.has_waiting=false; return Ok(json!({"drained":0,"keyboard_loan":true}));}
         if self.options.lifecycle.as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|registry|registry.queue_held(&self.target.name)) {
+            self.has_waiting=false;
             return Ok(json!({"drained":0,"limit_held":true}));
         }
         let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
-        if state.terminal_write_blocked(&self.target.binding.conversation) {return Ok(json!({"drained":0}));}
-        if self.cleared(&state) && !self.expire_clear().await {return Ok(json!({"drained":0,"preserve_binding":true}));}
+        if state.terminal_write_blocked(&self.target.binding.conversation) {self.has_waiting=false; return Ok(json!({"drained":0}));}
+        if self.cleared(&state) && !self.expire_clear().await {self.has_waiting=false; return Ok(json!({"drained":0,"preserve_binding":true}));}
         if !state.rows.iter().any(|r|r["delivered"]==false && entry.as_ref().is_none_or(|id|r["id"]==*id)) {
+            if entry.is_none() {self.has_waiting=false;}
             self.away=None;
             if self.stall.take().is_some_and(|s|s.surfaced) {self.publish().await?;}
             return Ok(json!({"drained":0}));
         }
+        self.has_waiting=true;
         // A linha parada saiu da fila (apagada ou entregue): a próxima não espera por ela.
         if self.stall.as_ref().is_some_and(|s|!state.rows.iter().any(|r|r["delivered"]==false && r["id"]==s.row.as_str()))
             && self.stall.take().is_some_and(|s|s.surfaced) {self.publish().await?;}
