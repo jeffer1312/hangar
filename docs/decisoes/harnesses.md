@@ -1365,7 +1365,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **A pasta da sessão Claude nasce confiada, gravada sob a trava do próprio Claude Code.** O
   `claude::pretrust` marca `hasTrustDialogAccepted` no `.claude.json` da conta segurando a pasta
   `<arquivo real>.lock` (a do `proper-lockfile` que o CLI usa), só quando precisa gravar e fora das
-  threads do runtime (`pretrust_async`). Espera até 1 s; trava largada há mais de 10 s sai; ocupada,
+  threads do runtime (`pretrust_async`). Espera até 1 s; trava largada há mais de 10 s sai, inteira e por troca de nome
+  ([motivo](#trava-vencida-do-claudejson-sai-inteira-03122026)); ocupada,
   faz como o CLI: grava sem ela. Se o "trust this folder?" aparecer mesmo assim, o `Monitor` avisa
   uma vez por aparição (`rust.trust_dialog_shown`, código `trust_flag_present` ou
   `trust_flag_absent`) e o log guarda a entrada, a idade do arquivo e a trava. Ver
@@ -2259,6 +2260,26 @@ arquivo antes da marca a apaga ao trocar. Não provado: o CLI relê o disco ante
 teste em sequência, a entrada de fora sobreviveu; as cópias de segurança do CLI só cobriam os
 últimos minutos. Por isso a trava entrou junto do registro: se o diálogo voltar com
 `trust_flag_present`, a causa é outra; com `trust_flag_absent`, alguém apagou a marca.
+
+## Trava vencida do `.claude.json` sai inteira (03/12/2026)
+
+Telemetria anônima (versões a partir de 0.1.0.12965, lotes de 02 a 03/12/2026): `computer_control_register_failed`
+com causa `lock_abandoned` 75 vezes em 8 máquinas (Linux e Windows), `jev_startup_migration_failed`
+`step=chave` 28 vezes em 7 máquinas, `claude_trust_lock_unavailable` 1 vez. As mesmas máquinas repetiam:
+`lock_config` devolvia `Abandoned` para a trava vencida e deixava a recuperação ao Claude Code.
+
+Por que ela não saía: a lista tratava `~/.claude.json.lock` como pasta de conta (corrigido em `cbe8563b3`),
+e quem grava estado nas contas criou `.hangar-state/`, `.hangar-askq/`, `sessions/` e `.hangar-conn.json`
+dentro dela. Nesta máquina a pasta estava assim desde 14/11. O Claude Code 2.1.335 embute o
+`proper-lockfile`: `mkdir`; existindo, `stat`; mtime com mais de 10 s, `rmdir` e um novo `mkdir`; quem
+segura renova o mtime a cada 5 s. `rmdir` em pasta cheia falha, então nem ele a tirava, e cada escrita
+dentro dela renovava a data.
+
+Agora `lock_config` recupera a vencida no mesmo critério (mtime com mais de 10 s), mas por troca de nome:
+move a pasta para `<trava>.<pid>-<ns>.lock`, confere a data de novo e só então a apaga inteira. Se outro
+processo recuperou a trava no meio e pôs a dele, a movida está nova e volta para o lugar. O nome termina
+em `.lock` para a procura de contas em `~/.claude*` não a tomar por conta. `Abandoned` fica só para a
+vencida que não saiu (o motivo vai ao log).
 
 ## Voz para quem não conhece o app (22/10/2026)
 

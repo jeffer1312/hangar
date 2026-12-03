@@ -3,7 +3,8 @@
 //! Arquivo que só o Hangar trava usa `lock_owned`, que o sistema solta quando o processo morre.
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Quanto se espera a trava antes de desistir (como o próprio Claude Code faz).
 pub const WAIT: Duration = Duration::from_secs(1);
@@ -11,7 +12,7 @@ pub const WAIT: Duration = Duration::from_secs(1);
 const STALE: Duration = Duration::from_secs(10);
 /// Outro processo segura a trava.
 pub const BUSY: &str = "trava ocupada";
-/// Trava vencida: o Claude Code da conta a recupera sozinho.
+/// Trava vencida que não deu para tirar.
 pub const LEFTOVER: &str = "trava largada";
 
 /// O erro, com o caminho na frente como os escritores o repassam, é de trava de outro processo: passa
@@ -84,6 +85,7 @@ pub fn lock_config(file: &Path) -> Result<ConfigLock, LockError> {
 pub fn lock_config_within(file: &Path, wait: Duration) -> Result<ConfigLock, LockError> {
     let lock = lock_path(file);
     let deadline = Instant::now() + wait;
+    let mut reclaimed = false;
     loop {
         match std::fs::create_dir(&lock) {
             Ok(()) => {
@@ -91,17 +93,56 @@ pub fn lock_config_within(file: &Path, wait: Duration) -> Result<ConfigLock, Loc
                 return Ok(ConfigLock(Held::Dir(lock, created)));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Vencida não tem dono vivo para disputar. Apagá-la pelo caminho é que arrisca: entre ler a
-                // data e apagar, outro processo pode trocá-la pela dele. O Claude Code a recupera sozinho.
-                let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).ok()
-                    .and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE);
-                if stale { return Err(LockError::Abandoned); }
+                // Vencida não tem dono vivo: quem a segura renova a data (o Claude Code a cada 5 s).
+                // Uma recuperação por chamada, como o `proper-lockfile`.
+                if !reclaimed && stale(&lock) {
+                    reclaimed = true;
+                    if let Err(e) = reclaim(&lock) {
+                        tracing::warn!(lock = %lock.display(), error = %e, "trava vencida do .claude.json não saiu");
+                        return Err(LockError::Abandoned);
+                    }
+                    continue;
+                }
                 if Instant::now() >= deadline { return Err(LockError::Busy); }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => return Err(LockError::Io(e)),
         }
     }
+}
+
+fn stale(lock: &Path) -> bool {
+    std::fs::metadata(lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE)
+}
+
+/// Tira a trava vencida, como o `proper-lockfile`, mas por troca de nome: entre ver a data e tirar, outro
+/// processo pode ter recuperado a trava e posto a dele. A pasta movida é conferida de novo e, ainda nova,
+/// volta. Sai inteira: versões antigas gravavam estado dentro dela, e aí nem o `rmdir` do Claude Code a tirava.
+fn reclaim(lock: &Path) -> std::io::Result<()> {
+    // As etapas da subida disputam a mesma trava vencida: uma de cada vez, e a de trás reconfere para não
+    // mover a trava nova da da frente.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    if !stale(lock) {
+        return Ok(());
+    }
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let mut grave = lock.as_os_str().to_owned();
+    // Termina em `.lock` para quem procura pastas de conta em `~/.claude*` não a tomar por uma.
+    grave.push(format!(".{}-{nanos}.lock", std::process::id()));
+    let grave = PathBuf::from(grave);
+    match std::fs::rename(lock, &grave) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        moved => moved?,
+    }
+    if !stale(&grave) {
+        return std::fs::rename(&grave, lock);
+    }
+    // O caminho da trava já está livre; sobra que não sai não segura ninguém.
+    if let Err(e) = std::fs::remove_dir_all(&grave) {
+        tracing::warn!(lock = %grave.display(), error = %e, "sobra da trava vencida do .claude.json não saiu");
+    }
+    Ok(())
 }
 
 /// Arquivo do Hangar que o Claude Code nunca trava: flock em `<arquivo real>.flock`. Um `kill -9` no
@@ -139,5 +180,50 @@ mod tests {
         assert!(matches!(lock_owned(&file), Err(LockError::Busy)));
         drop(held);
         lock_owned(&file).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn age(dir: &Path) {
+        File::open(dir).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+    }
+
+    /// Trava vencida sai, inclusive com sobras dentro: versões antigas gravavam estado nela como se fosse
+    /// a pasta de uma conta, e aí nem o `rmdir` do Claude Code a tirava.
+    #[cfg(unix)]
+    #[test]
+    fn a_stale_lock_is_recovered_even_with_leftovers_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".claude.json");
+        let lock = lock_path(&file);
+        std::fs::create_dir_all(lock.join("sessions")).unwrap();
+        std::fs::write(lock.join(".hangar-conn.json"), "{}").unwrap();
+        age(&lock);
+        let held = lock_config(&file);
+        assert!(held.is_ok(), "{:?}", held.err());
+        assert_eq!(std::fs::read_dir(&lock).unwrap().count(), 0, "a trava nova nasce vazia");
+        drop(held);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nada fica para trás");
+    }
+
+    /// Entre julgar a trava vencida e tirá-la, outro processo a recuperou e pôs a dele: essa volta intacta.
+    #[test]
+    fn reclaim_gives_back_a_lock_that_turned_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_path(&dir.path().join(".claude.json"));
+        std::fs::create_dir(&lock).unwrap();
+        let before = std::fs::metadata(&lock).unwrap().modified().unwrap();
+        reclaim(&lock).unwrap();
+        assert_eq!(std::fs::metadata(&lock).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nenhuma cópia ao lado");
+    }
+
+    /// Trava nova de outro processo continua dele até o prazo.
+    #[test]
+    fn a_fresh_lock_is_busy_and_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".claude.json");
+        std::fs::create_dir(lock_path(&file)).unwrap();
+        assert!(matches!(lock_config_within(&file, Duration::from_millis(50)), Err(LockError::Busy)));
+        assert!(lock_path(&file).is_dir());
     }
 }
