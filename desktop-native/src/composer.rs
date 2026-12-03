@@ -237,12 +237,7 @@ fn drive(text: &str) -> bool {
 
 /// Converte um destino `file:///...` (de link Markdown, como os do Antigravity) em caminho local e linha opcional (`#L10` / `#L10-L20`).
 fn parse_file_url(raw: &str) -> Option<(String, Option<u32>)> {
-    // Destino sem `<>` não tem espaço: o que vem depois é o título do link (`[a](file:///x.pdf "t")`).
-    let raw = raw.trim();
-    let raw = match raw.strip_prefix('<') {
-        Some(inside) => inside.split_once('>')?.0.trim(),
-        None => raw.split_whitespace().next()?,
-    };
+    let raw = link_destination(raw);
     if !raw.starts_with("file://") { return None; }
     let parsed = url::Url::parse(raw).ok().filter(|u| u.scheme() == "file")?;
     if !matches!(parsed.host_str(), None | Some("") | Some("localhost")) { return None; }
@@ -276,6 +271,24 @@ fn percent_decode(input: &str) -> Option<String> {
         }
     }
     String::from_utf8(out).ok()
+}
+
+/// O destino de um link Markdown sem `<>` e sem título (`[a](file:///x.pdf "t")`). Espaço sem aspas depois
+/// fica no destino: modelo escreve `file:///tmp/meu doc.pdf` sem codificar.
+fn link_destination(raw: &str) -> &str {
+    let raw = raw.trim();
+    if let Some(inside) = raw.strip_prefix('<') {
+        return inside.split_once('>').map_or(raw, |(dest, _)| dest.trim());
+    }
+    for quote in ['"', '\''] {
+        if let Some(body) = raw.strip_suffix(quote)
+            && let Some(open) = body.rfind(quote)
+            && body[..open].ends_with([' ', '\t'])
+        {
+            return body[..open].trim_end();
+        }
+    }
+    raw
 }
 
 /// Onde fecha o link depois do destino: `)` direto ou depois de um título entre aspas (`"t")`).
@@ -530,7 +543,7 @@ fn citation_line(tail: &str) -> (Option<u32>, usize) {
 }
 
 fn inline_reference(value: &str, link: bool) -> Option<CodeReference> {
-    let value = value.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or(value);
+    let value = link_destination(value);
     if value.is_empty() || value.starts_with(['#', '?']) { return None; }
     if link && let Some((path, line)) = parse_file_url(value) {
         return Some(CodeReference { path, line, start: 0, end: value.len() });
@@ -1024,6 +1037,7 @@ mod tests {
         // O título do link não entra no caminho.
         let titled = "Veja [a](file:///tmp/a.pdf \"Atestado\") e [b](<file:///tmp/b c.pdf> \"t\").";
         assert_eq!(cited_paths(titled), vec!["/tmp/a.pdf", "/tmp/b c.pdf"]);
+        assert_eq!(cited_paths("[c](file:///tmp/meu doc.pdf)"), vec!["/tmp/meu doc.pdf"]);
     }
 
     #[test]
