@@ -1357,12 +1357,13 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     steeringRef.current = true;
     setSteering(true);
     setError('');
+    const gen = chat.generation();
     try {
       const server = useServers.getState().servers.find((s) => s.id === serverId);
       if (!server) { setError(m.chat_servidor_removido()); return; }
-      const gen = chat.generation();
       chat.applySteer(await steerSession(name, undefined, server), gen);
     } catch (e) {
+      if (chat.generation() !== gen) return;
       const status = (e as { status?: number } | null)?.status;
       setError(status === 409 ? m.composer_fila_erro() : e instanceof Error ? e.message : m.composer_fila_erro());
     } finally {

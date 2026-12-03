@@ -34,6 +34,7 @@ conversation_slot! {
     history_started: bool,
     history_installed: bool,
     replace_on_history: bool,
+    replace_retry: u8,
     pending_chat: Vec<(ChatUpdate, Instant)>,
     history_limit: usize,
     has_older: bool,
@@ -98,7 +99,7 @@ impl ConversationSlot {
     pub(super) fn new(session: SessionInfo, api: Option<Api>, composer: Entity<TextareaState>, window: &Window) -> Self {
         Self {
             selected: Some(session), open_api: api, chat: Chat::default(), chat_online: true, loading: true, history_started: true,
-            history_installed: false, replace_on_history: false, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
+            history_installed: false, replace_on_history: false, replace_retry: 0, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
             list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, follow: Default::default(),
             row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(),
             expanded: HashSet::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,

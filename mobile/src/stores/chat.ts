@@ -231,6 +231,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let replaceOnHistory = false;
   // Conversa trocada: os ids guardados por envio anterior a isto eram da outra.
   let resetAt = 0;
+  let convGen = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   // Conexão aberta sem o evento `queue` no retrato (a sessão voltou ao Python): a lista antiga do servidor sai.
   let queueAbsentTimer: ReturnType<typeof setTimeout> | undefined;
@@ -911,6 +912,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     });
 
     es.addEventListener('reset', () => {
+      convGen++;
       pluginUiRaw = null;
       useChatStore.setState({ pluginUi: null, pluginUiError: null });
       // Transcript trocado (/clear): ids do arquivo antigo não valem mais — zera e recarrega.
@@ -1051,7 +1053,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     return currentQueuePanel(s.queuePanel, s.events).entries;
   };
 
-  let convGen = 0;
   function resetConversation() {
     convGen++;
     identity = undefined;

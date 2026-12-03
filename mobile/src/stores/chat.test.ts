@@ -2630,7 +2630,11 @@ test('rebind após 4xx no SSE limpa sseRecusado e não abre SSE enquanto o novo 
 test('applySteer atrasado de antes do rebind não ressuscita bolha antiga', async () => {
   historyResponses = [
     [ev({ id: 'claude:1', text: 'oi' }), ev({ id: 'queued-a', text: 'fila', queued_delivered: false })],
-    [ev({ id: 'transfer:claude:1', text: 'oi' }), ev({ id: 'handoff:1', kind: 'handoff', text: '' })],
+    [
+      ev({ id: 'transfer:claude:1', text: 'oi' }),
+      ev({ id: 'handoff:1', kind: 'handoff', text: '' }),
+      ev({ id: 'queued-nova', text: 'nova', queued_delivered: false }),
+    ],
   ];
   const chat = chatStore('srv1', 'sess');
   chat.setIdentity({ provider: 'kimi', jsonl: '/p/k.jsonl', lifecycle_id: 'k:1' });
@@ -2642,7 +2646,9 @@ test('applySteer atrasado de antes do rebind não ressuscita bolha antiga', asyn
   // Resposta atrasada do steer chega enquanto o novo histórico está em voo (e também depois dele): ignorada.
   chat.applySteer({ queued_ids: ['queued-a'] }, genBefore);
   await tick();
-  chat.applySteer({ queued_ids: ['queued-a'] }, genBefore);
-  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1']);
+  const revAfter = chat.use.getState().eventsRevision;
+  chat.applySteer({ promoted: true, queued_ids: ['queued-a'] }, genBefore);
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1', 'queued-nova']);
+  expect(chat.use.getState().eventsRevision).toBe(revAfter);
   chat.release();
 });

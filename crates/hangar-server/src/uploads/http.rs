@@ -48,6 +48,24 @@ fn modified_s(meta: &std::fs::Metadata) -> Option<f64> {
 }
 
 fn transcript_started_s(path: &std::path::Path) -> Option<f64> {
+    use std::io::{BufRead, BufReader, Read};
+    if let Ok(file) = std::fs::File::open(path) {
+        let mut reader = BufReader::new(file.take(8 * 1024));
+        let mut line = String::new();
+        for _ in 0..8 {
+            line.clear();
+            let Ok(read) = reader.read_line(&mut line) else { break };
+            if read == 0 { break; }
+            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                if let Some(ts) = value["time"].as_f64().filter(|n| n.is_finite() && *n > 0.0) {
+                    return Some(if ts > 1e11 { ts / 1000.0 } else { ts });
+                }
+                if let Some(ts) = value["timestamp"].as_f64().filter(|n| n.is_finite() && *n > 0.0) {
+                    return Some(if ts > 1e11 { ts / 1000.0 } else { ts });
+                }
+            }
+        }
+    }
     let at = std::fs::metadata(path).ok()?.created().ok()?;
     at.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs_f64())
 }

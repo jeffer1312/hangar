@@ -821,6 +821,7 @@ pub struct Hangar {
     history_installed: bool,
     /// Próximo `/history` substitui os eventos no lugar (reset ou troca de harness), sem esvaziar a tela antes.
     replace_on_history: bool,
+    replace_retry: u8,
     stream_caught_up: bool,
     /// Retido até o stream assentar, para o estado, o mod e a fila não empurrarem a conversa depois.
     held_history: Option<Envelope>,
@@ -1447,7 +1448,7 @@ impl Hangar {
             chat: Chat::default(), list_task: None, session_task: None, history_task: None,
             address, token, unsaved_connection: None, connection_focus, root_focus, composer, composer_placeholder: String::new(), _input_subscription: input_subscription, _keyboard_subscription: keyboard_subscription,
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
-            history_installed: false, replace_on_history: false, stream_caught_up: false, held_history: None, pending_chat: Vec::new(),
+            history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, held_history: None, pending_chat: Vec::new(),
             history_limit: 400, has_older: false, etag: None, error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
@@ -1876,6 +1877,7 @@ impl Hangar {
         self.history_started = false;
         self.history_installed = false;
         self.replace_on_history = false;
+        self.replace_retry = 0;
         (self.stream_caught_up, self.held_history) = (false, None);
         self.pending_chat.clear();
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
@@ -1968,6 +1970,7 @@ impl Hangar {
         self.history_started = false;
         self.history_installed = false;
         self.replace_on_history = false;
+        self.replace_retry = 0;
         (self.stream_caught_up, self.held_history) = (false, None);
         self.pending_chat.clear();
         self.chat_online = false;
@@ -2618,6 +2621,7 @@ impl Hangar {
                                 let mid_handoff = events.is_empty() && self.selected.as_ref().is_some_and(in_active_handoff);
                                 if !mid_handoff {
                                     self.replace_on_history = false;
+                                    self.replace_retry = 0;
                                     replaced = true;
                                     let cleared = events.is_empty();
                                     self.chat.replace_history(events);
@@ -2689,16 +2693,19 @@ impl Hangar {
                             }
                         }
                         // Substituição de histórico que falhou: mantém `replace_on_history` e `pending_chat` retidos
-                        // (para nunca aplicar quadros do novo harness sobre as mensagens antigas) e reintenta o GET.
+                        // (para nunca aplicar quadros do novo harness sobre as mensagens antigas) e reintenta o GET
+                        // com backoff limitado enquanto o SSE estiver online.
                         if self.replace_on_history {
                             self.history_started = false;
-                            if self.chat_online {
+                            if self.chat_online && self.replace_retry < 3 {
+                                let delay = Duration::from_secs(2u64 << self.replace_retry);
+                                self.replace_retry += 1;
                                 let (selection, revision) = (self.selection, self.revision);
                                 cx.spawn_in(window, async move |this, cx| {
-                                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                                    cx.background_executor().timer(delay).await;
                                     let _ = this.update_in(cx, |this, _window, cx| {
                                         if this.selection == selection && this.revision == revision
-                                            && this.replace_on_history && !this.history_started
+                                            && this.chat_online && this.replace_on_history && !this.history_started
                                         {
                                             this.load_history(cx);
                                         }
@@ -2997,12 +3004,23 @@ impl Hangar {
             for session in &self.sessions {
                 // Destino com texto ou anexos (mesma vida religada) fica como está, e o de antes não se perde.
                 if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session) {
+                    let mut moved_uploads = false;
                     if !self.drafts.contains_key(&to)
                         && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
                     if !self.attachments.contains_key(&to)
-                        && let Some(list) = self.attachments.remove(&from) { self.attachments.insert(to.clone(), list); }
+                        && let Some(list) = self.attachments.remove(&from) {
+                        self.attachments.insert(to.clone(), list);
+                        moved_uploads = true;
+                    }
                     if !self.uploading.contains_key(&to)
-                        && let Some(batch) = self.uploading.remove(&from) { self.uploading.insert(to, batch); }
+                        && let Some(batch) = self.uploading.remove(&from) {
+                        self.uploading.insert(to.clone(), batch);
+                        moved_uploads = true;
+                    }
+                    // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
+                    if moved_uploads || self.delivery.pending(&from) {
+                        self.delivery.rekey(&from, &to);
+                    }
                 }
             }
         }
@@ -3110,6 +3128,7 @@ impl Hangar {
         self.error = None;
         let has_rows = !self.chat.events.is_empty() || !self.row_ids.is_empty();
         self.replace_on_history = has_rows;
+        self.replace_retry = 0;
         self.history_started = false;
         self.history_installed = has_rows;
         self.stream_caught_up = has_rows;
@@ -3491,6 +3510,7 @@ impl Hangar {
                 self.clear_visible_preview();
                 self.pending_chat.clear();
                 self.replace_on_history = true;
+                self.replace_retry = 0;
                 self.history_started = false;
                 self.history_installed = had_rows;
                 self.etag = None;
