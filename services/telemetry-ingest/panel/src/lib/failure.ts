@@ -2,7 +2,16 @@
 // Importa com a extensão: o teste roda direto no node, sem bundler.
 import { AFTER_LABEL, AGENTS, CAUSES, CLI_LABEL, CLIENT_CODE_LABEL, CLIENT_READ_LABEL, CONTEXT_LABEL, HEALTH_CODES, INSTALL_LABEL, MACHINE_LABEL,
   OS_LABEL, SCREEN_FAILURE_TITLE, SCREEN_FAMILY_TITLE, SCREEN_LABEL, STEP_LABEL, TOOLS, VALUES } from "./labels.ts";
+import { stampTime } from "./format.ts";
 import type { FailureRecord } from "./types";
+
+export const ACTIVE_HOURS = 48;
+// Ordem "Ativos agora": o que apareceu nas últimas 48 h primeiro; um erro antigo e grande não fica no topo para sempre.
+export function splitActive(records: FailureRecord[], now = Date.now()) {
+  const cut = now - ACTIVE_HOURS * 3600000;
+  const order = (xs: FailureRecord[]) => xs.sort((a, b) => b.machines - a.machines || b.count - a.count);
+  return { active: order(records.filter(r => stampTime(r.last) >= cut)), stopped: order(records.filter(r => !(stampTime(r.last) >= cut))) };
+}
 
 export const has = (o: object, k: string) => Object.hasOwn(o, k);
 const say = (values: Record<string, string> | null, v: string) => (values && has(values, v) ? values[v] : v);

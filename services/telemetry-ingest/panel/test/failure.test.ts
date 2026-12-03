@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { afterText, happened, headline, lowerFirst, originOf, skewText, stateRows, stepText } from "../src/lib/failure.ts";
+import { afterText, happened, headline, lowerFirst, originOf, skewText, splitActive, stateRows, stepText } from "../src/lib/failure.ts";
 import { CAUSES, CLIENT_CODE_LABEL, FEATURE_ICON, SCREEN_LABEL, TOOLS, VALUES } from "../src/lib/labels.ts";
 import type { FailureRecord } from "../src/lib/types.ts";
 
@@ -155,4 +155,16 @@ test("origem da falha: ferramenta do agente, servidor ou app", () => {
   assert.equal(originOf(rec({ event: "health.state" })), "server");
   assert.equal(originOf(rec({ event: "http.action" })), "server");
   assert.equal(originOf(rec({ event: "sse.caiu" })), "app");
+});
+
+test("Ativos agora: o visto nas últimas 48 h vem antes, por máquinas e vezes; o resto fica no grupo de baixo", () => {
+  const now = Date.parse("2026-12-03T12:00:00Z");
+  const old = rec({ event: "health.plugin", machines: 11, count: 4737, last: "2026-11-30 09:00:00", last_version: "0.1.0.12584" });
+  const fewMachines = rec({ event: "a", machines: 2, count: 50, last: "2026-12-03 11:00:00" });
+  const moreCount = rec({ event: "b", machines: 3, count: 9, last: "2026-12-01 12:30:00" });
+  const lessCount = rec({ event: "c", machines: 3, count: 4, last: "2026-12-02 08:00:00" });
+  const edge = rec({ event: "d", machines: 1, count: 1, last: "2026-12-01 11:59:59" });
+  const { active, stopped } = splitActive([old, lessCount, edge, fewMachines, moreCount], now);
+  assert.deepEqual(active.map(r => r.event), ["b", "c", "a"]);
+  assert.deepEqual(stopped.map(r => r.event), ["health.plugin", "d"]);
 });

@@ -201,7 +201,8 @@ pub fn is_bad_value(error: &sqlx::Error) -> bool {
 
 /// Assinatura de falha agregada: nível, evento, codigo, etapa, erro_tipo, vezes, máquinas, versões,
 /// sistemas, primeira e última vez, a amostra (horário, campos, passos, retratos, desfecho e lote), ação, total de
-/// assinaturas antes do corte, se alguma contagem bateu no teto e a causa.
+/// assinaturas antes do corte, se alguma contagem bateu no teto e a causa. A versão da última vez vai junto da amostra
+/// no JSON: o `FromRow` do sqlx para em 16 colunas.
 type RecordRow = (
     String, String, Option<String>, Option<String>, Option<String>, i64, i64, Vec<String>, Vec<String>, String, String,
     Json<serde_json::Value>, Option<String>, i64, bool, Option<String>,
@@ -392,7 +393,8 @@ async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Va
              SELECT CASE WHEN bool_or(level = 'error') THEN 'error' ELSE 'warn' END AS level, event, codigo, etapa, erro_tipo,
                     LEAST(sum(count), 9223372036854775807)::bigint AS count, count(DISTINCT machine_id) AS machines,
                     array_agg(DISTINCT version ORDER BY version) AS versions, array_agg(DISTINCT os ORDER BY os) AS os,
-                    min(first_ts) AS first_ts, max(last_ts) AS last_ts, action, causa, count(*) OVER () AS total, bool_or(capped) AS capped
+                    min(first_ts) AS first_ts, max(last_ts) AS last_ts, action, causa, count(*) OVER () AS total, bool_or(capped) AS capped,
+                    (array_agg(version ORDER BY last_ts DESC, version DESC))[1] AS last_version
              FROM r GROUP BY event, codigo, etapa, erro_tipo, action, causa
              ORDER BY machines DESC, count DESC, event, action, causa LIMIT 300),
          s AS (
@@ -408,7 +410,7 @@ async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Va
                 jsonb_build_object('at', to_char(s.first_ts, 'YYYY-MM-DD HH24:MI:SS'), 'fields', s.fields, 'trail', s.trail,
                     'trail_last', s.trail_last, 'ctx_first', coalesce(s.ctx_first, '{}'), 'ctx_last', coalesce(s.ctx_last, '{}'),
                     'after', s.after, 'batch', jsonb_build_object('version', s.version, 'commit', s.\"commit\", 'install', s.install,
-                        'os', s.os, 'clock_skew_s', s.clock_skew_s, 'machine', s.machine)),
+                        'os', s.os, 'clock_skew_s', s.clock_skew_s, 'machine', s.machine), 'last_version', g.last_version),
                 g.action, g.total, g.capped, g.causa
          FROM g JOIN s ON s.event = g.event AND s.codigo IS NOT DISTINCT FROM g.codigo AND s.etapa IS NOT DISTINCT FROM g.etapa
               AND s.erro_tipo IS NOT DISTINCT FROM g.erro_tipo AND s.action IS NOT DISTINCT FROM g.action
@@ -484,7 +486,7 @@ async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Va
             let daily = daily_of.remove(&(r.1.clone(), r.2.clone(), r.3.clone(), r.4.clone(), r.12.clone(), r.15.clone())).unwrap_or_default();
             json!({
                 "level": r.0, "event": r.1, "codigo": r.2, "etapa": r.3, "erro_tipo": r.4, "action": r.12, "count": r.5, "machines": r.6,
-                "versions": r.7, "os": r.8, "first": r.9, "last": r.10,
+                "versions": r.7, "os": r.8, "first": r.9, "last": r.10, "last_version": r.11.0["last_version"],
                 "sample_at": r.11.0["at"], "fields": r.11.0["fields"], "trail": r.11.0["trail"], "daily": daily,
                 "trail_last": r.11.0["trail_last"], "ctx_first": r.11.0["ctx_first"], "ctx_last": r.11.0["ctx_last"],
                 "after": r.11.0["after"], "batch": r.11.0["batch"], "capped": r.14,

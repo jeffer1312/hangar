@@ -15,9 +15,11 @@ export function localStamp(iso: string, now = new Date()) {
 }
 export const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+// Horário UTC "AAAA-MM-DD HH:MM:SS" em milissegundos; NaN se não for desse formato.
+export const stampTime = (stamp: string) => Date.parse(stamp.replace(" ", "T") + "Z");
 // Tempo desde um horário UTC "AAAA-MM-DD HH:MM:SS".
 export function ago(stamp: string, now = Date.now()) {
-  const t = Date.parse(stamp.replace(" ", "T") + "Z");
+  const t = stampTime(stamp);
   if (!Number.isFinite(t)) return stamp;
   const min = Math.max(0, Math.round((now - t) / 60000));
   if (min < 1) return "agora";
