@@ -480,6 +480,25 @@ async fn undoing_a_replacement_brings_back_the_copy_and_leaves_its_neighbours() 
     assert_eq!(left.len(), 2, "sem pastas temporárias: {left:?}");
 }
 #[tokio::test]
+async fn a_managed_plugin_the_source_dropped_stays_off_after_a_replacement() {
+    let f = Fixture::new();
+    let fake = f.prepare();
+    let (p, m) = divergent_target(&f, &fake);
+    let mut legacy = p.clone();
+    legacy["pluginId"] = json!("legacy@market");
+    legacy["name"] = json!("legacy");
+    fake.set(&f.target, vec![p, legacy.clone()], vec![m]);
+    std::fs::write(f.market.join(".agents/plugins/marketplace.json"), json!({"plugins":[{"name":"sample"},{"name":"legacy"}]}).to_string()).unwrap();
+    fake.only_target.lock().unwrap().push(legacy);
+    let path = f.market.to_string_lossy().into_owned();
+    let path = if cfg!(windows) { path.to_lowercase() } else { path };
+    let old = json!({"plugins":{"legacy@market":{"origem":{"type":"local","source":path}}}});
+    sync(f.paths(), &old, &fake).await;
+    let target = fake.target();
+    let legacy = target.plugins.iter().find(|p| p["pluginId"] == "legacy@market").unwrap();
+    assert_eq!(legacy["enabled"], false);
+}
+#[tokio::test]
 async fn failed_reinstall_after_a_replacement_is_retried_and_keeps_the_choice() {
     let f = Fixture::new();
     let mut fake = f.prepare();

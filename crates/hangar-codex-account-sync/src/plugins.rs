@@ -1222,6 +1222,8 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
             }
         }
     }
+    // Gerenciado que a origem deixou de ter: a desativação vence a volta ao estado anterior.
+    own.retain(|id, _| !desired.contains_key(id));
     write_enabled(&paths, &desired, native, &mut issues).await;
     if !write_enabled(&paths, &own, native, &mut issues).await {
         unconfirmed.extend(own.keys().filter_map(|id| swap.market_of(id)));
