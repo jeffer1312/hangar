@@ -2213,8 +2213,9 @@ fn fill_menu(menu: PopupMenu, hangar: &WeakEntity<Hangar>, target: &Target, sess
         let label = if idle { label } else { format!("{label} · {}", web("modo_so_ociosa")) };
         item(label, |this, target, window, cx| this.confirm_mode(target, window, cx)).disabled(!idle)
     });
-    // Relança na mesma conversa com o comando de hoje (plugin, nome, conta); só Claude e parada, como a troca de modo.
-    let reload = (session.provider == "claude").then(|| {
+    // Relança na mesma conversa com o comando de hoje (plugin, nome, conta); só parada, como a troca de modo. O Codex só
+    // sem terminal: com terminal o servidor recusa.
+    let reload = (session.provider == "claude" || session.provider == "codex" && session.headless).then(|| {
         let label = if idle { tr("reload") } else { format!("{} · {}", tr("reload"), web("modo_so_ociosa")) };
         item(label, |this, target, window, cx| this.confirm_reload(target, window, cx)).disabled(!idle)
     });
