@@ -411,12 +411,9 @@ fn select_within_budget(
         })
     };
     let reserve = serde_json::to_vec(&notice(summary(messages.len(), messages.len())))?.len() + 256;
-    let mut remaining = budget.checked_sub(reserve).ok_or_else(|| {
-        TransferError::new("session_transfer_context_budget_exceeded").with_params(json!({
-            "estimated": reserve as u64,
-            "limit": budget as u64,
-        }))
-    })?;
+    let mut remaining = budget
+        .checked_sub(reserve)
+        .ok_or_else(|| TransferError::new("session_transfer_context_budget_exceeded"))?;
     let mut selected = BTreeSet::new();
     let mut try_add = |index: usize| -> Result<(), TransferError> {
         if selected.contains(&index) {

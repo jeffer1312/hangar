@@ -288,18 +288,18 @@ async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, Failure> + 
 
 /// Onde os anexos de uma sessão são lidos e gravados. Local, também as imagens citadas e as do transcript vêm do disco.
 #[derive(Clone)]
-pub(super) enum Uploads { Local { dir: PathBuf, cwd: PathBuf, jsonl: PathBuf }, Remote }
+pub(super) enum Uploads { Local { dir: PathBuf, cwd: PathBuf, jsonl: PathBuf, use_api_list: bool }, Remote }
 
 impl Uploads {
     pub(super) async fn list(&self, api: &Api, name: &str) -> Result<Vec<UploadFile>, Failure> {
         match self {
-            Uploads::Local { dir, .. } => { let dir = dir.clone(); blocking(move || Ok(list(&dir))).await }
-            Uploads::Remote => api.uploads(name).await,
+            Uploads::Local { dir, use_api_list: false, .. } => { let dir = dir.clone(); blocking(move || Ok(list(&dir))).await }
+            Uploads::Local { use_api_list: true, .. } | Uploads::Remote => api.uploads(name).await,
         }
     }
 
     pub(super) async fn fetch(&self, api: &Api, name: &str, source: &Source) -> Result<Vec<u8>, Failure> {
-        let Uploads::Local { dir, cwd, jsonl } = self else { return api.fetch(name, source).await };
+        let Uploads::Local { dir, cwd, jsonl, .. } = self else { return api.fetch(name, source).await };
         let (dir, cwd, jsonl, local) = (dir.clone(), cwd.clone(), jsonl.clone(), source.clone());
         // `None`: não deu para ler daqui; o backend responde, com o erro dele se for o caso.
         let read = blocking(move || Ok(match local {
@@ -342,7 +342,7 @@ impl Uploads {
     pub(super) async fn download(&self, api: &Api, name: &str, source: &Source, target: PathBuf, report: impl FnMut(u64, Option<u64>) + Send)
         -> Result<Option<PathBuf>, crate::api::download::DownloadError> {
         enum Here { File(PathBuf), Bytes(Vec<u8>) }
-        let Uploads::Local { dir, cwd, jsonl } = self else { return api.download(name, source, target, report).await };
+        let Uploads::Local { dir, cwd, jsonl, .. } = self else { return api.download(name, source, target, report).await };
         let (dir, cwd, jsonl, local) = (dir.clone(), cwd.clone(), jsonl.clone(), source.clone());
         // `None`: não dá para ler daqui; o backend responde, com o erro dele se for o caso.
         let here = blocking(move || Ok(match local {
@@ -514,7 +514,16 @@ impl Hangar {
             let id = upload_session_id(key)?;
             let dir = uploads_dir(&std::env::home_dir()?, &real, &id)?;
             let jsonl = if key.jsonl.starts_with("opening:") { PathBuf::new() } else { PathBuf::from(&key.jsonl) };
-            Some(Uploads::Local { dir, cwd: real, jsonl })
+            let open = self.selected.as_ref().filter(|s| s.name == key.name && self.session_server().as_deref() == Some(key.server.as_str()));
+            let provider = open
+                .or_else(|| self.sessions_of(&key.server).iter().find(|s| s.name == key.name))
+                .map(|s| s.provider.as_str());
+            // Antigravity e Kimi podem ter anexos pré-transcript na pasta do nome da sessão:
+            // o backend combina as duas pastas respeitando a janela do `Fallback`.
+            let use_api_list = !key.jsonl.starts_with("opening:")
+                && id != key.name
+                && matches!(provider, Some("antigravity" | "kimi"));
+            Some(Uploads::Local { dir, cwd: real, jsonl, use_api_list })
         });
         local.unwrap_or(Uploads::Remote)
     }
@@ -674,7 +683,7 @@ mod tests {
         std::fs::create_dir_all(cwd.join("out")).unwrap();
         std::fs::write(dir.join("1-a.pdf"), b"x").unwrap();
         std::fs::write(cwd.join("out/r.pdf"), b"x").unwrap();
-        let local = super::Uploads::Local { dir: dir.clone(), cwd: std::fs::canonicalize(&cwd).unwrap(), jsonl: PathBuf::new() };
+        let local = super::Uploads::Local { dir: dir.clone(), cwd: std::fs::canonicalize(&cwd).unwrap(), jsonl: PathBuf::new(), use_api_list: false };
         assert_eq!(local.local_path(&super::Source::Upload("1-a.pdf".into())), Some(std::fs::canonicalize(dir.join("1-a.pdf")).unwrap()));
         assert_eq!(local.local_path(&super::Source::Cited("out/r.pdf".into())), Some(std::fs::canonicalize(cwd.join("out/r.pdf")).unwrap()));
         assert_eq!(local.local_path(&super::Source::Upload("../repo/out/r.pdf".into())), None);

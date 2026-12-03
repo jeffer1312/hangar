@@ -334,15 +334,15 @@ fn media_wait(status: Option<u16>, body: Option<&Value>) -> MediaWait {
 }
 
 fn format_context_tokens(count: u64) -> String {
-    if count >= 1_000_000 {
-        let tenths = (count + 50_000) / 100_000;
+    if count >= 999_500 {
+        let tenths = count.saturating_add(50_000) / 100_000;
         if tenths.is_multiple_of(10) {
             format!("{}M", tenths / 10)
         } else {
             format!("{}.{}M", tenths / 10, tenths % 10)
         }
     } else if count >= 1_000 {
-        format!("{}k", (count + 500) / 1_000)
+        format!("{}k", count.saturating_add(500) / 1_000)
     } else {
         count.to_string()
     }

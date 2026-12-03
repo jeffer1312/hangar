@@ -2568,3 +2568,61 @@ test('trocar de harness mantém a conversa visível até o novo histórico chega
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1']);
   chat.release();
 });
+
+test('troca de harness com jsonl nulo não reseta a conversa quando o novo transcript nasce depois', async () => {
+  historyResponses = [
+    [ev({ id: 'claude:1', text: 'oi' })],
+    [ev({ id: 'transfer:claude:1', text: 'oi' }), ev({ id: 'handoff:1', kind: 'handoff', text: '' })],
+    [ev({ id: 'transfer:claude:1', text: 'oi' }), ev({ id: 'handoff:1', kind: 'handoff', text: '' }), ev({ id: 'kimi:2', text: 'ok' })],
+  ];
+  const chat = chatStore('srv1', 'sess');
+  chat.setIdentity({ provider: 'claude', jsonl: '/p/a.jsonl', lifecycle_id: 'k:1' });
+  chat.retain();
+  await tick();
+
+  chat.setIdentity({ provider: 'kimi', jsonl: null, lifecycle_id: 'k:2' });
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1']);
+
+  chat.setIdentity({ provider: 'kimi', jsonl: '/p/kimi.jsonl', lifecycle_id: 'k:2' });
+  // Não pode limpar a lista (resetConversation) quando o primeiro transcript do novo harness aparece.
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1']);
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1', 'kimi:2']);
+  chat.release();
+});
+
+test('rebind após 4xx no SSE limpa sseRecusado e não abre SSE enquanto o novo histórico falhar', async () => {
+  let call = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      call++;
+      if (call === 1) return new Response(JSON.stringify([ev({ id: 'claude:1', text: 'oi' })]), { status: 200 });
+      if (call === 2) return new Response(JSON.stringify({ detail: 'indisponível' }), { status: 503 });
+      return new Response(
+        JSON.stringify([ev({ id: 'transfer:claude:1', text: 'oi' }), ev({ id: 'handoff:1', kind: 'handoff', text: '' })]),
+        { status: 200 },
+      );
+    }),
+  );
+  const chat = chatStore('srv1', 'sess');
+  chat.setIdentity({ provider: 'claude', jsonl: '/p/a.jsonl', lifecycle_id: 'k:1' });
+  chat.retain();
+  await tick();
+  const sseBefore = created.length;
+
+  chat.use.setState({ sseRecusado: true });
+  chat.setIdentity({ provider: 'codex', jsonl: '/p/rollout.jsonl', lifecycle_id: 'k:2' });
+  expect(chat.use.getState().sseRecusado).toBe(false);
+  await tick();
+  // Como o /history falhou com replaceOnHistory ativo, não pode abrir SSE sobre os eventos antigos.
+  expect(created.length).toBe(sseBefore);
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['claude:1']);
+
+  chat.retry();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1']);
+  expect(created.length).toBe(sseBefore + 1);
+  chat.release();
+});

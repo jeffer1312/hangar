@@ -476,7 +476,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const load = baseLoaded ? syncTail() : loadHistory();
     const g = histGen;
     void load.then(() => {
-      if (alive && foreground && g === histGen && !es && !useChatStore.getState().sseRecusado) connectSSE();
+      if (alive && foreground && g === histGen && !es && !replaceOnHistory && !useChatStore.getState().sseRecusado) connectSSE();
     });
   }
 
@@ -1058,7 +1058,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     clearTimeout(retryTimer);
     clearTimeout(queueAbsentTimer);
     clearTimeout(pensamentoTimer);
+    pensamentoTimer = undefined;
     clearTimeout(ferramentaTimer);
+    ferramentaTimer = undefined;
     cancelPreviewDrop();
     dropQueuedPreview();
     lastEventId = null;
@@ -1076,13 +1078,17 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   function rebindConversation() {
     histGen++;
+    sseAttempt++;
     histAbort?.abort();
     es?.close();
     es = null;
     clearTimeout(retryTimer);
+    retryDelay = SSE_RETRY_MIN_MS;
     clearTimeout(queueAbsentTimer);
     clearTimeout(pensamentoTimer);
+    pensamentoTimer = undefined;
     clearTimeout(ferramentaTimer);
+    ferramentaTimer = undefined;
     cancelPreviewDrop();
     dropQueuedPreview();
     lastEventId = null;
@@ -1095,6 +1101,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     previewMd = false;
     previewFull = false;
     useChatStore.setState({
+      sseRecusado: false,
       pluginUi: null,
       pluginUiError: null,
       pensamento: '',
@@ -1136,8 +1143,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
           || identity.lifecycle_id && next.lifecycle_id && next.lifecycle_id !== identity.lifecycle_id)) resetConversation();
       else if (!identity?.jsonl && next.jsonl && baseLoaded && alive && foreground) void loadHistory();
       // Linha sem um campo não apaga o que já se sabia: o próximo valor diferente ainda reinicia a conversa.
-      // Só `jsonl: null` com `tracked: false` (/clear voltando para Opening sem arquivo novo) zera o jsonl guardado.
-      identity = { jsonl: cleared ? null : (next.jsonl || identity?.jsonl), tracked: next.tracked ?? identity?.tracked,
+      // Só `/clear` voltando para Opening sem arquivo novo ou troca de harness limpa o jsonl anterior.
+      identity = { jsonl: (cleared || harnessChanged) ? (next.jsonl ?? null) : (next.jsonl || identity?.jsonl), tracked: next.tracked ?? identity?.tracked,
         lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider,
         headless: next.headless ?? identity?.headless };
     },

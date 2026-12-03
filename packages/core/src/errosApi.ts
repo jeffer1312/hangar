@@ -18,12 +18,8 @@ export interface EnvelopeErro {
   msg: string;
 }
 
-/**
- * Resolve params aninhados: envelope {code, params, msg} ou {sessao, erro}; tambem arrays
- * (avisos compostos); sem isto o Paraglide renderizaria [object Object] no template.
- */
 function formatContextTokens(count: number): string {
-  if (count >= 1_000_000) {
+  if (count >= 999_500) {
     const tenths = Math.round(count / 100_000);
     return tenths % 10 === 0 ? `${tenths / 10}M` : `${(tenths / 10).toFixed(1)}M`;
   }
@@ -31,6 +27,10 @@ function formatContextTokens(count: number): string {
   return String(Math.round(count));
 }
 
+/**
+ * Resolve params aninhados: envelope {code, params, msg} ou {sessao, erro}; tambem arrays
+ * (avisos compostos); sem isto o Paraglide renderizaria [object Object] no template.
+ */
 function fmtParam(v: unknown): string {
   if (Array.isArray(v)) return v.map(fmtParam).join('; ');
   if (v && typeof v === 'object') {
@@ -662,8 +662,8 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   // Troca de agente em curso: o Python recusa com este código, e o Rust o repassa nas rotas dos mods.
   session_transfer_busy: () => m.session_transfer_busy(),
   session_transfer_context_budget_exceeded: (p) => {
-    const estimated = Number(p.estimated);
-    const limit = Number(p.limit);
+    const estimated = typeof p.estimated === 'number' ? p.estimated : Number.NaN;
+    const limit = typeof p.limit === 'number' ? p.limit : Number.NaN;
     if (Number.isFinite(estimated) && estimated > 0 && Number.isFinite(limit) && limit > 0) {
       return m.session_transfer_context_budget_exceeded_detail({
         estimated: formatContextTokens(estimated),
