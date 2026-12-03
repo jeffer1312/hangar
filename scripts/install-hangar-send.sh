@@ -206,9 +206,11 @@ fi
 # Agentes das skills (ex.: preparar-plano da orquestrar): link no Claude, .toml em cada home do Codex.
 srv agents-install --root "$REPO"
 
-# O texto do bloco Sessões-irmãs vem dentro do hangar-server (crates/hangar-registration/src/claude_md_block.md),
-# que também o regrava ao subir: a atualização por pacote o leva sem rodar este script.
-srv claude-md-block </dev/null
+# O texto do bloco Sessões-irmãs vem dentro do hangar-server, que também o regrava ao subir: a atualização por
+# pacote o leva sem rodar este script. No checkout o texto vai pela entrada, porque o binário pode ser anterior a
+# ele e recusar a entrada vazia.
+block_text="$REPO/crates/hangar-registration/src/claude_md_block.md"
+if [ -f "$block_text" ]; then srv claude-md-block <"$block_text"; else srv claude-md-block </dev/null; fi
 
 # Trava de vazamento: toda máquina que instala o hangar-send liga também os hooks git versionados
 # (scripts/hooks/), senão o clone novo commita nome interno sem nada recusar. O pacote não é clone.

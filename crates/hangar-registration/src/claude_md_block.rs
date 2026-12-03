@@ -45,11 +45,15 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
     }
 }
 
-/// Na subida do servidor: só onde o Claude Code já tem pasta; grava apenas quando o texto mudou.
+/// Na subida do servidor: só troca o bloco que o instalador já marcou, e só quando o texto mudou. Acrescentar
+/// fica com o instalador: um CLAUDE.md escrito à mão com a seção sem marcas ganharia uma segunda cópia.
 pub fn refresh(home: &Path) -> Result<(), String> {
-    let dir = home.join(".claude");
-    if !dir.is_dir() { return Ok(()); }
-    match update(&dir.join("CLAUDE.md"), BLOCK.trim_end_matches(['\n', '\r']))? {
+    let file = home.join(".claude").join("CLAUDE.md");
+    match std::fs::read(&file) {
+        Ok(raw) if raw.windows(START.len()).any(|window| window == START.as_bytes()) => {}
+        _ => return Ok(()),
+    }
+    match update(&file, BLOCK.trim_end_matches(['\n', '\r']))? {
         Outcome::Unclosed => Err("CLAUDE.md tem o início do bloco Sessões-irmãs sem o fim".to_owned()),
         Outcome::Replaced | Outcome::Appended => Ok(()),
     }

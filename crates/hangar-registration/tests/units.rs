@@ -289,13 +289,16 @@ fn block_without_text_on_stdin_writes_the_built_in_block() {
     assert!(text.contains(claude_md_block::START) && text.contains(claude_md_block::END), "{text}");
 }
 
-/// A subida só grava onde o Claude Code já tem pasta, e troca o bloco velho pelo desta versão.
+/// A subida só troca bloco já marcado: sem marca, nem cria nem acrescenta.
 #[test]
-fn refresh_replaces_an_old_block_and_skips_homes_without_claude() {
+fn refresh_replaces_an_old_block_and_leaves_unmarked_files() {
     let dir = tempfile::tempdir().unwrap();
     claude_md_block::refresh(dir.path()).unwrap();
     assert!(!dir.path().join(".claude").exists());
     let file = dir.path().join(".claude/CLAUDE.md");
+    write(&file, "# Sessões-irmãs escrita à mão\n");
+    claude_md_block::refresh(dir.path()).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Sessões-irmãs escrita à mão\n");
     write(&file, "antes\n<!-- claude-pocket:sessoes-irmas:start -->\nvelho\n<!-- claude-pocket:sessoes-irmas:end -->\ndepois\n");
     claude_md_block::refresh(dir.path()).unwrap();
     let text = std::fs::read_to_string(&file).unwrap();

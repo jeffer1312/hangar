@@ -725,6 +725,16 @@ fn cut(text: &str, max: usize) -> String {
     cut
 }
 
+/// O fim do texto, onde fica a explicação da pergunta; começa numa linha inteira quando há quebra no trecho.
+fn tail(text: &str, max: usize) -> String {
+    let text = text.trim();
+    let count = text.chars().count();
+    if count <= max { return text.to_owned(); }
+    let kept: String = text.chars().skip(count - max).collect();
+    let kept = kept.split_once('\n').map_or(kept.as_str(), |(_, rest)| rest);
+    format!("…{}", kept.trim_start())
+}
+
 /// Perguntas abertas como (texto, opções como (rótulo, descrição)): o formulário inteiro quando há, senão a pergunta
 /// da linha, sem descrição.
 fn asked_items(row: &SessionRow) -> Vec<(String, Vec<(String, String)>)> {
@@ -736,10 +746,10 @@ fn asked_items(row: &SessionRow) -> Vec<(String, Vec<(String, String)>)> {
     }
 }
 
-/// Texto da filha logo antes da pergunta `call`, no mesmo turno; sem a chamada lida, o último do turno.
+/// Texto da filha logo antes da pergunta `call`, no mesmo turno; pergunta sem a chamada não tem contexto.
 /// `None` quando a chamada ainda não está na janela lida: quem chama lê de novo na próxima volta.
 fn context_of(events: &[ChatEvent], call: Option<&str>) -> Option<Option<String>> {
-    let call = call?;
+    let Some(call) = call else { return Some(None) };
     let end = events.iter().rposition(|e| e.kind == ChatKind::ToolUse && e.tool_use_id.as_deref() == Some(call))?;
     // Só o texto colado à chamada: outra ferramenta no meio é de outra pergunta do mesmo turno.
     Some(events[..end].iter().rev().take_while(|e| !matches!(e.kind, ChatKind::UserMsg | ChatKind::ToolUse | ChatKind::ToolResult))
@@ -803,7 +813,7 @@ fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&Inter
         }
     }
     if let Some(context) = context.filter(|context| !context.trim().is_empty()) {
-        text.push_str(&format!("\nContexto da filha:\n{}", cut(context, CONTEXT_CHARS)));
+        text.push_str(&format!("\nContexto da filha:\n{}", tail(context, CONTEXT_CHARS)));
     }
     text.push_str(&format!("\nResponda com child_answer (alvo {child}, interaction_id {id})."));
     text.push_str(&format!("\nSem a tool child_answer: {ANSWER_COMMAND} {child} {id} <n.º da opção | \"{}resposta livre\">.", hangar_delegation::answer::TEXT_PREFIX));
@@ -2128,7 +2138,8 @@ mod tests {
             Contexto da filha:\nAchei duas pastas.\nA src tem o código.\nResponda com child_answer (alvo f, interaction_id q1)."), "{text}");
         let long = "é".repeat(CONTEXT_CHARS + 5);
         let cut = question_message("f", "q1", &row, question, false, Reask::New, Some(&long));
-        assert!(cut.contains(&format!("{}…", "é".repeat(CONTEXT_CHARS))) && !cut.contains(&"é".repeat(CONTEXT_CHARS + 1)), "{cut}");
+        assert!(cut.contains(&format!("…{}", "é".repeat(CONTEXT_CHARS))) && !cut.contains(&"é".repeat(CONTEXT_CHARS + 1)), "{cut}");
+        assert_eq!(tail("começo\nmeio\nfim da explicação", 20), "…fim da explicação");
         assert!(!question_message("f", "q1", &row, question, false, Reask::New, Some("  ")).contains("Contexto da filha"));
         // A decisão usa o texto lido para esta interação, nunca o de outra.
         let mut w = Watcher::default();
@@ -2145,7 +2156,7 @@ mod tests {
         let events = vec![ev(ChatKind::UserMsg, "faz"), ev(ChatKind::AssistantMsg, "antes"), ev(ChatKind::AssistantMsg, "explico as opções"),
             call("AskUserQuestion", "toolu_1")];
         assert_eq!(context_of(&events, Some("toolu_1")), Some(Some("explico as opções".into())));
-        assert_eq!(context_of(&events, None), None);
+        assert_eq!(context_of(&events, None), Some(None));
         assert_eq!(context_of(&events, Some("toolu_2")), None);
         let bare = vec![ev(ChatKind::AssistantMsg, "de outro turno"), ev(ChatKind::UserMsg, "faz"), call("AskUserQuestion", "toolu_1")];
         assert_eq!(context_of(&bare, Some("toolu_1")), Some(None));
