@@ -51,7 +51,9 @@ pub fn refresh(home: &Path) -> Result<(), String> {
     let file = home.join(".claude").join("CLAUDE.md");
     match std::fs::read(&file) {
         Ok(raw) if raw.windows(START.len()).any(|window| window == START.as_bytes()) => {}
-        _ => return Ok(()),
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("não consegui ler {}: {}", file.display(), files::os_error(&error, &file))),
     }
     match update(&file, BLOCK.trim_end_matches(['\n', '\r']))? {
         Outcome::Unclosed => Err("CLAUDE.md tem o início do bloco Sessões-irmãs sem o fim".to_owned()),

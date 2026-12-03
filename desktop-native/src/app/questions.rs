@@ -333,21 +333,28 @@ impl Hangar {
         let (key, seen, name) = (key.to_owned(), seen.to_owned(), target.name.clone());
         let (done, result) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
-            let mut text = None;
+            let mut text = Ok(None);
             for limit in [CONTEXT_TAIL, CONTEXT_TAIL_WIDE] {
-                let Ok(history) = api.history(&name, limit, None).await else { break };
+                let Ok(history) = api.history(&name, limit, None).await else { text = Err(()); break };
                 let events = history.events.unwrap_or_default();
-                text = member_context(&events);
+                let found = member_context(&events);
                 // Cauda menor que o pedido já é a conversa inteira: a janela maior não traria nada novo.
-                if text.is_some() || events.len() < limit { break; }
+                let enough = found.is_some() || events.len() < limit;
+                text = Ok(found);
+                if enough { break; }
             }
             let _ = done.send(text);
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Some(text)) = result.await else { return };
+            let Ok(text) = result.await else { return };
             let _ = this.update(cx, |this, cx| {
                 let Some(item) = this.member_asks.get_mut(&key).filter(|item| item.seen == seen) else { return };
-                item.context = Some(cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx)));
+                match text {
+                    Ok(Some(text)) => item.context = Some(cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx))),
+                    Ok(None) => return,
+                    // Leitura que falhou não vira "sem contexto": o próximo desenho pede de novo.
+                    Err(()) => item.context_asked = false,
+                }
                 cx.notify();
             });
         }).detach();
