@@ -382,8 +382,11 @@ fn agy_ticket_conversation(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessV
         (None, _) => { warn_limited(pane_id, "list_agy_ticket_refused", "nascimento"); AgyTicket::Undated }
         (_, None) => { warn_limited(pane_id, "list_agy_ticket_refused", "ts"); AgyTicket::Undated }
         (Some(born), Some(ts)) if ts < born - TICKET_SLACK => AgyTicket::Absent,
-        _ if cleared => AgyTicket::Cleared,
-        _ => AgyTicket::Valid(sid.unwrap().to_owned()),
+        _ => match (cleared, sid) {
+            (true, _) => AgyTicket::Cleared,
+            (false, Some(sid)) => AgyTicket::Valid(sid.to_owned()),
+            (false, None) => AgyTicket::Absent,
+        },
     }
 }
 

@@ -795,7 +795,9 @@ impl OtherHandle {
                                                         let name = target.name.clone();
                                                         let flight = flight.clone();
                                                         tokio::spawn(async move {
-                                                            let _ = registry.reconcile_other(&name).await;
+                                                            if let Some(Err(error)) = registry.reconcile_other(&name).await {
+                                                                tracing::warn!(session = %name, code = %error.code, "reconciliação do /clear no agy falhou");
+                                                            }
                                                             flight.store(false, Ordering::SeqCst);
                                                         });
                                                     } else {

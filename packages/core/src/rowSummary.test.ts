@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { freshRowSummary, keepRowSummary, pruneRowSummaries, rowSummaryKey, type KeptRowSummary, type RowSummary } from './rowSummary';
+import { freshRowSummary, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, type KeptRowSummary, type RowSummary } from './rowSummary';
 import type { SessionInfo } from './types';
 
 function session(patch: Partial<SessionInfo> = {}): Pick<SessionInfo, 'state' | 'question' | 'label' | 'last_reply' | 'current_tool'> {
@@ -72,6 +72,12 @@ describe('keepRowSummary', () => {
 
     expect(keepRowSummary(cache, key, 'a.jsonl', reply)).toEqual(reply);
     expect(keepRowSummary(cache, key, 'b.jsonl', null)).toBeNull();
+
+    // /clear no Antigravity volta para Opening com jsonl null e tracked false.
+    expect(keepRowSummary(cache, key, 'b.jsonl', reply, true)).toEqual(reply);
+    expect(readRowSummary(cache, key, null, null, false)).toBeNull();
+    expect(keepRowSummary(cache, key, null, null, false)).toBeNull();
+    expect(cache.has(key)).toBe(false);
   });
 
   it('preserva a linha e o transcript conhecido quando o jsonl vem ausente por um instante', () => {
@@ -107,10 +113,14 @@ describe('pruneRowSummaries', () => {
     keepRowSummary(cache, closed, 'b.jsonl', { text: 'B', kind: 'reply' });
     keepRowSummary(cache, offline, 'c.jsonl', { text: 'C', kind: 'reply' });
 
-    pruneRowSummaries(cache, [{ serverId: 's1', name: 'fica' }], new Set(['s1']));
+    pruneRowSummaries(cache, [{ serverId: 's1', name: 'fica' }], new Set(['s1']), new Set(['s1', 's2']));
 
     expect(cache.has(alive)).toBe(true);
     expect(cache.has(closed)).toBe(false);
     expect(cache.has(offline)).toBe(true);
+
+    // Servidor removido de knownServerIds tem suas chaves podadas mesmo sem responder.
+    pruneRowSummaries(cache, [{ serverId: 's1', name: 'fica' }], new Set(['s1']), new Set(['s1']));
+    expect(cache.has(offline)).toBe(false);
   });
 });

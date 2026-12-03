@@ -309,8 +309,12 @@ fn clear_agy_ticket_if_empty(value: &Value, base: &Path, pane: Option<&str>, psm
         || value["session_id"].as_str().is_some_and(|s| !s.is_empty());
     if has_conversation { return Ok(()); }
     let path = base.join(".hangar-agy").join(format!("{key}.json"));
-    let Ok(raw) = fs::read(&path) else { return Ok(()); };
-    let Ok(existing) = serde_json::from_slice::<Value>(&raw) else { return Ok(()); };
+    let raw = match fs::read(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("agy_ticket_unreadable"),
+    };
+    let existing = serde_json::from_slice::<Value>(&raw).map_err(|_| "agy_ticket_unreadable")?;
     let had_session = existing["session_id"].as_str().is_some_and(|s| !s.is_empty());
     if !had_session { return Ok(()); }
     mark_agy_ticket_cleared(&path)
@@ -388,10 +392,14 @@ fn write_agy(value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>
     if let Some(state) = state {
         marker(base, ".hangar-state", conversation, &json!({"state": state, "ts": timestamp()}))?;
     }
-    // Bilhete ausente é a primeira vez do pane; ilegível, a conferência do subagente não roda e o log diz por quê.
+    // Bilhete ausente ou limpo (`/clear`) não tem conversa vinculada; ilegível, a conferência do subagente não roda e o log diz por quê.
     let bound = match fs::read(base.join(".hangar-agy").join(format!("{key}.json"))) {
-        Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().and_then(|ticket| ticket["session_id"].as_str().map(str::to_owned))
-            .or_else(|| { log_failure("agy_hook_error.log", "agy_ticket_unreadable"); None }),
+        Ok(raw) => match serde_json::from_slice::<Value>(&raw) {
+            Ok(ticket) if ticket["cleared"] == Value::Bool(true) => None,
+            Ok(ticket) => ticket["session_id"].as_str().map(str::to_owned)
+                .or_else(|| { log_failure("agy_hook_error.log", "agy_ticket_unreadable"); None }),
+            Err(_) => { log_failure("agy_hook_error.log", "agy_ticket_unreadable"); None }
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => { log_failure("agy_hook_error.log", "agy_ticket_unreadable"); None }
     }.filter(|bound| bound != conversation);

@@ -38,20 +38,50 @@ export function freshRowSummary(
   return null;
 }
 
+function conversationReset(
+  previous: KeptRowSummary | undefined,
+  transcript: string | null,
+  tracked: boolean | undefined,
+): boolean {
+  if (!previous?.jsonl) return false;
+  if (transcript && previous.jsonl !== transcript) return true;
+  // `/clear` no Antigravity volta a sessão para `Opening` (`jsonl: null, tracked: false`).
+  return transcript === null && tracked === false;
+}
+
+/**
+ * Consulta somente-leitura para uso durante o render: nunca muta o cache.
+ */
+export function readRowSummary(
+  cache: ReadonlyMap<string, KeptRowSummary>,
+  key: string,
+  jsonl: string | null | undefined,
+  fresh: RowSummary | null,
+  tracked?: boolean,
+): RowSummary | null {
+  if (fresh) return fresh;
+  const transcript = jsonl?.trim() || null;
+  const previous = cache.get(key);
+  if (!previous || conversationReset(previous, transcript, tracked)) return null;
+  return previous.summary;
+}
+
 /**
  * A linha só troca quando há texto novo: no vão entre etapas ou estados (atividade some entre chamadas, turno começa
  * sem rótulo, parou e a resposta ainda não chegou) segura a anterior, para o card não encolher de 3 para 2 linhas.
- * Só conversa trocada (`/clear`, outro transcript) descarta a guardada; transcript desconhecido preserva o já visto.
+ * Conversa trocada (outro transcript ou `/clear` com `jsonl: null` e `tracked: false`) descarta a guardada;
+ * transcript desconhecido sem `tracked: false` preserva o já visto.
  */
 export function keepRowSummary(
   cache: Map<string, KeptRowSummary>,
   key: string,
   jsonl: string | null | undefined,
   fresh: RowSummary | null,
+  tracked?: boolean,
 ): RowSummary | null {
   const transcript = jsonl?.trim() || null;
   const previous = cache.get(key);
-  if (transcript && previous?.jsonl && previous.jsonl !== transcript) {
+  if (conversationReset(previous, transcript, tracked)) {
     cache.delete(key);
   }
   if (fresh) {
@@ -66,18 +96,20 @@ export function keepRowSummary(
 }
 
 /**
- * Remove do cache sessões encerradas em servidores que responderam nesta rodada; servidores fora do ar mantêm o cache
- * até voltarem.
+ * Remove do cache sessões encerradas em servidores que responderam nesta rodada e sessões de servidores removidos;
+ * servidores temporariamente fora do ar mantêm o cache até voltarem.
  */
 export function pruneRowSummaries(
   cache: Map<string, KeptRowSummary>,
   rows: readonly { serverId: string; name: string; outside?: unknown }[],
   answeredServerIds: ReadonlySet<string>,
+  knownServerIds?: ReadonlySet<string>,
 ): void {
   const live = new Set(rows.map(rowSummaryKey));
   for (const key of cache.keys()) {
     const sep = key.indexOf('::');
     const serverId = sep >= 0 ? key.slice(0, sep) : key;
-    if (!live.has(key) && answeredServerIds.has(serverId)) cache.delete(key);
+    const removedServer = knownServerIds !== undefined && !knownServerIds.has(serverId);
+    if (!live.has(key) && (answeredServerIds.has(serverId) || removedServer)) cache.delete(key);
   }
 }

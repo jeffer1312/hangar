@@ -103,7 +103,10 @@ export function foldTasks(
     }
 
     if (ev.tool_name === 'TodoWrite') {
-      const todos = input['todos'];
+      let todos: unknown = input['todos'];
+      if (typeof todos === 'string') {
+        try { todos = JSON.parse(todos); } catch { continue; }
+      }
       if (!Array.isArray(todos)) continue;
       porId.clear();
       semId.length = 0;

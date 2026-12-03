@@ -1,38 +1,55 @@
 import {
-  freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, rowSummaryKey,
+  freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey,
   type AggSession, type KeptRowSummary, type RowSummary,
 } from '@hangar/core';
 
 // Última segunda linha exibida de cada sessão viva: evita que o card encolha de 3 para 2 linhas quando
 // atividade/rótulo/resposta some entre uma etapa e outra, inclusive quando a linha desmonta no scroll.
+// Somente `trackSessionSummaries` (chamado pelo store de sessões) grava/poda o cache; componentes fazem
+// leitura pura (`readSessionSummary`), evitando mutação em render e contaminação por animações/prévias.
 const kept = new Map<string, KeptRowSummary>();
 // Espelho puro da preferência `current_tool`, atualizado por `stores/rowOptions` para não acoplar
 // `stores/sessions` ao módulo nativo `prefs` (MMKV).
 let currentToolEnabled = false;
 
 export function setKeptSummaryCurrentTool(enabled: boolean): void {
+  if (!enabled && currentToolEnabled) {
+    for (const [key, entry] of kept.entries()) {
+      if (entry.summary.kind === 'working') kept.delete(key);
+    }
+  }
   currentToolEnabled = enabled;
 }
 
 /**
- * Devolve a segunda linha da sessão (nova, ou a última guardada da mesma conversa quando a nova vem vazia).
+ * Leitura pura da segunda linha da sessão para uso no render (nunca muta o cache).
  */
-export function keepSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
-  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options));
+export function readSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
+  if (session.state === 'dead' || isFallenSession(session)) return null;
+  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), session.tracked);
 }
 
 /**
- * Alimenta o cache a cada nova publicação da lista (mesmo com a linha fora da tela) e poda sessões encerradas
- * nos servidores que responderam.
+ * Atualiza o cache para uma sessão viva e devolve a segunda linha resultante.
+ */
+export function keepSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
+  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), session.tracked);
+}
+
+/**
+ * Alimenta o cache a cada nova publicação da lista (mesmo com a linha fora da tela) e poda sessões encerradas,
+ * caídas ou de servidores removidos.
  */
 export function trackSessionSummaries(
   rows: readonly AggSession[],
   answeredServerIds: ReadonlySet<string>,
+  knownServerIds?: ReadonlySet<string>,
   options: { current_tool: boolean } = { current_tool: currentToolEnabled },
 ): void {
-  pruneRowSummaries(kept, rows, answeredServerIds);
-  for (const row of rows) {
-    if (!isFallenSession(row)) keepSessionSummary(row, options);
+  const live = rows.filter((row) => row.state !== 'dead' && !isFallenSession(row));
+  pruneRowSummaries(kept, live, answeredServerIds, knownServerIds);
+  for (const row of live) {
+    keepSessionSummary(row, options);
   }
 }
 

@@ -126,7 +126,10 @@ export function MessageList({
   const { width } = useWindowDimensions();
   const [boxWidth, setBoxWidth] = useState<number | null>(null);
   const recuo = conversationInset(boxWidth ?? width, theme.conversa.coluna, theme.base.space[4], maxReading);
-  const taskColsCap = taskColumns(Math.max(0, (boxWidth ?? width) - 2 * recuo - 2 * theme.base.space[3]), 3);
+  const taskColsCap = taskColumns(
+    Math.max(0, (boxWidth ?? width) - 2 * (theme.base.space[4] + Math.max(0, recuo)) - 2 * theme.base.space[3] - 2),
+    3,
+  );
   const previous = useRef<ConversationProjection | null>(null);
   // O eco preso a uma entrada da fila é a mensagem na tela: a bolha `queued-` dela fica fora, como a do painel.
   const hiddenQueue = useMemo(() => {

@@ -342,10 +342,11 @@ impl RuntimeRegistry {
                     && opening.binding.name == name
                     && opening.spec.surface == crate::session_open::Surface::Terminal =>
             {
-                // A tela do primeiro uso saiu: a vida provisória fecha e a sessão volta a esperar a conversa.
-                let onboarding = self.entries.lock().await.values().any(|entry| entry.name == name
-                    && matches!(&entry.handle, EntryHandle::OtherTerminal { target, .. } if super::super::other_terminal::targets::is_onboarding(target)));
-                if onboarding {
+                // A tela do primeiro uso saiu ou o bilhete foi limpo por `/clear`: fecha a vida anterior e volta a esperar a conversa.
+                let needs_reconcile = self.entries.lock().await.values().any(|entry| entry.name == name
+                    && matches!(&entry.handle, EntryHandle::OtherTerminal { target, .. }
+                        if opening.cleared || super::super::other_terminal::targets::is_onboarding(target)));
+                if needs_reconcile {
                     return Some(self.reconcile_other_entered(name, Some(OtherDiscoveryState::Opening(opening))).await
                         .and(Err(failure("other_terminal_starting"))));
                 }

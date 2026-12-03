@@ -56,7 +56,7 @@ vi.mock('react-native', async (original) => {
 import { SessionsBar } from './SessionsBar';
 import { SessionChip } from './SessionChip';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
-import { clearKeptRowSummaries } from '../sessions/keptSummary';
+import { clearKeptRowSummaries, trackSessionSummaries } from '../sessions/keptSummary';
 import { useUnistyles } from 'react-native-unistyles';
 import * as m from '../../paraglide/messages';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -425,11 +425,19 @@ describe('melhorias opcionais na barra do tablet', () => {
     const moved = moveItem(defaultRowLayout(true).tabs, findPiece(defaultRowLayout(true).tabs, 'summary')!, ['below', 0]);
     if (!moved.ok) throw new Error(moved.refusal.kind);
     const onPick = vi.fn();
-    const draw = (next: AggSession) => act(() => root.render(createElement(SessionChip, { session: next, full: true, selected: undefined, onPick, layout: moved.view })));
+    const draw = (next: AggSession) => {
+      trackSessionSummaries([next], new Set([next.serverId]), new Set([next.serverId]));
+      act(() => root.render(createElement(SessionChip, { session: next, full: true, selected: undefined, onPick, layout: moved.view })));
+    };
     draw({ ...session, state: 'working', label: 'Running command...', jsonl: '/a.pb' });
     expect(container.textContent).toContain('Running command...');
     draw({ ...session, state: 'working', label: null, jsonl: '/a.pb' });
     expect(container.textContent).toContain('Running command...');
+    // Sessão caída não ressuscita o resumo de antes da queda.
+    draw({ ...session, state: 'dead', problema: 'headless_caiu', label: null, jsonl: '/a.pb' });
+    expect(container.textContent).not.toContain('Running command...');
+    // Troca de conversa limpa o resumo guardado.
+    draw({ ...session, state: 'working', label: 'Running command...', jsonl: '/a.pb' });
     draw({ ...session, state: 'idle', last_reply: null, jsonl: '/b.pb' });
     expect(container.textContent).not.toContain('Running command...');
   });

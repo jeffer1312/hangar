@@ -2,7 +2,7 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, currentActivity, cwdParts, intlLocale, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, slotItems, tagHex, trimGroupPrefix,
+  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, slotItems, tagHex, trimGroupPrefix,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -16,7 +16,7 @@ import { StateDot } from '../../ui/StateDot';
 import { accountChip } from '../sessions/accountChip';
 import { AccountGlyph } from '../sessions/SessionPlate';
 import { Flash, lookOf, moreParts, nodeOf, RowLines, type Part, type Parts } from '../sessions/rowParts';
-import { keepSessionSummary } from '../sessions/keptSummary';
+import { readSessionSummary } from '../sessions/keptSummary';
 import { useRowLayoutNow, type RowFlash } from '../../stores/rowLayout';
 import { Sheet } from '../../ui/Sheet';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
@@ -144,7 +144,9 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
       ? new Date(session.last_activity * 1000).toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' })
       : relativeTime(session.last_activity));
   }
-  const summary = keepSessionSummary(session, options)?.text ?? null;
+  const summary = pieceShown(view, 'summary') && !isFallenSession(session)
+    ? (readSessionSummary(session, options)?.text ?? null)
+    : null;
   if (summary) parts.summary = { node: <Text numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1} style={styles.metaText}>{summary}</Text>, join: 'gap' };
   if (session.orphaned_from) parts.orphan = tiny(m.session_orphaned_from({ name: session.orphaned_from }));
   if (session.provider === 'claude' && session.engine && !isOrq(session)) parts.engine = tiny(session.engine, theme.tokens.accent.base);

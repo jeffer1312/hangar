@@ -79,7 +79,7 @@ vi.mock('../../paraglide/messages', async (importOriginal) => ({
 
 import { useUnistyles } from 'react-native-unistyles';
 import { SessionRow } from './SessionRow';
-import { clearKeptRowSummaries } from './keptSummary';
+import { clearKeptRowSummaries, trackSessionSummaries } from './keptSummary';
 import { useRowOptions } from '../../stores/rowOptions';
 import { ROW_OPTIONS, type RowOption } from '@hangar/core';
 import * as msg from '../../paraglide/messages';
@@ -679,9 +679,12 @@ describe('SessionRow', () => {
     const container = document.createElement('div');
     const root = createRoot(container);
     const noop = () => {};
-    const draw = (session: AggSession) => act(async () =>
-      root.render(createElement(SessionRow, { session, mostrarServidor: false, onPress: noop })),
-    );
+    const draw = (session: AggSession) => {
+      trackSessionSummaries([session], new Set([session.serverId]), new Set([session.serverId]));
+      return act(async () =>
+        root.render(createElement(SessionRow, { session, mostrarServidor: false, onPress: noop })),
+      );
+    };
     try {
       await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', label: 'Loading...', jsonl: '/a.pb' });
       let subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Loading...') as HTMLElement | undefined;
@@ -715,9 +718,26 @@ describe('SessionRow', () => {
       expect(subtitle).toBeDefined();
       expect(subtitle?.style.color).toBe(useUnistyles().theme.tokens.text.muted);
 
-      // Troca de conversa (/clear) limpa a segunda linha antiga.
-      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'idle', last_reply: null, jsonl: '/b.pb' });
+      // Troca de conversa (/clear) limpa a segunda linha antiga (tanto por jsonl novo quanto por jsonl null + tracked false).
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'idle', last_reply: null, jsonl: null, tracked: false });
       expect(container.textContent).not.toContain('Confirmar?');
+
+      // Render de prévia/animação fora do store não contamina o cache global.
+      await act(async () =>
+        root.render(createElement(SessionRow, {
+          session: { ...base, serverId: 'news', name: 'sample', state: 'working', label: 'Amostra', jsonl: null },
+          mostrarServidor: false,
+          onPress: noop,
+        })),
+      );
+      await act(async () =>
+        root.render(createElement(SessionRow, {
+          session: { ...base, serverId: 'news', name: 'sample', state: 'idle', label: null, last_reply: null, jsonl: null },
+          mostrarServidor: false,
+          onPress: noop,
+        })),
+      );
+      expect(container.textContent).not.toContain('Amostra');
     } finally {
       act(() => root.unmount());
     }

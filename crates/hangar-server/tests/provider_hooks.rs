@@ -1774,4 +1774,17 @@ fn provider_hooks_agy_statusline_records_the_quota_and_prints_nothing() {
     let after: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
     assert_eq!(after["cleared"], true, "statusline sem conversation_id deve marcar o bilhete como limpo: {after}");
     assert!(after["session_id"].is_null());
+    // A conversa nova após /clear sobrescreve o bilhete limpo sem registrar falso erro `agy_ticket_unreadable`.
+    let next_id = "ad3c395b-2111-43db-921a-7e4ae4322624";
+    let next_hook = json!({
+        "hookEventName": "SessionStart",
+        "conversationId": next_id,
+        "transcriptPath": format!("{}/.gemini/antigravity-cli/brain/{next_id}/.system_generated/logs/transcript_full.jsonl", root.path().display()),
+        "cwd": "/w",
+    });
+    assert!(run(root.path(), "agy-state-hook", &serde_json::to_vec(&next_hook).unwrap(), &[("TMUX_PANE", "%7")]).status.success());
+    let rebound: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+    assert_eq!(rebound["session_id"], next_id);
+    let hook_log = root.path().join(".hangar/logs/privado/agy_hook_error.log");
+    assert!(!hook_log.exists(), "bilhete limpo válido não deve registrar agy_ticket_unreadable");
 }

@@ -207,10 +207,14 @@ pub fn has_open_tasks(tasks: &[Task]) -> bool {
 /// Posição da lista de tarefas enquanto há passos abertos: no fim da conversa, logo acima do bloco de ações atual
 /// (e do raciocínio imediatamente antes dele), para não sumir lá em cima durante o turno.
 pub(crate) fn active_tasks_slot(items: &[Item]) -> usize {
-    let mut at = items.len();
-    if matches!(items.last(), Some(Item::Group { .. } | Item::Tool(_) | Item::Thinking { .. } | Item::Orphan(_))) {
+    active_tasks_slot_of(items.len(), |i| &items[i])
+}
+
+pub(crate) fn active_tasks_slot_of<'a>(len: usize, item_at: impl Fn(usize) -> &'a Item) -> usize {
+    let mut at = len;
+    if len > 0 && matches!(item_at(len - 1), Item::Group { .. } | Item::Tool(_) | Item::Thinking { .. } | Item::Orphan(_)) {
         at -= 1;
-        if at > 0 && matches!(items[at - 1], Item::Thinking { .. }) && !matches!(items[at], Item::Thinking { .. }) {
+        if at > 0 && matches!(item_at(at - 1), Item::Thinking { .. }) && !matches!(item_at(at), Item::Thinking { .. }) {
             at -= 1;
         }
     }

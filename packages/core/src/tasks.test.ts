@@ -117,6 +117,18 @@ describe('foldTasks', () => {
       { id: 'todo:0', subject: 'A', description: '', activeForm: '', status: 'completed' },
       { id: 'todo:1', subject: 'B', description: '', activeForm: '', status: 'skipped' },
     ])).toBe(false);
+
+    // Aceita `todos` serializado como string JSON (alinhado a activity.ts e ao app nativo).
+    const serialized: ChatEvent = {
+      id: 'todo-str',
+      kind: 'tool_use',
+      tool_name: 'TodoWrite',
+      tool_use_id: 'todo-str',
+      tool_input: { todos: JSON.stringify([{ content: 'Serializado', status: 'in_progress' }]) },
+    };
+    expect(foldTasks([serialized], resultados([]))).toEqual([
+      { id: 'todo:0', subject: 'Serializado', description: '', activeForm: '', status: 'in_progress' },
+    ]);
   });
 });
 

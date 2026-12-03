@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::Value;
 use super::{Activity, ActivityTask, AgentRun, Item, ShellRun, Task, TaskStatus, Tool, View,
-    active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_page_call, is_task_call, joins_thinking, loose_id,
+    active_tasks_slot_of, command_label, fold_tasks, has_open_tasks, is_agent_call, is_page_call, is_task_call, joins_thinking, loose_id,
     task_status, tool_key, whole_list, word_after, shown_agent_id, agent_run, codex_agent_identity,
     is_codex_agent_spawn, is_codex_agent_followup, GROUP_MIN};
 use crate::api::dto::ChatEvent;
@@ -214,8 +214,7 @@ impl Incremental {
         flush_thinking(&mut thinking, &mut items);
         if view.tasks && !self.tasks.is_empty() && let Some(id) = self.first_task.clone() {
             if has_open_tasks(&self.tasks) {
-                let plain: Vec<Item> = items.iter().map(|(_, item)| item.clone()).collect();
-                let slot = active_tasks_slot(&plain);
+                let slot = active_tasks_slot_of(items.len(), |i| &items[i].1);
                 let item_start = items.get(slot).map(|(s, _)| *s)
                     .unwrap_or_else(|| items.last().map_or(start, |(s, _)| *s));
                 items.insert(slot, (item_start, Item::Tasks { id, tasks: self.tasks.clone() }));

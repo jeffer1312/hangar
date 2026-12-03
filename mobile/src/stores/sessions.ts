@@ -296,8 +296,12 @@ function recompute(set: (p: Partial<SessionsState>) => void) {
   const agg = aggregateSessions(serversCache, slots, hidden);
   aggCache = { ...stabilizeRows(placeExternalRows(agg)), loading: agg.loading };
   const answered = new Set<string>();
-  for (const s of serversCache) if (slots.get(s.id)?.sessions != null) answered.add(s.id);
-  trackSessionSummaries(aggCache.rows, answered);
+  const known = new Set<string>();
+  for (const s of serversCache) {
+    known.add(s.id);
+    if (slots.get(s.id)?.sessions != null) answered.add(s.id);
+  }
+  trackSessionSummaries(aggCache.rows, answered, known);
   const byServerRecord: Record<string, AggSession[]> = {};
   for (const b of aggCache.byServer) byServerRecord[b.server.id] = b.sessions;
   const tags: Record<string, TagsEvent> = {};

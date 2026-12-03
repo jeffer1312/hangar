@@ -1249,12 +1249,13 @@ async fn other_lifecycle_agy_clear_returns_to_opening_and_adopts_the_next_conver
     assert_eq!(registry.other_info("pi-a").await.unwrap().jsonl.as_deref(), Some(ready_old.transcript.as_path()));
 
     // /clear no agy limpa o bilhete e devolve Opening com cleared=true no mesmo processo (pid/birth).
+    // Tanto adopt_now (`adopt_other_discovered`) quanto reconcile_other devem fechar a vida Ready anterior.
     let mut cleared = opening(root.path());
     cleared.spec.provider = serde_json::from_value(json!("antigravity")).unwrap();
     cleared.agent = Some(OtherProcess { pid: ready_old.agent_pid, birth: ready_old.agent_birth });
     cleared.cleared = true;
     *source.lock().unwrap() = Some(OtherDiscoveryState::Opening(cleared));
-    registry.reconcile_other("pi-a").await.unwrap().unwrap();
+    registry.adopt_now("pi-a").await;
     let after_clear = registry.other_info("pi-a").await.expect("sessão volta para Opening");
     assert_eq!(after_clear.jsonl, None, "após /clear o jsonl antigo deve sair da sessão");
     assert!(after_clear.session_key.is_empty());

@@ -26,7 +26,7 @@ import { AskFill } from '../../ui/AskFill';
 import { accountChip } from './accountChip';
 import { useRowView, type RowFlash } from '../../stores/rowLayout';
 import { lookOf, moreParts, RowLines, type Parts } from './rowParts';
-import { keepSessionSummary } from './keptSummary';
+import { readSessionSummary } from './keptSummary';
 
 // LOOP_TONE_COLOR do core é CSS var (`var(--accent)`) — não serve em RN; o tom vira `Chip tone`.
 const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
@@ -207,7 +207,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
   const fallenSub = fallen ? problemLabel(s.problema) : null;
-  const kept = fallen ? null : keepSessionSummary(s, options);
+  const kept = fallen ? null : readSessionSummary(s, options);
   const sub = fallenSub ?? kept?.text ?? null;
   const subKind = fallenSub ? 'problem' : kept?.kind ?? null;
   const openQuestion = Boolean(s.question?.trim());
