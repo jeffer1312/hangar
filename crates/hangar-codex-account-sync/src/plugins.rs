@@ -670,29 +670,24 @@ impl Saved {
     /// Só a seção do catálogo volta: o resto do `config.toml` pode ter mudado durante a troca.
     async fn restore(&self, paths: &Paths<'_>, name: &str, native: &impl PluginsNative) -> Result<(), String> {
         if let Some((root, copy)) = &self.root {
-            let sibling = |suffix: &str| {
-                root.with_file_name(format!("{}.{suffix}", root.file_name().unwrap_or_default().to_string_lossy()))
-            };
-            let fresh = sibling("hangar-restore");
-            if fresh.exists() {
-                std::fs::remove_dir_all(&fresh).map_err(|e| e.to_string())?;
-            }
-            clone_tree(copy, &fresh).map_err(|e| e.to_string())?;
-            let aside = sibling("hangar-replaced");
-            if aside.exists() {
-                std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())?;
-            }
+            // Pastas de nome único ao lado do catálogo: nada que já exista ali é apagado.
+            let parent = root.parent().ok_or("Catálogo sem pasta")?;
+            let temporary = |prefix: &str| tempfile::Builder::new().prefix(prefix).tempdir_in(parent).map_err(|e| e.to_string());
+            let fresh = temporary(".hangar-restore-")?;
+            clone_tree(copy, &fresh.path().join("catalog")).map_err(|e| e.to_string())?;
+            let aside = temporary(".hangar-replaced-")?;
+            let old = aside.path().join("catalog");
             let moved = root.exists();
             if moved {
-                std::fs::rename(root, &aside).map_err(|e| e.to_string())?;
+                std::fs::rename(root, &old).map_err(|e| e.to_string())?;
             }
-            if let Err(error) = std::fs::rename(&fresh, root) {
-                if moved {
-                    let _ = std::fs::rename(&aside, root);
+            if let Err(error) = std::fs::rename(fresh.path().join("catalog"), root) {
+                // Sem volta, a cópia antiga fica onde está em vez de sumir com a pasta temporária.
+                if moved && std::fs::rename(&old, root).is_err() {
+                    let _ = aside.keep();
                 }
                 return Err(error.to_string());
             }
-            let _ = std::fs::remove_dir_all(&aside);
         }
         let private = private_dir(paths)?;
         let mut plan = |current: &Value| {

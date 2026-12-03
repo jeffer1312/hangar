@@ -460,6 +460,26 @@ fn the_saved_catalog_keeps_its_links() {
     assert_eq!(std::fs::read_to_string(to.join("sub/CLAUDE.md")).unwrap(), "x");
 }
 #[tokio::test]
+async fn undoing_a_replacement_brings_back_the_copy_and_leaves_its_neighbours() {
+    let f = Fixture::new();
+    let mut fake = f.prepare();
+    let (p, mut m) = divergent_target(&f, &fake);
+    let root = f.target.join("catalogs/market");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("kept.md"), "antes").unwrap();
+    let neighbour = f.target.join("catalogs/market.hangar-restore");
+    std::fs::create_dir_all(&neighbour).unwrap();
+    m["root"] = json!(root);
+    fake.set(&f.target, vec![p], vec![m]);
+    fake.fail_add = true;
+    let result = sync(f.paths(), &json!({}), &fake).await;
+    assert!(has(&result, "codex_account_plugin_origin_conflict"));
+    assert_eq!(std::fs::read_to_string(root.join("kept.md")).unwrap(), "antes");
+    assert!(neighbour.is_dir());
+    let left: Vec<_> = std::fs::read_dir(f.target.join("catalogs")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 2, "sem pastas temporárias: {left:?}");
+}
+#[tokio::test]
 async fn failed_reinstall_after_a_replacement_is_retried_and_keeps_the_choice() {
     let f = Fixture::new();
     let mut fake = f.prepare();
