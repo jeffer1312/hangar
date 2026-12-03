@@ -316,6 +316,9 @@ export const CAUSES: Record<string, string> = {
   start_limit_hit: "o systemd desistiu depois de muitas tentativas de subir",
   serve_failed: "o servidor não conseguiu abrir a porta para atender",
   panic: "o servidor quebrou por um erro no código",
+  os_reboot: "o computador reiniciou ou desligou",
+  launcher_gone: "o lançador do Windows terminou sem gravar como o servidor saiu",
+  launch_wait_failed: "o lançador não conseguiu acompanhar o processo do servidor",
   none: "nenhuma causa informada",
   // Leitura direta do psmux (Windows)
   psmux_direct_version: "a versão do psmux é anterior à 3.3.8 ou não foi reconhecida",
@@ -409,6 +412,7 @@ export const CAUSES: Record<string, string> = {
   browser_picking: "a pessoa estava escolhendo um elemento no painel",
   cdp_error: "o controle do navegador (CDP) respondeu com erro",
   input_not_delivered: "o clique ou a tecla não chegou à página",
+  focus_not_editable: "o texto não foi digitado porque o foco não estava num campo de texto",
   eval_timeout: "o código rodado na página não respondeu a tempo",
   eval_exception: "o código rodado na página deu erro",
   navigation_failed: "a página não abriu no endereço pedido",
