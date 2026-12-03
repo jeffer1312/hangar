@@ -284,6 +284,46 @@ async fn agy_question_answer_drives_option_and_other_text() {
     assert_eq!(io.keys(), ["Enter"]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_one_line() {
+    let t = target();
+    let binding = hangar_interactions::InteractionBinding {
+        key: t.key.clone(),
+        conversation: t.binding.conversation.clone(),
+        generation: t.generation,
+    };
+
+    // A marcação muda a tela; o Enter que o agy não consumiu deixa a mesma pergunta aberta, só com [x].
+    let multi = "Quais módulos?\n> 1. [ ] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let marked = "Quais módulos?\n> 1. [x] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let pending = super::agy_question_interaction(&hangar_core::terminal_state::agy_question(multi).unwrap());
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let io = Screens::texts(&[multi, marked]);
+    let reply = control(&t, &io, &store, "op1", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "option", "indices": [0], "multi": true, "labels": ["Back"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Unknown, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Space", "Enter"]);
+
+    // O campo da resposta é multilinha; o "Other" do agy recebe uma linha só.
+    let single = "Qual banco usar?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let on_other = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let pending = super::agy_question_interaction(&hangar_core::terminal_state::agy_question(single).unwrap());
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let io = Screens::texts(&[single, on_other, on_other, &screen("idle.txt")]);
+    let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "text", "value": "Firebird\ncom réplica", "labels": ["Firebird"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Down", "Enter", "Firebird com réplica", "Enter"]);
+}
+
 async fn run_kimi(io: &Screens, kind: &str, payload: Value) -> RuntimeReply {
     let mut target = target();
     target.provider = hangar_transcript::Provider::Kimi;

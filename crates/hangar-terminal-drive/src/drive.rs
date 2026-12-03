@@ -1146,6 +1146,15 @@ async fn approval(
         Ok(control.unknown("erro_sem_confirmacao_resposta"))
     }
 }
+/// A pergunta ainda aberta na tela, qualquer que seja a marcação das caixas (a resposta muda as marcações).
+fn agy_question_still_open(pane: &str, question: &hangar_core::terminal_state::AgyQuestion) -> bool {
+    hangar_core::terminal_state::agy_question(pane).is_some_and(|now| {
+        now.question == question.question
+            && now.options == question.options
+            && now.other_option == question.other_option
+    })
+}
+
 fn verify_agy_question(
     expected: &ExpectedInteraction,
     frame: &OtherFrame,
@@ -1261,9 +1270,17 @@ async fn agy_answer(
             let other_row = question
                 .other_option
                 .ok_or_else(|| failure("invalid_answers"))?;
+            // O campo da resposta é multilinha, mas o "Other" do agy é uma linha só: Enter enviaria pela metade.
             let text = first["value"]
                 .as_str()
-                .filter(|text| !text.trim().is_empty() && valid_text(text, false))
+                .map(|text| {
+                    text.split(['\n', '\r'])
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|text| !text.is_empty() && valid_text(text, false))
                 .ok_or_else(|| failure("invalid_answers"))?;
             frame = agy_move_cursor(control, &expected, frame, other_row).await?;
             let _ = verify_agy_question(&expected, &frame)?;
@@ -1278,7 +1295,7 @@ async fn agy_answer(
             if changed_question || (!normalized_q.is_empty() && !normalized_pane.contains(&normalized_q)) {
                 return Err(interaction_error(InteractionError::Changed));
             }
-            control.write(text, true, false).await?;
+            control.write(&text, true, false).await?;
             control.pause(INPUT_SETTLE, false).await?;
             control.write("Enter", false, true).await?;
         }
@@ -1291,7 +1308,7 @@ async fn agy_answer(
         after = control.frame(false, true).await?;
     }
     if after.text.trim().is_empty()
-        || hangar_core::terminal_state::agy_question(&after.text).as_ref() == Some(&question)
+        || agy_question_still_open(&after.text, &question)
     {
         return Ok(control.unknown("erro_sem_confirmacao_resposta"));
     }
@@ -1326,7 +1343,7 @@ async fn agy_select_question(
             after = control.frame(false, true).await?;
         }
         if after.text.trim().is_empty()
-            || hangar_core::terminal_state::agy_question(&after.text).as_ref() == Some(&question)
+            || agy_question_still_open(&after.text, &question)
         {
             return Ok(control.unknown("erro_sem_confirmacao_resposta"));
         }

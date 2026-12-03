@@ -30,7 +30,7 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
     let plan_prompt = question.starts_with("Claude has written up a plan")
         || question == "Would you like to proceed?"
         || question == "Ready to code?"
-        || (provider == "antigravity" && (question.to_ascii_lowercase().contains("plan") || question.to_ascii_lowercase().contains("proceed")));
+        || (provider == "antigravity" && agy_plan_prompt(question));
     if pending.is_none() && !plan_prompt { return None; }
     let mut answered = HashSet::new();
     for event in events.iter().rev() {
@@ -51,6 +51,13 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
     serde_json::to_string(pending).unwrap_or_default().hash(&mut hash);
     Some(PlanReview { tool_id: format!("pending:{:x}", hash.finish()), plan: text(pending.get("plan")).unwrap_or_default(),
         path: text(pending.get("path")), file_candidates: Vec::new() })
+}
+
+/// Palavra inteira: "explain" e `implementation_plan.md` não são o pedido de aprovação do plano.
+fn agy_plan_prompt(question: &str) -> bool {
+    question.split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase())
+        .any(|word| word == "plan" || word == "proceed")
 }
 
 fn confirmed_plan_paths(events: &[ChatEvent], exit_id: &str) -> Vec<String> {
@@ -635,6 +642,10 @@ mod tests {
         let review = plan_review(&events, &state, "antigravity").expect("plano do Antigravity deve abrir revisão");
         assert_eq!(review.tool_id, "agy:3:0");
         assert_eq!(review.plan, "1. Fazer A\n2. Fazer B");
+        for other in ["Do you want me to explain the changes?", "Allow write to implementation_plan.md?"] {
+            let state = crate::api::dto::SessionState { question: Some(other.into()), ..state.clone() };
+            assert!(plan_review(&events, &state, "antigravity").is_none(), "{other}");
+        }
     }
 
     #[test]
