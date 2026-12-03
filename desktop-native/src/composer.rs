@@ -237,7 +237,12 @@ fn drive(text: &str) -> bool {
 
 /// Converte um destino `file:///...` (de link Markdown, como os do Antigravity) em caminho local e linha opcional (`#L10` / `#L10-L20`).
 fn parse_file_url(raw: &str) -> Option<(String, Option<u32>)> {
-    let raw = raw.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or(raw).trim();
+    // Destino sem `<>` não tem espaço: o que vem depois é o título do link (`[a](file:///x.pdf "t")`).
+    let raw = raw.trim();
+    let raw = match raw.strip_prefix('<') {
+        Some(inside) => inside.split_once('>')?.0.trim(),
+        None => raw.split_whitespace().next()?,
+    };
     if !raw.starts_with("file://") { return None; }
     let parsed = url::Url::parse(raw).ok().filter(|u| u.scheme() == "file")?;
     if !matches!(parsed.host_str(), None | Some("") | Some("localhost")) { return None; }
@@ -273,14 +278,30 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Onde fecha o link depois do destino: `)` direto ou depois de um título entre aspas (`"t")`).
+fn link_title_end(after: &str) -> Option<usize> {
+    let blank = |s: &str| s.len() - s.trim_start_matches([' ', '\t']).len();
+    let gap = blank(after);
+    let tail = &after[gap..];
+    let title = match *tail.as_bytes().first()? {
+        b')' => 0,
+        quote @ (b'"' | b'\'') => {
+            let shut = tail[1..].find([quote as char, '\n'])? + 1;
+            if tail.as_bytes()[shut] != quote { return None; }
+            shut + 1 + blank(&tail[shut + 1..])
+        }
+        _ => return None,
+    };
+    tail[title..].starts_with(')').then_some(gap + title)
+}
+
 /// Fim do destino de um link Markdown logo após `](`, suportando `<...>` e parênteses balanceados (sem cruzar `\n`).
 fn markdown_link_dest_end(rest: &str) -> Option<usize> {
     if let Some(after_lt) = rest.strip_prefix('<') {
         let close = after_lt.find(['>', '\n'])?;
-        if after_lt.as_bytes()[close] == b'>' && after_lt[close + 1..].starts_with(')') {
-            return Some(1 + close + 1);
-        }
-        return None;
+        if after_lt.as_bytes()[close] != b'>' { return None; }
+        let after = &after_lt[close + 1..];
+        return link_title_end(after).map(|end| 1 + close + 1 + end);
     }
     let mut depth = 0usize;
     for (i, b) in rest.bytes().enumerate() {
@@ -999,6 +1020,10 @@ mod tests {
         let parens_chips = citation_markdown(parens);
         assert_eq!(citation_paths(&parens_chips), vec!["/x/mod(1).rs"]);
         assert!(parens_chips.contains("line=7"), "{parens_chips}");
+
+        // O título do link não entra no caminho.
+        let titled = "Veja [a](file:///tmp/a.pdf \"Atestado\") e [b](<file:///tmp/b c.pdf> \"t\").";
+        assert_eq!(cited_paths(titled), vec!["/tmp/a.pdf", "/tmp/b c.pdf"]);
     }
 
     #[test]
