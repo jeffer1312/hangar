@@ -2319,6 +2319,20 @@ impl RuntimeRegistry {
             },
             _=>None,
         };
+        // Recusa que deixa o ator vivo vem antes de soltar o plugin: a sessão segue aberta e atendida. Soltar antes
+        // de parar o ator libera a publicação em voo, que senão seguraria a parada.
+        match (&handle,kill) {
+            (EntryHandle::Headless(_),true) if runtime_target.as_ref().is_some_and(|target|target.provider=="claude")=>{cano_birth.ok_or_else(||failure("lifecycle_process_birth_missing"))?;},
+            (EntryHandle::Terminal {target,..},true)=> {
+                use crate::list::procs::ProcessView;
+                let before=super::lifecycle::pane(&crate::terminal_input::ProcessIo::default(),&target.binding).await?;
+                if before.dead || !crate::terminal_facts::same_birth(crate::list::procs::SystemProcs::default().recipe(i64::from(target.metadata.agent_pid)).map_err(|_|failure("lifecycle_process_read"))?.birth,target.metadata.agent_birth) {return Err(failure("lifecycle_process_changed"));}
+            },
+            // Encerrar o Codex com terminal é da vigia (`close_with_kill`).
+            (EntryHandle::CodexTerminal {..},true)=>return Err(failure("close_kill")),
+            (EntryHandle::OtherTerminal {..},true)=>return Err(failure("other_terminal_close_unavailable")),
+            _=>{},
+        }
         if let Some(plugin) = &self.plugin { plugin.forget(key).map_err(|error|failure(error.0))?; }
         // Processo que o Rust não comprova ser desta vida: o ator para e a sessão sai daqui, mas nada é
         // morto (`killed: false`); quem pediu decide.
@@ -2356,9 +2370,6 @@ impl RuntimeRegistry {
             (EntryHandle::Headless(handle),true)=>handle.stop_killing().await,
             (EntryHandle::Terminal {target,handle},true)=> {
                 let procs=crate::list::procs::SystemProcs::default();
-                let before=super::lifecycle::pane(&crate::terminal_input::ProcessIo::default(),&target.binding).await?;
-                use crate::list::procs::ProcessView;
-                if before.dead || !crate::terminal_facts::same_birth(procs.recipe(i64::from(target.metadata.agent_pid)).map_err(|_|failure("lifecycle_process_read"))?.birth,target.metadata.agent_birth) {return Err(failure("lifecycle_process_changed"));}
                 handle.stop().await?;
                 // Como o Python, antes de matar: a pergunta aberta desta vida não reabre o stepper numa
                 // sessão futura com a mesma conversa. Sem conseguir apagar, só o diário: o fechamento segue.
@@ -2371,9 +2382,7 @@ impl RuntimeRegistry {
                 if let Err(error)=&killed {super::actor::mark_live_error(&self.live_sender(&name),&error.code,&error.message);}
                 killed
             },
-            // Encerrar o Codex com terminal é da vigia (`close_with_kill`).
-            (EntryHandle::CodexTerminal {..},true)=>return Err(failure("close_kill")),
-            (EntryHandle::OtherTerminal {..},true)=>return Err(failure("other_terminal_close_unavailable")),
+            (EntryHandle::CodexTerminal {..}|EntryHandle::OtherTerminal {..},true)=>unreachable!("recusado acima"),
             (EntryHandle::CodexTerminal { cell,handle,.. },false)=>{
                 // A reconexão em voo para antes de a posse sair daqui.
                 cell.revoke();
@@ -4304,6 +4313,24 @@ pub(crate) mod tests {
         registry.entries.lock().await.insert("B".into(),Entry {generation:7,handle:EntryHandle::Terminal {target:target.clone(),handle:handle.clone()},lease_path:target.lease_path.clone(),name:"same".into(),mods_life:0,provider:"claude".into(),account_key:None,relaunch:None,settings_owner:None,
             mode_source:crate::terminal_facts::ModeSource {binding:crate::terminal_facts::LocalTerminalFacts::binding(&target),transcript:target.transcript.clone(),confirmed:None},live:registry.live_sender("same"),runtime_target:None,cano_birth:None,auto_respawn:None,respawn_inflight:false});
         (target,handle)
+    }
+
+    /// Fechar que recusa antes de parar o ator (pane ilegível) deixa a sessão viva aqui: o plugin dela segue atendido.
+    #[tokio::test]
+    async fn refused_close_keeps_the_plugin_of_the_live_session() {
+        let dir=tempfile::tempdir().unwrap();
+        let plugin=Arc::new(crate::plugin::Store::new(Arc::new(crate::interactions::InteractionStore::default())));
+        let registry=Arc::new(RuntimeRegistry::new("instance".into()).with_plugin(plugin.clone()));
+        let hubs=crate::side::Hubs::default();registry.bind_hubs(hubs.downgrade());
+        let (target,handle)=claude_terminal_entry(&registry,dir.path(),std::process::id()).await;
+        registry.bind_plugin("same").await.unwrap();
+        let binding=crate::terminal_facts::LocalTerminalFacts::binding(&target);
+        assert!(registry.close_with_kill("B",7).await.is_err(),"sem multiplexador o fechamento recusa");
+        assert!(registry.has_entry(None,"same").await,"a sessão segue aberta aqui");
+        assert!(plugin.waiting(&binding).is_ok(),"o plugin da sessão viva não fica sem vínculo");
+        drop(handle);
+        registry.close_locked("B",7,false).await.unwrap();
+        assert!(plugin.waiting(&binding).is_err(),"fechada de fato, a vida sai da loja do plugin");
     }
 
     /// Disco falhando na primeira ou na segunda linha, a escrita que falha gravada ou não e as seguintes todas
