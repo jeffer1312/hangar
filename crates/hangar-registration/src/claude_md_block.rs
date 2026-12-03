@@ -1,6 +1,7 @@
 //! `hangar-server claude-md-block`: o bloco Sessões-irmãs no `~/.claude/CLAUDE.md` (as contas o
-//! linkam). O texto vem pela entrada padrão: ele mora no heredoc do `install-hangar-send.sh`. Com o
-//! marcador de início, cada trecho entre os marcadores vira o bloco; sem, o bloco vai para o fim.
+//! linkam). O texto mora em `claude_md_block.md`, compilado no binário; a entrada padrão, quando traz
+//! texto, vence. Com o marcador de início, cada trecho entre os marcadores vira o bloco; sem, o bloco
+//! vai para o fim.
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,18 +11,19 @@ use crate::{Invocation, files};
 /// Nome antigo de propósito: trocar o marcador duplicaria o bloco nas máquinas que já o têm.
 pub const START: &str = "<!-- claude-pocket:sessoes-irmas:start -->";
 pub const END: &str = "<!-- claude-pocket:sessoes-irmas:end -->";
+/// O bloco desta versão: o servidor o regrava ao subir, então a atualização por pacote o leva.
+pub const BLOCK: &str = include_str!("claude_md_block.md");
 
 pub fn cli(args: &[String]) -> ExitCode {
     crate::cli(args, "claude-md-block", true, run)
 }
 
 pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let block = String::from_utf8_lossy(&invocation.stdin);
-    let block = block.trim_end_matches(['\n', '\r']);
-    if block.is_empty() {
-        let _ = writeln!(err, "erro: o texto do bloco Sessões-irmãs não chegou pela entrada padrão");
-        return 2;
-    }
+    let stdin = String::from_utf8_lossy(&invocation.stdin);
+    let block = match stdin.trim_end_matches(['\n', '\r']) {
+        "" => BLOCK.trim_end_matches(['\n', '\r']),
+        given => given,
+    };
     let file = invocation.target_home().join(".claude").join("CLAUDE.md");
     match update(&file, block) {
         Ok(Outcome::Replaced) => {
@@ -40,6 +42,16 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
             let _ = writeln!(err, "erro: {detail}");
             1
         }
+    }
+}
+
+/// Na subida do servidor: só onde o Claude Code já tem pasta; grava apenas quando o texto mudou.
+pub fn refresh(home: &Path) -> Result<(), String> {
+    let dir = home.join(".claude");
+    if !dir.is_dir() { return Ok(()); }
+    match update(&dir.join("CLAUDE.md"), BLOCK.trim_end_matches(['\n', '\r']))? {
+        Outcome::Unclosed => Err("CLAUDE.md tem o início do bloco Sessões-irmãs sem o fim".to_owned()),
+        Outcome::Replaced | Outcome::Appended => Ok(()),
     }
 }
 

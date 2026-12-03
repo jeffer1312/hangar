@@ -281,11 +281,25 @@ fn block_keeps_crlf_when_replacing_and_appending() {
 }
 
 #[test]
-fn block_without_text_on_stdin_is_a_usage_error() {
+fn block_without_text_on_stdin_writes_the_built_in_block() {
     let dir = tempfile::tempdir().unwrap();
     let (code, _, err) = run(claude_md_block::run, &invocation(dir.path(), "\n"));
-    assert_eq!(code, 2, "{err}");
-    assert!(!dir.path().join(".claude/CLAUDE.md").exists());
+    assert_eq!(code, 0, "{err}");
+    let text = std::fs::read_to_string(dir.path().join(".claude/CLAUDE.md")).unwrap();
+    assert!(text.contains(claude_md_block::START) && text.contains(claude_md_block::END), "{text}");
+}
+
+/// A subida só grava onde o Claude Code já tem pasta, e troca o bloco velho pelo desta versão.
+#[test]
+fn refresh_replaces_an_old_block_and_skips_homes_without_claude() {
+    let dir = tempfile::tempdir().unwrap();
+    claude_md_block::refresh(dir.path()).unwrap();
+    assert!(!dir.path().join(".claude").exists());
+    let file = dir.path().join(".claude/CLAUDE.md");
+    write(&file, "antes\n<!-- claude-pocket:sessoes-irmas:start -->\nvelho\n<!-- claude-pocket:sessoes-irmas:end -->\ndepois\n");
+    claude_md_block::refresh(dir.path()).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text, format!("antes\n{}\ndepois\n", claude_md_block::BLOCK.trim_end()));
 }
 
 /// O DEL sai escapado: cru, o Codex descartaria o arquivo do agente.
