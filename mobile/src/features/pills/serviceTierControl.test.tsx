@@ -2,7 +2,9 @@
 import { act, createElement, forwardRef, useImperativeHandle, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CodexModelsResponse, ModelOptionsResponse, Server, SessionInfo, StateEvent } from '@hangar/core';
+import { Alert } from 'react-native';
+import { providerName, type CodexModelsResponse, type ModelOptionsResponse, type Server, type SessionInfo, type StateEvent } from '@hangar/core';
+import * as m from '../../paraglide/messages';
 import { SessionSettingsButton, SessionSettingsControl } from '../../chat/SessionSettings';
 import { chatStore, _resetChatsForTests } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
@@ -14,7 +16,7 @@ const routing = vi.hoisted(() => ({ push: vi.fn() }));
 const nativeSheet = vi.hoisted(() => ({ finishDismiss: null as (() => void) | null }));
 vi.mock('expo-router', () => ({ useRouter: () => routing }));
 const api = vi.hoisted(() => ({ credentials: vi.fn(), codex: vi.fn(), models: vi.fn(), tier: vi.fn(), permissions: vi.fn(), modelWrite: vi.fn(), modeWrite: vi.fn(),
-  engines: vi.fn(), providerModels: vi.fn(), providerWrite: vi.fn() }));
+  engines: vi.fn(), providerModels: vi.fn(), providerWrite: vi.fn(), sessions: vi.fn(), modelOptions: vi.fn(), transfer: vi.fn() }));
 const state = vi.hoisted(() => ({
   servers: [] as Server[], activeId: 'b',
   rows: [] as (SessionInfo & { serverId: string })[],
@@ -24,6 +26,7 @@ vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   getKimiModels: async () => ({ models: [], default: null }), getCodexModels: api.codex, getModelOptions: api.models, setServiceTier: api.tier, getPermissionModes: api.permissions,
   getCredentialsForServer: api.credentials,
+  fetchSessionsForServer: api.sessions, modelOptionsForServer: api.modelOptions, transferConversation: api.transfer,
   getEnginesForServer: api.engines, claudeProviderModels: api.providerModels, switchClaudeProvider: api.providerWrite,
   setModelEffort: api.modelWrite, setEngineModel: api.modelWrite, setCodexModel: api.modelWrite,
   setPermissionMode: api.modeWrite, setCodexMode: api.modeWrite,
@@ -489,6 +492,52 @@ describe('Troca de conta na folha de ajustes real', () => {
     expect(container.textContent).toContain('route-codex-account');
     expect(container.querySelector('[aria-label="accounts_switch_title"]')).not.toBeNull();
     expect(routing.push).not.toHaveBeenCalled();
+  });
+
+  it('aba Modelo abre a transferência no próprio painel, sem navegar', async () => {
+    state.rows[0] = { ...state.rows[0], provider: 'codex', lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
+    const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
+    expect(container.querySelector('[role="tab"][aria-label="native_usage_card_session"]')?.getAttribute('aria-selected')).toBe('false');
+    const link = container.querySelector<HTMLButtonElement>('[aria-label="accounts_switch_title"]');
+    expect(link).not.toBeNull();
+    await act(async () => link!.click());
+    expect(container.querySelector('[role="tab"]')).toBeNull();
+    expect(container.querySelector('[aria-label="comum_voltar"]')).not.toBeNull();
+    expect(container.textContent).toContain(m.native_session_transfer_help());
+    expect(api.credentials).toHaveBeenCalledWith(state.servers[0]);
+    expect(routing.push).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="native_close"]')).not.toBeNull();
+  });
+
+  it('resposta da transferência que volta depois de reabrir o detalhe não fecha o painel novo', async () => {
+    const source = { lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
+    state.rows[0] = { ...state.rows[0], provider: 'codex', ...source };
+    const target = { id: 'claude:/home/test/.claude-other', tipo: 'claude', nome: 'Other', path: '/home/test/.claude-other',
+      login: { estado: 'ok', loggedIn: true } };
+    api.credentials.mockResolvedValue([target]);
+    api.modelOptions.mockResolvedValue({ kind: 'claude', engine: null, default: 'opus', models: [{ id: 'opus', name: 'Opus' }] });
+    api.sessions.mockResolvedValue([{ name: 'sess', state: 'idle', provider: 'codex', ...source }]);
+    const answer = deferred<{ ok: true; provider: 'claude'; conta: string; model: string; effort: null; transfer_id: string }>();
+    api.transfer.mockReturnValue(answer.promise);
+    const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      const { container } = await mount('codex', 'a', { which: 'model', n: 1 });
+      const action = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
+      await act(async () => action('accounts_switch_title')!.click());
+      await act(async () => action(`${providerName('claude')} · Other`)!.click());
+      await act(async () => action(m.provider_transfer_confirm({ agent: providerName('claude') }))!.click());
+      const buttons = alert.mock.calls[0][2] as { onPress?: () => void }[];
+      await act(async () => buttons[1].onPress!());
+      expect(api.transfer).toHaveBeenCalledOnce();
+      await act(async () => action('comum_voltar')!.click());
+      await act(async () => action('accounts_switch_title')!.click());
+      await act(async () => answer.resolve({ ok: true, provider: 'claude', conta: target.id, model: 'opus', effort: null, transfer_id: 't1' }));
+      expect(action('native_close')).not.toBeNull();
+      expect(action('comum_voltar')).not.toBeNull();
+      expect(container.textContent).toContain(m.native_session_transfer_help());
+    } finally {
+      alert.mockRestore();
+    }
   });
 
   it('Pi mostra ajustes sem oferecer troca de conta/agente', async () => {

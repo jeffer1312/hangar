@@ -121,6 +121,9 @@ pub(in crate::app) struct LimitSwitchSettings {
     draft: Option<LimitSwitchConfig>,
     accounts: Vec<AccountItem>,
     accounts_error: Option<String>,
+    /// Releitura só das contas, que não toca no rascunho; `accounts_read` descarta a resposta de uma ida anterior.
+    accounts_read: u64,
+    accounts_loading: bool,
     save: SaveState,
 }
 
@@ -189,6 +192,11 @@ impl LimitSwitchSettings {
                 self.draft = None;
             }
         }
+        self.apply_accounts(accounts);
+        self.save = SaveState::Idle;
+    }
+
+    pub(super) fn apply_accounts(&mut self, accounts: Result<Vec<AccountItem>, String>) {
         match accounts {
             Ok(list) => {
                 self.accounts = list;
@@ -199,7 +207,11 @@ impl LimitSwitchSettings {
                 self.accounts_error = Some(message);
             }
         }
-        self.save = SaveState::Idle;
+    }
+
+    /// A configuração chegou e só a lista de contas falhou: dá para reler só ela, sem perder o rascunho.
+    pub(super) fn wants_accounts_retry(&self) -> bool {
+        self.accounts_error.is_some() && !self.accounts_loading && matches!(self.read, ReadState::Ready(_))
     }
 
     pub(super) fn apply_save(&mut self, result: Result<LimitSwitchConfig, String>) {
@@ -299,18 +311,21 @@ fn account_status_text(account: &AccountItem) -> String {
     }
 }
 
+async fn fetch_accounts(api: Api) -> Result<Vec<AccountItem>, String> {
+    match api.server_read(&["credenciais"], &[], 30).await {
+        Ok(value) => Ok(parse_accounts(&value)),
+        Err(error) => Err(Hangar::fetch_failure(&error)),
+    }
+}
+
 async fn fetch_limit_switch(api: Api) -> (Result<LimitSwitchConfig, ReadFailure>, Result<Vec<AccountItem>, String>) {
-    let (config, credentials) = tokio::join!(
+    let (config, accounts) = tokio::join!(
         api.server_read(&["limit-switch", "config"], &[], 15),
-        api.server_read(&["credenciais"], &[], 30),
+        fetch_accounts(api.clone()),
     );
     let config = match config {
         Ok(value) => serde_json::from_value(value).map_err(|_| ReadFailure::Failed(tr("invalid_response"))),
         Err(error) => Err(classify_read_error(&error)),
-    };
-    let accounts = match credentials {
-        Ok(value) => Ok(parse_accounts(&value)),
-        Err(error) => Err(Hangar::fetch_failure(&error)),
     };
     (config, accounts)
 }
@@ -318,9 +333,35 @@ async fn fetch_limit_switch(api: Api) -> (Result<LimitSwitchConfig, ReadFailure>
 impl Hangar {
     pub(in crate::app) fn limit_switch_opened(&mut self, cx: &mut Context<Self>) {
         if self.limit_switch.opened && self.limit_switch.connection == self.connection {
+            // Contas que falharam não ficam presas até reconectar: reabrir a página relê só elas.
+            self.reload_limit_switch_accounts(cx);
             return;
         }
         self.load_limit_switch(cx);
+    }
+
+    fn reload_limit_switch_accounts(&mut self, cx: &mut Context<Self>) {
+        if !self.limit_switch.wants_accounts_retry() {
+            return;
+        }
+        let Some(api) = self.api.clone() else { return };
+        let generation = self.limit_switch.generation;
+        let read = self.limit_switch.accounts_read + 1;
+        self.limit_switch.accounts_read = read;
+        self.limit_switch.accounts_loading = true;
+        let task = self.runtime.spawn(fetch_accounts(api));
+        cx.spawn(async move |this, cx| {
+            let answer = task.await.unwrap_or_else(|_| Err(tr("invalid_response")));
+            let _ = this.update(cx, |this, cx| {
+                if this.limit_switch.generation != generation || this.limit_switch.accounts_read != read {
+                    return;
+                }
+                this.limit_switch.accounts_loading = false;
+                this.limit_switch.apply_accounts(answer);
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
     }
 
     fn load_limit_switch(&mut self, cx: &mut Context<Self>) {
@@ -513,9 +554,15 @@ impl Hangar {
                 "limit_switch_accounts_title",
             ));
         if let Some(error) = &self.limit_switch.accounts_error {
+            let reloading = self.limit_switch.accounts_loading;
             accounts_card = accounts_card.child(
                 div().border_t_1().border_color(theme::border()).px_4().py_3()
-                    .child(settings_alert_banner(theme::Alert::Warning, error.clone())),
+                    .flex().flex_col().items_start().gap_2()
+                    .child(settings_alert_banner(theme::Alert::Warning, error.clone()))
+                    .child(Button::new("limit-switch-accounts-retry").outline().small().label(tr("server_retry"))
+                        .loading(reloading)
+                        .disabled(reloading)
+                        .on_click(cx.listener(|this, _, _, cx| this.reload_limit_switch_accounts(cx)))),
             );
         } else if self.limit_switch.accounts.is_empty() {
             accounts_card = accounts_card.child(
@@ -663,6 +710,32 @@ mod tests {
         settings.set_enabled(false);
         assert!(settings.is_dirty());
         assert_eq!(settings.save, SaveState::Idle);
+    }
+
+    #[test]
+    fn accounts_retry_keeps_the_draft_and_only_replaces_the_account_list() {
+        let mut settings = LimitSwitchSettings::default();
+        settings.apply_read(Ok(LimitSwitchConfig::default()), Err("credenciais fora".into()));
+        assert!(settings.wants_accounts_retry());
+        settings.set_allow_cross_harness(false);
+        assert!(settings.is_dirty());
+
+        settings.accounts_loading = true;
+        assert!(!settings.wants_accounts_retry(), "uma releitura por vez");
+        settings.accounts_loading = false;
+        settings.apply_accounts(Ok(vec![
+            AccountItem { id: "codex:/x".into(), harness: "codex".into(), label: "Codex".into(), logged_in: Some(true), max_pct: None },
+        ]));
+        assert_eq!(settings.accounts.len(), 1);
+        assert!(settings.accounts_error.is_none());
+        assert!(!settings.wants_accounts_retry());
+        assert!(!settings.draft.as_ref().expect("draft").allow_cross_harness, "rascunho continua");
+        assert!(settings.is_dirty());
+
+        // Configuração que falhou tem a própria nova tentativa, a da página inteira.
+        let mut failed = LimitSwitchSettings::default();
+        failed.apply_read(Err(ReadFailure::Failed("x".into())), Err("y".into()));
+        assert!(!failed.wants_accounts_retry());
     }
 
     #[test]

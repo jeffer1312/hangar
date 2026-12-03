@@ -208,14 +208,15 @@ export function ConversationTransfer({
       if ('pending' in result && result.pending) {
         if (!result.handoff) throw new Error(m.native_invalid_response());
         toast.ok(m.handoff_waiting_agent({ agent: providerName(chosen.harness) }));
-        onDone?.();
+        // O servidor já aceitou; fechar é desta instância, e a pessoa pode ter aberto outra no mesmo painel.
+        if (mounted.current) onDone?.();
         return;
       }
       if (!result.ok || result.conta !== chosen.credential.id || result.provider !== chosen.harness || !result.transfer_id) {
         throw new Error(m.native_invalid_response());
       }
       toast.ok(m.mobile_session_account_success({ conta: chosen.credential.apelido || chosen.credential.nome }));
-      onDone?.();
+      if (mounted.current) onDone?.();
     } catch (e) {
       if (mounted.current && latestThread.current === capturedThread) setTransferFailure({ scope: capturedThread, message: errorText(e) });
     } finally {

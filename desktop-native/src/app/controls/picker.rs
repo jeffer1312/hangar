@@ -113,6 +113,12 @@ fn picker_providers_for(own: &str, can_handoff: bool, accounts: Option<&[Handoff
     tabs
 }
 
+/// A falha da releitura das contas só aparece quando deixa o harness em vista sem conta que receba a conversa: com a
+/// lista anterior ainda levando a troca, ela fica só no diário, que a leitura já grava.
+fn accounts_failure_blocks(provider: Option<&str>, accounts: Option<&[HandoffAccount]>, loading: bool) -> bool {
+    !loading && provider.is_some_and(|p| !accounts.is_some_and(|list| list.iter().any(|a| a.provider == p)))
+}
+
 /// Catálogo do Codex lido para a troca, da sessão e da conta em que foi pedido; `read` separa a leitura desta
 /// abertura da de uma abertura anterior que ainda volta.
 pub(in crate::app) struct HandoffCatalog { key: SessionKey, account: HandoffAccount, read: u64, catalog: Option<Result<Value, String>> }
@@ -729,8 +735,10 @@ impl Hangar {
             .then(|| handoff_state.as_ref().map(|(_, label)| label.clone())).flatten()
             .map(|label| div().px(px(8.)).pb(px(4.)).text_xs().text_color(theme::muted()).whitespace_normal()
                 .child(tr("picker_handoff_hint").replace("{account}", &label)));
-        // A releitura das contas que falhou deixa a lista anterior valendo para a troca; o aviso diz que ela pode estar velha.
-        let accounts_problem = (handoff_tab || focus_handoff).then(|| self.session_accounts_notice()).flatten()
+        // A releitura das contas que falhou deixa a lista anterior valendo para a troca; o aviso só vem quando não sobra destino.
+        let blocked = (handoff_tab || focus_handoff)
+            && accounts_failure_blocks(active_handoff_provider, self.handoff_accounts().as_deref(), self.session_accounts().loading);
+        let accounts_problem = blocked.then(|| self.session_accounts_notice()).flatten()
             .map(|reason| div().px(px(8.)).pb(px(4.)).text_xs().text_color(theme::danger()).whitespace_normal()
                 .child(tr("accounts_refresh_failed").replace("{reason}", reason)));
         // Linha de troca em foco com o catálogo do Codex lido: os níveis dela aparecem mesmo com o do agente em erro.
@@ -745,7 +753,7 @@ impl Hangar {
                     .child(tr("ctl_failed").replace("{reason}", reason)).into_any_element(),
                 // Leitura das contas que falhou, sem nada a caminho: o aviso em vermelho acima diz o motivo, e reabrir
                 // o seletor relê.
-                None if !self.session_accounts().loading && self.session_accounts_notice().is_some() => div().into_any_element(),
+                None if blocked && self.session_accounts_notice().is_some() => div().into_any_element(),
                 _ => popup::skeleton("picker-handoff-loading", 4).into_any_element(),
             },
             _ if rows.is_empty() && own_state.is_some() => div().into_any_element(),
@@ -928,5 +936,22 @@ mod tests {
             picker_providers_for("claude", true, Some(&[]), true),
             vec![("claude".into(), true), ("antigravity".into(), true)]
         );
+    }
+
+    #[test]
+    fn accounts_failure_shows_only_without_a_destination_for_the_harness() {
+        let codex = HandoffAccount {
+            provider: "codex".into(), credential: "codex:/x".into(), account: "default".into(), config_dir: None, label: "Codex".into(),
+        };
+        let old_list = vec![codex];
+        // Lista anterior ainda leva a conversa ao Codex: a falha não vira aviso.
+        assert!(!accounts_failure_blocks(Some("codex"), Some(&old_list), false));
+        // Sem conta do harness em vista (ou sem lista nenhuma), a falha é o bloqueio e aparece.
+        assert!(accounts_failure_blocks(Some("kimi"), Some(&old_list), false));
+        assert!(accounts_failure_blocks(Some("codex"), Some(&[]), false));
+        assert!(accounts_failure_blocks(Some("codex"), None, false));
+        // Releitura a caminho pode resolver sozinha.
+        assert!(!accounts_failure_blocks(Some("kimi"), Some(&old_list), true));
+        assert!(!accounts_failure_blocks(None, None, false));
     }
 }

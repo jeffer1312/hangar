@@ -233,4 +233,19 @@ describe('LimitSwitchScreen', () => {
     await act(async () => { byLabel(c, m.native_retry())!.click(); });
     expect(c.textContent).toContain('Principal');
   });
+
+  it('tentar de novo nas contas relê só as credenciais e conserva o rascunho', async () => {
+    mocks.getCredentialsForServer.mockRejectedValueOnce(new Error('credenciais fora do ar'));
+    const c = await mount();
+    await act(async () => { byLabel(c, m.limit_switch_enabled())!.click(); });
+    expect(byLabel(c, m.limit_switch_enabled())!.getAttribute('aria-checked')).toBe('false');
+    mocks.getCredentialsForServer.mockResolvedValueOnce(sampleCredentials);
+    await act(async () => { byLabel(c, m.native_retry())!.click(); });
+    expect(c.textContent).toContain('Principal');
+    expect(byLabel(c, m.limit_switch_enabled())!.getAttribute('aria-checked')).toBe('false');
+    expect(mocks.getLimitSwitchConfigForServer).toHaveBeenCalledOnce();
+    expect(mocks.getCredentialsForServer).toHaveBeenCalledTimes(2);
+    await act(async () => { byLabel(c, m.native_save())!.click(); });
+    expect(mocks.saveLimitSwitchConfigForServer).toHaveBeenCalledWith(serverA, { ...defaultConfig, enabled: false });
+  });
 });

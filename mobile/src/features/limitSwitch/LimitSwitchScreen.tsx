@@ -11,6 +11,7 @@ import {
   type Credencial,
   type LimitSwitchConfig,
   type LimitSwitchHarness,
+  type Server,
 } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
 import { InfoNotice } from '../config/InfoNotice';
@@ -25,6 +26,11 @@ import * as m from '../../paraglide/messages';
 
 const errorText = (cause: unknown) =>
   cause instanceof Error && cause.message ? cause.message : m.native_invalid_response();
+
+const readCredentials = (server: Server) => getCredentialsForServer(server).then(
+  (credentials) => ({ credentials, error: null as string | null }),
+  (err: unknown) => ({ credentials: [] as Credencial[], error: errorText(err) }),
+);
 
 function accountStatusText(c: Credencial, harness: LimitSwitchHarness): string {
   if (harness !== 'kimi' && c.login?.loggedIn === false) return m.limit_switch_account_logged_out();
@@ -64,20 +70,22 @@ export default function LimitSwitchScreen() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const seq = useRef(0);
+  // Separada de `seq`: o salvar não descarta a releitura das contas, e a leitura inteira descarta.
+  const accountsSeq = useRef(0);
+  const [accountsLoading, setAccountsLoading] = useState(false);
 
   const load = useCallback(() => {
     if (!server) return;
     const n = ++seq.current;
+    ++accountsSeq.current;
+    setAccountsLoading(false);
     setState({ kind: 'loading' });
     setDraft(null);
     setSaveError('');
     setSaving(false);
     void Promise.all([
       getLimitSwitchConfigForServer(server),
-      getCredentialsForServer(server).then(
-        (credentials) => ({ credentials, error: null as string | null }),
-        (err) => ({ credentials: [] as Credencial[], error: errorText(err) }),
-      ),
+      readCredentials(server),
     ]).then(([config, creds]) => {
       if (n !== seq.current) return;
       if (config === null) {
@@ -95,6 +103,18 @@ export default function LimitSwitchScreen() {
   useEffect(() => {
     if (ready && server) load();
   }, [ready, serverKey, load]);
+
+  // Só a lista de contas: o rascunho ainda não salvo continua.
+  const reloadAccounts = useCallback(() => {
+    if (!server) return;
+    const n = ++accountsSeq.current;
+    setAccountsLoading(true);
+    void readCredentials(server).then((creds) => {
+      if (n !== accountsSeq.current) return;
+      setAccountsLoading(false);
+      setState((prev) => (prev.kind === 'ready' ? { ...prev, credentials: creds.credentials, accountsError: creds.error } : prev));
+    });
+  }, [server]);
 
   const accounts = useMemo(() => {
     if (state.kind !== 'ready' || !draft) return [];
@@ -269,10 +289,12 @@ export default function LimitSwitchScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={m.native_retry()}
-            onPress={load}
-            style={({ pressed }) => [styles.actionRow, { borderTopColor: c.border }, pressed && { backgroundColor: c.hover }]}
+            accessibilityState={{ disabled: accountsLoading, busy: accountsLoading }}
+            disabled={accountsLoading}
+            onPress={reloadAccounts}
+            style={({ pressed }) => [styles.actionRow, { borderTopColor: c.border }, accountsLoading && styles.disabled, pressed && { backgroundColor: c.hover }]}
           >
-            <Text style={[styles.actionText, { color: c.accent }]}>{m.native_retry()}</Text>
+            {accountsLoading ? <ActivityIndicator color={c.muted} /> : <Text style={[styles.actionText, { color: c.accent }]}>{m.native_retry()}</Text>}
           </Pressable>
         </> : accounts.length === 0 ? (
           <View style={[styles.row, { borderTopColor: c.border }]}>
