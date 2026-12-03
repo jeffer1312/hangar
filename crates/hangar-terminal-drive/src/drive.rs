@@ -1224,11 +1224,15 @@ async fn agy_answer(
                 return Err(failure("invalid_answers"));
             }
             if question.multi_select {
-                for index in indices {
-                    let _ = agy_move_cursor(control, frame, menu_row(index)).await?;
-                    control.write("Space", false, false).await?;
-                    control.pause(SETTLE, false).await?;
-                    frame = control.frame(false, false).await?;
+                let wanted: BTreeSet<usize> = indices.into_iter().collect();
+                for index in 0..question.options.len() {
+                    let currently = question.checked.get(index).copied().unwrap_or(false);
+                    if currently != wanted.contains(&index) {
+                        let _ = agy_move_cursor(control, frame, menu_row(index)).await?;
+                        control.write("Space", false, false).await?;
+                        control.pause(SETTLE, false).await?;
+                        frame = control.frame(false, false).await?;
+                    }
                 }
                 control.write("Enter", false, true).await?;
             } else {
@@ -1259,13 +1263,41 @@ async fn agy_answer(
         control.pause(Duration::from_millis(500), true).await?;
         after = control.frame(false, true).await?;
     }
-    if after.text.trim().is_empty() || hangar_core::terminal_state::agy_question(&after.text).is_some() {
+    if after.text.trim().is_empty()
+        || hangar_core::terminal_state::agy_question(&after.text).as_ref() == Some(&question)
+    {
         return Ok(control.unknown("erro_sem_confirmacao_resposta"));
     }
     Ok(control.reply(
         RuntimeDisposition::Accepted,
         json!({"ok":true,"fallback":false}),
     ))
+}
+
+/// Permite que `/select` responda uma pergunta `agy_question` (paridade com ACP e clientes que usam `state.options`).
+async fn agy_select_question(
+    control: &mut Control<'_>,
+    payload: &Value,
+) -> Result<OtherControlOutcome, RuntimeError> {
+    let expected = control
+        .expected
+        .clone()
+        .ok_or_else(|| interaction_error(InteractionError::Missing))?;
+    let options = expected.semantic["questions"][0]["options"]
+        .as_array()
+        .ok_or_else(|| failure("other_terminal_picker_unavailable"))?;
+    let option = payload["option"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n >= 1 && *n <= options.len())
+        .ok_or_else(|| failure("erro_opcao_fora_da_lista"))?;
+    let index = option - 1;
+    let label = options[index]["label"].as_str().unwrap_or("");
+    let translated = json!({
+        "interaction_id": payload["interaction_id"],
+        "answers": [{"kind": "option", "indices": [index], "multi": false, "labels": [label]}]
+    });
+    agy_answer(control, &translated).await
 }
 
 async fn pi_answer(
@@ -1732,6 +1764,15 @@ pub async fn control(
         match kind {
             "select" if target.provider == hangar_transcript::Provider::Kimi => {
                 approval(&mut context, payload).await
+            }
+            "select"
+                if target.provider == hangar_transcript::Provider::Antigravity
+                    && context
+                        .expected
+                        .as_ref()
+                        .is_some_and(|e| e.target.kind == InteractionKind::Question) =>
+            {
+                agy_select_question(&mut context, payload).await
             }
             "select" => pi_select(&mut context, payload).await,
             "select_submit" | "select/submit" | "submit_selected"

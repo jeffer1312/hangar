@@ -40,6 +40,10 @@ fn text(value:&Value) -> Option<String> { value.as_str().filter(|s|!s.is_empty()
 /// Pergunta do agente: vem pelo mesmo pedido da permissão, mas as opções são respostas, não aprovações.
 fn is_question(request:&Value) -> bool { request["params"]["toolCall"]["toolCallId"].as_str().is_some_and(|id|id.starts_with("interaction_")) }
 
+fn request_kind(request:&Value) -> InteractionKind {
+    if is_question(request) { InteractionKind::Question } else { InteractionKind::Approval }
+}
+
 enum Answer { Option(String), Cancel }
 
 const SCHEDULE_TITLES:[&str;2] = ["Run schedule","Running schedule"];
@@ -320,7 +324,7 @@ impl Engine {
             let (key,store) = self.interactions.as_ref().filter(|_|!self.conversation.is_empty()).ok_or(InteractionError::Unavailable)?;
             let (id,request) = self.server_requests.first().ok_or(InteractionError::Unavailable)?;
             let revision = self.request_epochs.get(id).ok_or(InteractionError::Unavailable)?.to_string();
-            store.observe_revision(&self.binding(key),&native_target(InteractionKind::Approval,&self.conversation,&json!(id)),Some(request.clone()),Some(revision))?
+            store.observe_revision(&self.binding(key),&native_target(request_kind(request),&self.conversation,&json!(id)),Some(request.clone()),Some(revision))?
                 .ok_or(InteractionError::Unavailable)
         })();
         match id {
@@ -353,7 +357,7 @@ impl Engine {
     fn check_request(&self,expected:&ExpectedInteraction,id:&RequestId,request:&Value) -> Result<(),RuntimeError> {
         if self.answering.contains(id) { return Err(runtime_error(InteractionError::Changed)); }
         let revision = self.request_epochs.get(id).ok_or_else(||runtime_error(InteractionError::Unavailable))?.to_string();
-        expected.check(&native_target(InteractionKind::Approval,&self.conversation,&json!(id)),request,Some(&revision)).map_err(runtime_error)
+        expected.check(&native_target(request_kind(request),&self.conversation,&json!(id)),request,Some(&revision)).map_err(runtime_error)
     }
 
     pub fn write_interaction(&self,id:&str) -> Option<&ExpectedInteraction> { self.wires.get(id)?.interaction.as_ref() }
@@ -362,7 +366,7 @@ impl Engine {
         let native = expected.native_id(None).ok()?;
         let (id,request) = self.server_requests.iter().find(|(id,_)|json!(id) == native)?;
         let (key,_) = self.interactions.as_ref()?;
-        Some(ExpectedInteraction { binding:self.binding(key),target:native_target(InteractionKind::Approval,&self.conversation,&native),
+        Some(ExpectedInteraction { binding:self.binding(key),target:native_target(request_kind(request),&self.conversation,&native),
             interaction_id:expected.interaction_id.clone(),semantic:request.clone(),source_revision:Some(self.request_epochs.get(id)?.to_string()) })
     }
 
@@ -373,7 +377,7 @@ impl Engine {
             let native = expected.native_id(None).map_err(runtime_error)?;
             let (id,request) = self.server_requests.iter().find(|(id,_)|json!(id) == native).ok_or_else(||runtime_error(InteractionError::Changed))?;
             let revision = self.request_epochs.get(id).ok_or_else(||runtime_error(InteractionError::Changed))?.to_string();
-            expected.check(&native_target(InteractionKind::Approval,&self.conversation,&native),request,Some(&revision)).map_err(runtime_error)
+            expected.check(&native_target(request_kind(request),&self.conversation,&native),request,Some(&revision)).map_err(runtime_error)
         };
         check().err()
     }
@@ -560,7 +564,7 @@ impl Engine {
             K::Select => {
                 let expected = self.expected(&payload)?;
                 let (id,request) = self.server_requests.iter()
-                    .find(|(id,_)|native_target(InteractionKind::Approval,&self.conversation,&json!(id)) == expected.target)
+                    .find(|(id,request)|native_target(request_kind(request),&self.conversation,&json!(id)) == expected.target)
                     .cloned().ok_or_else(||runtime_error(InteractionError::Changed))?;
                 self.check_request(&expected,&id,&request)?;
                 let outcome = match payload["option"].as_u64().and_then(|n|n.checked_sub(1)).and_then(|n|answers(&request).into_iter().nth(n as usize)) {
@@ -576,8 +580,11 @@ impl Engine {
             }
             K::AnswerQuestions => {
                 let expected = self.expected(&payload)?;
+                if expected.target.kind != InteractionKind::Question {
+                    return Err(error("antigravity_answer_invalid","o pedido atual não é uma pergunta"));
+                }
                 let (id,request) = self.server_requests.iter()
-                    .find(|(id,_)|native_target(InteractionKind::Approval,&self.conversation,&json!(id)) == expected.target)
+                    .find(|(id,request)|native_target(request_kind(request),&self.conversation,&json!(id)) == expected.target)
                     .cloned().ok_or_else(||runtime_error(InteractionError::Changed))?;
                 if !is_question(&request) { return Err(error("antigravity_answer_invalid","o pedido atual não é uma pergunta")); }
                 self.check_request(&expected,&id,&request)?;

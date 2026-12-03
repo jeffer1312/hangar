@@ -226,7 +226,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     // Texto livre na opção "Other" (linha 3).
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
     let io = Screens::texts(&[screen_1, screen_3, done]);
     let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
         "interaction_id": id,
@@ -234,6 +234,30 @@ async fn agy_question_answer_drives_option_and_other_text() {
     }), None).await.unwrap().reply;
     assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
     assert_eq!(io.keys(), ["Down", "Down", "Enter", "Firebird", "Enter"]);
+
+    // Avanço imediato para uma segunda pergunta confirma a entrega da primeira.
+    let next_question = "Qual tema prefere?\n> 1. Escuro\n  2. Claro\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[screen_1, next_question]);
+    let reply = control(&t, &io, &store, "op3", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "option", "indices": [0], "multi": false, "labels": ["Postgres"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+
+    // `/select` também responde pergunta `agy_question` sem cair em `erro_sem_pergunta_kimi`.
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let io = Screens::texts(&[screen_1, screen_2, done]);
+    let reply = control(&t, &io, &store, "op4", "select", &json!({
+        "interaction_id": id,
+        "option": 2
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Enter"]);
 }
 
 async fn run_kimi(io: &Screens, kind: &str, payload: Value) -> RuntimeReply {

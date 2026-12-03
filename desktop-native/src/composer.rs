@@ -260,9 +260,9 @@ fn percent_decode(input: &str) -> Option<String> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_digit(16)?;
-            let lo = (bytes[i + 2] as char).to_digit(16)?;
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
             out.push(((hi << 4) | lo) as u8);
             i += 3;
         } else {
@@ -295,9 +295,9 @@ pub fn cited_paths(text: &str) -> Vec<String> {
                         let ext = extension(&path);
                         if EXTS.contains(&ext.as_str()) && !(line.is_some() && is_text_data(&path)) {
                             push(&path, target_start + end_rel + 1);
-                            skip_to = target_start + end_rel + 1;
-                            continue;
                         }
+                        skip_to = target_start + end_rel + 1;
+                        continue;
                     }
                 }
             }
@@ -338,8 +338,8 @@ fn hidden_at(line: &str, at: usize, hidden: &[String]) -> Option<(usize, String)
         let close = inner.find(['[', ']', '\n']).filter(|i| inner[*i..].starts_with(']'))?;
         let target = inner[close..].strip_prefix("](")?;
         if let Some(end_paren) = target.find([')', '\n']).filter(|&e| target.as_bytes()[e] == b')') {
-            if let Some((decoded, _)) = parse_file_url(&target[..end_paren]) {
-                if hidden.iter().any(|path| path == &decoded) {
+            if let Some((decoded, line)) = parse_file_url(&target[..end_paren]) {
+                if !(line.is_some() && is_text_data(&decoded)) && hidden.iter().any(|path| path == &decoded) {
                     return Some((bang + 1 + close + 2 + end_paren + 1, inner[..close].to_owned()));
                 }
             }
@@ -957,6 +957,19 @@ mod tests {
             &mut crate::source_map::Edits::default(),
         );
         assert_eq!(cleaned, "Veja atestado.pdf aqui.");
+
+        // Literal `%` no nome continua reconhecido; citação `.txt` com `#L` não vira anexo nem perde o chip.
+        let tricky = "Veja [relatorio 100%.pdf](file:///home/u/relatorio_100%.pdf), [docs/notes.txt](file:///home/u/docs/notes.txt#L10), [log.txt](file:///tmp/log.txt) e [log.txt](file:///tmp/log.txt#L42).";
+        assert_eq!(cited_paths(tricky), vec!["/home/u/relatorio_100%.pdf", "/tmp/log.txt"]);
+        let hidden_tricky = attachment_paths(tricky);
+        let mapped = citation_markdown_mapped(
+            "Veja [log.txt](file:///tmp/log.txt) e o erro em [log.txt](file:///tmp/log.txt#L42).",
+            &|_| false,
+            &hidden_tricky,
+            &mut crate::source_map::Edits::default(),
+        );
+        assert!(mapped.contains("Veja log.txt e o erro em ["), "{mapped}");
+        assert!(mapped.contains("line=42"), "{mapped}");
     }
 
     #[test]

@@ -4569,9 +4569,7 @@ impl Hangar {
 
     fn sync_transcript_question(&mut self) {
         let provider = self.provider().0.to_owned();
-        if matches!(provider.as_str(), "pi" | "omp" | "kimi")
-            || (provider == "antigravity" && self.chat.ask.as_ref().is_none_or(|ask| ask.tool_use_id.is_some()))
-        {
+        if matches!(provider.as_str(), "pi" | "omp" | "kimi") {
             let derived = interaction::ask_from_events(&self.chat.events, &provider)
                 .filter(|ask| !ask.tool_use_id.as_deref().is_some_and(|id| self.tool_answered(id)));
             if self.chat.update_ask(derived) { self.ask_form = AskForm::default(); }
@@ -9056,7 +9054,12 @@ impl Hangar {
         let pane_shown = self.selected.as_ref()
             .is_some_and(|s| self.terminal.as_ref().is_some_and(|panel| panel.shows_pane_of(&server, &s.name)));
         let card = if readable && !read_only {
-            self.render_ask(busy, window, cx).or_else(|| if pane_shown { None } else { self.render_options(busy, window, cx) })
+            let plan_pending = !pane_shown && interaction::plan_review(&self.chat.events, &self.chat.state, self.provider().0).is_some();
+            if plan_pending {
+                self.render_options(busy, window, cx).or_else(|| self.render_ask(busy, window, cx))
+            } else {
+                self.render_ask(busy, window, cx).or_else(|| if pane_shown { None } else { self.render_options(busy, window, cx) })
+            }
         } else { None };
         // A faixa da troca não cede ao cartão nem ao plano: o Cancelar segue à vista com a pergunta aberta, e a falha
         // aparece acima das ações do plano.

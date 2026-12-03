@@ -764,6 +764,8 @@ pub struct AgyQuestion {
     pub question: String,
     /// Opções de escolha (sem a opção "Other", que vira campo livre no formulário).
     pub options: Vec<String>,
+    /// Estado inicial (marcado/desmarcado) de cada opção em `options` quando `multi_select` é verdadeiro.
+    pub checked: Vec<bool>,
     /// Índice 1-based da opção "Other" no menu do terminal, quando presente.
     pub other_option: Option<usize>,
     pub multi_select: bool,
@@ -794,8 +796,15 @@ fn agy_strip_checkbox(option: &str) -> Option<(bool, String)> {
     None
 }
 
+fn agy_is_separator(line: &str) -> bool {
+    let trimmed = trim(line);
+    trimmed.chars().count() >= 4 && trimmed.chars().all(|c| matches!(c, '─' | '-' | '━' | '═'))
+}
+
 fn agy_is_permission_menu(lines: &[&str], above: usize, question: &str, options: &[String]) -> bool {
-    if lines[..above].iter().any(|l| trim(l) == "Requesting permission for:") {
+    // Só olha o bloco do menu atual (após o último separador horizontal), evitando falso positivo de logs antigos.
+    let block_start = lines[..above].iter().rposition(|l| agy_is_separator(l)).map_or(0, |at| at + 1);
+    if lines[block_start..above].iter().any(|l| trim(l) == "Requesting permission for:") {
         return true;
     }
     let q_lower = question.to_ascii_lowercase();
@@ -836,23 +845,25 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     }
     let mut multi_select = false;
     let mut options = Vec::new();
+    let mut checked = Vec::new();
     let mut other_option = None;
     for (idx, raw) in raw_options.iter().enumerate() {
-        let label = match agy_strip_checkbox(raw) {
-            Some((_, text)) => { multi_select = true; text }
-            None => raw.clone(),
+        let (is_checked, label) = match agy_strip_checkbox(raw) {
+            Some((state, text)) => { multi_select = true; (state, text) }
+            None => (false, raw.clone()),
         };
         if agy_is_other_option(&label) {
             other_option = Some(idx + 1);
         } else if !label.is_empty() {
             options.push(label);
+            checked.push(is_checked);
         }
     }
     // Sem "Other" e sem multi-select só vira pergunta quando não parece menu genérico de confirmação.
     if options.is_empty() || (other_option.is_none() && !multi_select) {
         return None;
     }
-    Some(AgyQuestion { question, options, other_option, multi_select })
+    Some(AgyQuestion { question, options, checked, other_option, multi_select })
 }
 
 fn agy_menu(lines: &[&str]) -> Option<TerminalQuestion> {

@@ -107,10 +107,10 @@ impl Ask {
     pub fn allows_chat(&self) -> bool { !self.codex() && !self.antigravity() }
 }
 
-/// Pi, omp, Kimi e Antigravity (fallback do transcript) não mandam `ask_question` em todo caso:
-/// a pergunta pendente é o último `tool_use` da ferramenta sem `tool_result`. Formato inesperado → None.
+/// Pi, omp e Kimi não mandam `ask_question`: a pergunta pendente é o último `tool_use` da ferramenta
+/// sem `tool_result` (mesma regra do `pendingPiQuestion` do web). Formato inesperado → None.
 pub fn ask_from_events(events: &[ChatEvent], provider: &str) -> Option<Ask> {
-    let tool = match provider { "pi" => "question", "omp" => "ask", "kimi" | "antigravity" => "AskUserQuestion", _ => return None };
+    let tool = match provider { "pi" => "question", "omp" => "ask", "kimi" => "AskUserQuestion", _ => return None };
     let mut answered = HashSet::new();
     let mut last = None;
     for event in events {
@@ -571,13 +571,10 @@ mod tests {
         assert_eq!(omp.payload.questions.len(), 1);
         assert!(omp.payload.interaction_id.is_none());
         assert_eq!(omp.payload.questions[0].options.len(), 1);
-        let kimi = ask_from_events(&[tool("tool_use", "t1", "AskUserQuestion", two.clone())], "kimi").unwrap();
+        let kimi = ask_from_events(&[tool("tool_use", "t1", "AskUserQuestion", two)], "kimi").unwrap();
         assert!(kimi.payload.questions[0].multi_select && kimi.payload.questions.len() == 2);
         assert_eq!(kimi.tool_use_id.as_deref(), Some("t1"));
         assert!(kimi.payload.request_id.is_none() && kimi.payload.provider.is_none() && kimi.payload.interaction_id.is_none());
-        let agy = ask_from_events(&[tool("tool_use", "t2", "AskUserQuestion", two)], "antigravity").unwrap();
-        assert!(agy.payload.questions[0].multi_select && agy.payload.questions.len() == 2);
-        assert_eq!(agy.tool_use_id.as_deref(), Some("t2"));
         let pi = json!({"question": "Qual?", "options": [{"label": "a", "description": "d"}]});
         let pi_ask = ask_from_events(&[tool("tool_use", "p", "question", pi.clone())], "pi").unwrap();
         assert_eq!(pi_ask.payload.questions[0].options[0].description, "d");

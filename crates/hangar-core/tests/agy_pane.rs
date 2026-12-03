@@ -114,18 +114,20 @@ fn agy_question_separates_ask_question_from_permissions_and_extracts_other() {
     assert_eq!(agy_question(&fixture("terms.txt")), None);
     assert_eq!(agy_question(&fixture("onboarding-colors.txt")), None);
 
-    let single = "Qual banco de dados prefere?\n> 1. (Recommended) Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let single = "Requesting permission for:\n  old command\n────────────────────\nQual banco de dados prefere?\n> 1. (Recommended) Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
     assert_eq!(agy_question(single), Some(AgyQuestion {
         question: "Qual banco de dados prefere?".into(),
         options: vec!["(Recommended) Postgres".into(), "SQLite".into()],
+        checked: vec![false, false],
         other_option: Some(3),
         multi_select: false,
     }));
 
-    let multi = "Quais módulos incluir?\n> 1. [ ] Backend\n  2. [ ] Frontend\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle · Enter Submit\n";
+    let multi = "Quais módulos incluir?\n> 1. [x] Backend\n  2. [ ] Frontend\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle · Enter Submit\n";
     assert_eq!(agy_question(multi), Some(AgyQuestion {
         question: "Quais módulos incluir?".into(),
         options: vec!["Backend".into(), "Frontend".into()],
+        checked: vec![true, false],
         other_option: Some(3),
         multi_select: true,
     }));
