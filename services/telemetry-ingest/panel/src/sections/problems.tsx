@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { fieldsOf, recordKey, recordMarkdown, SAMPLE_TIME, sparkNote, sparkSlots, type Derived } from "@/lib/derive";
-import { afterText, happened, headline, originOf, stateRows, stepText, type Origin, type StateRow } from "@/lib/failure";
+import { ACTIVE_HOURS, afterText, happened, headline, originOf, splitActive, stateRows, stepText, type Origin, type StateRow } from "@/lib/failure";
 import { ago, compact, dayMonth, fmt, fullDay, when } from "@/lib/format";
 import { section } from "@/lib/sections";
 import type { FailureRecord, LogLine, Summary } from "@/lib/types";
@@ -30,7 +30,7 @@ export function LevelBadge({ level }: { level: string }) {
   );
 }
 
-type Sort = "machines" | "count" | "recent";
+type Sort = "active" | "machines" | "count" | "recent";
 const ORIGINS: ["all" | Origin, string][] = [["all", "Todas"], ["app", "App"], ["server", "Servidor"], ["mcp", "MCP"]];
 const recordText = (r: FailureRecord) => { const h = happened(r); return [headline(r), r.event, r.level === "error" ? "erro" : "aviso", h.summary, h.cause ?? "",
   ...fieldsOf(r).map(f => f.key + " " + f.label + " " + f.value), ...(r.trail ?? []), ...(r.versions ?? []), ...(r.os ?? [])].join(" "); };
@@ -174,6 +174,7 @@ function Detail({ r, days, skipToday }: { r: FailureRecord; days: number; skipTo
   const slots = sparkSlots(r.daily, days, skipToday);
   const meta: [string, string][] = [["Versões", (r.versions ?? []).join(", ")], ["Sistemas", (r.os ?? []).join(", ")],
     ["Primeira vez no período", when(r.first) + " UTC"], ["Última no período", when(r.last) + " UTC"],
+    ...(r.last_version ? [["Versão da última vez", r.last_version] as [string, string]] : []),
     ...(r.sample_at ? [[SAMPLE_TIME, when(r.sample_at) + " UTC"] as [string, string]] : [])];
   return (
     <div className="space-y-5 border-t px-4 pt-4 pb-5 sm:px-5">
@@ -217,7 +218,7 @@ function Detail({ r, days, skipToday }: { r: FailureRecord; days: number; skipTo
   );
 }
 
-function Issue({ id, r, days, skipToday, open, onToggle }: { id: string; r: FailureRecord; days: number; skipToday: boolean; open: boolean; onToggle: () => void }) {
+function Issue({ id, r, days, skipToday, open, onToggle, stopped }: { id: string; r: FailureRecord; days: number; skipToday: boolean; open: boolean; onToggle: () => void; stopped?: boolean }) {
   const technical = [r.event, r.action, r.codigo, typeof r.fields?.causa === "string" ? r.fields.causa : null, r.etapa, r.erro_tipo].filter(Boolean).join(" · ");
   const slots = sparkSlots(r.daily, days, skipToday);
   return (
@@ -231,8 +232,8 @@ function Issue({ id, r, days, skipToday, open, onToggle }: { id: string; r: Fail
           <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted-foreground md:hidden">
             <span><b className="font-medium text-foreground tabular">{compact.format(r.count)}</b> {r.count === 1 ? "vez" : "vezes"}</span>
             <span><b className="font-medium text-foreground tabular">{fmt.format(r.machines)}</b> {r.machines === 1 ? "máquina" : "máquinas"}</span>
-            <span>{ago(r.last)}</span>
-            {r.versions?.map(v => <span key={v} className="rounded bg-muted px-1.5 py-px font-mono">{v}</span>)}
+            {stopped ? <span>última vez em {dayMonth(r.last)}{r.last_version ? <> na <span className="font-mono">{r.last_version}</span></> : null}</span> : <span>{ago(r.last)}</span>}
+            {stopped ? null : r.versions?.map(v => <span key={v} className="rounded bg-muted px-1.5 py-px font-mono">{v}</span>)}
           </span>
         </span>
         <ChevronRight className={cn("size-4 text-faint transition-transform duration-200 md:order-last", open && "rotate-90")} />
@@ -240,9 +241,16 @@ function Issue({ id, r, days, skipToday, open, onToggle }: { id: string; r: Fail
           label={"Vezes " + sparkNote(days) + ": " + slots.map(s => s.label + " " + s.value).join(", ")} />
         <span className="hidden text-right md:block"><b className="block text-[14px] font-medium tabular">{compact.format(r.count)}</b><small className="text-[11px] text-muted-foreground">{r.count === 1 ? "vez" : "vezes"}</small></span>
         <span className="hidden text-right md:block"><b className="block text-[14px] font-medium tabular">{fmt.format(r.machines)}</b><small className="text-[11px] text-muted-foreground">{r.machines === 1 ? "máquina" : "máquinas"}</small></span>
-        <span className="hidden text-right md:block" title={"Última no período: " + when(r.last) + " UTC"}>
-          <b className="block text-[13px] font-medium">{ago(r.last)}</b><small className="text-[11px] text-muted-foreground">desde {dayMonth(r.first)}</small>
-        </span>
+        {stopped ? (
+          <span className="hidden min-w-0 text-right md:block" title={"Última vez: " + when(r.last) + " UTC" + (r.last_version ? ", na versão " + r.last_version : "")}>
+            <b className="block text-[13px] font-medium">{dayMonth(r.last)}</b>
+            <small className="block truncate font-mono text-[10.5px] text-muted-foreground">{r.last_version ?? ago(r.last)}</small>
+          </span>
+        ) : (
+          <span className="hidden text-right md:block" title={"Última no período: " + when(r.last) + " UTC"}>
+            <b className="block text-[13px] font-medium">{ago(r.last)}</b><small className="text-[11px] text-muted-foreground">desde {dayMonth(r.first)}</small>
+          </span>
+        )}
       </button>
       <AnimatePresence initial={false}>
         {open ? (
@@ -260,7 +268,7 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
   const [level, setLevel] = useState<"" | "error" | "warn">("");
   const [origin, setOrigin] = useState<"" | Origin>("");
   const [stuck, setStuck] = useState(false);
-  const [sort, setSort] = useState<Sort>("machines");
+  const [sort, setSort] = useState<Sort>("active");
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [all, setAll] = useState(false);
   const q = useQ();
@@ -272,6 +280,11 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
     if (sort === "count") return [...kept].sort((a, b) => b.count - a.count);
     if (sort === "recent") return [...kept].sort((a, b) => b.last.localeCompare(a.last));
     return kept;
+  };
+  const row = (r: FailureRecord, stopped?: boolean) => {
+    const k = recordKey(r);
+    return <Issue key={k} id={"rec-" + records.indexOf(r)} r={r} days={days} skipToday={skipToday} open={open.has(k)} stopped={stopped}
+      onToggle={() => setOpen(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; })} />;
   };
   return (
     <Block id="failure-details" title="Falhas com detalhe" items={records} text={recordText} flush
@@ -300,6 +313,7 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
             <Select value={sort} onValueChange={v => setSort(v as Sort)}>
               <SelectTrigger className="ml-auto h-10! w-auto min-w-44 sm:h-8!" aria-label="Ordenar"><SelectValue /></SelectTrigger>
               <SelectContent>
+                <SelectItem value="active">Ativos agora</SelectItem>
                 <SelectItem value="machines">Mais máquinas</SelectItem>
                 <SelectItem value="count">Mais vezes</SelectItem>
                 <SelectItem value="recent">Mais recente</SelectItem>
@@ -307,15 +321,27 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
             </Select>
           </div>
           {total > records.length ? <p className="border-t px-5 py-2 text-[12px] text-muted-foreground">O painel recebeu {fmt.format(total)} falhas distintas no período. A lista está limitada a {fmt.format(records.length)}.</p> : null}
-          {shown.length ? (
-            <ul className="border-t">
-              {(all || q ? shown : shown.slice(0, 20)).map(r => {
-                const k = recordKey(r);
-                return <Issue key={k} id={"rec-" + records.indexOf(r)} r={r} days={days} skipToday={skipToday} open={open.has(k)}
-                  onToggle={() => setOpen(s => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; })} />;
-              })}
-            </ul>
-          ) : <div className="border-t p-4"><Empty>Nenhuma falha com esse filtro.</Empty></div>}
+          {!shown.length ? <div className="border-t p-4"><Empty>Nenhuma falha com esse filtro.</Empty></div>
+            : sort === "active" ? (() => {
+              const { active, stopped } = splitActive(shown), limit = all || q ? Infinity : 20;
+              const late = stopped.slice(0, Math.max(0, limit - active.length));
+              return (
+                <>
+                  {active.length ? <ul className="border-t">{active.slice(0, limit).map(r => row(r))}</ul>
+                    : <div className="border-t p-4"><Empty tone="ok">Nenhuma destas falhas apareceu nas últimas {ACTIVE_HOURS} h.</Empty></div>}
+                  {stopped.length ? (
+                    <section aria-label="Parou de aparecer">
+                      <div className="flex flex-wrap items-baseline gap-x-2 border-t bg-muted/40 px-4 py-2 sm:px-5">
+                        <h4 className="text-[12.5px] font-medium">Parou de aparecer · {stopped.length}</h4>
+                        <span className="text-[12px] text-muted-foreground">Sem nenhuma vez nas últimas {ACTIVE_HOURS} h; cada linha diz o dia e a versão da última vez.</span>
+                      </div>
+                      {late.length ? <ul className="border-t">{late.map(r => row(r, true))}</ul> : null}
+                    </section>
+                  ) : null}
+                </>
+              );
+            })()
+            : <ul className="border-t">{(all || q ? shown : shown.slice(0, 20)).map(r => row(r))}</ul>}
           {shown.length > 20 && !q ? (
             <div className="border-t px-3 py-2"><Button variant="ghost" className="h-10 text-muted-foreground" onClick={() => setAll(a => !a)}>{all ? "Mostrar só as 20" : "Mostrar todas as " + shown.length}</Button></div>
           ) : null}
