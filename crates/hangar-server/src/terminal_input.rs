@@ -1009,8 +1009,10 @@ impl TerminalDriver {
                         return DeliveryResult::new(Disposition::Accepted, DeliveryStage::SubmitProof, "slash_overlay");
                     }
                     // Só o mesmo comando parado no composer ganha outro Enter (o autocomplete engoliu o
-                    // primeiro), uma vez: o que rodou pode ter trocado a conversa.
-                    if !slash_selected && ComposerSnapshot::parse(&typed).is_some_and(|now| now.owned(text, before)) {
+                    // primeiro), uma vez: o que rodou pode ter trocado a conversa. Com algo guardado, não:
+                    // a tela atrasada ainda mostra o comando, e o primeiro Enter já devolveu o guardado,
+                    // que o segundo enviaria.
+                    if !slash_selected && !before.stashed && ComposerSnapshot::parse(&typed).is_some_and(|now| now.owned(text, before)) {
                         slash_selected = true;
                         if let Err(e) = self.key_inner("Enter").await { return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Submit, e.code); }
                     }
