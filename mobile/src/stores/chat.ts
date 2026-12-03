@@ -1069,7 +1069,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     use: useChatStore,
     resetConversation,
     setIdentity(next) {
-      const cleared = Boolean(identity?.jsonl) && next.jsonl === null && next.tracked === false;
+      // Só o Antigravity volta a `jsonl: null` num `/clear`; nos outros a linha sem transcript é um vão passageiro.
+      const cleared = Boolean(identity?.jsonl) && next.jsonl === null && next.tracked === false
+        && (next.provider || identity?.provider) === 'antigravity';
       if (identity && (cleared
           || identity.jsonl && next.jsonl && next.jsonl !== identity.jsonl
           || identity.lifecycle_id && next.lifecycle_id && next.lifecycle_id !== identity.lifecycle_id

@@ -184,16 +184,32 @@ test('voltar a jsonl null com tracked false (/clear do agy) limpa a conversa abe
   try {
     historyResponses = [[ev({ id: 'old:1', text: 'Antes do clear' })], [], [ev({ id: 'new:1', text: 'Depois do clear' })]];
     const chat = chatStore('srv1', 'agy-clear');
-    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: '/old.jsonl', tracked: true }]);
+    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: '/old.jsonl', tracked: true, provider: 'antigravity' }]);
     chat.retain();
     await vi.advanceTimersByTimeAsync(0);
     expect(chat.use.getState().events.map(event => event.id)).toEqual(['old:1']);
-    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: null, tracked: false }]);
+    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: null, tracked: false, provider: 'antigravity' }]);
     await vi.advanceTimersByTimeAsync(0);
     expect(chat.use.getState().events).toEqual([]);
-    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: '/new.jsonl', tracked: true }]);
+    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: '/new.jsonl', tracked: true, provider: 'antigravity' }]);
     await vi.advanceTimersByTimeAsync(0);
     expect(chat.use.getState().events.map(event => event.id)).toEqual(['new:1']);
+    chat.release();
+  } finally { vi.useRealTimers(); }
+});
+
+test('jsonl null com tracked false fora do Antigravity não limpa a conversa aberta', async () => {
+  vi.useFakeTimers();
+  try {
+    historyResponses = [[ev({ id: 'k:1', text: 'Conversa do Kimi' })]];
+    const chat = chatStore('srv1', 'kimi-gap');
+    syncChatTranscripts([{ serverId: 'srv1', name: 'kimi-gap', jsonl: '/k.jsonl', tracked: true, provider: 'kimi' }]);
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState().events.map(event => event.id)).toEqual(['k:1']);
+    syncChatTranscripts([{ serverId: 'srv1', name: 'kimi-gap', jsonl: null, tracked: false, provider: 'kimi' }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState().events.map(event => event.id)).toEqual(['k:1']);
     chat.release();
   } finally { vi.useRealTimers(); }
 });

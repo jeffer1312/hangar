@@ -27,19 +27,19 @@ export const TaskList = memo(function TaskList({ tasks, columns = 1 }: { tasks: 
     // Identidade pela chave da tarefa, nunca só pela posição: uma que sai não passa o estado aberto para a vizinha.
     const k = t.id || `novo-${i}`;
     const ativa = t.status === 'in_progress';
-    const concluida = t.status === 'completed';
-    const pulada = t.status === 'skipped';
-    const falhou = t.status === 'failed';
+    const completed = t.status === 'completed';
+    const skipped = t.status === 'skipped';
+    const failed = t.status === 'failed';
     const titulo = t.subject || m.native_tasks_untitled();
     const mostrado = ativa && t.activeForm ? t.activeForm : titulo;
-    const estado = concluida ? m.native_tasks_completed()
-      : pulada ? m.native_tasks_skipped()
-      : falhou ? m.native_tasks_failed()
+    const estado = completed ? m.native_tasks_completed()
+      : skipped ? m.native_tasks_skipped()
+      : failed ? m.native_tasks_failed()
       : ativa ? m.native_tasks_in_progress()
       : m.native_tasks_pending();
-    const iconName = concluida ? 'CircleCheck' : pulada ? 'Minus' : falhou ? 'CircleX' : ativa ? 'LoaderCircle' : 'CircleDashed';
-    const iconColor = concluida ? theme.tokens.status.success : falhou ? theme.tokens.status.warning : ativa ? theme.tokens.accent.base : theme.tokens.text.muted;
-    const textColor = concluida || pulada ? theme.tokens.text.secondary : falhou ? theme.tokens.status.warning : ativa ? theme.tokens.accent.base : theme.tokens.text.primary;
+    const iconName = completed ? 'CircleCheck' : skipped ? 'Minus' : failed ? 'CircleX' : ativa ? 'LoaderCircle' : 'CircleDashed';
+    const iconColor = completed ? theme.tokens.status.success : failed ? theme.tokens.status.warning : ativa ? theme.tokens.accent.base : theme.tokens.text.muted;
+    const textColor = completed || skipped ? theme.tokens.text.secondary : failed ? theme.tokens.status.warning : ativa ? theme.tokens.accent.base : theme.tokens.text.primary;
     const aberta = !!abertas[k] && !!t.description;
     return (
       <View key={k} style={cols > 1 ? styles.cell : undefined}>
@@ -56,7 +56,7 @@ export const TaskList = memo(function TaskList({ tasks, columns = 1 }: { tasks: 
         >
           <Icon name={iconName} size={14} color={iconColor} />
           <Text
-            style={[styles.titulo, { color: textColor }, pulada && styles.pulada]}
+            style={[styles.titulo, { color: textColor }, skipped && styles.skipped]}
             numberOfLines={1}
           >
             {mostrado}
@@ -136,6 +136,6 @@ const styles = StyleSheet.create((theme) => ({
   cell: { flex: 1, minWidth: 0 },
   passo: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 32, paddingHorizontal: theme.base.space[1.5], borderRadius: theme.base.radius.sm },
   titulo: { flex: 1, minWidth: 0, fontSize: theme.base.text.sm },
-  pulada: { textDecorationLine: 'line-through' },
+  skipped: { textDecorationLine: 'line-through' },
   descricao: { paddingLeft: theme.base.space[6], paddingRight: theme.base.space[1.5], paddingBottom: theme.base.space[1], fontSize: theme.base.text.xs, lineHeight: 18 },
 }));

@@ -26,19 +26,24 @@ export function setKeptSummaryCurrentTool(enabled: boolean): void {
  */
 export function readSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
   if (session.state === 'dead' || isFallenSession(session)) return null;
-  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), session.tracked);
+  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), clearSignal(session));
+}
+
+// Só o Antigravity volta a `jsonl: null` com `tracked: false` num `/clear`; nos outros é um vão passageiro.
+function clearSignal(session: Pick<AggSession, 'provider' | 'tracked'>): boolean | undefined {
+  return session.provider === 'antigravity' ? session.tracked : undefined;
 }
 
 export type TrackedSummarySession = Pick<
   AggSession,
-  'serverId' | 'name' | 'state' | 'problema' | 'question' | 'label' | 'last_reply' | 'current_tool' | 'jsonl' | 'tracked'
+  'serverId' | 'name' | 'state' | 'problema' | 'question' | 'label' | 'last_reply' | 'current_tool' | 'jsonl' | 'tracked' | 'provider'
 > & { outside?: unknown };
 
 /**
  * Atualiza o cache para uma sessão viva e devolve a segunda linha resultante.
  */
 export function keepSessionSummary(session: TrackedSummarySession, options: { current_tool: boolean }): RowSummary | null {
-  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), session.tracked);
+  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), clearSignal(session));
 }
 
 /**
