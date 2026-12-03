@@ -906,6 +906,8 @@ pub struct Hangar {
     question_dock_declined: HashMap<SessionKey, String>,
     /// Perguntas dos outros membros do grupo respondidas pela aba Perguntas, por `servidor::nome`.
     member_asks: HashMap<String, questions::MemberAsk>,
+    /// Contexto da pergunta desta sessão no painel, pela impressão da pergunta.
+    own_question_context: Option<(String, Option<Entity<TextViewState>>)>,
     ask_drafts: HashMap<String, AskDraft>,
     plans_dismissed: HashSet<String>,
     // Pergunta do transcript aceita pelo backend, por sessão: vale até o `tool_result`, mesmo trocando de seleção.
@@ -1441,7 +1443,7 @@ impl Hangar {
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
-            hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), plan_scroll: Default::default(), plan_view: None,
+            hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
@@ -5628,7 +5630,7 @@ impl Hangar {
             let input = ask.allows_text(item).then(|| state.inputs.get(qi).cloned()).flatten();
             let chosen = |i: usize| !typing && matches!(&pick, Pick::Options(list) if list.contains(&i));
             let others: std::rc::Rc<[String]> = item.options.iter().filter(|o| interaction::asks_for_text(o)).map(interaction::text_prefix).collect();
-            let mut options = div().flex().flex_col().gap_1();
+            let mut options = div().flex().flex_col().gap_0p5();
             for (oi, option) in item.options.iter().enumerate() {
                 let (fp, current, entry, form, others) = (fingerprint.clone(), pick.clone(), item.clone(), form.clone(), others.clone());
                 // Opção que pede o complemento escrito ("Canal (digite qual)"): o campo livre recebe o nome dela e o foco.
@@ -6725,10 +6727,22 @@ impl Hangar {
         };
         let long = skill || (user && segments.as_ref().map_or_else(|| long_message(&markdown), |message| message.long));
         let open = self.expanded.contains(&more_key);
+        // Letras clicáveis só na última resposta, com o turno encerrado: é ela que espera a escolha.
+        let lettered_text = match self.conversation.items.get(index) {
+            Some(Item::Event(i)) if plain && id != PREVIEW && !self.in_tab_preview && Some(*i) == self.last_message
+                && self.chat.state.state != "working" => self.chat.events.get(*i).and_then(|e| e.text.clone()),
+            _ => None,
+        };
+        let mut inline_letters = false;
         let text: Vec<AnyElement> = match charted {
             None if skill && !open => Vec::new(),
             _ if segments.is_some() => segments.map(|message| self.render_ref_segments(&id, &message, long && !open, cx)).unwrap_or_default(),
             Some(tables) => self.render_charted(&id, &markdown, &tables, cx),
+            // Cada pergunta com as letras logo abaixo dela, para responder lendo, sem descer até o fim da resposta.
+            None if lettered_text.is_some() && (!long || open) && let Some(pieces) = self.render_lettered_inline(&id, &markdown, cx) => {
+                inline_letters = true;
+                pieces
+            }
             None if !blank || (files.is_none() && thumbs.is_none()) => {
                 let view = self.text_view(&id, &id, markdown, cx);
                 let runner = (plain && id != PREVIEW).then(|| cx.weak_entity());
@@ -6740,12 +6754,7 @@ impl Hangar {
             }
             None => Vec::new(),
         };
-        // Letras clicáveis só na última resposta, com o turno encerrado: é ela que espera a escolha.
-        let lettered = match self.conversation.items.get(index) {
-            Some(Item::Event(i)) if plain && id != PREVIEW && !self.in_tab_preview && Some(*i) == self.last_message
-                && self.chat.state.state != "working" => self.chat.events.get(*i).and_then(|e| e.text.clone()),
-            _ => None,
-        }.and_then(|text| self.render_lettered(&id, &text, cx));
+        let lettered = lettered_text.filter(|_| !inline_letters).and_then(|text| self.render_lettered(&id, &text, cx));
         let more = long.then(|| more_button(format!("more-{id}"), open)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(more_key.clone(), cx))));
         // Hora e copiar sob a mensagem, só ao passar o mouse; a faixa é reservada para a lista não remedir.
@@ -7038,7 +7047,7 @@ pub(crate) fn ask_footer(ready: bool) -> Div {
 /// A linha inteira da opção é o controle: rótulo, descrição e prévia recebem o clique e o foco do teclado dele.
 pub(crate) fn ask_option<E: Styled + InteractiveElement + ParentElement + IntoElement>(control: E, option: &AskOption, selected: bool, busy: bool) -> E {
     // Linha sem caixa em volta: só a escolhida ganha fundo e borda, o que a separa das outras de relance.
-    control.w_full().px_3().py_2().rounded_lg().border_1()
+    control.w_full().px_2().py_1p5().rounded_lg().border_1()
         .border_color(if selected { theme::accent().opacity(0.6) } else { transparent_black() })
         .when(selected, |el| el.bg(theme::accent_dim()))
         .when(!busy, |el| el.cursor_pointer())

@@ -615,6 +615,40 @@ impl Hangar {
         Some(div().flex().flex_col().gap(px(4.)).children(lines).into_any_element())
     }
 
+    /// A resposta em trechos, cada pergunta seguida das letras dela; nada quando ela não tem perguntas.
+    pub(super) fn render_lettered_inline(&mut self, id: &str, markdown: &str, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
+        let cuts = crate::lettered_questions::cuts(markdown);
+        if cuts.is_empty() { return None; }
+        let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
+            .map(|p| p.picks.clone()).unwrap_or_default();
+        let mut out = Vec::new();
+        let mut from = 0;
+        let pieces = cuts.into_iter().map(|(end, q)| (end, Some(q))).chain(std::iter::once((markdown.len(), None)));
+        for (n, (end, question)) in pieces.enumerate() {
+            let source = markdown[from..end].trim_end().to_owned();
+            if !source.trim().is_empty() {
+                let key = format!("{id}#q{n}");
+                let view = self.text_view(&key, id, source, cx);
+                // A citação de um trecho volta à posição dele na resposta inteira.
+                if let Some(rich) = self.rich.get_mut(&key) { rich.offset = Some(from); }
+                let extensions = self.answer_extensions(&key, cx);
+                out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key).on_link_click(open_web_link)
+                    .markdown_extensions(extensions).into_any_element());
+            }
+            if let Some(question) = question {
+                let number = question.number;
+                // Logo abaixo da pergunta o número já está à vista: a linha leva só as letras.
+                out.push(lettered_line(None, question.letters.into_iter().map(|letter| {
+                    let message = id.to_owned();
+                    lettered_button(id, number, letter, picks.get(&number) == Some(&letter), cx)
+                        .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
+                })).into_any_element());
+            }
+            from = end;
+        }
+        Some(out)
+    }
+
     /// Marca, troca ou desmarca a letra e põe a resposta montada no começo do composer.
     fn pick_letter(&mut self, message: String, number: Option<u8>, letter: char, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected_key() else { return; };

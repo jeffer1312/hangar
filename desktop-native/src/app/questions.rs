@@ -85,6 +85,10 @@ fn member_context(events: &[ChatEvent]) -> Option<String> {
     Some(format!("…\n\n{tail}"))
 }
 
+fn context_block(view: Entity<TextViewState>) -> Div {
+    div().rounded_md().bg(theme::raised()).px_3().py_2().text_sm().child(TextView::new(&view).selectable(true).scrollable(false))
+}
+
 fn waiting(session: &SessionInfo) -> bool { session.state == "awaiting_input" || session.pending_questions > 0 }
 
 /// O formulário sem a moldura: o cartão de cima e o painel o emolduram cada um do seu jeito.
@@ -232,18 +236,27 @@ impl Hangar {
 
     pub(super) fn render_side_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let column = f32::from(window.viewport_size().height) - SIDE_CHROME;
-        let form = self.docked_ask().cloned().map(|ask| {
-            let form = self.ask_form_view(&ask, FormRef::Selected, AnswerTarget::Selected, column, window, cx);
+        let docked = self.docked_ask().cloned();
+        let form = docked.as_ref().map(|ask| {
+            let form = self.ask_form_view(ask, FormRef::Selected, AnswerTarget::Selected, column, window, cx);
             arrive(form, &ask.fingerprint, cx.reduce_motion())
         });
         let members: Vec<(Target, SessionInfo)> = self.waiting_members().into_iter().map(|(t, s)| (t, s.clone())).collect();
         // O item com envio em voo fica: recriado ao voltar, aceitaria outro envio e levaria o desfecho do primeiro.
         self.member_asks.retain(|key, item| item.busy() || members.iter().any(|(t, _)| t.id() == *key));
         if members.is_empty() { return div().flex_1().min_h_0().flex().flex_col().gap_3().p_3().children(form).into_any_element(); }
+        // Ao lado das perguntas do grupo, a desta sessão também leva nome e contexto, para se ler igual às outras.
+        let own = form.zip(docked).map(|(form, ask)| {
+            let name = self.open_group().map(|(current, _, _)| current.name).unwrap_or_default();
+            let context = self.own_context(&ask.fingerprint, cx).map(context_block);
+            div().flex_shrink_0().flex().flex_col().gap_2()
+                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+                .children(context).child(form)
+        });
         let items: Vec<AnyElement> = members.iter().map(|(target, session)| self.render_member_question(target, session, column, window, cx)).collect();
-        // Com membros a coluna rola inteira; cada formulário mantém o teto da coluna.
+        // Com membros a coluna rola inteira; cada item fica na altura dele, sem encolher por cima do seguinte.
         div().id("side-questions-scroll").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_3().p_3()
-            .children(form).children(items).into_any_element()
+            .children(own).children(items).into_any_element()
     }
 
     /// Um membro esperando: quem é, o que o agente disse antes e, quando dá, a resposta ali mesmo.
@@ -264,8 +277,7 @@ impl Hangar {
             .child(Button::new("member-question-open").small().ghost().label(tr_shared("linked_children_open", &[]))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_target(&open, window, cx))));
         let item = &self.member_asks[&key];
-        let context = item.context.clone().map(|view| div().rounded_md().bg(theme::raised()).p_3().text_sm()
-            .child(TextView::new(&view).selectable(true).scrollable(false)));
+        let context = item.context.clone().map(context_block);
         let (busy, sending, sent, error) = (item.busy(), item.sending, item.sent(), item.error.clone());
         // Menu de várias marcas (checkbox) pede marcar e confirmar no terminal: fica para a conversa.
         let menu = session.question.clone().zip(session.options.clone().filter(|o| !o.is_empty()))
@@ -296,10 +308,19 @@ impl Hangar {
             else if sent { Some((tr(if session.ask_form.is_some() { "ask_sent" } else { "option_sent" }), theme::muted())) }
             else if !has_answer { Some((tr("questions_member_reply_there"), theme::muted())) }
             else { None };
-        div().id(SharedString::from(format!("member-question-{key}"))).flex().flex_col().gap_2().pt_3().border_t_1().border_color(theme::border())
+        div().id(SharedString::from(format!("member-question-{key}"))).flex_shrink_0().flex().flex_col().gap_2().pt_3().border_t_1().border_color(theme::border())
             .child(header).children(context).children(answer)
             .children(status.map(|(text, color)| div().text_xs().text_color(color).child(text)))
             .into_any_element()
+    }
+
+    /// O texto que esta sessão escreveu antes da própria pergunta, montado uma vez por pergunta.
+    fn own_context(&mut self, fingerprint: &str, cx: &mut Context<Self>) -> Option<Entity<TextViewState>> {
+        if self.own_question_context.as_ref().is_none_or(|(seen, _)| seen != fingerprint) {
+            let view = member_context(&self.chat.events).map(|text| cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx)));
+            self.own_question_context = Some((fingerprint.to_owned(), view));
+        }
+        self.own_question_context.as_ref().and_then(|(_, view)| view.clone())
     }
 
     /// Campos de texto do formulário de um membro, refeitos quando a pergunta dele muda; sem rascunho nem ditado.

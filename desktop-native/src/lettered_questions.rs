@@ -38,33 +38,52 @@ fn option_letter(line: &str) -> Option<char> {
 }
 
 pub fn parse(markdown: &str) -> Vec<LetteredQuestion> {
+    cuts(markdown).into_iter().map(|(_, question)| question).collect()
+}
+
+/// Cada pergunta com o fim do trecho dela na fonte: depois da última opção e das linhas que a continuam, até a
+/// linha em branco ou a próxima pergunta. A conversa põe as letras ali, logo abaixo da pergunta.
+pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
     let mut groups: Vec<LetteredQuestion> = Vec::new();
+    // Fim de cada letra de cada grupo, e se a opção ainda continua nas linhas seguintes.
+    let mut ends: Vec<Vec<usize>> = Vec::new();
+    let mut open = false;
     let mut fence: Option<&str> = None;
-    for line in markdown.lines() {
-        let line = line.trim_start();
+    let mut at = 0;
+    for raw in markdown.split_inclusive('\n') {
+        let end = at + raw.len();
+        at = end;
+        let line = raw.trim_start();
         let marker = ["```", "~~~"].into_iter().find(|m| line.starts_with(m));
         match (fence, marker) {
             (None, Some(m)) => { fence = Some(m); continue; }
             (Some(open), Some(m)) if open == m => { fence = None; continue; }
-            (Some(_), _) => continue,
+            (Some(_), _) => { open = false; continue; }
             _ => {}
         }
         if let Some(number) = question_number(line) {
             groups.push(LetteredQuestion { number: Some(number), letters: Vec::new() });
+            ends.push(Vec::new());
+            open = false;
         } else if let Some(letter) = option_letter(line) {
-            if groups.is_empty() { groups.push(LetteredQuestion { number: None, letters: Vec::new() }); }
-            if let Some(group) = groups.last_mut() { group.letters.push(letter); }
+            if groups.is_empty() { groups.push(LetteredQuestion { number: None, letters: Vec::new() }); ends.push(Vec::new()); }
+            if let (Some(group), Some(end_of)) = (groups.last_mut(), ends.last_mut()) { group.letters.push(letter); end_of.push(end); }
+            open = true;
+        } else if line.trim().is_empty() {
+            open = false;
+        } else if open && let Some(last) = ends.last_mut().and_then(|e| e.last_mut()) {
+            *last = end;
         }
     }
     // Só a sequência que começa em A conta; uma letra solta não é escolha.
-    for group in &mut groups {
+    let mut out: Vec<(usize, LetteredQuestion)> = groups.into_iter().zip(ends).filter_map(|(mut group, ends)| {
         let run = group.letters.iter().zip('A'..).take_while(|(l, want)| *l == want).count();
         group.letters.truncate(run);
-    }
-    groups.retain(|group| group.letters.len() >= 2);
+        (run >= 2).then(|| (ends[run - 1], group))
+    }).collect();
     // Uma pergunta só não leva número: o número vinha de uma lista comum antes dela ("1. fiz X").
-    if let [only] = groups.as_mut_slice() { only.number = None; }
-    groups
+    if let [(_, only)] = out.as_mut_slice() { only.number = None; }
+    out
 }
 
 pub fn compose(picks: &BTreeMap<Option<u8>, char>) -> String {
@@ -101,6 +120,14 @@ mod tests {
             }).collect();
             assert_eq!(parse(case["text"].as_str().unwrap()), expected, "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn cuts_end_after_the_last_option_and_its_continuation() {
+        let text = "1. Primeira?\n\n**A) Um** desc\n\n**B) Dois**\nsegue a B\n\n2. Segunda?\n**A) X**\n**B) Y**\nFim.";
+        let ends: Vec<usize> = cuts(text).into_iter().map(|(end, _)| end).collect();
+        assert_eq!(&text[..ends[0]], "1. Primeira?\n\n**A) Um** desc\n\n**B) Dois**\nsegue a B\n");
+        assert_eq!(&text[ends[0]..ends[1]], "\n2. Segunda?\n**A) X**\n**B) Y**\nFim.");
     }
 
     #[test]

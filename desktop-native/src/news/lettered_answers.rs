@@ -34,12 +34,20 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let picks = picks(t);
     let compact = width < px(COMPACT_BELOW);
     let message = tr("news_lettered_sample");
-    // As mesmas letras que a conversa acharia na resposta, pelo mesmo leitor.
-    let lines = lettered_questions::parse(&message).into_iter().map(|question| {
+    // As mesmas letras que a conversa acharia na resposta, pelo mesmo leitor, cada linha logo abaixo da pergunta.
+    let text = |n: usize, source: &str| div().text_size(px(12.5)).line_height(px(18.)).text_color(theme::body_text())
+        .child(TextView::markdown(SharedString::from(format!("news-lettered-message-{n}")), source.trim().to_owned()).selectable(false).scrollable(false))
+        .into_any_element();
+    let mut from = 0;
+    let mut body = Vec::new();
+    for (n, (end, question)) in lettered_questions::cuts(&message).into_iter().enumerate() {
+        if !compact { body.push(text(n, &message[from..end])); }
         let number = question.number;
-        app::lettered_line(number, question.letters.into_iter()
+        body.push(app::lettered_line(if compact { number } else { None }, question.letters.into_iter()
             .map(|letter| app::lettered_button("news", number, letter, picks.get(&number) == Some(&letter), cx).tab_stop(false)))
-    });
+            .into_any_element());
+        from = end;
+    }
     let answer = lettered_questions::compose(&picks);
     let size = if compact { 10.5 } else { 13. };
     let field = div().text_size(px(size)).min_h(px(if compact { 16. } else { 20. })).flex().items_center().gap(px(1.)).overflow_hidden()
@@ -62,9 +70,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     div().id("news-lettered-answers").relative().w(width).p(px(pad)).rounded(px(9.)).border_1()
         .border_color(theme::border().alpha(0.06)).overflow_hidden().text_color(theme::text()).flex().flex_col().gap(px(if compact { 8. } else { 12. }))
         .bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)))
-        .when(!compact, |el| el.child(div().text_size(px(12.5)).line_height(px(18.)).text_color(theme::body_text())
-            .child(TextView::markdown("news-lettered-message", message.clone()).selectable(false).scrollable(false))))
-        .child(div().flex().flex_col().gap(px(4.)).children(lines))
+        .child(div().flex().flex_col().gap(px(6.)).children(body))
         .child(composer)
         // Miniatura só leitura: nada aqui dentro recebe o mouse.
         .child(div().absolute().top_0().left_0().size_full().block_mouse_except_scroll())
