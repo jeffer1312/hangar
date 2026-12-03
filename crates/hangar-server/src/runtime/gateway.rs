@@ -1733,10 +1733,14 @@ impl RuntimeRegistry {
         }
     }
     pub async fn interaction_binding_readonly(&self,name:&str)->Result<crate::interactions::InteractionBinding,RuntimeError> {
+        self.interaction_binding_checked(name).await.map_err(|_|failure("runtime_binding"))
+    }
+    /// O mesmo vínculo; o erro diz qual conferência recusou (causa fechada de `WARN_CAUSES`).
+    pub async fn interaction_binding_checked(&self,name:&str)->Result<crate::interactions::InteractionBinding,&'static str> {
         let entries=self.entries.lock().await;let mut matches=entries.iter().filter(|(_,entry)|entry.name==name);
-        let (key,entry)=matches.next().ok_or_else(||failure("runtime_binding"))?;
-        if matches.next().is_some() {return Err(failure("runtime_binding"));}
-        checked_binding(key,entry).map_err(|_|failure("runtime_binding"))
+        let (key,entry)=matches.next().ok_or("no_runtime_entry")?;
+        if matches.next().is_some() {return Err("unbound_duplicate_name");}
+        checked_binding(key,entry)
     }
     /// O vínculo da entrada da chave, pelas conferências do `interaction_binding_readonly`; o erro diz qual falhou
     /// (causa de `events::HEALTH`). `None`: sem entrada.
