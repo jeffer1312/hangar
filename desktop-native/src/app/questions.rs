@@ -1,5 +1,7 @@
 use super::*;
 use gpui_kit::component::input::AnyInputState;
+use crate::appearance::SideTab;
+use super::sidebar::Target;
 
 pub(super) fn new_input(secret: bool, window: &mut Window, cx: &mut App) -> AnyInputState {
     if secret {
@@ -19,6 +21,111 @@ pub(super) fn field(input: &AnyInputState, busy: bool) -> AnyElement {
     div().id("ask-answer").debug_selector(|| "ask-answer".into()).flex_shrink_0().child(field).into_any_element()
 }
 
+/// Onde mora o estado do formulário desenhado. A sessão aberta usa `Hangar::ask_form`; o membro do grupo, o dele em
+/// `Hangar::member_asks`, pela chave `servidor::nome`.
+#[derive(Clone, PartialEq)]
+pub(super) enum FormRef { Selected, Member(String) }
+
+/// Para onde vai a resposta. A sessão aberta segue por `act`, que confere o pedido visto no clique; o membro vai direto
+/// ao servidor dele com o `interaction_id` publicado na linha no desenho.
+#[derive(Clone, PartialEq)]
+pub(super) enum AnswerTarget { Selected, Member { server: String, name: String, interaction_id: String } }
+
+/// A pergunta de outro membro do grupo na aba. `seen` é a identidade da pergunta: trocou, o item recomeça do zero.
+#[derive(Default)]
+pub(super) struct MemberAsk {
+    seen: String,
+    pub(super) form: AskForm,
+    pub(super) options_scroll: (String, ScrollHandle),
+    context: Option<Entity<TextViewState>>,
+    // O contexto já foi pedido; sem conexão com a máquina do membro, fica para o próximo desenho.
+    context_asked: bool,
+    pub(super) sending: bool,
+    // Envio aceito: o item fica parado enquanto a lista não diz que a pergunta acabou, até `SENT_HOLD`.
+    sent_at: Option<Instant>,
+    error: Option<String>,
+}
+
+impl MemberAsk {
+    pub(super) fn busy(&self) -> bool { self.sending || self.sent() }
+
+    fn sent(&self) -> bool { self.sent_at.is_some_and(|at| at.elapsed() < SENT_HOLD) }
+}
+
+/// Envio aceito e a linha ainda pedindo resposta com o mesmo ID depois disso: o servidor não a deu por respondida, e
+/// o item volta a aceitar resposta.
+const SENT_HOLD: Duration = Duration::from_secs(8);
+
+/// Cauda lida para o contexto; sem fala do agente nela (muitas ferramentas antes da pergunta), uma maior.
+const CONTEXT_TAIL: usize = 20;
+const CONTEXT_TAIL_WIDE: usize = 80;
+const CONTEXT_RETRY: Duration = Duration::from_secs(10);
+
+thread_local! {
+    // Formulário vazio para item de membro que já saiu: digital vazia, nenhuma escolha casa com ele.
+    static NO_FORM: &'static AskForm = Box::leak(Box::default());
+}
+
+/// Até onde vai o texto do agente mostrado antes da pergunta de um membro.
+const CONTEXT_CHARS: usize = 700;
+
+/// A última fala do agente na cauda da conversa, pelo fim: é ali que ele explica o que pergunta.
+fn member_context(events: &[ChatEvent]) -> Option<String> {
+    // Só o texto colado à chamada pendente: ferramenta ou resposta no meio é de outro passo, como no servidor.
+    let text = events.iter().rev().skip_while(|e| e.kind == "tool_use")
+        .take_while(|e| !matches!(e.kind.as_str(), "user_msg" | "tool_use" | "tool_result"))
+        .find(|e| e.kind == "assistant_msg")?.text.as_deref()?.trim();
+    if text.is_empty() { return None; }
+    let chars = text.chars().count();
+    if chars <= CONTEXT_CHARS { return Some(text.to_owned()); }
+    let cut = text.char_indices().nth(chars - CONTEXT_CHARS).map_or(0, |(at, _)| at);
+    let tail = &text[cut..];
+    // Começa numa linha inteira quando a cauda tem quebra: markdown cortado no meio da linha sai torto.
+    let tail = tail.find('\n').map(|nl| &tail[nl + 1..]).filter(|rest| !rest.trim().is_empty()).unwrap_or(tail);
+    Some(format!("…\n\n{tail}"))
+}
+
+fn context_block(view: Entity<TextViewState>) -> Div {
+    div().rounded_md().bg(theme::raised()).px_3().py_2().text_sm().child(TextView::new(&view).selectable(true).scrollable(false))
+}
+
+fn waiting(session: &SessionInfo) -> bool { session.state == "awaiting_input" || session.pending_questions > 0 }
+
+/// O formulário sem a moldura: o cartão de cima e o painel o emolduram cada um do seu jeito.
+pub(crate) struct AskParts { pub progress: String, pub tabs: Option<AnyElement>, pub body: AnyElement, pub footer: AnyElement }
+
+/// Pergunta levada ao painel; ao terminar, o painel e a aba voltam como estavam.
+pub(super) struct Dock { pub(super) fingerprint: String, auto_opened: bool, prev_tab: Option<SideTab>, prev_subagent: Option<u64>, prev_menu: bool }
+
+/// A pergunta vai ao painel quando está aberta em cima, a conversa foi rolada para longe do fim, a pessoa não a
+/// trouxe de volta e o painel cabe na janela.
+pub(super) fn dock_wanted(minimized: bool, declined: bool, detached: bool, fits: bool) -> bool {
+    !minimized && !declined && detached && fits
+}
+
+fn title(minimized: bool, progress: String) -> Div {
+    div().flex().items_center().gap_2().px_3().py_2()
+        .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_2()
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(tr(if minimized { "ask_pending" } else { "ask_title" })))
+            .child(div().text_xs().text_color(theme::muted()).child(progress)))
+}
+
+/// Moldura comum: cabeçalho, abas e ações ficam parados e só o corpo encolhe e rola.
+fn frame(id: &'static str, header: Div, parts: Option<(Option<AnyElement>, AnyElement, AnyElement)>, scroll: &ScrollHandle, max_height: f32) -> Stateful<Div> {
+    div().id(id).debug_selector(move || id.into()).max_h(px(max_height)).min_h_0().rounded(px(12.)).border_1()
+        .border_color(theme::ask_highlight().opacity(0.55))
+        .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().text_sm()
+        .child(header.flex_shrink_0())
+        .when_some(parts, |el, (tabs, body, footer)| {
+            let body = div().relative().flex_shrink_1().min_h_0().flex().flex_col().border_t_1().border_color(theme::border())
+                .child(div().id("ask-body-scroll").flex_shrink_1().min_h_0().overflow_y_scroll().track_scroll(scroll).p_3().pr_6().child(body))
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Always)));
+            el.when_some(tabs, |el, tabs| el.child(div().flex_shrink_0().px_3().child(tabs)))
+                .child(body)
+                .child(div().flex_shrink_0().border_t_1().border_color(theme::border()).px_3().py_2().child(footer))
+        })
+}
+
 /// O cartão cabe em `max_height`: cabeçalho, abas e ações ficam parados e só o corpo encolhe e rola.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card(
@@ -31,31 +138,419 @@ pub(super) fn card(
     max_height: f32,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    card_with_toggle(minimized, AskParts { progress, tabs, body, footer }, scroll, max_height, card_toggle(minimized).on_click(on_toggle))
+}
+
+/// O Minimizar (ou Reabrir) do cabeçalho do cartão, sem o clique.
+pub(crate) fn card_toggle(minimized: bool) -> Button {
     let toggle_id = if minimized { "ask-reopen" } else { "ask-minimize" };
-    let header = div().flex().items_center().gap_2().px_3().py_2()
-        .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_2()
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(tr(if minimized { "ask_pending" } else { "ask_title" })))
-            .child(div().text_xs().text_color(theme::muted()).child(progress)))
-        .child(Button::new(toggle_id).debug_selector(move || toggle_id.into()).small().ghost()
-            .icon(if minimized { IconName::ChevronDown } else { IconName::Minus })
-            .label(tr(if minimized { "ask_reopen" } else { "ask_minimize" })).on_click(on_toggle));
-    let body = div().relative().flex_shrink_1().min_h_0().flex().flex_col().border_t_1().border_color(theme::border())
-        .child(div().id("ask-body-scroll").flex_shrink_1().min_h_0().overflow_y_scroll().track_scroll(scroll).p_3().pr_6().child(body))
-        .child(div().absolute().inset_0().child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Always)));
-    div().id("ask-card").debug_selector(|| "ask-card".into()).max_h(px(max_height)).min_h_0().rounded(px(12.)).border_1()
-        .border_color(theme::ask_highlight().opacity(0.55))
-        .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().text_sm()
-        .child(header.flex_shrink_0())
-        .when(!minimized, |el| el
-            .when_some(tabs, |el, tabs| el.child(div().flex_shrink_0().px_3().child(tabs)))
-            .child(body)
-            .child(div().flex_shrink_0().border_t_1().border_color(theme::border()).px_3().py_2().child(footer)))
-        .into_any_element()
+    Button::new(toggle_id).debug_selector(move || toggle_id.into()).small().ghost()
+        .icon(if minimized { IconName::ChevronDown } else { IconName::Minus })
+        .label(tr(if minimized { "ask_reopen" } else { "ask_minimize" }))
+}
+
+/// O cartão com o botão do cabeçalho já montado: a conversa põe o clique, a miniatura das novidades o deixa sem foco.
+pub(crate) fn card_with_toggle(minimized: bool, parts: AskParts, scroll: &ScrollHandle, max_height: f32, toggle: Button) -> AnyElement {
+    let header = title(minimized, parts.progress).child(toggle);
+    frame("ask-card", header, (!minimized).then_some((parts.tabs, parts.body, parts.footer)), scroll, max_height).into_any_element()
+}
+
+/// A mesma pergunta no painel da direita, sem minimizar: lá ela não disputa espaço com a conversa.
+pub(crate) fn panel(parts: AskParts, scroll: &ScrollHandle, max_height: f32) -> Stateful<Div> {
+    frame("ask-panel", title(false, parts.progress), Some((parts.tabs, parts.body, parts.footer)), scroll, max_height)
+}
+
+/// Chegada ao painel: desliza da esquerda, aparece e a borda pulsa uma vez.
+pub(crate) fn arrive(form: AnyElement, fingerprint: &str, reduce_motion: bool) -> AnyElement {
+    let el = div().relative().flex().flex_col().min_h_0().child(form);
+    if reduce_motion { return el.into_any_element(); }
+    el.with_animation(SharedString::from(format!("ask-dock-in-{fingerprint}")), Animation::new(DOCK_ARRIVAL), |el, t| {
+        let enter = motion::ease_out((t * 4.).min(1.));
+        el.opacity(enter).left(px(-24. * (1. - enter)))
+            .child(div().absolute().inset_0().rounded(px(12.)).border_2()
+                .border_color(theme::ask_highlight().opacity((t * std::f32::consts::PI).sin())))
+    }).into_any_element()
+}
+
+/// O aviso de uma linha no lugar da pergunta encaixada, sem o clique: a conversa o põe; a miniatura das novidades, não.
+pub(crate) fn docked_back_button() -> Button {
+    Button::new("question-docked-back").small().ghost().icon(IconName::PanelRight).label(tr("question_docked_back"))
+}
+
+const DOCK_ARRIVAL: Duration = Duration::from_millis(1200);
+/// Cabeçalho, rodapé e margens do painel: o resto da altura é da pergunta.
+const SIDE_CHROME: f32 = 120.;
+
+impl Hangar {
+    // O item do membro existe enquanto ele é desenhado (`render_member_question` o cria antes do formulário), e os cliques
+    // vêm do quadro que o desenhou.
+    pub(super) fn form(&self, form: &FormRef) -> &AskForm {
+        match form { FormRef::Selected => &self.ask_form, FormRef::Member(key) => match self.member_asks.get(key) {
+            Some(item) => &item.form,
+            None => NO_FORM.with(|form| *form),
+        } }
+    }
+
+    pub(super) fn form_mut(&mut self, form: &FormRef) -> &mut AskForm {
+        match form { FormRef::Selected => &mut self.ask_form, FormRef::Member(key) => &mut self.member_asks.entry(key.clone()).or_default().form }
+    }
+
+    pub(super) fn member_ask(&self, form: &FormRef) -> Option<&MemberAsk> {
+        match form { FormRef::Selected => None, FormRef::Member(key) => self.member_asks.get(key) }
+    }
+
+    /// O formulário na moldura do painel, com a altura da coluna inteira.
+    pub(super) fn ask_form_view(&mut self, ask: &Ask, form: FormRef, target: AnswerTarget, max_height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match &form {
+            FormRef::Selected => self.sync_ask_form(window, cx),
+            FormRef::Member(key) => self.sync_member_form(key, ask, window, cx),
+        }
+        // Com a coluna inteira, a lista só rola por dentro quando nem ela cabe.
+        let options_max = (max_height - 300.).max(64.);
+        let parts = self.ask_parts(ask, &form, &target, options_max, cx);
+        let scroll = self.form(&form).body_scroll.clone();
+        panel(parts, &scroll, max_height).into_any_element()
+    }
+
+    /// O que a aba Perguntas conta.
+    pub(super) fn question_tab_count(&self) -> usize { usize::from(self.docked_ask().is_some()) + self.waiting_members().len() }
+
+    /// Os outros membros do grupo da conversa aberta esperando resposta, quem perguntou há mais tempo primeiro.
+    fn waiting_members(&self) -> Vec<(Target, &SessionInfo)> {
+        let Some((current, members, _)) = self.open_group() else { return Vec::new() };
+        let mut members: Vec<_> = members.into_iter().filter(|(target, session)| *target != current && waiting(session)).collect();
+        members.sort_by(|a, b| a.1.last_activity.unwrap_or(f64::INFINITY).total_cmp(&b.1.last_activity.unwrap_or(f64::INFINITY)));
+        members
+    }
+
+    fn docked_ask(&self) -> Option<&Ask> {
+        let dock = self.question_dock.get(&self.selected_key()?)?;
+        self.chat.ask.as_ref().filter(|ask| ask.fingerprint == dock.fingerprint)
+    }
+
+    /// A pergunta da sessão aberta está à vista no painel: o espaço de cima do compositor fica só com o aviso.
+    pub(super) fn question_docked(&self, window: &Window) -> bool {
+        self.docked_ask().is_some() && self.side_width(window).is_some() && !self.side_menu_shown() && !self.subagent_tab_open()
+            && self.side_tab() == SideTab::Questions
+    }
+
+    pub(super) fn render_side_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let column = f32::from(window.viewport_size().height) - SIDE_CHROME;
+        let docked = self.docked_ask().cloned();
+        let form = docked.as_ref().map(|ask| {
+            let form = self.ask_form_view(ask, FormRef::Selected, AnswerTarget::Selected, column, window, cx);
+            arrive(form, &ask.fingerprint, cx.reduce_motion())
+        });
+        let members: Vec<(Target, SessionInfo)> = self.waiting_members().into_iter().map(|(t, s)| (t, s.clone())).collect();
+        // O item com envio em voo fica: recriado ao voltar, aceitaria outro envio e levaria o desfecho do primeiro.
+        self.member_asks.retain(|key, item| item.busy() || members.iter().any(|(t, _)| t.id() == *key));
+        if members.is_empty() { return div().flex_1().min_h_0().flex().flex_col().gap_3().p_3().children(form).into_any_element(); }
+        // Ao lado das perguntas do grupo, a desta sessão também leva nome e contexto, para se ler igual às outras.
+        let own = form.zip(docked).map(|(form, ask)| {
+            let name = self.open_group().map(|(current, _, _)| current.name).unwrap_or_default();
+            let context = self.own_context(cx).map(context_block);
+            div().flex_shrink_0().flex().flex_col().gap_2()
+                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+                .children(context).child(form)
+        });
+        let items: Vec<AnyElement> = members.iter().map(|(target, session)| self.render_member_question(target, session, column, window, cx)).collect();
+        // Com membros a coluna rola inteira; cada item fica na altura dele, sem encolher por cima do seguinte.
+        div().id("side-questions-scroll").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_3().p_3()
+            .children(own).children(items).into_any_element()
+    }
+
+    /// Um membro esperando: quem é, o que o agente disse antes e, quando dá, a resposta ali mesmo.
+    fn render_member_question(&mut self, target: &Target, session: &SessionInfo, column: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let key = target.id();
+        let ask = list_form(session);
+        let interaction = ask.as_ref().and_then(|ask| ask.payload.interaction_id.clone()).or_else(|| session.interaction_id.clone());
+        let seen = interaction.clone().unwrap_or_else(|| json!([session.state, session.question, session.options, session.pending_questions]).to_string());
+        if self.member_asks.get(&key).is_none_or(|item| item.seen != seen) {
+            self.member_asks.insert(key.clone(), MemberAsk { seen: seen.clone(), ..Default::default() });
+        }
+        if !self.member_asks[&key].context_asked { self.load_member_context(&key, &seen, target, cx); }
+        let machine = (target.server != self.open_server()).then(|| self.machine_label(&target.server, cx));
+        let open = target.clone();
+        let header = div().flex().items_center().gap_2()
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(target.name.clone()))
+            .children(machine.map(|label| div().flex_shrink_0().text_xs().text_color(theme::faint()).child(label)))
+            .child(Button::new("member-question-open").small().ghost().label(tr_shared("linked_children_open", &[]))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_target(&open, window, cx))));
+        let item = &self.member_asks[&key];
+        let context = item.context.clone().map(context_block);
+        let (busy, sending, sent, error) = (item.busy(), item.sending, item.sent(), item.error.clone());
+        // Menu de várias marcas (checkbox) pede marcar e confirmar no terminal: fica para a conversa.
+        let menu = session.question.clone().zip(session.options.clone().filter(|o| !o.is_empty()))
+            .filter(|(_, options)| !options.iter().any(|o| interaction::checkbox(o).is_some()));
+        // Sessão só de leitura (par de fora): o servidor recusa a resposta, que fica para a conversa.
+        let answer = match (ask, interaction.filter(|_| !session.read_only()), menu) {
+            (Some(ask), Some(id), _) => {
+                let target = AnswerTarget::Member { server: target.server.clone(), name: target.name.clone(), interaction_id: id };
+                Some(self.ask_form_view(&ask, FormRef::Member(key.clone()), target, column, window, cx))
+            }
+            (None, Some(id), Some((question, options))) => Some(div().flex().flex_col().gap_2()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(question))
+                .children(options.iter().enumerate().map(|(i, option)| {
+                    let (key, server, name, id) = (key.clone(), target.server.clone(), target.name.clone(), id.clone());
+                    Button::new(SharedString::from(format!("member-question-option-{i}"))).w_full().disabled(busy).label(format!("{}. {option}", i + 1))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // `/select` conta as opções a partir de 1, como o menu do terminal.
+                            let body = json!({"option": i + 1, "interaction_id": id});
+                            this.send_member(&key, &server, &name, "select", body, Action::Select(i + 1).seconds(), cx);
+                        }))
+                }))
+                .into_any_element()),
+            _ => None,
+        };
+        let has_answer = answer.is_some();
+        let status = if let Some(error) = error { Some((error, theme::danger())) }
+            else if sending { Some((tr("sending"), theme::muted())) }
+            else if sent { Some((tr(if session.ask_form.is_some() { "ask_sent" } else { "option_sent" }), theme::muted())) }
+            else if !has_answer { Some((tr("questions_member_reply_there"), theme::muted())) }
+            else { None };
+        div().id(SharedString::from(format!("member-question-{key}"))).flex_shrink_0().flex().flex_col().gap_2().pt_3().border_t_1().border_color(theme::border())
+            .child(header).children(context).children(answer)
+            .children(status.map(|(text, color)| div().text_xs().text_color(color).child(text)))
+            .into_any_element()
+    }
+
+    /// O texto que esta sessão escreveu antes da própria pergunta, refeito quando esse texto muda: outra sessão com a
+    /// mesma pergunta, ou o histórico chegando depois dela, não reaproveita o de antes.
+    fn own_context(&mut self, cx: &mut Context<Self>) -> Option<Entity<TextViewState>> {
+        let text = member_context(&self.chat.events)?;
+        if self.own_question_context.as_ref().is_none_or(|(seen, _)| *seen != text) {
+            let view = cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx));
+            self.own_question_context = Some((text, view));
+        }
+        self.own_question_context.as_ref().map(|(_, view)| view.clone())
+    }
+
+    /// Campos de texto do formulário de um membro, refeitos quando a pergunta dele muda; sem rascunho nem ditado.
+    fn sync_member_form(&mut self, key: &str, ask: &Ask, window: &mut Window, cx: &mut Context<Self>) {
+        if self.member_asks.get(key).is_some_and(|item| item.form.fingerprint == ask.fingerprint) { return; }
+        let mut form = AskForm { fingerprint: ask.fingerprint.clone(), ..Default::default() };
+        for (index, item) in ask.payload.questions.iter().enumerate() {
+            form.picks.push(Pick::Empty);
+            form.typing.push(item.options.is_empty());
+            let input = new_input(item.is_secret, window, cx);
+            let (key, fp) = (key.to_owned(), form.fingerprint.clone());
+            let changed = match &input {
+                AnyInputState::Input(input) => cx.subscribe(input, move |this, _, event: &InputEvent, cx| this.edit_member_input(&key, &fp, index, event, cx)),
+                AnyInputState::Textarea(input) => cx.subscribe(input, move |this, _, event: &InputEvent, cx| this.edit_member_input(&key, &fp, index, event, cx)),
+                _ => unreachable!("a resposta é um campo simples ou multilinha"),
+            };
+            form._changes.push(changed);
+            form.inputs.push(input);
+        }
+        self.member_asks.entry(key.to_owned()).or_default().form = form;
+    }
+
+    fn edit_member_input(&mut self, key: &str, fingerprint: &str, index: usize, event: &InputEvent, cx: &mut Context<Self>) {
+        let Some(item) = self.member_asks.get_mut(key).filter(|item| item.form.fingerprint == fingerprint) else { return };
+        if matches!(event, InputEvent::Change) && let Some(typing) = item.form.typing.get_mut(index) { *typing = true; }
+        cx.notify();
+    }
+
+    /// O contexto da pergunta: a cauda da conversa do membro, lida uma vez por pergunta. Falha fica sem contexto, com o
+    /// pedido registrado no diário pela própria conexão.
+    fn load_member_context(&mut self, key: &str, seen: &str, target: &Target, cx: &mut Context<Self>) {
+        let Some(api) = self.machine_api(&target.server) else { return };
+        if let Some(item) = self.member_asks.get_mut(key) { item.context_asked = true; }
+        let (key, seen, name) = (key.to_owned(), seen.to_owned(), target.name.clone());
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let mut text = Ok(None);
+            for limit in [CONTEXT_TAIL, CONTEXT_TAIL_WIDE] {
+                let Ok(history) = api.history(&name, limit, None).await else { text = Err(()); break };
+                let events = history.events.unwrap_or_default();
+                let found = member_context(&events);
+                // Cauda menor que o pedido já é a conversa inteira: a janela maior não traria nada novo.
+                let enough = found.is_some() || events.len() < limit;
+                text = Ok(found);
+                if enough { break; }
+            }
+            let _ = done.send(text);
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(text) = result.await else { return };
+            if text.is_err() { cx.background_executor().timer(CONTEXT_RETRY).await; }
+            let _ = this.update(cx, |this, cx| {
+                let Some(item) = this.member_asks.get_mut(&key).filter(|item| item.seen == seen) else { return };
+                match text {
+                    Ok(Some(text)) => item.context = Some(cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx))),
+                    Ok(None) => return,
+                    // Leitura que falhou não vira "sem contexto": depois de `CONTEXT_RETRY`, o próximo desenho pede de novo.
+                    Err(()) => item.context_asked = false,
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Envia a resposta do formulário de um membro com o `interaction_id` publicado na linha no desenho.
+    pub(super) fn answer_member(&mut self, form: &FormRef, ask: &Ask, target: &AnswerTarget, cx: &mut Context<Self>) {
+        let (FormRef::Member(key), AnswerTarget::Member { server, name, interaction_id }) = (form, target) else { return };
+        if self.member_asks.get(key).is_none_or(|item| item.form.fingerprint != ask.fingerprint) { return; }
+        let Some(mut body) = interaction::answer_body(ask, &self.ask_picks(form, cx)) else { return };
+        body["interaction_id"] = json!(interaction_id);
+        self.send_member(key, server, name, "answer", body, Action::Answer.seconds(), cx);
+    }
+
+    /// Um envio por vez por item; a recusa fica no item, e o sucesso o segura até a lista dizer que a pergunta acabou.
+    #[allow(clippy::too_many_arguments)]
+    fn send_member(&mut self, key: &str, server: &str, name: &str, path: &'static str, body: Value, seconds: u64, cx: &mut Context<Self>) {
+        let api = self.machine_api(server);
+        let Some(item) = self.member_asks.get_mut(key).filter(|item| !item.busy()) else { return };
+        let Some(api) = api else {
+            item.error = Some(tr("network_error"));
+            cx.notify();
+            return;
+        };
+        (item.sending, item.error) = (true, None);
+        let (key, seen, name) = (key.to_owned(), item.seen.clone(), name.to_owned());
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = done.send(api.request(&name, reqwest::Method::POST, &[path], None, Some(body), seconds).await);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = result.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let accepted = this.update(cx, |this, cx| {
+                let Some(item) = this.member_asks.get_mut(&key).filter(|item| item.seen == seen) else { return false };
+                item.sending = false;
+                let accepted = result.is_ok();
+                match result {
+                    Ok(_) => item.sent_at = Some(Instant::now()),
+                    Err(error) => item.error = Some(Self::failure(&error)),
+                }
+                cx.notify();
+                accepted
+            }).unwrap_or(false);
+            if !accepted { return; }
+            // Sem evento da lista a tela não redesenha sozinha ao fim da espera.
+            cx.background_executor().timer(SENT_HOLD).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }).detach();
+        cx.notify();
+    }
+
+    /// O aviso de uma linha no lugar da pergunta encaixada; o clique a traz de volta e desce ao fim.
+    pub(super) fn render_question_docked(&self, cx: &mut Context<Self>) -> AnyElement {
+        in_column(div().py_1().child(docked_back_button().debug_selector(|| "question-docked-back".into())
+            .on_click(cx.listener(|this, _, _, cx| this.question_dock_back(cx))))).into_any_element()
+    }
+
+    /// Avaliado no desenho da conversa: roda, touchpad, barra, teclado e a pergunta que chega com a conversa já rolada
+    /// passam todos por aqui.
+    pub(super) fn sync_question_dock(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(key) = self.selected_key() else { return };
+        let detached = self.follow_detached();
+        if !detached { self.question_dock_declined.remove(&key); }
+        let answerable = self.selected.as_ref().is_some_and(|s| s.readable() && !s.read_only());
+        let Some(ask) = self.chat.ask.as_ref().filter(|_| answerable) else {
+            // Respondida de fora com a sessão fora da tela: o encaixe velho sai sem mexer no painel, para a próxima
+            // pergunta não herdar o painel e a aba de antes dele. Só com a conversa carregada e ao vivo: logo depois da
+            // troca de sessão a pergunta ainda não chegou.
+            if self.history_installed && self.chat_online { self.question_dock.remove(&key); }
+            return;
+        };
+        // Encaixe velho (a pergunta trocou com a sessão fora da tela): a nova herda o painel e a aba de antes dele.
+        let stale = match self.question_dock.get(&key) {
+            Some(dock) if dock.fingerprint == ask.fingerprint => return,
+            other => other.map(|dock| (dock.auto_opened, dock.prev_tab, dock.prev_subagent, dock.prev_menu)),
+        };
+        let minimized = self.ask_form.fingerprint == ask.fingerprint && self.ask_form.minimized;
+        let declined = self.question_dock_declined.get(&key) == Some(&ask.fingerprint);
+        let fits = self.side.fitted(f32::from(window.viewport_size().width), theme::is_floating(), self.nav_width(), false).is_some();
+        if !dock_wanted(minimized, declined, detached, fits) { return; }
+        let Some(side_key) = self.side_key() else { return };
+        let (auto_opened, prev_tab, prev_subagent, prev_menu) = stale.unwrap_or((!self.side.open, self.side.tabs.get(&side_key).copied(),
+            self.subagent_tab_shown(), self.side_menu_shown()));
+        self.question_dock.insert(key, Dock { fingerprint: ask.fingerprint.clone(), auto_opened, prev_tab, prev_subagent, prev_menu });
+        if !self.side.open { self.toggle_side(cx); }
+        self.show_side_tab_here(side_key, SideTab::Questions, cx);
+        self.redraw_question_areas(cx);
+    }
+
+    /// Desfaz o encaixe de `key`: a aba de antes volta se a pessoa não escolheu outra, e o painel que o encaixe abriu
+    /// fecha, só com a sessão à vista (o painel é um só para todas).
+    pub(super) fn undock_question(&mut self, key: &SessionKey, cx: &mut Context<Self>) {
+        let Some(dock) = self.question_dock.remove(key) else { return };
+        let side_key = format!("{}::{}", super::servers::norm(&key.server), key.name);
+        // A pessoa escolheu outra aba durante o encaixe: o painel fica aberto nela.
+        let on_questions = self.side.tabs.get(&side_key) == Some(&SideTab::Questions);
+        // Subagente ou menu aberto por cima durante o encaixe também é escolha da pessoa: nada volta nem fecha.
+        let shown = on_questions && self.selected_key().as_ref() == Some(key) && !self.subagent_tab_open() && !self.side_menu_shown();
+        if on_questions {
+            match dock.prev_tab {
+                Some(tab) => { self.side.tabs.insert(side_key, tab); }
+                None => { self.side.tabs.remove(&side_key); }
+            }
+        }
+        // A aba de subagente ou o menu que estavam por cima voltam, se Perguntas ainda está à vista.
+        if shown {
+            match dock.prev_subagent {
+                Some(id) => self.reopen_subagent_tab(id, cx),
+                None => self.side.menu = dock.prev_menu,
+            }
+        }
+        if dock.auto_opened && shown && self.side.open { self.toggle_side(cx); }
+        self.sync_activity(cx);
+        self.redraw_question_areas(cx);
+    }
+
+    /// A pergunta da sessão aberta sumiu numa atualização dela: o encaixe acaba. Trocada por outra (perguntas em
+    /// sequência, reconexão), o encaixe fica e a nova herda o painel e a aba de antes em `sync_question_dock`.
+    pub(super) fn question_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.selected_key() else { return };
+        if self.chat.ask.is_none() { self.undock_question(&key, cx); }
+        // A pergunta nova pode chegar com a conversa já rolada: o desenho dela decide o encaixe.
+        self.redraw(super::panes::Area::Conversation, cx);
+    }
+
+    /// "Voltar aqui": a pergunta volta para cima e a conversa para o fim; só encaixa de novo depois de a conversa
+    /// passar pelo fim.
+    fn question_dock_back(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.selected_key() else { return };
+        let Some(fingerprint) = self.question_dock.get(&key).map(|dock| dock.fingerprint.clone()) else { return };
+        self.undock_question(&key, cx);
+        self.question_dock_declined.insert(key, fingerprint);
+        self.follow_engage(cx);
+    }
+
+    /// Sessões que saíram de uma lista boa da máquina `server` levam o encaixe e a recusa delas. A aberta fica, como em
+    /// `forget_closed`: trocando de conta ela some da lista e volta.
+    pub(super) fn forget_closed_questions(&mut self, server: &str, gone: &[String]) {
+        if gone.is_empty() { return; }
+        let open = self.selected.as_ref().filter(|_| self.open_server() == server).map(|s| s.name.clone());
+        let keep = |key: &SessionKey| super::servers::norm(&key.server) != server || open.as_ref() == Some(&key.name) || !gone.contains(&key.name);
+        self.question_dock.retain(|key, _| keep(key));
+        self.question_dock_declined.retain(|key, _| keep(key));
+    }
+
+    fn redraw_question_areas(&self, cx: &mut Context<Self>) {
+        self.redraw(super::panes::Area::Side, cx);
+        self.redraw(super::panes::Area::Bottom, cx);
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{card, field, new_input};
+    use super::{card, field, member_context, new_input, CONTEXT_CHARS};
+    use crate::api::dto::ChatEvent;
+
+    #[test]
+    fn member_context_takes_the_last_agent_text_and_keeps_its_end() {
+        let say = |kind: &str, text: &str| ChatEvent { kind: kind.into(), text: Some(text.into()), ..Default::default() };
+        let short = [say("assistant_msg", "antes"), say("assistant_msg", "Qual caminho?"), say("tool_use", "")];
+        assert_eq!(member_context(&short).as_deref(), Some("Qual caminho?"));
+        assert_eq!(member_context(&[say("user_msg", "oi")]), None);
+        let stale = [say("assistant_msg", "explicação antiga"), say("tool_use", ""), say("tool_result", "ok"), say("tool_use", "")];
+        assert_eq!(member_context(&stale), None, "texto de antes de outra ferramenta não é contexto");
+        let long = format!("{}\nlinha inteira final", "x".repeat(CONTEXT_CHARS));
+        let shown = member_context(&[say("assistant_msg", &long)]).unwrap();
+        assert_eq!(shown, "…\n\nlinha inteira final", "começa na linha inteira depois do corte");
+    }
     use gpui::{Context, Entity, IntoElement, Modifiers, Render, ScrollHandle, TestAppContext, VisualTestContext, Window, div, point, px, size, prelude::*};
     use gpui_kit::component::input::{AnyInputState, Textarea, TextareaState};
 
@@ -179,6 +674,64 @@ mod tests {
         let (header, footer) = (cx.debug_bounds("ask-minimize").unwrap(), cx.debug_bounds("question-footer").unwrap());
         assert!(card.bottom() <= space.bottom(), "o cartão encolhe com a área, sem ser cortado: {card:?} {space:?}");
         assert!(header.top() >= space.top() && footer.bottom() <= space.bottom(), "cabeçalho e ações à vista");
+    }
+
+    /// A conversa com o espaço de cima do compositor e, ao lado, o painel: a pergunta vai a um ou ao outro conforme a
+    /// decisão do encaixe com a largura real que o painel teria.
+    struct DockSurface { scroll: ScrollHandle, side: crate::app::side::Side }
+
+    const NAV: f32 = 240.;
+
+    impl Render for DockSurface {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let width = self.side.fitted(f32::from(window.viewport_size().width), false, NAV, false);
+            let docked = super::dock_wanted(false, false, true, width.is_some());
+            let parts = || super::AskParts {
+                progress: "0 de 1 respondidas".into(),
+                tabs: None,
+                body: div().flex().flex_col().children((0..3).map(|i| div().debug_selector(move || format!("ask-0-{i}")).h(px(48.)).child(format!("Opção {i}"))))
+                    .into_any_element(),
+                footer: div().debug_selector(|| "question-footer".into()).child("Enviar").into_any_element(),
+            };
+            let top = (!docked).then(|| { let p = parts(); card(false, p.progress, p.tabs, p.body, p.footer, &self.scroll, 360., |_, _, _| {}) });
+            let height = f32::from(window.viewport_size().height);
+            let panel = width.filter(|_| docked).map(|width| div().debug_selector(|| "side-panel".into()).w(px(width)).h_full().p_3()
+                .child(super::panel(parts(), &self.scroll, height - super::SIDE_CHROME)));
+            div().size_full().flex()
+                .child(div().w(px(NAV)))
+                .child(div().flex_1().flex().flex_col().justify_end()
+                    .child(div().debug_selector(|| "top-space".into()).flex().flex_col().children(top)))
+                .children(panel)
+        }
+    }
+
+    #[gpui::test]
+    fn docked_question_leaves_the_top_space_and_shows_every_option_in_the_panel(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| DockSurface { scroll: ScrollHandle::new(), side: Default::default() });
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        draw(cx);
+        assert!(cx.debug_bounds("ask-card").is_none(), "encaixada, a pergunta sai de cima do compositor");
+        let panel = cx.debug_bounds("side-panel").expect("o painel cabe na janela larga");
+        let form = cx.debug_bounds("ask-panel").expect("o formulário está no painel");
+        assert!(form.left() >= panel.left() && form.bottom() <= panel.bottom(), "o formulário fica dentro do painel: {form:?} {panel:?}");
+        for id in ["ask-0-0", "ask-0-1", "ask-0-2"] {
+            let option = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} desenhada"));
+            assert!(option.top() >= form.top() && option.bottom() <= form.bottom(), "{id} à vista no painel: {option:?}");
+        }
+        assert!(cx.debug_bounds("question-footer").is_some_and(|footer| footer.bottom() <= form.bottom()), "as ações ficam à vista");
+    }
+
+    #[gpui::test]
+    fn question_stays_above_the_composer_when_the_panel_does_not_fit(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| DockSurface { scroll: ScrollHandle::new(), side: Default::default() });
+        cx.simulate_resize(size(px(800.), px(900.)));
+        draw(cx);
+        assert!(cx.debug_bounds("ask-panel").is_none(), "sem espaço para o painel a pergunta não sai de cima");
+        let space = cx.debug_bounds("top-space").unwrap();
+        let card = cx.debug_bounds("ask-card").expect("o cartão segue em cima do compositor");
+        assert!(card.top() >= space.top() && card.bottom() <= space.bottom());
     }
 
     struct FieldSurface(AnyInputState);

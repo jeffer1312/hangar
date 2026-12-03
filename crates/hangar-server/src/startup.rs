@@ -90,6 +90,13 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     let _codex_maintenance = std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
         .then(|| crate::AbortOnDrop(tokio::spawn(crate::codex_setup::maintenance::run(state.clone()))));
     let _sidecar_prune = crate::AbortOnDrop(tokio::spawn(crate::sidecar_prune::run(state.clone())));
+    if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1") && let Some(home) = std::env::home_dir() {
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = hangar_registration::claude_md_block::refresh(&home) {
+                tracing::warn!(code = "claude_md_block_failed", %error, "bloco Sessões-irmãs do CLAUDE.md não atualizado");
+            }
+        });
+    }
     // Só aqui, nunca no `serve_until`: os testes sobem servidores contra o tmux de verdade.
     #[cfg(unix)]
     tokio::spawn({

@@ -57,15 +57,14 @@ fi
 expect_eq "skill pelo current" "$(readlink "$H/.claude/skills/teste")" "$C/skills/teste"
 expect_eq "registro, agentes e bloco pelo hangar-server, com a raiz pelo current" "$(cat "$ROOT/calls")" \
     "$(printf 'mcp-register --root %s\nagents-install --root %s\nclaude-md-block' "$C" "$C")" "$ROOT/out"
-if head -1 "$ROOT/block" | grep -qx '<!-- claude-pocket:sessoes-irmas:start -->' \
-    && tail -1 "$ROOT/block" | grep -qx '<!-- claude-pocket:sessoes-irmas:end -->'; then
-  pass "o bloco chega inteiro pela entrada"
+if [ ! -s "$ROOT/block" ]; then
+  pass "o bloco vem do próprio hangar-server, sem texto pela entrada"
 else
-  flunk "o bloco chega inteiro pela entrada" "$ROOT/block"
+  flunk "o bloco vem do próprio hangar-server, sem texto pela entrada" "$ROOT/block"
 fi
 if [ -e "$ROOT/python-calls" ]; then flunk "nenhum Python chamado" "$ROOT/python-calls"; else pass "nenhum Python chamado"; fi
 # L-27: o texto que as sessões leem segue citando o hangar-conta pelo nome.
-grep -qF 'hangar-conta --list' "$ROOT/block" && pass "o bloco cita hangar-conta --list" || flunk "o bloco cita hangar-conta --list" "$ROOT/block"
+grep -qF 'hangar-conta --list' "$REPO/crates/hangar-registration/src/claude_md_block.md" && pass "o bloco cita hangar-conta --list" || flunk "o bloco cita hangar-conta --list" "$REPO/crates/hangar-registration/src/claude_md_block.md"
 # S-55: o nome antigo cp-send não é mais criado.
 [ -e "$H/.local/bin/cp-send" ] || [ -L "$H/.local/bin/cp-send" ] && flunk "cp-send não é criado" || pass "cp-send não é criado"
 
@@ -134,7 +133,7 @@ STUB
 ( env -i HOME="$H" CP_RUST_SERVER_BIN="$SERVER" PATH="$ROOT/stubs:/usr/bin:/bin" HANGAR_SERVER_OLD_WARNS=1 \
     bash "$H/.hangar/current/scripts/install-hangar-send.sh" > "$ROOT/out" 2>&1 ); rc=$?
 expect_eq "binário antigo: sai 3, não 0" "$rc" 3 "$ROOT/out"
-grep -q '^claude-md-block' "$ROOT/calls" && [ -s "$ROOT/block" ] && pass "binário antigo: o bloco do CLAUDE.md ainda é gravado" \
+grep -q '^claude-md-block' "$ROOT/calls" && pass "binário antigo: o bloco do CLAUDE.md ainda é gravado" \
     || flunk "binário antigo: o bloco do CLAUDE.md ainda é gravado" "$ROOT/out"
 
 # Conta que o registro pulou (sai 0 com `erro:`): o resto roda, e a saída 3 vira pendência.

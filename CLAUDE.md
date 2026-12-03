@@ -155,7 +155,7 @@ uma Kimi/GPT no mesmo trabalho: o par continua no MESMO `~/.claude` — skills, 
 compartilhado, PairSheet, tudo igual —, só o motor difere, e o consumo vai pra conta do provedor.
 O flag só repassa `engine` pro `POST /api/sessions`, então motor inexistente volta `400 motor
 invalido` e a sessão **não** nasce (nunca uma sessão que parece estar no motor e não está). O texto
-do protocolo que as sessões leem vive no heredoc de `scripts/install-hangar-send.sh` — editar o
+do protocolo que as sessões leem vive em `crates/hangar-registration/src/claude_md_block.md`, que o servidor regrava ao subir — editar o
 `~/.claude/CLAUDE.md` direto é perdido no próximo sync.
 
 Skills do repo em `skills/` (symlinkadas em `~/.claude/skills/` pelo installer):

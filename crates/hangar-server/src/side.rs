@@ -2,7 +2,7 @@
 //! O hub de cada sessão: reparte, entre os aparelhos daquele chat, o que o leitor do transcript e
 //! as fontes do Rust (estado, mods, fila, faixa) produzem.
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -163,6 +163,9 @@ const QUEUE_KEPT: usize = 32;
 // Um único corte pode retirar toda a fila; seus quadros antigos ainda podem chegar do produtor.
 const RETIRED_KEPT: usize = crate::runtime::queue::CAP;
 pub(crate) const TOAST_MAX_MS: f64 = 5.0 * 60.0 * 1000.0;
+/// Páginas publicadas que quem abre a conversa depois recebe: o `tool_result` delas só chega ao transcript
+/// quando o script do agente que as publicou termina.
+const PAGES_KEPT: usize = 8;
 /// Tempo que resta a um aviso: o 0 seria "sem prazo" para o app, então quem está no último
 /// milissegundo ainda leva 1.
 pub(crate) fn remaining_ms(until: Instant, now: Instant) -> u64 {
@@ -1129,6 +1132,7 @@ impl Hub {
                 continue;
             }
             frames.extend(cached);
+            frames.extend(self.ctx.hubs.recent_pages(&self.name, &b.binding.key, &b.binding.jsonl));
             return Some(Attach { generation: b.generation, rx, frames, ui, has_ui });
         }
     }
@@ -1162,7 +1166,7 @@ async fn run_side(hub: Arc<Hub>) {
 /// Quadro que só o dono recebe: aviso de mod (texto dele), pedido de navegador (url com o token), pedido do
 /// cofre e rascunho de WhatsApp.
 pub(crate) fn owner_only(frame: &[u8]) -> bool {
-    state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox"])
+    state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox", "page"])
 }
 
 /// Quadro de um dos eventos do estado dados.
@@ -1236,18 +1240,22 @@ async fn seed_committed(hub: &Weak<Hub>, only_if_empty: bool) {
 
 /// O hub de cada sessão, com a contagem de aparelhos.
 type HubMap = Mutex<HashMap<String, (Arc<Hub>, usize)>>;
+/// Por sessão: a conversa das páginas (chave e transcript, que o `/clear` troca mantendo a chave) e os quadros
+/// `page`, do mais velho ao mais novo. Fica fora do hub porque a página pode sair sem ninguém com o chat aberto.
+// ponytail: uma entrada por nome que já publicou desde a subida (no máximo 8 quadros pequenos); limpar no fechamento se pesar.
+type RecentPages = Mutex<HashMap<String, VecDeque<(String, PathBuf, Bytes)>>>;
 
 /// Hubs vivos por nome de sessão, com a contagem de aparelhos.
 #[derive(Clone, Default)]
-pub struct Hubs(Arc<HubMap>, Arc<crate::plugin::sources::RateStore>);
+pub struct Hubs(Arc<HubMap>, Arc<crate::plugin::sources::RateStore>, Arc<RecentPages>);
 
 /// O mapa de hubs sem segurá-lo vivo: o `Mods` entrega por aqui sem formar ciclo com o `SideCtx`.
 #[derive(Clone)]
-pub struct WeakHubs(Weak<HubMap>, Weak<crate::plugin::sources::RateStore>);
+pub struct WeakHubs(Weak<HubMap>, Weak<crate::plugin::sources::RateStore>, Weak<RecentPages>);
 
 impl WeakHubs {
     pub fn upgrade(&self) -> Option<Hubs> {
-        Some(Hubs(self.0.upgrade()?, self.1.upgrade()?))
+        Some(Hubs(self.0.upgrade()?, self.1.upgrade()?, self.2.upgrade()?))
     }
 }
 
@@ -1295,7 +1303,33 @@ impl Hubs {
     }
 
     pub fn downgrade(&self) -> WeakHubs {
-        WeakHubs(Arc::downgrade(&self.0), Arc::downgrade(&self.1))
+        WeakHubs(Arc::downgrade(&self.0), Arc::downgrade(&self.1), Arc::downgrade(&self.2))
+    }
+
+    /// Página publicada pela sessão `name` na conversa `key`/`jsonl`: entra no retrato mesmo sem hub e sai aos
+    /// aparelhos abertos nessa conversa.
+    pub fn publish_page(&self, name: &str, key: &str, jsonl: &Path, data: &str) {
+        let frame = sse_frame("page", data, None);
+        {
+            let mut pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
+            // Cada página guarda a conversa dela (`/clear` troca só o transcript; sessão nova com o mesmo nome troca a
+            // chave): o reenvio filtra, e uma publicação atrasada da conversa anterior não apaga as da atual.
+            let slot = pages.entry(name.to_owned()).or_default();
+            slot.push_back((key.to_owned(), jsonl.to_owned(), frame.clone()));
+            if slot.len() > PAGES_KEPT { slot.pop_front(); }
+        }
+        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        if let Some(hub) = hub {
+            // Sob a trava da ligação, como o `rebind`: depois da troca, a página da conversa anterior não sai.
+            let bound = hub.bound.lock().unwrap();
+            if bound.as_ref().is_some_and(|b| b.binding.key == key && b.binding.jsonl == jsonl) { let _ = hub.tx.send(Out::Side(frame)); }
+        }
+    }
+
+    /// As páginas da conversa `key`/`jsonl` da sessão, na ordem em que saíram.
+    fn recent_pages(&self, name: &str, key: &str, jsonl: &Path) -> Vec<Bytes> {
+        let pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
+        pages.get(name).into_iter().flatten().filter(|(k, j, _)| k == key && j == jsonl).map(|(_, _, frame)| frame.clone()).collect()
     }
 
     /// Evento do próprio Rust (interface dos mods) para o hub da sessão. Sem aparelho não há hub, e o
@@ -1519,6 +1553,40 @@ mod tests {
         let cached = b.hub.cache.lock().unwrap().replay();
         assert!(!cached.iter().any(|frame| String::from_utf8_lossy(frame).contains("\"interaction_id\":\"a\"")));
         assert!(cached.iter().any(|frame| String::from_utf8_lossy(frame).contains("\"interaction_id\":\"b\"")));
+    }
+
+    /// Páginas publicadas sem ninguém com o chat aberto chegam, em ordem, a quem conecta depois; a de outra
+    /// conversa (outra chave, ou a mesma chave antes do `/clear`) não volta, e nenhuma vai ao convidado.
+    #[tokio::test]
+    async fn pages_published_before_attach_replay_in_order_and_are_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("conv.jsonl");
+        std::fs::write(&jsonl, "").unwrap();
+        let before_clear = dir.path().join("before-clear.jsonl");
+        let ctx = test_ctx();
+        // `/clear`: a chave fica, o transcript muda.
+        ctx.hubs.publish_page("pages", "conv", &before_clear, r#"{"hangar_page":{"id":"antes-do-clear"}}"#);
+        assert!(ctx.hubs.recent_pages("pages", "conv", &jsonl).is_empty(), "página de antes do /clear não volta");
+        ctx.hubs.publish_page("pages", "old", &jsonl, r#"{"hangar_page":{"id":"p0"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p1"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p2"}}"#);
+        let lease = ctx.hubs.acquire("pages", Binding { provider: Provider::ClaudeHeadless, jsonl: jsonl.clone(), key: "conv".into(), headless: true, life: None }, &ctx);
+        let att = lease.hub.attach(None).await.unwrap();
+        let pages: Vec<String> = att.frames.iter().filter(|f| f.starts_with(b"event: page\r\n")).map(|f| String::from_utf8_lossy(f).into_owned()).collect();
+        assert_eq!(pages.len(), 2, "{pages:?}");
+        assert!(pages[0].contains("\"p1\"") && pages[1].contains("\"p2\""), "{pages:?}");
+        assert!(att.frames.iter().filter(|f| f.starts_with(b"event: page\r\n")).all(|f| owner_only(f)), "convidado não recebe");
+        // Com o chat aberto, a página sai ao vivo; a da conversa de antes do `/clear` não.
+        let mut rx = att.rx;
+        ctx.hubs.publish_page("pages", "conv", &before_clear, r#"{"hangar_page":{"id":"antes-do-clear"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p3"}}"#);
+        let live = tokio::time::timeout(Duration::from_secs(2), async {
+            loop { if let Ok(Out::Side(f)) = rx.recv().await && f.starts_with(b"event: page\r\n") { return f; } }
+        }).await.unwrap();
+        assert!(String::from_utf8_lossy(&live).contains("\"p3\""));
+        let replay = ctx.hubs.recent_pages("pages", "conv", &jsonl);
+        assert_eq!(replay.len(), 3, "a publicação atrasada de antes do /clear não apaga as da conversa atual");
+        lease.hub.close();
     }
 
     fn bind(jsonl: &str, life: Option<&str>) -> Binding {

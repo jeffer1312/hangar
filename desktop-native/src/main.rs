@@ -10,6 +10,7 @@ mod chat;
 mod code_theme;
 mod composer;
 mod context_refs;
+mod lettered_questions;
 mod source_map;
 mod conversation;
 mod delivery;

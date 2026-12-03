@@ -195,7 +195,7 @@ pub const WARN_CODES: &[&str] = &[
     "claude_commands_probe_interrupted", "claude_commands_probe_ready", "claude_commands_probe_slow",
     "claude_commands_sidecar_invalid", "claude_commands_sidecar_unreadable", "claude_login_file_left",
     "claude_login_needed", "claude_login_no_browser_script", "claude_login_recovery_failed", "claude_login_replaced",
-    "claude_login_script_failed", "claude_login_target_unsaved", "claude_onboarding_failed",
+    "claude_login_script_failed", "claude_login_target_unsaved", "claude_md_block_failed", "claude_onboarding_failed",
     "claude_plugin_manifest_invalid", "claude_plugin_source_unreadable", "claude_plugins_registry_invalid",
     "claude_refresh_failed", "claude_refresh_timeout", "clear_barrier_disk", "clear_barrier_disk_panic",
     "clear_not_applied", "close_chain_failed", "close_killed_false", "close_name_record_failed",

@@ -33,6 +33,7 @@ mod no_project;
 mod password_vault;
 mod placement_suggest;
 mod plugins;
+mod questions_panel;
 mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
@@ -41,6 +42,7 @@ mod hide_from_list;
 mod group_tags;
 mod image_reveal;
 mod linked_children;
+mod lettered_answers;
 mod limit_switch;
 mod kimi_permissions;
 mod rename_suggestion;
@@ -153,6 +155,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "navegador-downloads" => Some(browser_downloads::render),
         "descricao-da-sessao" => Some(session_description::render),
         "troca-automatica-agentes" => Some(limit_switch::render),
+        "perguntas-no-painel" => Some(questions_panel::render),
+        "letras-clicaveis" => Some(lettered_answers::render),
         _ => None,
     }
 }
