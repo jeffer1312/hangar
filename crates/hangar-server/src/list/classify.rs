@@ -528,13 +528,27 @@ impl Classifier {
             }
         }
 
-        // Statusline das que não foram raspadas: no máximo STATUS_BUDGET capturas, das mais velhas.
+        // Lê o sidecar da statusline antes de decidir quem precisa de captura periódica do pane:
+        // quando já há statusline recente no sidecar, a captura do pane só seria descartada abaixo.
+        let wall = io.wall();
+        let mut sidecar_lines: BTreeMap<String, String> = BTreeMap::new();
+        for row in rows.iter().filter(|r| r.provider == "claude") {
+            let stem = sid(row);
+            if let Some(published) = super::choices::sidecar(&super::choices::Inputs {
+                conversation: stem.as_deref(), config_dirs: facts.config_dirs, now: wall, ..Default::default()
+            }) {
+                sidecar_lines.insert(row.name.clone(), published.line);
+            }
+        }
+
+        // Statusline das que não foram raspadas e não têm sidecar recente: no máximo STATUS_BUDGET capturas.
         let mut scraped: HashSet<String> = pending.iter().map(|&i| rows[i].name.clone()).collect();
         scraped.extend(watched.iter().cloned());
         let now = io.mono();
         let age = |c: &BTreeMap<String, (f64, Option<String>)>, n: &str| c.get(n).map_or(0.0, |v| v.0);
         let mut stale: Vec<String> = rows.iter()
             .filter(|r| r.provider == "claude" && !r.headless && !scraped.contains(&r.name)
+                && !sidecar_lines.contains_key(&r.name)
                 && now - age(&self.status, &r.name) > STATUS_TTL_S)
             .map(|r| r.name.clone()).collect();
         stale.sort_by(|a, b| age(&self.status, a).total_cmp(&age(&self.status, b)));
@@ -565,10 +579,7 @@ impl Classifier {
 
         let wall = io.wall();
         for row in rows.iter_mut().filter(|r| r.provider == "claude") {
-            let stem = sid(row);
-            // O esforço da linha é do `session_effort`, fora da rodada; aqui só a statusline.
-            let line = super::choices::sidecar(&super::choices::Inputs {
-                conversation: stem.as_deref(), config_dirs: facts.config_dirs, now: wall, ..Default::default() }).map(|p| p.line);
+            let line = sidecar_lines.remove(&row.name);
             if row.headless {
                 if row.status_line.is_none() { row.status_line = line; }
                 continue;
@@ -1073,6 +1084,18 @@ mod tests {
                             problems: &problems, stall_seconds: 300.0, monitors: &Published::default() };
         Classifier::default().classify(std::slice::from_mut(&mut row), &facts, &io).await;
         assert_eq!(row.problema.as_deref(), Some(RUNTIME_ABSENT));
+    }
+
+    #[tokio::test]
+    async fn recent_sidecar_statusline_skips_periodic_pane_capture() {
+        let (_d, dirs, mut row) = setup("idle", 990.0);
+        let status_dir = dirs[0].join(".hangar-status");
+        std::fs::create_dir_all(&status_dir).unwrap();
+        std::fs::write(status_dir.join("abc.json"), r#"{"line":"🤖 Opus 4.6 │ 10k","ts":995}"#).unwrap();
+        let io = Fixed { frame: Ok(IDLE.into()), wall: 1000.0, calls: Mutex::new(0) };
+        run(&mut row, &dirs, &io, Some(&BTreeMap::new())).await;
+        assert_eq!(row.status_line.as_deref(), Some("🤖 Opus 4.6 │ 10k"));
+        assert_eq!(*io.calls.lock().unwrap(), 0, "com sidecar recente não captura o pane só para statusline");
     }
 }
 

@@ -561,9 +561,9 @@ impl Hangar {
         let decimal = tr("decimal").chars().next().unwrap_or(',');
         let text = |this: &mut Hangar, key: String, first: usize, source: String, out: &mut Vec<AnyElement>, cx: &mut Context<Hangar>| {
             if source.trim().is_empty() { return; }
-            let view = this.text_view(&key, id, source, cx);
-            if let Some(rich) = this.rich.get_mut(&key) { rich.offset = starts.get(first).copied(); }
             let extensions = this.answer_extensions(&key, cx);
+            let view = this.text_view_with_extensions(&key, id, source, extensions.clone(), cx);
+            if let Some(rich) = this.rich.get_mut(&key) { rich.offset = starts.get(first).copied(); }
             out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key).on_link_click(open_web_link)
                 .markdown_extensions(extensions).into_any_element());
         };
@@ -650,10 +650,10 @@ impl Hangar {
             let source = markdown[from..end].trim_end().to_owned();
             if !source.trim().is_empty() {
                 let key = format!("{id}#q{n}");
-                let view = self.text_view(&key, id, source, cx);
+                let extensions = self.answer_extensions(&key, cx);
+                let view = self.text_view_with_extensions(&key, id, source, extensions.clone(), cx);
                 // A citação de um trecho volta à posição dele na resposta inteira.
                 if let Some(rich) = self.rich.get_mut(&key) { rich.offset = Some(from); }
-                let extensions = self.answer_extensions(&key, cx);
                 out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key).on_link_click(open_web_link)
                     .markdown_extensions(extensions).into_any_element());
             }

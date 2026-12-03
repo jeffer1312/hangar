@@ -997,7 +997,7 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     };
     let mut resp = Response::new(Body::empty());
     resp.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    let body = crate::routes::maybe_gzip(req.headers(), resp.headers_mut(), body);
+    let body = crate::routes::maybe_gzip_async(req.headers(), resp.headers_mut(), body).await;
     *resp.body_mut() = Body::from(body);
     cors(req.headers(), resp.headers_mut());
     resp

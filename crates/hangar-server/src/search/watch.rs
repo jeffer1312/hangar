@@ -3,6 +3,7 @@
 //! `*.jsonl` das contas (observador de arquivos), relendo o catálogo a cada passada. Observador que
 //! não sobe ou cai vai ao diário, e a busca volta a disparar passada quando o índice está velho.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
@@ -10,18 +11,30 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::ModifyKind;
 
 use super::Index;
 
 pub(super) enum Wake {
-    /// Escrita num transcript, pasta nova, fila de eventos estourada ou catálogo mudado.
+    /// Pasta nova, rename/remoção, fila de eventos estourada ou catálogo mudado: pede varredura completa.
     Changed,
+    /// Escrita em arquivos `.jsonl` específicos: permite atualização incremental sem varrer tudo.
+    Paths(Vec<PathBuf>),
     /// Uma passada que o produtor não fez terminou: refazer o observador se as contas mudaram.
     Rewatch,
     /// O banco corrompido foi descartado: refazer já, também durante a espera da 1ª passada.
     Rebuild,
     Failed(String),
     Stop,
+}
+
+/// Teto de caminhos distintos numa única rajada incremental antes de cair para varredura completa.
+const MAX_INCREMENTAL_PATHS: usize = 256;
+
+enum Pass {
+    None,
+    Full,
+    Paths(Vec<PathBuf>),
 }
 
 pub(super) type Targets = Vec<(PathBuf, RecursiveMode)>;
@@ -82,7 +95,7 @@ fn rest(rx: &Receiver<Wake>, wait: Duration, woken: bool) -> Rest {
         match rx.recv_timeout(left) {
             Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return Rest::Stop,
             Ok(Wake::Rebuild) => return Rest::Woken,
-            Ok(Wake::Rewatch | Wake::Changed) if woken => return Rest::Woken,
+            Ok(Wake::Rewatch | Wake::Changed | Wake::Paths(_)) if woken => return Rest::Woken,
             Ok(_) => {}
             Err(RecvTimeoutError::Timeout) => break,
         }
@@ -151,30 +164,54 @@ fn run(index: Index, tx: Sender<Wake>, rx: Receiver<Wake>) {
         return;
     }
     let mut watch = Watch::default();
-    let mut need_pass = true;
+    let mut next_pass = Pass::Full;
     loop {
         // O observador nasce antes da passada: escrita feita durante ela não se perde.
         rewatch(&index, &tx, &mut watch);
-        if need_pass {
-            if let Err(e) = index.update() {
-                tracing::warn!(error = %e, "passada do índice da busca falhou");
+        match next_pass {
+            Pass::None => {}
+            Pass::Full => {
+                if let Err(e) = index.update() {
+                    tracing::warn!(error = %e, "passada do índice da busca falhou");
+                }
+                let used = watch.built_for.clone();
+                rewatch(&index, &tx, &mut watch);
+                // Conta que entrou no catálogo durante a passada: os arquivos dela ficaram fora, e o
+                // observador novo só vê escrita futura.
+                if watch.built_for.is_some() && watch.built_for != used {
+                    next_pass = Pass::Full;
+                    continue;
+                }
             }
-            let used = watch.built_for.clone();
-            rewatch(&index, &tx, &mut watch);
-            // Conta que entrou no catálogo durante a passada: os arquivos dela ficaram fora, e o
-            // observador novo só vê escrita futura.
-            if watch.built_for.is_some() && watch.built_for != used {
-                continue;
+            Pass::Paths(paths) => {
+                let result = if index.ready() {
+                    index.update_paths(&paths)
+                } else {
+                    index.update()
+                };
+                if let Err(e) = result {
+                    tracing::warn!(error = %e, "passada incremental do índice da busca falhou");
+                }
+                let used = watch.built_for.clone();
+                rewatch(&index, &tx, &mut watch);
+                if watch.built_for.is_some() && watch.built_for != used {
+                    next_pass = Pass::Full;
+                    continue;
+                }
             }
         }
-        need_pass = loop {
+        next_pass = loop {
             match rx.recv() {
-                Ok(Wake::Changed) => match settle(&index, &rx, &mut watch) {
+                Ok(Wake::Changed) => match settle(&index, &rx, &mut watch, None) {
                     Some(pass) => break pass,
                     None => return,
                 },
-                Ok(Wake::Rebuild) => break true,
-                Ok(Wake::Rewatch) => break false,
+                Ok(Wake::Paths(paths)) => match settle(&index, &rx, &mut watch, Some(paths)) {
+                    Some(pass) => break pass,
+                    None => return,
+                },
+                Ok(Wake::Rebuild) => break Pass::Full,
+                Ok(Wake::Rewatch) => break Pass::None,
                 Ok(Wake::Failed(detail)) => down(&index, &mut watch, detail),
                 Ok(Wake::Stop) | Err(_) => return,
             }
@@ -183,16 +220,41 @@ fn run(index: Index, tx: Sender<Wake>, rx: Receiver<Wake>) {
 }
 
 /// Espera a calma depois do último evento; rajada sem fim passa mesmo assim depois de dez esperas.
-/// `None` = pediram para parar.
-fn settle(index: &Index, rx: &Receiver<Wake>, watch: &mut Watch) -> Option<bool> {
+/// `None` = pediram para parar. `initial = None` indica que já precisa de varredura completa.
+fn settle(index: &Index, rx: &Receiver<Wake>, watch: &mut Watch, initial: Option<Vec<PathBuf>>) -> Option<Pass> {
     let debounce = index.inner.timing.debounce;
     let deadline = Instant::now() + debounce * 10;
+    let mut full = initial.is_none();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Some(first) = initial {
+        for p in first {
+            if seen.insert(p.clone()) { paths.push(p); }
+        }
+        if paths.len() > MAX_INCREMENTAL_PATHS { full = true; }
+    }
     loop {
         match rx.recv_timeout(debounce) {
             Ok(Wake::Stop) | Err(RecvTimeoutError::Disconnected) => return None,
             Ok(Wake::Failed(detail)) => down(index, watch, detail),
-            Ok(_) if Instant::now() < deadline => {}
-            Ok(_) | Err(RecvTimeoutError::Timeout) => return Some(true),
+            Ok(wake) => {
+                match wake {
+                    Wake::Paths(more) if !full => {
+                        for p in more {
+                            if seen.insert(p.clone()) { paths.push(p); }
+                        }
+                        if paths.len() > MAX_INCREMENTAL_PATHS { full = true; }
+                    }
+                    Wake::Changed | Wake::Rebuild => full = true,
+                    Wake::Paths(_) | Wake::Rewatch | Wake::Failed(_) | Wake::Stop => {}
+                }
+                if Instant::now() >= deadline {
+                    return Some(if full { Pass::Full } else { Pass::Paths(paths) });
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                return Some(if full { Pass::Full } else { Pass::Paths(paths) });
+            }
         }
     }
 }
@@ -255,10 +317,27 @@ pub(super) fn wakes(event: &notify::Result<notify::Event>) -> Option<Wake> {
     if e.kind.is_access() {
         return None;
     }
-    let transcript = e.paths.iter().any(|p| p.extension().is_some_and(|x| x == "jsonl") || p.file_name().is_some_and(|n| n == "projects"));
     // Pasta nova (de projeto): o arquivo criado logo dentro dela pode chegar antes do observador dela.
     let folder = matches!(e.kind, EventKind::Create(_)) && e.paths.iter().any(|p| p.is_dir());
-    (transcript || folder).then_some(Wake::Changed)
+    // `projects` ou índices auxiliares de agentes (Kimi/Antigravity) pedem varredura completa.
+    let full_marker = e.paths.iter().any(|p| {
+        p.file_name().is_some_and(|n| n == "projects" || n == "session_index.jsonl" || n == "history.jsonl")
+    });
+    if folder || full_marker {
+        return Some(Wake::Changed);
+    }
+    let jsonl_paths: Vec<PathBuf> = e.paths.iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl") && !p.is_dir())
+        .cloned()
+        .collect();
+    if jsonl_paths.is_empty() {
+        return None;
+    }
+    // Rename ou remoção de transcript cai em varredura completa para limpar entradas antigas com segurança.
+    if matches!(e.kind, EventKind::Modify(ModifyKind::Name(_)) | EventKind::Remove(_)) {
+        return Some(Wake::Changed);
+    }
+    Some(Wake::Paths(jsonl_paths))
 }
 
 fn rewatch(index: &Index, tx: &Sender<Wake>, watch: &mut Watch) {

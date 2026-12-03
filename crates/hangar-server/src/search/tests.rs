@@ -1698,3 +1698,36 @@ fn many_matching_names_do_not_push_out_the_text_hits() {
     assert_eq!(named, ["n10", "n11", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9"]);
     assert!(ids.contains(&"t1".to_owned()), "{ids:?}");
 }
+
+#[test]
+fn incremental_update_indexes_only_modified_paths_and_wakes_classifies_events() {
+    let env = Env::small(quiet());
+    let first = env.write(SID, &[line("alfa inicial", "a1", "user")], false);
+    let second = env.write(SID2, &[line("beta inicial", "b1", "user")], false);
+    env.index.update().unwrap();
+    assert_eq!(env.ids("alfa"), ["a1"]);
+    assert_eq!(env.ids("beta"), ["b1"]);
+
+    // Escreve nos dois, mas passa só o primeiro na atualização incremental.
+    append(&first, format!("{}\n", line("gama incremental", "a2", "user")).as_bytes());
+    append(&second, format!("{}\n", line("delta ignorado", "b2", "user")).as_bytes());
+    env.index.update_paths(std::slice::from_ref(&first)).unwrap();
+    assert_eq!(env.ids("gama"), ["a2"], "arquivo modificado entra na passada incremental");
+    assert!(env.ids("delta").is_empty(), "outro arquivo fora da lista não é varrido");
+
+    // Arquivo removido passado no incremental sai do índice.
+    fs::remove_file(&first).unwrap();
+    env.index.update_paths(std::slice::from_ref(&first)).unwrap();
+    assert!(env.ids("gama").is_empty(), "arquivo removido sai do índice");
+
+    // Classificação dos eventos do observador.
+    let modify = Ok(notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Data(notify::event::DataChange::Content)))
+        .add_path(second.clone()));
+    assert!(matches!(watch::wakes(&modify), Some(watch::Wake::Paths(p)) if p == vec![second.clone()]));
+    let rename = Ok(notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Both)))
+        .add_path(second.clone()));
+    assert!(matches!(watch::wakes(&rename), Some(watch::Wake::Changed)));
+    let remove = Ok(notify::Event::new(notify::EventKind::Remove(notify::event::RemoveKind::File))
+        .add_path(second));
+    assert!(matches!(watch::wakes(&remove), Some(watch::Wake::Changed)));
+}

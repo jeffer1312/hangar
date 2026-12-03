@@ -3278,6 +3278,7 @@ impl Hangar {
     /// Linux a página é desenhada pela própria GPUI, e as camadas passam por cima dela sem precisar escondê-la.
     /// `(visível, coberta)`: coberta = estaria à vista, não fosse uma camada por cima.
     fn browser_visible(&self, window: &mut Window, cx: &mut App) -> (bool, bool) {
+        if self.window_tray.hidden { return (false, false); }
         let covered = cfg!(not(target_os = "linux")) && (self.connection_dialog || self.search.open || self.popup_open()
             || window.has_active_dialog(cx) || window.has_active_sheet(cx) || !window.notifications(cx).is_empty());
         let in_view = self.side_width(window).is_some() && !self.files_expanded()

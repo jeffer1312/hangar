@@ -119,17 +119,80 @@ pub fn forget_queue(claude_base: &Path, name: &str) -> std::io::Result<()> {
     looped
 }
 
-impl ServerHost {
-    pub async fn new(st: Arc<AppState>) -> Self {
+/// Prazo do cache de `TerminalEnv::local`: evita rodar `systemctl --user` a cada abertura de sessão.
+const TERMINAL_ENV_TTL: Duration = Duration::from_secs(60);
+
+struct CachedTerminalEnv {
+    at: Instant,
+    dotenv_path: Option<PathBuf>,
+    dotenv_mtime: Option<std::time::SystemTime>,
+    env: AccountEnvironment,
+    terminal: TerminalEnv,
+}
+
+impl CachedTerminalEnv {
+    fn still_valid(&self, elapsed: Duration) -> bool {
+        if elapsed >= TERMINAL_ENV_TTL {
+            return false;
+        }
+        let current_mtime = self.dotenv_path.as_deref()
+            .and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+        if current_mtime != self.dotenv_mtime {
+            return false;
+        }
+        // Confere se os sockets de tela cacheados ainda existem (compositor reiniciado invalida já).
+        if let Some(run) = self.terminal.display.iter().find(|(k, _)| k == "XDG_RUNTIME_DIR").map(|(_, v)| Path::new(v)) {
+            for (k, v) in &self.terminal.display {
+                match k.as_str() {
+                    "WAYLAND_DISPLAY" if !run.join(v).exists() => return false,
+                    "HYPRLAND_INSTANCE_SIGNATURE" if !run.join("hypr").join(v).exists() => return false,
+                    _ => {}
+                }
+            }
+        }
+        true
+    }
+}
+
+#[derive(Default)]
+pub struct TerminalEnvCache {
+    slot: std::sync::Mutex<Option<CachedTerminalEnv>>,
+}
+
+impl TerminalEnvCache {
+    pub async fn get(&self) -> (AccountEnvironment, TerminalEnv) {
+        {
+            let guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = guard.as_ref().filter(|c| c.still_valid(c.at.elapsed())) {
+                return (cached.env.clone(), cached.terminal.clone());
+            }
+        }
         // `TerminalEnv::local` pode esperar o `systemctl --user` (até 3 s): fora das threads do runtime.
-        let (env, terminal) = tokio::task::spawn_blocking(|| {
-            let dotenv = crate::user_data::env_file(super::cli::server_backend().as_deref())
+        let (dotenv_path, dotenv_mtime, env, terminal) = tokio::task::spawn_blocking(|| {
+            let dotenv_path = crate::user_data::env_file(super::cli::server_backend().as_deref())
                 .inspect_err(|e| tracing::warn!(code = "user_data_env_unreadable", "abertura: .env dos dados do usuário ilegível, segue sem ele: {e}"))
-                .ok().flatten().unwrap_or_default();
+                .ok().flatten();
+            let dotenv_mtime = dotenv_path.as_deref().and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+            let dotenv = dotenv_path.clone().unwrap_or_default();
             let env = AccountEnvironment::from_map(server_env(std::env::vars().collect(), &dotenv));
             let terminal = TerminalEnv::local(&env.home, &env.base);
-            (env, terminal)
+            (dotenv_path, dotenv_mtime, env, terminal)
         }).await.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedTerminalEnv {
+            at: Instant::now(),
+            dotenv_path,
+            dotenv_mtime,
+            env: env.clone(),
+            terminal: terminal.clone(),
+        });
+        (env, terminal)
+    }
+}
+
+impl ServerHost {
+    pub async fn new(st: Arc<AppState>) -> Self {
+        let (env, terminal) = st.terminal_env.get().await;
         let mux = ProcessMux { diary: crate::diag::diary_dir_in(&env), ..ProcessMux::default() };
         Self { st, env, terminal, mux }
     }
@@ -904,5 +967,47 @@ mod tests {
         assert_eq!(super::partial_preparation_warning(&serde_json::json!({"status": "error", "issues": [{"code": "x"}]})), None);
         let bare = super::partial_preparation_warning(&serde_json::json!({"status": "partial", "issues": []})).unwrap();
         assert!(!bare.contains("()"), "{bare}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_env_cache_respects_ttl_dotenv_mtime_and_live_display_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let dotenv = dir.path().join(".env");
+        std::fs::write(&dotenv, "CP_PORT=8765\n").unwrap();
+        let mtime = std::fs::metadata(&dotenv).unwrap().modified().unwrap();
+        let run = dir.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let socket = run.join("wayland-1");
+        std::fs::write(&socket, "").unwrap();
+        let env = crate::accounts::environment::AccountEnvironment::from_map(std::collections::BTreeMap::from([
+            ("HOME".into(), dir.path().to_string_lossy().into_owned()),
+        ]));
+        let terminal = super::TerminalEnv {
+            windows: false,
+            program: "tmux".into(),
+            display: vec![
+                ("XDG_RUNTIME_DIR".into(), run.to_string_lossy().into_owned()),
+                ("WAYLAND_DISPLAY".into(), "wayland-1".into()),
+            ],
+            server_config_dir: None,
+            default_config_dir: dir.path().join(".claude"),
+            birth: std::time::Duration::from_millis(500),
+        };
+        let entry = super::CachedTerminalEnv {
+            at: tokio::time::Instant::now().into_std(),
+            dotenv_path: Some(dotenv.clone()),
+            dotenv_mtime: Some(mtime),
+            env,
+            terminal,
+        };
+        assert!(entry.still_valid(std::time::Duration::from_secs(59)));
+        assert!(!entry.still_valid(super::TERMINAL_ENV_TTL), "expira no TTL");
+        std::fs::remove_file(&socket).unwrap();
+        assert!(!entry.still_valid(std::time::Duration::ZERO), "socket de tela removido invalida o cache");
+        std::fs::write(&socket, "").unwrap();
+        assert!(entry.still_valid(std::time::Duration::ZERO));
+        std::fs::File::options().write(true).open(&dotenv).unwrap()
+            .set_modified(mtime + std::time::Duration::from_secs(5)).unwrap();
+        assert!(!entry.still_valid(std::time::Duration::ZERO), ".env alterado invalida o cache");
     }
 }

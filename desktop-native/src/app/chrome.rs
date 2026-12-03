@@ -909,6 +909,7 @@ pub fn ring_sized(pct: Option<f64>, side: f32, diameter: f32, stroke: f32) -> An
 /// gira; com movimento reduzido, parado.
 pub fn progress_ring(id: impl Into<ElementId>, share: Option<f32>, side: f32, stroke: f32, still: bool) -> AnyElement {
     let diameter = side - stroke;
+    let still = still || !window_active();
     match share {
         Some(share) => ring_canvas(side, diameter, stroke, Some((0., share.clamp(0., 1.), theme::accent()))).into_any_element(),
         None if still => ring_canvas(side, diameter, stroke, Some((0., 0.25, theme::accent()))).into_any_element(),

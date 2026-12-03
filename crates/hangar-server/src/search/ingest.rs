@@ -281,6 +281,145 @@ pub(super) fn pass(conn: &mut Connection, accounts: &[Account], agents: Option<&
     failure.map_or(Ok(()), Err)
 }
 
+fn known_for_path(conn: &Connection, path: &str) -> rusqlite::Result<Option<Known>> {
+    conn.query_row(
+        "SELECT id, size, mtime_ns, ino, offset, config_dir, provider, cwd FROM files WHERE path=?",
+        [path],
+        |r| Ok(Known {
+            id: r.get(0)?, size: r.get(1)?, mtime_ns: r.get(2)?, ino: r.get(3)?,
+            offset: r.get(4)?, config_dir: r.get(5)?, provider: r.get(6)?, cwd: r.get(7)?,
+        }),
+    ).optional()
+}
+
+/// Resolve um caminho modificado como transcript Claude de uma das contas conhecidas, preservando
+/// a chave sob `account.projects` para coincidir com o caminho gravado na passada completa.
+fn resolve_claude_path(path: &Path, accounts: &[Account], agents: Option<&AccountEnvironment>) -> std::io::Result<Option<(String, Found)>> {
+    let (Some(stem), Some("jsonl")) = (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|s| s.to_str())) else {
+        return Ok(None);
+    };
+    if !SID.is_match(stem) {
+        return Ok(None);
+    }
+    let Some(project_dir) = path.parent() else { return Ok(None) };
+    let Some(projects_dir) = project_dir.parent() else { return Ok(None) };
+    let matched = accounts.iter().find(|a| a.projects == projects_dir).or_else(|| {
+        let resolved = crate::list::links::resolve_lenient(projects_dir);
+        accounts.iter().find(|a| crate::list::links::resolve_lenient(&a.projects) == resolved)
+    });
+    let Some(account) = matched else { return Ok(None) };
+    let md = std::fs::metadata(path)?;
+    if !md.is_file() {
+        return Ok(None);
+    }
+    let Some(project_name) = project_dir.file_name() else { return Ok(None) };
+    let Some(file_name) = path.file_name() else { return Ok(None) };
+    let canonical_key = account.projects.join(project_name).join(file_name);
+    let mut found = Found {
+        project: project_name.to_string_lossy().into_owned(),
+        sid: stem.to_owned(),
+        stat: Stat::of(&md),
+        provider: "claude",
+        config_dir: account.config_dir.clone(),
+        account: account_key(account),
+        codex_account: None,
+        cwd: None,
+        transfer: None,
+    };
+    if let Some(env) = agents {
+        if let Some(record) = transfer::native_record(&env.home, "claude", &found.sid)? {
+            found.cwd = record["origin_meta"]["cwd"].as_str().map(str::to_owned);
+            found.transfer = Some((record, env.home.clone()));
+        }
+    }
+    Ok(Some((canonical_key.to_string_lossy().into_owned(), found)))
+}
+
+/// Passada incremental: indexa apenas os caminhos modificados entregues pelo observador,
+/// sem reler toda a tabela `files` nem varrer diretórios de todas as contas.
+pub(super) fn pass_paths(conn: &mut Connection, accounts: &[Account], agents: Option<&AccountEnvironment>, index: &super::Index, paths: &[PathBuf]) -> Result<(), IndexError> {
+    let report = |code, detail| index.report(code, detail);
+    let pi_account = |provider: &str| agents.and_then(|env| crate::provider_accounts::pi_account(env, Some(provider))).unwrap_or_default();
+    let prefixes = internal_prefixes();
+    let mut failure = None;
+    let (mut illegible, mut illegible_files) = (0u64, 0usize);
+    let mut visited = std::collections::HashSet::new();
+
+    for raw_path in paths {
+        if index.stopping() {
+            break;
+        }
+        if !visited.insert(raw_path) {
+            continue;
+        }
+        let raw_key = raw_path.to_string_lossy().into_owned();
+        let initial_old = known_for_path(conn, &raw_key)?;
+        let resolved = match resolve_claude_path(raw_path, accounts, agents) {
+            Ok(Some(found)) => Ok(Some(found)),
+            Ok(None) => match agents {
+                Some(env) => {
+                    let stored = |p: &Path| -> Option<Option<String>> {
+                        let k = if p == raw_path { initial_old.as_ref()? } else { return None };
+                        if k.provider == "claude" { return None; }
+                        let md = std::fs::metadata(p).ok()?;
+                        unchanged((k.size, k.mtime_ns, k.ino), &Stat::of(&md)).then(|| k.cwd.clone())
+                    };
+                    super::agents::discover_one(env, raw_path, &stored)
+                }
+                None => Ok(None),
+            },
+            Err(e) => Err(e),
+        };
+        let (path_str, found) = match resolved {
+            Ok(Some(pair)) => pair,
+            Ok(None) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(k) = initial_old {
+                    let tx = conn.transaction()?;
+                    tx.execute("DELETE FROM msg WHERE file_id=?", [k.id])?;
+                    tx.execute("DELETE FROM files WHERE id=?", [k.id])?;
+                    tx.commit()?;
+                }
+                continue;
+            }
+            Err(e) => {
+                index.report_once("busca.indice_transcript_ilegivel", &raw_key, || format!("{raw_key}: {e}"));
+                continue;
+            }
+        };
+        let old = if path_str == raw_key { initial_old } else { known_for_path(conn, &path_str)? };
+        if let Some(k) = &old {
+            if unchanged((k.size, k.mtime_ns, k.ino), &found.stat) {
+                if k.config_dir != found.config_dir {
+                    conn.execute("UPDATE files SET config_dir=?, account=? WHERE id=?", params![found.config_dir, found.account, k.id])?;
+                }
+                continue;
+            }
+        }
+        let ino = found.stat.ino.unwrap_or_else(|| file_id(Path::new(&path_str)));
+        let tx = conn.transaction()?;
+        match ingest(&tx, &path_str, &found, ino, old.as_ref(), &prefixes, &pi_account, &report) {
+            Ok((skipped, huge)) => {
+                tx.commit()?;
+                index.recovered("busca.indice_transcript_ilegivel", &path_str);
+                if skipped > 0 { illegible += u64::from(skipped); illegible_files += 1; }
+                if huge > 0 { index.report_once("busca.linha_enorme", &path_str, || format!("{path_str}: linha de {huge} bytes pulada")); }
+                else { index.recovered("busca.linha_enorme", &path_str); }
+            }
+            Err(IndexError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(IndexError::Io(e)) => index.report_once("busca.indice_transcript_ilegivel", &path_str, || format!("{path_str}: {e}")),
+            Err(e) => {
+                tracing::warn!(path = %path_str, error = %e, "busca: ingestão incremental falhou; fica para a próxima passada");
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    if illegible > 0 {
+        report("busca.linhas_ilegiveis", format!("{illegible} linhas ilegíveis puladas em {illegible_files} arquivos"));
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 /// O que o arquivo já tem no índice e o que a leitura acrescenta.
 #[derive(Default)]
 pub(crate) struct FileState {

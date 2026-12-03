@@ -1515,8 +1515,15 @@ impl Hangar {
         chrome::set_window_active(window.is_window_active());
         chrome::set_software_gpu(window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated));
         cx.observe_window_activation(window, |this, window, cx| {
-            chrome::set_window_active(window.is_window_active());
-            if !window.is_window_active() {
+            let active = window.is_window_active();
+            chrome::set_window_active(active);
+            // Redesenha áreas em cache para pausar/retomar animações `.repeat()` na troca de foco.
+            if !cx.reduce_motion() {
+                this.redraw(panes::Area::Side, cx);
+                this.redraw(panes::Area::Conversation, cx);
+                if this.settings.is_some() { cx.notify(); }
+            }
+            if !active {
                 this.cancel_session_numbers(cx);
                 let editing = this.keyboard.is_editing();
                 this.keyboard.cancel_edit();
@@ -2009,6 +2016,10 @@ impl Hangar {
         self.controls.on_select();
         self.reset_subagent_count();
         self.selected = Some(session.clone());
+        // Com uma sessão aberta a tela de nova conversa sai do ar: descartá-la encerra o timer do prewarm.
+        if self.new_chat.as_ref().is_some_and(|view| !view.read(cx).creating) {
+            self.new_chat = None;
+        }
         self.tour_dirty = true;
         self.sync_artifacts_owner(cx);
         self.voice_session_opened();
@@ -2507,10 +2518,15 @@ impl Hangar {
                 } else if frame.event == "sessions" {
                     match serde_json::from_value(frame.data) {
                         Ok(sessions) => {
-                            // Lista igual à que está na tela não redesenha a janela.
-                            visible = self.list_error.is_some() || self.sessions != sessions;
+                            // Lista igual à que está na tela não redesenha a janela nem refaz sidebar/visibilidade/tour.
+                            let changed = self.sessions != sessions;
+                            visible = self.list_error.is_some() || changed;
                             self.list_error = None;
-                            self.replace_sessions(sessions, window, cx);
+                            if changed {
+                                self.replace_sessions(sessions, window, cx);
+                            } else if self.tour_planner.list_read() {
+                                self.tour_dirty = true;
+                            }
                             true
                         }
                         Err(_) => { self.list_error = Some(tr("invalid_response")); false }
@@ -4968,6 +4984,16 @@ impl Hangar {
     }
 
     fn text_view(&mut self, key: &str, row: &str, source: String, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        self.text_view_inner(key, row, source, None, cx)
+    }
+
+    /// Cria o `TextViewState` já com as extensões de Markdown para evitar o parse inicial sem
+    /// extensões seguido de re-parse no primeiro prepaint.
+    fn text_view_with_extensions(&mut self, key: &str, row: &str, source: String, extensions: gpui_kit::base::text::MarkdownExtensions, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        self.text_view_inner(key, row, source, Some(extensions), cx)
+    }
+
+    fn text_view_inner(&mut self, key: &str, row: &str, source: String, extensions: Option<gpui_kit::base::text::MarkdownExtensions>, cx: &mut Context<Self>) -> Entity<TextViewState> {
         self.render_tick += 1;
         if let Some(rich) = self.rich.get_mut(key) {
             rich.touched = self.render_tick;
@@ -4980,7 +5006,10 @@ impl Hangar {
         if self.rich.len() >= 240 {
             if let Some(old) = self.rich.iter().min_by_key(|(_, v)| v.touched).map(|(id, _)| id.clone()) { self.rich.remove(&old); }
         }
-        let view = cx.new(|cx| TextViewState::markdown(&source, cx));
+        let view = cx.new(|cx| match extensions {
+            Some(extensions) => TextViewState::markdown_with_extensions(&source, extensions, cx),
+            None => TextViewState::markdown(&source, cx),
+        });
         api::open_trace(|| format!("markdown start {row} {} bytes", source.len()));
         let observer = self.observe_text(&view, row.to_owned(), cx);
         self.rich.insert(key.to_owned(), RichText { source, view: view.clone(), _observer: observer, touched: self.render_tick, row: row.to_owned(), offset: None });
@@ -6668,7 +6697,8 @@ impl Hangar {
             (shown.to_owned(), note)
         });
         let time = clock(event.ts);
-        let view = self.text_view(id, id, markdown, cx);
+        let extensions = citation_extensions(id, cx.weak_entity());
+        let view = self.text_view_with_extensions(id, id, markdown, extensions.clone(), cx);
         let tint = if failed { theme::danger() } else { theme::muted() };
         let header = div().flex().items_center().gap_2().px_3().py_2().bg(theme::inset())
             .child(Icon::new(IconName::Bot).size_4().flex_shrink_0().text_color(tint))
@@ -6685,7 +6715,7 @@ impl Hangar {
         let body = div().flex().flex_col().gap_2().px_3().pt_2().pb_3()
             .child(TextView::new(&view).selectable(true).scrollable(false).text_xs().text_color(theme::muted()).style(report_style)
                 .code_block_actions(copy_code).on_link_click(open_web_link)
-                .markdown_extensions(citation_extensions(&id, cx.weak_entity())))
+                .markdown_extensions(extensions))
             .child(div().flex().flex_col().pt_1().border_t_1().border_color(theme::border()).child(original)
                 .when_some(raw, |el, (raw, note)| el.child(div().px_2().pt_1().font_family(theme::MONO).text_xs().text_color(theme::muted()).child(raw))
                     .when_some(note, |el, note| el.child(div().px_2().pt_1().text_xs().text_color(theme::muted()).child(note)))));
@@ -6829,10 +6859,10 @@ impl Hangar {
                     let prefix = format!("{id}#q");
                     self.rich.retain(|key, _| !key.starts_with(&prefix));
                 }
-                let view = self.text_view(&id, &id, markdown, cx);
                 let runner = (plain && id != PREVIEW).then(|| cx.weak_entity());
                 // A resposta assentada desenha o Mermaid; a prévia e as outras linhas deixam o bloco como código.
                 let extensions = if runner.is_some() { self.answer_extensions(&id, cx) } else { citation_extensions(&id, cx.weak_entity()) };
+                let view = self.text_view_with_extensions(&id, &id, markdown, extensions.clone(), cx);
                 let text = chat_text_runnable(&view, cx, runner.clone(), &id).motion(stream_motion(id == PREVIEW)).on_link_click(open_web_link)
                     .markdown_extensions(extensions);
                 vec![collapse(text, long, open).into_any_element()]
@@ -7221,7 +7251,7 @@ pub(crate) fn loading_thumb(id: &str, still: bool) -> AnyElement {
     const W: f32 = 160.;
     let boxed = div().relative().overflow_hidden().w(px(W)).h(px(96.)).rounded_md().bg(theme::raised())
         .flex().items_center().justify_center().text_xs().text_color(theme::muted()).child(tr("media_loading"));
-    if still { return boxed.into_any_element(); }
+    if still || !chrome::window_active() { return boxed.into_any_element(); }
     let band = |key: &str, width: f32, glow: f32, phase: f32| {
         let (clear, lit) = (theme::text().alpha(0.), theme::text().alpha(glow));
         div().absolute().top_0().bottom_0().w(px(width)).flex()
