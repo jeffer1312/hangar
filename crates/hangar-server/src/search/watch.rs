@@ -165,12 +165,14 @@ fn run(index: Index, tx: Sender<Wake>, rx: Receiver<Wake>) {
     }
     let mut watch = Watch::default();
     let mut next_pass = Pass::Full;
+    // Passada que falhou deixa arquivos fora do índice; a incremental seguinte não os veria.
+    let mut owe_full = false;
     loop {
         // O observador nasce antes da passada: escrita feita durante ela não se perde.
         let before = watch.built_for.clone();
         rewatch(&index, &tx, &mut watch);
         // Catálogo mudou desde a última passada: só a completa tira a conta que saiu e lê a que entrou.
-        if matches!(next_pass, Pass::Paths(_)) && watch.built_for.is_some() && watch.built_for != before {
+        if matches!(next_pass, Pass::Paths(_)) && (owe_full || (watch.built_for.is_some() && watch.built_for != before)) {
             next_pass = Pass::Full;
         }
         let result = match next_pass {
@@ -179,6 +181,7 @@ fn run(index: Index, tx: Sender<Wake>, rx: Receiver<Wake>) {
             Pass::Paths(paths) => Some(index.update_paths(&paths)),
         };
         if let Some(result) = result {
+            owe_full = result.is_err();
             if let Err(e) = result {
                 tracing::warn!(error = %e, "passada do índice da busca falhou");
             }
