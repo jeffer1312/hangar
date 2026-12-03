@@ -212,8 +212,9 @@ export const AssistantBubble = memo(function AssistantBubble({
     const composer = picksKey ? useComposerSend.getState()[picksKey] : undefined;
     if (!composer) return;
     setSendingAnswers(true);
-    // A falha já aparece no campo de mensagem, como no Enviar de lá; aqui só vibra.
-    void composer.send().then((sent) => (sent ? haptic.success() : haptic.error()), () => haptic.error())
+    // Sem envio (ditado pendente, envio já em curso), o campo de mensagem diz o porquê; erro inesperado vira aviso.
+    void composer.send().then((sent) => { if (sent) haptic.success(); },
+      (e: unknown) => toast.erro(e instanceof Error ? e.message : String(e)))
       .finally(() => setSendingAnswers(false));
   }, [picksKey]);
   const onPick = useCallback((number: number | null, letter: string) => {

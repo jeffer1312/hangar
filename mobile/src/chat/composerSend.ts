@@ -4,4 +4,4 @@ import { create } from 'zustand';
 export interface ComposerSend { text: string; send: () => Promise<boolean> }
 
 /** Por `serverId::nome`: o "Enviar respostas" das letras manda pelo mesmo caminho do botão Enviar do campo. */
-export const useComposerSend = create<Record<string, ComposerSend>>(() => ({}));
+export const useComposerSend = create<Partial<Record<string, ComposerSend>>>(() => ({}));

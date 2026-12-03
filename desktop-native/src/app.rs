@@ -941,6 +941,8 @@ pub struct Hangar {
     last_message: Option<usize>,
     // Letras escolhidas na última resposta com perguntas, por sessão.
     lettered_picks: HashMap<SessionKey, crate::lettered_questions::Picks>,
+    /// Letras do último envio de cada conversa: voltam com o texto se o envio falhar.
+    sent_picks: HashMap<SessionKey, crate::lettered_questions::Picks>,
     live_clear_epoch: [u64; 2],
     rich: HashMap<String, RichText>,
     // Texto das linhas já preparado, pela chave da linha ou da parte: esvaziado quando o chat muda, e o desenho
@@ -1448,7 +1450,7 @@ impl Hangar {
             hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
-            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
+            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
             preview_last_tick: None, preview_carry: 0., preview_deadline: None,
@@ -3397,10 +3399,6 @@ impl Hangar {
                     && self.suggest_dismissed.as_deref() != Some(text.as_str()));
                 if open && !self.slash_open { self.ensure_commands(true, cx); }
                 self.slash_open = open;
-                // A prévia do "Enviar respostas" mostra o rascunho: com todas as letras marcadas, a conversa acompanha o que se digita.
-                if self.selected_key().is_some_and(|key| self.lettered_picks.get(&key).is_some_and(|p| p.complete)) {
-                    self.redraw(panes::Area::Conversation, cx);
-                }
                 // A prévia é desenhada na raiz, fora da área de baixo.
                 if self.in_tab_preview { cx.notify(); } else { self.redraw(panes::Area::Bottom, cx); }
             }
@@ -3765,7 +3763,10 @@ impl Hangar {
         self.input_history.entry(key.clone()).or_default().reset_navigation();
         self.drafts.remove(key);
         // A resposta das letras saiu com o texto: o destaque some e o que for digitado depois não é tomado por ela.
-        if self.lettered_picks.remove(key).is_some() { self.redraw(panes::Area::Conversation, cx); }
+        match self.lettered_picks.remove(key) {
+            Some(picks) => { self.sent_picks.insert(key.clone(), picks); self.redraw(panes::Area::Conversation, cx); }
+            None => { self.sent_picks.remove(key); }
+        }
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
@@ -3777,6 +3778,11 @@ impl Hangar {
         let merged = texts.join("\n");
         if current { self.composer.update(cx, |input, cx| input.set_value(merged, window, cx)); }
         else { self.drafts.insert(key.clone(), merged); }
+        // Sem as letras de volta, o próximo toque poria a resposta de novo na frente da que voltou.
+        if let Some(picks) = self.sent_picks.remove(key) {
+            self.lettered_picks.insert(key.clone(), picks);
+            self.redraw(panes::Area::Conversation, cx);
+        }
     }
 
     /// `group`: com o "mandar pro grupo" ligado no Enter, os nomes que recebem (ela e os membros).

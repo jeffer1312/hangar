@@ -7467,7 +7467,6 @@
   "native_lettered_answer": "Answer {choice}",
   "native_lettered_reply": "Answer:",
   "native_lettered_send": "Send answers",
-  "native_lettered_send_label": "Send answers: {text}",
   "native_table_show_table": "Table",
   "native_decimal": ".",
   "native_status_title": "Status",

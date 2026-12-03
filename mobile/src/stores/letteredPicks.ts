@@ -4,16 +4,24 @@ import type { LetteredPicks } from '@hangar/core';
 /** Letras marcadas na última resposta de uma conversa e o texto que elas puseram no campo, para trocá-lo no próximo toque. */
 export interface LetteredEntry { message: string; picks: LetteredPicks; composed: string }
 
-export const useLetteredPicks = create<Record<string, LetteredEntry>>(() => ({}));
+export const useLetteredPicks = create<Partial<Record<string, LetteredEntry>>>(() => ({}));
 
 export const letteredRoute = (serverId: string, name: string) => `${serverId}::${name}`;
 
-/** A resposta saiu com o envio: o destaque some e o que for digitado depois não é tomado por ela. */
-export function forgetLetteredPicks(serverId: string, name: string): void {
+/** A resposta saiu com o envio: o destaque some e o que for digitado depois não é tomado por ela. Devolve o que saiu,
+ *  para voltar junto com o texto se o envio falhar. */
+export function forgetLetteredPicks(serverId: string, name: string): LetteredEntry | undefined {
   const route = letteredRoute(serverId, name);
-  if (!useLetteredPicks.getState()[route]) return;
+  const entry = useLetteredPicks.getState()[route];
+  if (!entry) return undefined;
   useLetteredPicks.setState((s) => {
     const { [route]: _sent, ...rest } = s;
     return rest;
   }, true);
+  return entry;
+}
+
+/** O envio falhou e o texto voltou ao campo: as letras voltam com ele, senão o próximo toque duplicaria a resposta. */
+export function restoreLetteredPicks(serverId: string, name: string, entry: LetteredEntry): void {
+  useLetteredPicks.setState({ [letteredRoute(serverId, name)]: entry });
 }

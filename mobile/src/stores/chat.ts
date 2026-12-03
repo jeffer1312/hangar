@@ -58,7 +58,7 @@ import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMess
 import { useServers } from './servers';
 import { openingChat } from '../net/chatOpen';
 import { clearDraft, deliveredDraft, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
-import { forgetLetteredPicks } from './letteredPicks';
+import { forgetLetteredPicks, restoreLetteredPicks } from './letteredPicks';
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
 
 // Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
@@ -1338,7 +1338,7 @@ export async function submitConversationDraft(serverId: string, name: string, te
     writeDraft(serverId, name, { ...current, submission,
       ...(fromField ? { text: '', revision: current.revision + 1, ...(current.recordings ? { recordings: [] } : {}) } : {}) });
     // A resposta das letras saiu com o texto: o destaque some e o que for digitado depois não é tomado por ela.
-    if (fromField) forgetLetteredPicks(serverId, name);
+    const sentPicks = fromField ? forgetLetteredPicks(serverId, name) : undefined;
     notify();
     const settle = (status: 'unknown' | 'rejected' | null) => {
       const latest = readDraft(serverId, name);
@@ -1348,6 +1348,7 @@ export async function submitConversationDraft(serverId: string, name: string, te
       // O texto volta só ao campo que ninguém tocou depois da limpeza; o que a pessoa digitou fica, e o Recuperar traz o outro.
       // Os áudios enviados voltam sempre: o Recuperar só traz o texto.
       const restore = failed && latest.revision === current.revision + 1 && !latest.text.trim();
+      if (restore && sentPicks) restoreLetteredPicks(serverId, name, sentPicks);
       const sentRecordings = failed ? current.recordings ?? [] : [];
       // O ditado inserido saiu com a mensagem: o áudio dele que ainda sobe não entra no rascunho vazio. Com o
       // ditado ainda guardado (limpeza que falhou, áudio só no aparelho), a marca fica: sem ela ele voltaria a "pronto".

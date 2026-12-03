@@ -605,13 +605,12 @@ impl Hangar {
         let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
             .map(|p| p.picks.clone()).unwrap_or_default();
         let send = self.lettered_send(id, &questions.iter().map(|q| q.number).collect::<Vec<_>>(), &picks, cx);
-        let total = questions.len();
         let lines = questions.into_iter().map(|question| {
             let number = question.number;
             lettered_line(number, question.letters.into_iter().map(|letter| {
                 let message = id.to_owned();
                 lettered_button(id, number, letter, picks.get(&number) == Some(&letter), cx)
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), total, number, letter, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
             }))
         });
         Some(div().flex().flex_col().gap(px(4.)).children(lines).children(send).into_any_element())
@@ -624,7 +623,6 @@ impl Hangar {
         let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
             .map(|p| p.picks.clone()).unwrap_or_default();
         let numbers: Vec<Option<u8>> = cuts.iter().map(|(_, q)| q.number).collect();
-        let total = numbers.len();
         // A resposta inteira desenhada antes (turno em andamento) não fica de sobra: a citação procuraria nela.
         self.rich.remove(id);
         let mut out = Vec::new();
@@ -647,7 +645,7 @@ impl Hangar {
                 out.push(lettered_line(None, question.letters.into_iter().map(|letter| {
                     let message = id.to_owned();
                     lettered_button(id, number, letter, picks.get(&number) == Some(&letter), cx)
-                        .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), total, number, letter, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
                 })).into_any_element());
             }
             from = end;
@@ -658,22 +656,16 @@ impl Hangar {
 
     /// "Enviar respostas" no fim da resposta, só com todas as perguntas marcadas: manda o que está no composer pelo
     /// mesmo Enviar dele, com a prévia do que vai sair ao lado.
+    /// Sem prévia do rascunho: o composer logo abaixo já mostra o que sai, e a linha não muda de altura ao digitar.
     fn lettered_send(&self, id: &str, numbers: &[Option<u8>], picks: &std::collections::BTreeMap<Option<u8>, char>, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !crate::lettered_questions::all_picked(numbers, picks) { return None; }
-        // Corte em 120 caracteres antes do corte visual: um rascunho enorme não vai inteiro ao desenho.
-        let preview: String = self.composer.read(cx).value().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
-        // Rascunho apagado: o botão mandaria nada.
-        if preview.is_empty() { return None; }
         let button = Button::new(SharedString::from(format!("lettered-send-{id}"))).primary().small().label(tr("lettered_send"))
-            .accessibility_label(tr("lettered_send_label").replace("{text}", &preview))
             .on_click(cx.listener(|this, _, window, cx| this.submit(false, false, window, cx)));
-        Some(div().flex().items_center().gap(px(8.)).min_w_0().pt(px(2.)).child(button)
-            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(theme::muted()).child(preview))
-            .into_any_element())
+        Some(div().flex().items_center().pt(px(2.)).child(button).into_any_element())
     }
 
     /// Marca, troca ou desmarca a letra e põe a resposta montada no começo do composer.
-    fn pick_letter(&mut self, message: String, total: usize, number: Option<u8>, letter: char, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_letter(&mut self, message: String, number: Option<u8>, letter: char, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected_key() else { return; };
         let entry = self.lettered_picks.entry(key).or_default();
         // Resposta nova recomeça a escolha; o texto que a anterior pôs no composer segue conhecido, para ser trocado.
@@ -681,7 +673,6 @@ impl Hangar {
             *entry = crate::lettered_questions::Picks { message: message.clone(), composed: std::mem::take(&mut entry.composed), ..Default::default() };
         }
         if entry.picks.get(&number) == Some(&letter) { entry.picks.remove(&number); } else { entry.picks.insert(number, letter); }
-        entry.complete = entry.picks.len() == total;
         let next = crate::lettered_questions::compose(&entry.picks);
         let previous = std::mem::replace(&mut entry.composed, next.clone());
         self.composer.update(cx, |input, cx| {

@@ -11,7 +11,7 @@ vi.mock('../stores/chat', () => ({
 }));
 
 const { pickLetter } = await import('./pickLetter');
-const { forgetLetteredPicks, useLetteredPicks } = await import('../stores/letteredPicks');
+const { forgetLetteredPicks, restoreLetteredPicks, useLetteredPicks } = await import('../stores/letteredPicks');
 
 const text = () => store.draft?.text;
 const typed = (value: string) => {
@@ -35,7 +35,7 @@ it('cada toque marca, troca ou desmarca a letra e o campo acompanha, sem perder 
   pickLetter('s', 'n', 'm1', 1, 'C');
   expect(text()).toBe('2B obs');
   expect(store.updates).toBe(4);
-  expect(useLetteredPicks.getState()['s::n'].picks.get(2)).toBe('B');
+  expect(useLetteredPicks.getState()['s::n']!.picks.get(2)).toBe('B');
 });
 
 it('resposta nova recomeça a escolha e troca o texto que a anterior pôs no campo', () => {
@@ -43,7 +43,7 @@ it('resposta nova recomeça a escolha e troca o texto que a anterior pôs no cam
   expect(text()).toBe('A');
   pickLetter('s', 'n', 'm2', null, 'B');
   expect(text()).toBe('B');
-  expect([...useLetteredPicks.getState()['s::n'].picks]).toEqual([[null, 'B']]);
+  expect([...useLetteredPicks.getState()['s::n']!.picks]).toEqual([[null, 'B']]);
 });
 
 it('depois do envio, o que a pessoa digitar igual à resposta não é trocado', () => {
@@ -52,4 +52,15 @@ it('depois do envio, o que a pessoa digitar igual à resposta não é trocado', 
   typed('A sim');
   pickLetter('s', 'n', 'm1', null, 'B');
   expect(text()).toBe('B A sim');
+});
+
+it('envio que falhou devolve as letras com o texto: o próximo toque troca a resposta, sem duplicar', () => {
+  pickLetter('s', 'n', 'm1', 1, 'A');
+  pickLetter('s', 'n', 'm1', 2, 'B');
+  const sent = forgetLetteredPicks('s', 'n');
+  expect(useLetteredPicks.getState()['s::n']).toBeUndefined();
+  typed('1A 2B');
+  restoreLetteredPicks('s', 'n', sent!);
+  pickLetter('s', 'n', 'm1', 1, 'C');
+  expect(text()).toBe('1C 2B');
 });

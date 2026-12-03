@@ -14,8 +14,6 @@ pub struct Picks {
     pub message: String,
     pub picks: BTreeMap<Option<u8>, char>,
     pub composed: String,
-    /// Toda pergunta da resposta tem letra: só então o rascunho digitado aparece na prévia do "Enviar respostas".
-    pub complete: bool,
 }
 
 /// `N.`, `**N.` ou `**N)`, com N a partir de 1.
