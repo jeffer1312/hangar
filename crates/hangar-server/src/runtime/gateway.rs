@@ -488,7 +488,9 @@ impl RuntimeRegistry {
             return false;
         };
         let name = hit.name.clone();
-        if hit.provider == "claude" { self.limit_holds.lock().unwrap_or_else(|e|e.into_inner()).insert(name.clone()); }
+        if matches!(hit.provider.as_str(), "claude" | "antigravity" | "codex" | "kimi") {
+            self.limit_holds.lock().unwrap_or_else(|e|e.into_inner()).insert(name.clone());
+        }
         // Segurada antes de enviar (a troca pode soltar antes de esta linha voltar); sem o vigia, ninguém soltaria.
         if sink.send(hit).is_err() {
             self.limit_holds.lock().unwrap_or_else(|e|e.into_inner()).remove(&name);
@@ -499,6 +501,10 @@ impl RuntimeRegistry {
         true
     }
     pub fn limit_held(&self,name:&str) -> bool { self.limit_holds.lock().unwrap_or_else(|e|e.into_inner()).contains(name) }
+    #[cfg(test)]
+    pub(crate) fn hold_limit_for_test(&self, name: &str) {
+        self.limit_holds.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned());
+    }
     /// A fila parada para ir com a conversa a outro destino: troca de conta no limite ou troca de agente.
     pub fn queue_held(&self,name:&str) -> bool { self.limit_held(name) || self.handoff_held(name) }
     /// A fila segurada por uma troca de agente que ainda vale (nem cancelada nem falha).
@@ -801,6 +807,66 @@ impl RuntimeRegistry {
             let clock = || ClockSample { monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64()) };
             restamp_rows(&mut store,rows,carried,&mut |store:&mut Store,call:&str,action:Action|store.exec(generation,call,clock(),action))
         }).await.map_err(|_|failure("queue_job"))?
+    }
+
+    /// Injeta o dossiê pendente (`inline_pending`) na primeira entrada não-comando esperando na fila durável
+    /// (retida por `when_idle` ou `limit_held`) antes de soltar a fila ao destino Antigravity/Kimi.
+    /// Se encontrar um `/clear` pendente antes de qualquer mensagem real, descarta o `inline_pending`.
+    /// Retorna `Ok(true)` quando consumiu ou descartou o dossiê; `Ok(false)` quando nenhuma entrada esperava.
+    pub(crate) async fn inject_inline_pending_into_queue(
+        &self,
+        name: &str,
+        key: &str,
+        transfer_id: &str,
+    ) -> Result<bool, RuntimeError> {
+        let env = self.codex_environment();
+        let transfer_store = hangar_conversation_transfer::Store::new(
+            env.home.join(".hangar/conversation-transfers"),
+        );
+        let Some(dossier) = transfer_store
+            .load(transfer_id)
+            .map_err(|_| transfer_unreadable())?
+            .and_then(|record| record.inline_pending)
+        else {
+            return Ok(false);
+        };
+        // Se o ator do destino já está aberto e segura a lease da fila, operamos por ele.
+        if let Some(target) = self.writable(name).await
+            && target.key == key
+        {
+            let rows = target
+                .handle
+                .queue(format!("inline-load:{}", crate::mods::state::random_hex(8)), Action::Load)
+                .await?;
+            match pick_inline_queue_target(&rows) {
+                InlineQueueTarget::None => return Ok(false),
+                InlineQueueTarget::Clear => {
+                    let _ = transfer_store.clear_inline_pending(transfer_id);
+                    return Ok(true);
+                }
+                InlineQueueTarget::Inject { entry_id, text } => {
+                    let combined = format!("{dossier}\n\n{text}");
+                    target
+                        .handle
+                        .queue(
+                            format!("inline-edit:{}", crate::mods::state::random_hex(8)),
+                            Action::Edit { entry_id, text: combined },
+                        )
+                        .await?;
+                    let _ = transfer_store.clear_inline_pending(transfer_id);
+                    return Ok(true);
+                }
+            }
+        }
+        // Sem ator segurando a lease (ex.: pane em Opening ou antes de adotar): edita direto no Store da fila.
+        let queue_dir = self.claude_dirs().1;
+        let (key, transfer_id, home) = (key.to_owned(), transfer_id.to_owned(), env.home);
+        let epoch_s = crate::accounts::quotas::now();
+        tokio::task::spawn_blocking(move || {
+            inject_inline_into_queue_file(&queue_dir, &home, &key, &transfer_id, epoch_s)
+        })
+        .await
+        .map_err(|_| failure("queue_job"))?
     }
     /// Painel de terminal aberto na sessão (rodapé ou celular).
     pub(super) fn panel_open(&self,name:&str) -> bool { self.terms.as_ref().is_some_and(|terms|terms.is_active(name)) }
@@ -1701,19 +1767,23 @@ impl RuntimeRegistry {
             EntryHandle::CodexTerminal {..}|EntryHandle::OtherTerminal {..}=>Err(failure("runtime_provider")),
         }
     }
-    /// Por que a sessão Claude ficou parada no limite, no estado ao vivo dela. Sem terminal o ator o leva até
-    /// o próximo turno bom; com terminal ele fica no canal de estado até a próxima entrega ou `None`.
+    /// Por que a sessão ficou parada no limite, no estado ao vivo dela. Sem terminal e Codex com terminal o ator
+    /// o leva até o próximo turno bom; com terminal (Claude, Antigravity, Kimi) ele fica no canal de estado até
+    /// a próxima entrega ou `None`.
     pub async fn show_limit_problem(&self,name:&str,problem:Option<(String,String)>) {
         let handle={
-            let entries=self.entries.lock().await;let mut matches=entries.values().filter(|entry|entry.name==name&&entry.provider=="claude");
+            let entries=self.entries.lock().await;
+            let mut matches=entries.values().filter(|entry|entry.name==name && matches!(entry.provider.as_str(),"claude" | "antigravity" | "codex" | "kimi"));
             match (matches.next(),matches.next()) {(Some(entry),None)=>entry.handle.clone(),_=>return}
         };
         match handle {
-            EntryHandle::Headless(handle)=>if let Some((code,detail))=problem && let Err(error)=handle.show_problem(&code,Some(detail)).await {
-                tracing::warn!(session=%name,code=%error.code,"o problema do limite não chegou ao estado da sessão");
-            },
+            EntryHandle::Headless(handle) | EntryHandle::CodexTerminal { handle, .. } => {
+                if let Some((code,detail))=problem && let Err(error)=handle.show_problem(&code,Some(detail)).await {
+                    tracing::warn!(session=%name,code=%error.code,"o problema do limite não chegou ao estado da sessão");
+                }
+            }
             EntryHandle::Terminal {..}=>super::terminal_status::publish_limit(&self.terminal_status_sender(name),problem),
-            EntryHandle::CodexTerminal {..}|EntryHandle::OtherTerminal {..}=>{},
+            EntryHandle::OtherTerminal { handle, .. } => handle.show_limit_problem(problem).await,
         }
     }
     /// Uma ação na fila durável da sessão viva `name`, pelo ator dela.
@@ -3561,6 +3631,103 @@ fn restamp_rows(store:&mut Store,rows:Vec<Value>,carried:bool,exec:&mut dyn FnMu
     Ok(restamped)
 }
 
+/// Registro ilegível não é "sem dossiê": o chamador precisa saber que a injeção não aconteceu.
+fn transfer_unreadable() -> RuntimeError {
+    RuntimeError::new("transfer_record_unreadable", "o registro da transferência está ilegível")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InlineQueueTarget {
+    None,
+    Clear,
+    Inject { entry_id: String, text: String },
+}
+
+fn pick_inline_queue_target(rows: &Value) -> InlineQueueTarget {
+    for row in rows.as_array().into_iter().flatten() {
+        if !super::queue::row_waits(row) {
+            continue;
+        }
+        let Some(entry_id) = row["id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(text) = row["text"].as_str() else {
+            continue;
+        };
+        let trimmed = text.trim_start();
+        if trimmed.starts_with('/') {
+            if trimmed.split_whitespace().next() == Some("/clear") {
+                return InlineQueueTarget::Clear;
+            }
+            continue;
+        }
+        if !trimmed.is_empty() {
+            return InlineQueueTarget::Inject {
+                entry_id: entry_id.to_owned(),
+                text: text.to_owned(),
+            };
+        }
+    }
+    InlineQueueTarget::None
+}
+
+pub(crate) fn inject_inline_into_queue_file(
+    queue_dir: &std::path::Path,
+    home: &std::path::Path,
+    key: &str,
+    transfer_id: &str,
+    epoch_s: f64,
+) -> Result<bool, RuntimeError> {
+    let transfer_store = hangar_conversation_transfer::Store::new(
+        home.join(".hangar/conversation-transfers"),
+    );
+    let Some(dossier) = transfer_store
+        .load(transfer_id)
+        .map_err(|_| transfer_unreadable())?
+        .and_then(|record| record.inline_pending)
+    else {
+        return Ok(false);
+    };
+    let (state_path, lease_path) = super::codex_terminal::queue_files(queue_dir, key);
+    if !state_path.exists() {
+        return Ok(false);
+    }
+    let _lease = acquire_lease_within(&lease_path, Duration::from_secs(3))
+        .map_err(|_| RuntimeError::new("runtime_lease", "a fila da sessão já tem dono"))?;
+    let mut store = open_observed_store(
+        &state_path,
+        queue_dir,
+        QueueState::new(key, 1, "", Vec::new()),
+    )
+    .map_err(|_| failure("queue_io"))?;
+    let generation = store.state().generation;
+    let rows = Value::Array(store.state().rows.clone());
+    match pick_inline_queue_target(&rows) {
+        InlineQueueTarget::None => Ok(false),
+        InlineQueueTarget::Clear => {
+            let _ = transfer_store.clear_inline_pending(transfer_id);
+            Ok(true)
+        }
+        InlineQueueTarget::Inject { entry_id, text } => {
+            let combined = format!("{dossier}\n\n{text}");
+            let clock = ClockSample { monotonic_s: 0.0, epoch_s };
+            store
+                .exec(
+                    generation,
+                    &format!("inline-edit:{}", crate::mods::state::random_hex(8)),
+                    clock,
+                    Action::Edit {
+                        entry_id,
+                        text: combined,
+                    },
+                )
+                .map_err(|_| failure("queue_io"))?;
+            let _ = transfer_store.clear_inline_pending(transfer_id);
+            Ok(true)
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -5163,5 +5330,20 @@ pub(crate) mod tests {
         assert!(opened.is_err(),"cano novo que não atende é falha da abertura: {opened:?}");
         assert!(!registry.has_entry(Some(&key),name).await,"sem ator para o cano recém-subido");
         server.abort();
+    }
+
+    #[test]
+    fn an_unreadable_transfer_record_is_an_error_not_a_missing_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let base = home.join(".hangar/conversation-transfers");
+        std::fs::create_dir_all(&base).unwrap();
+        let id = "55555555-5555-4555-8555-555555555555";
+        std::fs::write(base.join(format!("{id}.json")), b"{").unwrap();
+        let queue_dir = home.join("queue");
+        let error = inject_inline_into_queue_file(&queue_dir, home, "k", id, 0.0).unwrap_err();
+        assert_eq!(error.code, "transfer_record_unreadable");
+        // Registro ausente continua sendo "sem dossiê".
+        assert!(!inject_inline_into_queue_file(&queue_dir, home, "k", "66666666-6666-4666-8666-666666666666", 0.0).unwrap());
     }
 }

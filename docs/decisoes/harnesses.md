@@ -131,18 +131,24 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   fica registrada no diário e sai na próxima tentativa ou na subida. Ver [Termos pela página de contas](#termos-do-antigravity-pela-página-de-contas-25112026). Ver
   [MCP, hooks e sandbox do Antigravity](#antigravity-mcp-hooks-e-sandbox-24112026).
 
-- **Troca entre agentes usa contexto portável; trocar só a conta Claude mantém a conversa nativa.**
-  As origens são normalizadas pelo `hangar-conversation-transfer`, com o mesmo leitor do chat;
-  a seleção segue o T3 Code: itens inteiros, pedido original e mensagens recentes primeiro,
-  ordem e papéis preservados, com referência à fonte completa. Pensamentos, anexos e estado
-  executável de ferramenta ficam fora do contexto enviado. Imagem que ficou de fora não recusa a troca:
-  o registro grava `images_omitted` e o divisor da conversa avisa no nativo e no Expo
-  (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor de modelos. O Codex recebe `thread/inject_items`;
-  o Claude retoma uma conversa preparada com texto atribuído. Nenhuma inferência começa na troca.
-  O histórico publicado combina a fonte integral com os turnos novos, sem a cópia injetada.
-  Antigravity → Claude/Codex exige origem parada, identidade conferida e fila vazia; uma falha
-  tenta restaurar a origem pelo registro durável; se não conseguir, informa a falha para recuperação
-  manual. Ver [contexto portável](#contexto-portável-na-troca-de-agente-29112026).
+- **Troca entre agentes usa contexto portável nos quatro harnesses; trocar só a conta no mesmo agente mantém a conversa nativa.**
+  As origens dos quatro harnesses (`Claude`, `Antigravity`, `Codex` e `Kimi`) são normalizadas pelo
+  `hangar-conversation-transfer`, com o mesmo leitor do chat; a seleção segue o T3 Code: itens inteiros,
+  pedido original e mensagens recentes primeiro, ordem e papéis preservados, com referência à fonte
+  completa. O dossiê (`portable_dossier`) mantém somente texto atribuído de usuário e assistente:
+  pensamentos, anexos e chamadas/resultados executáveis de ferramenta ficam fora do contexto enviado.
+  Imagem que ficou de fora não recusa a troca: o registro grava `images_omitted` e o divisor da conversa
+  avisa no nativo e no Expo (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor
+  de modelos. O Codex recebe `thread/inject_items` (com fallback de capacidade `128_000` em
+  `hangar-codex-transfer` quando a janela do modelo não vem informada); o Claude retoma uma conversa
+  preparada com texto atribuído; Antigravity e Kimi recebem a entrega inline no primeiro turno envolvida
+  por `<hangar-handoff-context>` (desduplicada em trocas encadeadas e retirada do histórico publicado
+  para o chat e para o `auto_continue`). Nenhuma inferência começa na troca. O histórico publicado
+  combina a fonte integral com os turnos novos, sem a cópia injetada. O agendamento `when_idle` vale
+  em todos os pares de origem e destino; origem ocupada aguarda o fim do turno e segura a fila. Uma
+  falha tenta restaurar a origem pelo registro durável; se não conseguir, informa a falha para
+  recuperação manual. Ver [contexto portável](#contexto-portável-na-troca-de-agente-29112026) e
+  [troca automática e transferência universal](#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).
 
 - **Troca de agente pelo seletor de modelos espera o turno e segura a fila.** `POST /conta` com
   `when_idle` registra a troca (`RuntimeRegistry::hold_handoff`) e responde 202 na hora; a fila
@@ -6470,3 +6476,56 @@ esperava 30 s a cada 409. Numa delas o `sessions/<pid>.json` do Claude estava co
 então o `/pull` era a única prova da conversa: com ele fora, a resposta à pergunta saiu 502
 `erro_envio_falhou` (`no_safe_delivery`) às 14:39 e às 14:40. O mesmo 409 aparece no log depois das
 atualizações de 30/11.
+
+## Troca automática e transferência universal entre os quatro harnesses (02/12/2026)
+
+A troca automática por limite deixou de ser exclusiva do Claude e passou a cobrir `Claude`, `Antigravity`,
+`Codex` e `Kimi`, junto da transferência manual entre quaisquer dois desses quatro harnesses na mesma
+sessão.
+
+### Desenho e contratos
+
+- **Política e armazenamento (`crates/hangar-limit-switch/`):** crate próprio sobre o `hangar-core`, com
+  `LimitSwitchConfig` (`enabled`, `allow_cross_harness`, `harness_order`, `disabled_accounts`), validação
+  sem duplicatas nem ausências dos quatro harnesses, persistência atômica em `~/.hangar/limit-switch.json`
+  e decisão pura (`decide`). A decisão prioriza sempre outra conta elegível (logada, habilitada, não
+  marcada como gasta e com uso abaixo do teto, preferindo cota medida menor; conta Claude só com cota
+  lida, como na abertura) no mesmo harness; sem
+  folga ali e com `allow_cross_harness` ligado, percorre `harness_order` (padrão
+  `Claude → Antigravity → Codex → Kimi`).
+- **Configuração HTTP (`GET`/`PUT /api/limit-switch/config`):** rota exclusiva do dono (`gate` +
+  `not_owner`, ausente na porta 8766 do convidado). Arquivo ausente ou JSON corrompido devolve o padrão
+  (com registro no diário); carga inválida no `PUT` devolve `422` (`erro_corpo_invalido` ou
+  `limit_switch_config_invalid`).
+- **Cota do Antigravity sob demanda e marcas de esgotamento:** antes de decidir a troca ao bater o limite,
+  o coordenador chama `refresh_agy_on_request(false)` para atualizar a leitura do Antigravity sem furar o
+  intervalo mínimo nem consultar o Google fora do `/usage`. `limit-spent.json` normaliza chaves por
+  credencial (`claude:<path>`, `codex:<path>`, `antigravity:<path>`, `kimi:<provider>`), preservando
+  chaves legadas do Claude.
+- **Dossiê sem ferramentas e entrega universal (`hangar-conversation-transfer`, `hangar-codex-transfer`,
+  `runtime/claude_reopen/transfer/`):** `portable_dossier` seleciona apenas turnos de texto de usuário e
+  assistente, escapando tags aninhadas e removendo dossiês inline anteriores em trocas encadeadas.
+  No Codex, `hangar-codex-transfer` usa `128_000` como fallback conservador de janela de contexto quando
+  o modelo não informa o limite. Em destinos Antigravity e Kimi, o contexto é anexado ao primeiro turno
+  com `<hangar-handoff-context transfer_id="…">…</hangar-handoff-context>`, removido ao publicar
+  `/history` e ao conferir respostas automáticas (`auto_continue`, `link_return`, `limit_switch`).
+  O agendamento `when_idle` funciona nos quatro pares de origem e destino.
+- **Clientes (Desktop nativo e Expo):** nova tela `Troca automática` em Configurações nos dois apps
+  (com suporte a servidor antigo em 404 sem código, aviso de carregamento/erro/vazio/sucesso, reordenação
+  dos quatro harnesses e alternância por conta, mantendo contas novas ligadas por padrão), seletor de
+  modelos/contas cobrindo os quatro harnesses e dica de tour ancorada em `settings-limit-switch`.
+
+### Provas unitárias realizadas
+
+- `hangar-limit-switch`: validação de configuração, serialização/persistência atômica, decisão no mesmo
+  harness, ordem customizada, `allow_cross_harness: false`, contas desabilitadas/deslogadas/gastas e
+  prioridade entre cota medida e não lida.
+- `hangar-conversation-transfer` e `hangar-codex-transfer`: geração de `portable_dossier` sem ferramentas,
+  remoção de `<hangar-handoff-context>` em trocas encadeadas, escape de tags no texto e fallback
+  `128_000` de capacidade no Codex.
+- `hangar-server`: contrato HTTP de `/api/limit-switch/config` (dono, convidado 403, anônimo 401, 422 e
+  fallback de disco corrompido), normalização de `spent_key`, transferência entre os quatro harnesses,
+  remoção do bloco inline em `transfer_history` e `input`/`auto_continue`/`link_return`.
+- `desktop-native`, `packages/core`, `mobile` e `frontend`: testes de estado/parsing da tela de Troca
+  automática, transferência no seletor, âncoras/dicas do tour, animações de novidade, escala de fonte
+  (`fontScaleGuard.test.ts`) e paridade de traduções (`i18nGuard.test.ts`).

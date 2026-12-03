@@ -1119,7 +1119,7 @@ async fn transferred_claude_without_a_snapshot_remains_listed_without_injected_p
         Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {id:sid.into(),name:"transferred".into(),source_life:"k:key".into(),phase:TransferPhase::Complete,
             source:Some(ConversationSource {path:source.to_string_lossy().into_owned(),provider:"claude".into(),digest:digest(raw),selected_uuids:vec!["u".into()]}),
             origin_meta:json!({"provider":"antigravity","key":"key","cwd":"/project"}),destination_meta:Some(json!({"provider":"claude","session_id":sid,"jsonl":path})),
-            boundary:Some(ImportBoundary {thread_id:sid.into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:Vec::new(),prefix_digest:Some(digest(&prefix))}),error_code:None}).unwrap();
+            boundary:Some(ImportBoundary {thread_id:sid.into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:Vec::new(),prefix_digest:Some(digest(&prefix))}),error_code:None,inline_pending:None}).unwrap();
         std::fs::remove_file(source).unwrap();
     }).await;
     let (status,folders)=h.get("/api/archive").await;assert_eq!(status,200);

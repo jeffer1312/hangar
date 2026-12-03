@@ -468,10 +468,13 @@ impl From<Bytes> for Queued {
     }
 }
 
-fn transfer_context(ctx:&SideCtx,name:&str,provider:Provider)->Option<crate::speech::history::transfer_history::LiveContext> {
-    if !matches!(provider,Provider::Codex | Provider::Claude) {return None;}
+fn transfer_context(ctx:&SideCtx,name:&str,binding:&Binding)->Option<crate::speech::history::transfer_history::LiveContext> {
+    if !matches!(binding.provider,Provider::Codex | Provider::Claude | Provider::Antigravity | Provider::Kimi) {return None;}
     let runtime=ctx.runtime.get()?;
-    Some(crate::speech::history::transfer_history::LiveContext::new(runtime.codex_environment().home,name.into()))
+    Some(
+        crate::speech::history::transfer_history::LiveContext::new(runtime.codex_environment().home, name.into())
+            .with_lifecycle(binding.life.clone()),
+    )
 }
 
 impl Hub {
@@ -488,7 +491,7 @@ impl Hub {
                 tx.clone(),
                 ctx.watchers.clone(),
                 close_on_tail_death(weak.clone(), 0),
-                transfer_context(&ctx,name,binding.provider),
+                transfer_context(&ctx,name,&binding),
             );
             Hub {
                 name: name.to_string(),
@@ -888,7 +891,7 @@ impl Hub {
             self.tx.clone(),
             self.ctx.watchers.clone(),
             close_on_tail_death(Arc::downgrade(self), generation),
-            transfer_context(&self.ctx,&self.name,binding.provider),
+            transfer_context(&self.ctx,&self.name,&binding),
         );
         self.start_queue_feed(generation, &binding);
         self.start_stats_feed(generation, &binding);
@@ -1120,7 +1123,8 @@ impl Hub {
                     return None;
                 }
             };
-            let mut frames = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep,transfer_context(&self.ctx,&self.name,binding.provider)).await;
+            let transfer = transfer_context(&self.ctx, &self.name, &binding);
+            let mut frames = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
             if self.bound.lock().unwrap().as_ref().map(|current| current.generation) != Some(b.generation) {
                 continue;
             }

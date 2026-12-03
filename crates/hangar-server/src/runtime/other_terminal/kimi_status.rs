@@ -12,7 +12,48 @@ pub(crate) struct WireFacts {
     pub effort: Option<String>,
     pub tokens: Option<f64>,
     pub permission: Option<String>,
+    /// Último erro de limite/cota (HTTP 429, rate limit, quota) no turno atual do agente principal.
+    pub limit_error: Option<String>,
+    /// Hora do erro (ms, a do `wire.jsonl`); sem hora própria, a do último evento datado antes dele.
+    pub limit_error_ms: Option<f64>,
+    /// Modelo ativo quando o erro foi gravado: uma troca de modelo depois não leva o limite à conta do novo.
+    pub limit_error_alias: Option<String>,
+    last_time_ms: Option<f64>,
     seen_main: bool,
+}
+
+fn kimi_limit_message(event: &Value) -> Option<String> {
+    let kind = event["type"].as_str().unwrap_or("");
+    let status = event["statusCode"]
+        .as_u64()
+        .or_else(|| event["status_code"].as_u64())
+        .or_else(|| event["status"].as_u64())
+        .or_else(|| event["error"]["status"].as_u64())
+        .or_else(|| event["error"]["code"].as_u64());
+    let text = event["message"]
+        .as_str()
+        .or_else(|| event["error"].as_str())
+        .or_else(|| event["error"]["message"].as_str())
+        .or_else(|| event["detail"].as_str())
+        .or_else(|| event["reason"].as_str())
+        .unwrap_or("");
+    let lower = text.to_ascii_lowercase();
+    let kind_is_error = kind.contains("error") || kind.contains("failed") || kind == "turn.ended";
+    if status == Some(429) {
+        return Some(if text.is_empty() { "http_429".to_owned() } else { text.chars().take(160).collect() });
+    }
+    if kind_is_error
+        && (lower.contains("429")
+            || lower.contains("rate limit")
+            || lower.contains("rate_limit")
+            || lower.contains("too many requests")
+            || lower.contains("quota")
+            || lower.contains("usage_limit")
+            || lower.contains("resource_exhausted"))
+    {
+        return Some(text.chars().take(160).collect());
+    }
+    None
 }
 
 impl WireFacts {
@@ -28,7 +69,32 @@ impl WireFacts {
             self.seen_main = true;
             self.permission = Some("manual".into());
         }
+        let time = event["time"].as_f64().filter(|time| time.is_finite());
+        if time.is_some() {
+            self.last_time_ms = time;
+        }
         match event["type"].as_str() {
+            Some("turn.prompt" | "turn.steer") => {
+                self.limit_error = None;
+                self.limit_error_ms = None;
+                self.limit_error_alias = None;
+            }
+            Some("context.append_message")
+                if event["message"]["role"].as_str() == Some("assistant")
+                    || event["role"].as_str() == Some("assistant") =>
+            {
+                self.limit_error = None;
+                self.limit_error_ms = None;
+                self.limit_error_alias = None;
+            }
+            Some("context.append_loop_event")
+                if event["event"]["type"].as_str() == Some("content.part")
+                    && event["event"]["part"]["type"].as_str() == Some("text") =>
+            {
+                self.limit_error = None;
+                self.limit_error_ms = None;
+                self.limit_error_alias = None;
+            }
             Some("permission.set_mode") => {
                 self.permission = event["mode"].as_str().filter(|mode| ["manual", "yolo", "auto"].contains(mode)).map(str::to_owned);
             }
@@ -48,9 +114,29 @@ impl WireFacts {
                     self.tokens = Some(tokens);
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(msg) = kimi_limit_message(&event) {
+                    self.limit_error = Some(msg);
+                    self.limit_error_ms = time.or(self.last_time_ms);
+                    self.limit_error_alias = self.alias.clone();
+                }
+            }
         }
     }
+}
+
+/// Resolve o ID de credencial `kimi:<provider>` do modelo dado (o da conversa) ou do `default_model`.
+pub(crate) fn credential_id(alias: Option<&str>, config: Option<&toml::Table>) -> Option<String> {
+    let config = config?;
+    let models = config.get("models")?.as_table()?;
+    let alias = alias.or_else(|| config.get("default_model").and_then(toml::Value::as_str))?;
+    let provider = models
+        .get(alias)?
+        .as_table()?
+        .get("provider")?
+        .as_str()
+        .filter(|p| !p.is_empty())?;
+    Some(format!("kimi:{provider}"))
 }
 
 const BLOCK: usize = 256 * 1024;
@@ -335,5 +421,68 @@ mod tests {
         let expired = json!({"kimi:managed:kimi-code":{"cota":{"estado":"expirada","janelas":[{"rotulo":"5h","pct":90.0}]}}});
         let no_quota = WireFacts { tokens: None, ..facts };
         assert_eq!(line(&no_quota, Some(&config), Some(&expired), 1000.0).as_deref(), Some("🤖 K3-256k (high)"));
+    }
+
+    #[test]
+    fn limit_error_clears_after_assistant_message_or_text_content_part() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let error = json!({"type": "turn.error", "agentId": "main", "statusCode": 429, "message": "HTTP 429 rate limit"});
+        let recoveries = [
+            (
+                json!({
+                    "type": "context.append_message",
+                    "agentId": "main",
+                    "message": {"id": "a1", "role": "assistant", "content": [{"type": "text", "text": "Pronto"}]}
+                }),
+                "resposta real do assistente em message.role deve limpar limit_error",
+            ),
+            (
+                json!({
+                    "type": "context.append_loop_event",
+                    "agentId": "main",
+                    "event": {"type": "content.part", "uuid": "u1", "part": {"type": "text", "text": "Seguindo"}}
+                }),
+                "content.part de texto do assistente deve limpar limit_error",
+            ),
+        ];
+        for (index, (recovery, why)) in recoveries.into_iter().enumerate() {
+            let path = dir.path().join(format!("wire{index}.jsonl"));
+            std::fs::write(&path, format!("{error}\n")).unwrap();
+            let mut tail = WireTail::default();
+            // O 429 sozinho é lido: sem isso a limpeza passaria mesmo com o erro nunca reconhecido.
+            assert_eq!(tail.read(&path).unwrap().limit_error.as_deref(), Some("HTTP 429 rate limit"));
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(format!("{recovery}\n").as_bytes()).unwrap();
+            assert_eq!(tail.read(&path).unwrap().limit_error, None, "{why}");
+        }
+    }
+
+    #[test]
+    fn limit_error_keeps_the_model_bound_when_it_happened() {
+        let config = "[models.\"a/x\"]\nprovider = \"managed:kimi-code\"\n[models.\"b/y\"]\nprovider = \"apikey\"\n"
+            .parse::<toml::Table>()
+            .unwrap();
+        let mut facts = WireFacts::default();
+        facts.absorb(r#"{"type":"profile.bind","agentId":"main","modelAlias":"a/x"}"#);
+        facts.absorb(r#"{"type":"api.error","agentId":"main","statusCode":429,"message":"HTTP 429"}"#);
+        facts.absorb(r#"{"type":"config.update","agentId":"main","modelAlias":"b/y"}"#);
+        assert_eq!((facts.alias.as_deref(), facts.limit_error_alias.as_deref()), (Some("b/y"), Some("a/x")));
+        assert_eq!(credential_id(facts.limit_error_alias.as_deref(), Some(&config)).as_deref(), Some("kimi:managed:kimi-code"));
+        assert_eq!(credential_id(facts.alias.as_deref(), Some(&config)).as_deref(), Some("kimi:apikey"));
+        facts.absorb(r#"{"type":"turn.prompt","agentId":"main"}"#);
+        assert_eq!(facts.limit_error_alias, None);
+    }
+
+    #[test]
+    fn limit_error_keeps_its_time_or_the_last_dated_event_before_it() {
+        let mut facts = WireFacts::default();
+        facts.absorb(r#"{"type":"turn.prompt","agentId":"main","time":1000000}"#);
+        facts.absorb(r#"{"type":"api.error","agentId":"main","statusCode":429,"message":"HTTP 429"}"#);
+        assert_eq!(facts.limit_error_ms, Some(1_000_000.0), "sem hora própria, vale a do último evento datado");
+        facts.absorb(r#"{"type":"api.error","agentId":"main","statusCode":429,"message":"HTTP 429","time":1000500}"#);
+        assert_eq!(facts.limit_error_ms, Some(1_000_500.0));
+        facts.absorb(r#"{"type":"turn.prompt","agentId":"main","time":1002000}"#);
+        assert_eq!((facts.limit_error.as_deref(), facts.limit_error_ms), (None, None));
     }
 }

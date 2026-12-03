@@ -248,6 +248,13 @@ pub(crate) fn cached_signed(account: &Account, home: &Path) -> Option<bool> {
     SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&account.gemini_dir(home)).and_then(|(at, value)| (at.elapsed() < signed_ttl(*value)).then_some(*value)).flatten()
 }
 
+/// Consulta o login do Antigravity (reaproveitando o cache curto `SIGNED` de 60s/5s).
+pub(crate) fn probe_signed(env: &crate::accounts::environment::AccountEnvironment, account: &Account) -> Option<bool> {
+    let program = crate::cli_probe::resolve_program("agy", env)?;
+    let keys: Vec<String> = env.base.keys().cloned().collect();
+    signed_in(&program, &env.home, account, keys)
+}
+
 /// Nome da conta nas listas: "Google (padrão)" ou o nome da pasta adicional.
 pub(crate) fn label(account: &Account) -> String {
     if account.is_default() { "Google (padrão)".into() } else { id_of(account) }

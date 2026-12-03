@@ -1098,11 +1098,18 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   Servidor tmux da fotografia ainda vivo nunca ganha outro por cima (sem socket, `SIGUSR1` o faz
   recriá-lo), e a conversa presa num agente vivo não ganha um segundo processo pelo `--resume`;
   a lista não escolhe entre dois registros nativos vivos da mesma conversa. [Motivo](docs/decisoes/plataforma.md#servidor-tmux-antigo-vivo-não-ganha-outro-por-cima-27112026).
-  Sessão que bate o limite de uso troca de conta sozinha pela reabertura (só Claude). Login recusado
+  Sessão que bate o limite de uso troca de conta ou de agente sozinha nos quatro harnesses (Claude,
+  Antigravity, Codex e Kimi): a configuração e a decisão pura moram em `hangar-limit-switch`
+  (`~/.hangar/limit-switch.json`), expostas em `/api/limit-switch/config` (somente dono, fora da porta
+  8766). A política tenta primeiro outra conta com folga no mesmo harness e, sem ela (com
+  `allow_cross_harness` ligado), segue a ordem configurável (padrão `Claude → Antigravity → Codex →
+  Kimi`), transferindo na mesma sessão com dossiê sem ferramentas e consultando a cota do Antigravity
+  sob demanda via `refresh_agy_on_request(false)` antes de decidir. Login recusado
   segue o mesmo vigia: com login no disco reabre uma vez na mesma conta; recusou de novo ou o login
   sumiu, vai à conta logada de mais folga; sem nenhuma, avisa `limit_switch_login_lost`. Não há lançador
   Python. Decisões e medições em
-  [plataforma.md](docs/decisoes/plataforma.md#abertura-de-sessão-única-no-rust).
+  [plataforma.md](docs/decisoes/plataforma.md#abertura-de-sessão-única-no-rust) e
+  [harnesses.md](docs/decisoes/harnesses.md#troca-automática-e-transferência-universal-entre-os-quatro-harnesses-02122026).
 - **Padrão de abertura é do servidor; cliente só manda o que a pessoa escolheu naquela tela.**
   Opção nova de abertura entra no `SessionOpenRequest` como `Option` (omitido = padrão do
   servidor), com o padrão gravado no servidor (`session-defaults.json`, ou `session-options.json`

@@ -26,10 +26,18 @@ const MAX_WAIT: Duration = Duration::from_secs(2 * 60 * 60);
 /// Quanto a falha fica na linha antes de sair.
 const FAILED_SHOWN: Duration = Duration::from_secs(30);
 
+/// Extrai o harness de destino a partir do `credential_id` (`"<harness>:<conta>"`).
+fn provider_of_credential(credential_id: &str) -> String {
+    match credential_id.split_once(':').map(|(provider, _)| provider) {
+        Some(provider @ ("claude" | "antigravity" | "codex" | "kimi")) => provider.to_owned(),
+        _ => "codex".to_owned(),
+    }
+}
+
 /// Registra a troca e devolve 202 na hora; a espera e a transferência correm à parte.
 pub(super) async fn start(st: Arc<AppState>, runtime: Arc<RuntimeRegistry>, name: String, request: TransferRequest,
     headers: &axum::http::HeaderMap) -> Response {
-    let view = hangar_api::session::Handoff { state: HandoffState::Waiting, provider: "codex".into(), model: request.model.clone(),
+    let view = hangar_api::session::Handoff { state: HandoffState::Waiting, provider: provider_of_credential(&request.credential_id), model: request.model.clone(),
         effort: request.effort.clone(), account: request.credential_id.clone(), code: None };
     let Some(generation) = runtime.hold_handoff(&name, view.clone()) else {
         return super::account::transfer_refusal(headers, hangar_conversation_transfer::TransferError::new("session_transfer_busy"));
@@ -60,7 +68,7 @@ async fn next_turn_signal(events: &mut tokio::sync::broadcast::Receiver<crate::r
 async fn run(st: Arc<AppState>, runtime: Arc<RuntimeRegistry>, name: String, request: TransferRequest, generation: u64) {
     let started = tokio::time::Instant::now();
     let mut events = runtime.subscribe();
-    let key = runtime.claude_spec(&name).await.and_then(Result::ok).map(|spec| spec.key);
+    let key = runtime.session_spec_for_transfer(&name).await.and_then(Result::ok).map(|spec| spec.key);
     let outcome = loop {
         if !runtime.handoff_live(&name, generation) { break None; }
         if started.elapsed() > MAX_WAIT { break Some(Err("session_transfer_wait_expired".to_owned())); }
@@ -109,4 +117,17 @@ pub async fn cancel_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
     }
     st.list.invalidate();
     reply(Some(req.headers()), StatusCode::OK, json!({"ok": true}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_provider_is_extracted_from_credential_id() {
+        assert_eq!(provider_of_credential("claude:/home/u/.claude"), "claude");
+        assert_eq!(provider_of_credential("antigravity:/home/u/.gemini"), "antigravity");
+        assert_eq!(provider_of_credential("codex:/home/u/.codex"), "codex");
+        assert_eq!(provider_of_credential("kimi:managed:kimi-code"), "kimi");
+    }
 }

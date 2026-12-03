@@ -475,11 +475,11 @@ describe('F4 identidade e proteção', () => {
     expect(network).not.toHaveBeenCalled();
   });
 
-  it.each(['codex', 'pi', 'omp', 'kimi'] as const)('provider %s mostra só conta atual sem destinos nem POST', async provider => {
-    setSession({ ...source, provider, conta: provider === 'codex' ? 'codex:/home/u/.codex-main' : null });
+  it.each(['pi', 'omp'] as const)('provider %s mostra só conta atual sem destinos nem POST', async provider => {
+    setSession({ ...source, provider, conta: null });
     const { container } = await mount();
     expect(container.textContent).toContain(m.mobile_account_current());
-    expect(container.textContent).toContain(provider === 'codex' ? 'main' : m.native_invalid_response());
+    expect(container.textContent).toContain(m.native_invalid_response());
     expect(button(container, 'beta')).toBeNull();
     expect(network).not.toHaveBeenCalled();
   });
@@ -809,4 +809,203 @@ it('mantém a falha visível quando a restauração do Antigravity troca a vida 
   await act(async () => confirm()());
   expect(container.textContent).toContain('destination-fixture-failed');
   expect(posts()).toHaveLength(1);
+});
+
+describe('Transferência multi-harness e agendamento when_idle', () => {
+  const agyCredential = (path = '/home/u/.gemini', name = 'Google padrão') => ({
+    id: `antigravity:${path}`, tipo: 'antigravity', nome: name, nome_natural: '.gemini', path,
+    ativa: true, usos: ['antigravity'], login: { estado: 'ok', loggedIn: true },
+  });
+  const codexCredential = (account: string, path: string, name: string) => ({
+    id: `codex:${path}`, tipo: 'codex', codex_account: account, nome: name, nome_natural: name, path,
+    ativa: false, usos: ['codex'], login: { estado: 'ok', loggedIn: true },
+  });
+  const kimiCredential = (provider = 'moonshot', name = 'Kimi Moonshot') => ({
+    id: `kimi:${provider}`, tipo: 'chave', nome: name, nome_natural: provider,
+    ativa: true, usos: ['kimi_cli'], login: null,
+  });
+
+  it('Codex oferece Kimi sem exigir login.loggedIn e exclui a própria conta Codex atual', async () => {
+    const codexSession: AccountSession = {
+      ...source, provider: 'codex', conta: 'codex:/home/u/.codex-main', codex_account: 'main',
+      lifecycle_id: 'k:cx:1', jsonl: '/codex/rollout.jsonl',
+    };
+    setSession(codexSession);
+    sessionReply = async () => json([codexSession]);
+    credentialsReply = async () => json([
+      codexCredential('main', '/home/u/.codex-main', 'Codex main'),
+      codexCredential('work', '/home/u/.codex-work', 'Codex work'),
+      kimiCredential('moonshot', 'Kimi Moonshot'),
+    ]);
+    postReply = async () => json({
+      ok: true, provider: 'kimi', conta: 'kimi:moonshot', model: 'fixture-model', effort: null, transfer_id: 'tr-kimi',
+    });
+
+    const { container } = await mount();
+    expect(container.querySelector('[aria-label="Codex · Codex main"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Codex · Codex work"]')).not.toBeNull();
+    const kimiBtn = container.querySelector<HTMLButtonElement>('[aria-label="Kimi · Kimi Moonshot"]');
+    expect(kimiBtn).not.toBeNull();
+    expect(kimiBtn!.disabled).toBe(false);
+
+    await act(async () => kimiBtn!.click());
+    expect(network.mock.calls.some(([url]) => url === `${own.baseUrl}/api/model-options?provider=kimi`)).toBe(true);
+    await click(container, m.provider_transfer_confirm({ agent: 'Kimi' }));
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({
+      credential_id: 'kimi:moonshot',
+      source_life: 'k:cx:1',
+      source_jsonl: '/codex/rollout.jsonl',
+      model: 'fixture-model',
+      effort: null,
+    });
+  });
+
+  it('Claude oferece transferência para Antigravity com model-options correto', async () => {
+    const claudeSession: AccountSession = {
+      ...source, provider: 'claude', lifecycle_id: 'k:cl:1', jsonl: '/claude/chat.jsonl',
+    };
+    setSession(claudeSession);
+    sessionReply = async () => json([claudeSession]);
+    credentialsReply = async () => json([
+      claudeCredential('/home/u/.claude-alpha', 'alpha'),
+      claudeCredential('/home/u/.claude-beta', 'beta'),
+      agyCredential('/home/u/.gemini', 'Google padrão'),
+    ]);
+    postReply = async () => json({
+      ok: true, provider: 'antigravity', conta: 'antigravity:/home/u/.gemini', model: 'fixture-model', effort: null, transfer_id: 'tr-agy',
+    });
+
+    const { container } = await mount();
+    // Conta Claude não é duplicada na seção de transferência entre agentes
+    expect(container.querySelector('[aria-label="Claude · beta"]')).toBeNull();
+    const agyBtn = container.querySelector<HTMLButtonElement>('[aria-label="Antigravity · Google padrão"]');
+    expect(agyBtn).not.toBeNull();
+    await act(async () => agyBtn!.click());
+    expect(network.mock.calls.some(([url]) => url === `${own.baseUrl}/api/model-options?provider=antigravity&conta=default`)).toBe(true);
+    await click(container, m.provider_transfer_confirm({ agent: 'Antigravity' }));
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({
+      credential_id: 'antigravity:/home/u/.gemini',
+      source_life: 'k:cl:1',
+      source_jsonl: '/claude/chat.jsonl',
+      model: 'fixture-model',
+      effort: null,
+    });
+  });
+
+  it('Kimi consegue transferir para Claude e agenda com when_idle quando trabalhando (202)', async () => {
+    const { toast } = await import('sonner-native');
+    vi.mocked(toast.success).mockClear();
+    const kimiWorking: AccountSession = {
+      ...source, provider: 'kimi', state: 'working', conta: 'kimi:moonshot',
+      lifecycle_id: 'k:km:1', jsonl: '/kimi/chat.jsonl',
+    };
+    setSession(kimiWorking);
+    sessionReply = async () => json([kimiWorking]);
+    credentialsReply = async () => json([
+      kimiCredential('moonshot', 'Kimi Moonshot'),
+      claudeCredential('/home/u/.claude-beta', 'beta'),
+    ]);
+    postReply = async () => json({
+      pending: true,
+      handoff: { state: 'waiting', provider: 'claude', model: 'fixture-model', effort: 'high', account: 'claude:/home/u/.claude-beta' },
+    }, 202);
+
+    const { container } = await mount();
+    const claudeBtn = container.querySelector<HTMLButtonElement>('[aria-label="Claude · beta"]');
+    expect(claudeBtn).not.toBeNull();
+    await act(async () => claudeBtn!.click());
+
+    const scheduleBtn = button(container, m.handoff_schedule_confirm());
+    expect(scheduleBtn).not.toBeNull();
+    expect(scheduleBtn!.disabled).toBe(false);
+    await click(container, m.handoff_schedule_confirm());
+    expect(boundary.alert).toHaveBeenCalledTimes(1);
+    expect(boundary.alert.mock.calls[0][1]).toContain(m.handoff_schedule_confirm());
+    await act(async () => confirm()());
+
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({
+      credential_id: 'claude:/home/u/.claude-beta',
+      source_life: 'k:km:1',
+      source_jsonl: '/kimi/chat.jsonl',
+      model: 'fixture-model',
+      effort: 'high',
+      when_idle: true,
+    });
+    expect(toast.success).toHaveBeenCalledWith(m.handoff_waiting_agent({ agent: 'Claude' }));
+  });
+
+  it('Antigravity com cache de login frio (loggedIn: null) permanece elegível na transferência', async () => {
+    const claudeSession: AccountSession = {
+      ...source, provider: 'claude', lifecycle_id: 'k:cl:2', jsonl: '/claude/chat.jsonl',
+    };
+    setSession(claudeSession);
+    sessionReply = async () => json([claudeSession]);
+    credentialsReply = async () => json([
+      claudeCredential('/home/u/.claude-alpha', 'alpha'),
+      { ...agyCredential('/home/u/.gemini', 'Google frio'), login: { estado: 'ok', loggedIn: null } },
+    ]);
+    postReply = async () => json({
+      ok: true, provider: 'antigravity', conta: 'antigravity:/home/u/.gemini', model: 'fixture-model', effort: null, transfer_id: 'tr-agy-cold',
+    });
+
+    const { container } = await mount();
+    const agyBtn = container.querySelector<HTMLButtonElement>('[aria-label="Antigravity · Google frio"]');
+    expect(agyBtn).not.toBeNull();
+    expect(agyBtn!.disabled).toBe(false);
+    await act(async () => agyBtn!.click());
+    await click(container, m.provider_transfer_confirm({ agent: 'Antigravity' }));
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body).credential_id).toBe('antigravity:/home/u/.gemini');
+  });
+
+  it('Kimi usa o alias completo retornado por model-options ao selecionar e enviar o modelo', async () => {
+    const codexSession: AccountSession = {
+      ...source, provider: 'codex', conta: 'codex:/home/u/.codex-main', codex_account: 'main',
+      lifecycle_id: 'k:cx:2', jsonl: '/codex/rollout.jsonl',
+    };
+    setSession(codexSession);
+    sessionReply = async () => json([codexSession]);
+    credentialsReply = async () => json([
+      codexCredential('main', '/home/u/.codex-main', 'Codex main'),
+      kimiCredential('managed:kimi-code', 'Kimi Code'),
+    ]);
+    const prevFetch = network.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    network = vi.fn((url: string, init?: RequestInit) => {
+      if (url === `${own.baseUrl}/api/model-options?provider=kimi`) {
+        return Promise.resolve(json({
+          models: [
+            { id: 'k2.5', alias: 'kimi-code/kimi-for-coding', name: 'Kimi for Coding', provider: 'managed:kimi-code' },
+            { id: 'k3', alias: 'kimi-code/k3', name: 'Kimi K3', provider: 'managed:kimi-code' },
+          ],
+          default: 'kimi-code/k3',
+        }));
+      }
+      return prevFetch(url, init);
+    });
+    vi.stubGlobal('fetch', network);
+    postReply = async () => json({
+      ok: true, provider: 'kimi', conta: 'kimi:managed:kimi-code', model: 'kimi-code/k3', effort: null, transfer_id: 'tr-kimi-alias',
+    });
+
+    const { container } = await mount();
+    const kimiBtn = container.querySelector<HTMLButtonElement>('[aria-label="Kimi · Kimi Code"]');
+    expect(kimiBtn).not.toBeNull();
+    await act(async () => kimiBtn!.click());
+    await click(container, m.provider_transfer_confirm({ agent: 'Kimi' }));
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({
+      credential_id: 'kimi:managed:kimi-code',
+      source_life: 'k:cx:2',
+      source_jsonl: '/codex/rollout.jsonl',
+      model: 'kimi-code/k3',
+      effort: null,
+    });
+  });
 });

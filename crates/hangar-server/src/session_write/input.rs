@@ -316,6 +316,176 @@ fn report(st: &AppState, name: &str, diary: Diary) {
     st.diag.report(event, name, &code, reason);
 }
 
+#[derive(Clone, Debug)]
+struct InlineClaim {
+    transfer_id: String,
+    dossier: String,
+}
+
+#[derive(Clone, Debug)]
+enum InlineAction {
+    Claim(InlineClaim),
+    ClearOnSuccess(String),
+}
+
+fn find_inline_pending_id(
+    home: &std::path::Path,
+    name: &str,
+    provider: &str,
+    key: &str,
+) -> Option<String> {
+    if !matches!(provider, "antigravity" | "kimi") {
+        return None;
+    }
+    let base = home.join(".hangar/conversation-transfers");
+    let index_path = base.join("indexes").join(format!(
+        "session-{}.json",
+        crate::list::local_transfers::sha256_hex(name)
+    ));
+    let raw = crate::runtime::queue::read_replaced(&index_path).ok()?;
+    let ids: Vec<String> = serde_json::from_slice(&raw).ok()?;
+    let store = hangar_conversation_transfer::Store::new(base);
+    for id in ids.iter().rev() {
+        let Ok(Some(record)) = store.load(id) else { continue };
+        if !matches!(
+            record.phase,
+            hangar_conversation_transfer::TransferPhase::Publishing
+                | hangar_conversation_transfer::TransferPhase::Complete
+        ) {
+            continue;
+        }
+        let Some(dest) = record.destination_meta.as_ref() else { continue };
+        // Só a troca mais recente para este destino vale: o dossiê de uma visita anterior nunca é entregue depois.
+        if dest["provider"].as_str() == Some(provider) && dest["key"].as_str() == Some(key) {
+            return record.inline_pending.is_some().then_some(record.id);
+        }
+    }
+    None
+}
+
+/// Aplica a entrega inline única para destinos Antigravity/Kimi:
+/// - `/clear` limpa `inline_pending` (descartando o contexto antigo) sem prefixar;
+/// - qualquer outro `/...` mantém `inline_pending` pendente sem prefixar;
+/// - primeira mensagem real consome atomicamente `inline_pending` e devolve `InlineClaim` para
+///   eventual rollback se o ator recusar o envio sem entrega incerta.
+fn prepare_inline_delivery(
+    home: &std::path::Path,
+    name: &str,
+    provider: &str,
+    key: &str,
+    text: &str,
+) -> (String, Option<InlineAction>) {
+    let Some(transfer_id) = find_inline_pending_id(home, name, provider, key) else {
+        return (text.to_owned(), None);
+    };
+    let store = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"));
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('/') {
+        if trimmed.split_whitespace().next() == Some("/clear") {
+            return (text.to_owned(), Some(InlineAction::ClearOnSuccess(transfer_id)));
+        }
+        return (text.to_owned(), None);
+    }
+    match store.take_inline_pending(&transfer_id) {
+        Ok(Some(dossier)) => (
+            format!("{dossier}\n\n{text}"),
+            Some(InlineAction::Claim(InlineClaim { transfer_id, dossier })),
+        ),
+        _ => (text.to_owned(), None),
+    }
+}
+
+fn finish_inline_delivery(
+    home: &std::path::Path,
+    action: Option<InlineAction>,
+    succeeded: bool,
+    delivery_uncertain: bool,
+) {
+    let Some(action) = action else { return };
+    match action {
+        InlineAction::Claim(claim) => {
+            if !succeeded && !delivery_uncertain {
+                restore_inline_delivery(home, claim);
+            }
+        }
+        InlineAction::ClearOnSuccess(transfer_id) => {
+            if succeeded {
+                let store = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"));
+                let _ = store.clear_inline_pending(&transfer_id);
+            }
+        }
+    }
+}
+
+fn restore_inline_delivery(home: &std::path::Path, claim: InlineClaim) {
+    let store = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"));
+    let _ = store.set_inline_pending(&claim.transfer_id, claim.dossier);
+}
+
+async fn prepare_inline_delivery_async(
+    home: &std::path::Path,
+    name: &str,
+    provider: &str,
+    key: &str,
+    text: &str,
+) -> (String, Option<InlineAction>) {
+    if !matches!(provider, "antigravity" | "kimi") {
+        return (text.to_owned(), None);
+    }
+    let home = home.to_path_buf();
+    let name = name.to_owned();
+    let provider = provider.to_owned();
+    let key = key.to_owned();
+    let owned_text = text.to_owned();
+    let fallback = owned_text.clone();
+    tokio::task::spawn_blocking(move || prepare_inline_delivery(&home, &name, &provider, &key, &owned_text))
+        .await
+        .unwrap_or_else(|_| (fallback, None))
+}
+
+async fn prepare_opening_inline_delivery_async(
+    home: &std::path::Path,
+    name: &str,
+    key: &str,
+    text: &str,
+) -> (String, Option<InlineAction>) {
+    let home = home.to_path_buf();
+    let name = name.to_owned();
+    let key = key.to_owned();
+    let owned_text = text.to_owned();
+    let fallback = owned_text.clone();
+    tokio::task::spawn_blocking(move || {
+        let provider = opening_provider(&home, &key).unwrap_or_default();
+        if !matches!(provider.as_str(), "antigravity" | "kimi") {
+            return (owned_text, None);
+        }
+        prepare_inline_delivery(&home, &name, &provider, &key, &owned_text)
+    })
+    .await
+    .unwrap_or_else(|_| (fallback, None))
+}
+
+async fn finish_inline_delivery_async(
+    home: &std::path::Path,
+    action: Option<InlineAction>,
+    succeeded: bool,
+    delivery_uncertain: bool,
+) {
+    let Some(action) = action else { return };
+    let home = home.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        finish_inline_delivery(&home, Some(action), succeeded, delivery_uncertain);
+    })
+    .await;
+}
+
+fn opening_provider(home: &std::path::Path, key: &str) -> Option<String> {
+    crate::session_open::record::read(home, key)
+        .ok()
+        .flatten()
+        .map(|spec| spec.provider.name().to_owned())
+}
+
 /// O miolo do `/input` depois da admissão: envia ao ator, orienta se pedido e responde como o Python.
 async fn send(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer: bool, expected_turn: Option<Value>) -> (StatusCode, Value) {
     send_with_receipt(st,name,target,text,steer,false,expected_turn,false).await
@@ -336,11 +506,21 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     // mensagem marcada mesmo com o Claude trabalhando.
     let claude_terminal = matches!(target.handle, crate::runtime::gateway::EntryHandle::Terminal { .. });
     let steer = steer || (conversation && !claude_terminal);
+    let (effective_text, inline_action) = prepare_inline_delivery_async(
+        &st.accounts.env.home,
+        name,
+        &target.provider,
+        &target.key,
+        text,
+    )
+    .await;
     let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
-    let mut payload = json!({"text": text, "pre_transcript": false});
+    let mut payload = json!({"text": effective_text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
     let sent = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
-    let uncertain = include_uncertain && unproven(&sent);
+    let delivery_uncertain = unproven(&sent);
+    let unreached = never_reached(&sent);
+    let uncertain = include_uncertain && delivery_uncertain;
     let (sent, diary) = classify(&params, &sent);
     report(st, name, diary);
     let (mut steered, mut unconfirmed) = (false, false);
@@ -351,6 +531,7 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
             let result = handle.control(random_hex(16), "steer_entry".into(), payload).await;
             let mut answer = terminal_input_answer(&sent, &result);
             if uncertain { answer.1["uncertain"] = json!(true); }
+            settle_inline_delivery(st, target, inline_action, answer.0.is_success(), delivery_uncertain, unreached, &operation_id).await;
             return (answer, operation_id);
         }
         let promoted = target.handle.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::SteerQueue,
@@ -365,7 +546,28 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     // `waiting`: digitada na fila da TUI, que roda no fim do turno; sem fila à vista (`sem_fila`), ela já abriu o turno.
     if unconfirmed { answer.1["delivered"] = json!(false); answer.1["waiting"] = json!(true); }
     if uncertain {answer.1["uncertain"]=json!(true);}
+    settle_inline_delivery(st, target, inline_action, answer.0.is_success(), delivery_uncertain, unreached, &operation_id).await;
     (answer, operation_id)
+}
+
+/// O ator grava a linha com o dossiê antes de drenar: falha depois disso deixa o dossiê na fila, que o
+/// entrega sozinha. Devolvê-lo ao registro faria a próxima mensagem levar uma segunda cópia.
+async fn settle_inline_delivery(st: &AppState, target: &WriteTarget, action: Option<InlineAction>, succeeded: bool, uncertain: bool, unreached: bool, entry_id: &str) {
+    let queued = !succeeded && !uncertain && !unreached && matches!(action, Some(InlineAction::Claim(_)))
+        && entry_keeps_dossier(target.handle.queue(format!("inline-check:{}", random_hex(8)), crate::runtime::queue::Action::Load).await.as_ref().ok(), entry_id);
+    finish_inline_delivery_async(&st.accounts.env.home, action, succeeded, uncertain || queued).await;
+}
+
+/// Linha viva com o id do envio leva o dossiê. Fila ilegível não prova que a linha faltou: como na entrega
+/// incerta, o dossiê não volta.
+fn entry_keeps_dossier(rows: Option<&Value>, entry_id: &str) -> bool {
+    let Some(rows) = rows else { return true };
+    rows.as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == entry_id && row["desistiu"] != true))
+}
+
+/// O pedido nem chegou ao ator: nada foi gravado na fila.
+fn never_reached(sent: &Result<RuntimeReply, RuntimeError>) -> bool {
+    matches!(sent, Err(error) if matches!(error.code.as_str(), "runtime_stopping" | "runtime_closed"))
 }
 
 /// Quem escreveu e se a escrita conta na telemetria. O `admit` só deixa passar o dono ou um convidado:
@@ -494,7 +696,18 @@ fn received_line(name: &str, headers: &HeaderMap, peer: SocketAddr, text: &str, 
 /// do envio enfileirado, na hora. Sem turno, orientar vira só fila; `/clear` e `/compact` esperam a conversa.
 async fn queue_opening(st: &AppState, name: &str, key: &str, text: &str, steer: bool) -> (StatusCode, Value) {
     if let Some(runtime)=st.state.runtime.get() && runtime.other_opening_key(name).await.is_some() {
-        return match runtime.queue_other_opening(name,key,text,&random_hex(16)).await {Ok(body)=>(StatusCode::OK,body),Err(error)=>(super::failed_status(&error),detail_body(&error.code,&error.message,json!({})))};
+        let (effective_text, inline_action) =
+            prepare_opening_inline_delivery_async(&st.accounts.env.home, name, key, text).await;
+        return match runtime.queue_other_opening(name,key,&effective_text,&random_hex(16)).await {
+            Ok(body)=>{
+                finish_inline_delivery_async(&st.accounts.env.home, inline_action, true, false).await;
+                (StatusCode::OK,body)
+            }
+            Err(error)=>{
+                finish_inline_delivery_async(&st.accounts.env.home, inline_action, false, false).await;
+                (super::failed_status(&error),detail_body(&error.code,&error.message,json!({})))
+            }
+        };
     }
     if is_codex_clear("codex", text) || is_codex_compact("codex", text) || super::codex::is_slash_control("codex", text) {
         let error = crate::runtime::codex_relaunch::starting();
@@ -699,13 +912,18 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
         let error=crate::runtime::codex_relaunch::starting();
         return (StatusCode::CONFLICT,detail_body(&error.code,&error.message,json!({})));
     }
-    let result=if other.is_some() {runtime.queue_other_opening(name,key,text,&random_hex(16)).await.map(|_| ())}
+    let (effective_text, inline_action) = if other.is_some() {
+        prepare_opening_inline_delivery_async(&st.accounts.env.home, name, key, text).await
+    } else {
+        (text.to_owned(), None)
+    };
+    let result=if other.is_some() {runtime.queue_other_opening(name,key,&effective_text,&random_hex(16)).await.map(|_| ())}
     else {runtime.queue_codex_opening(name,key,text).await};
+    // O dossiê volta ao registro antes de abrir a porta: a próxima entrada precisa encontrá-lo.
+    finish_inline_delivery_async(&st.accounts.env.home, inline_action, result.is_ok(), false).await;
     drop(held);
     match result {
-        Ok(())=>{
-            (StatusCode::OK,json!({"ok":true,"delivered":false}))
-        }
+        Ok(())=>(StatusCode::OK,json!({"ok":true,"delivered":false})),
         Err(error)=>(StatusCode::SERVICE_UNAVAILABLE,detail_body(&error.code,&error.message,json!({}))),
     }
 }
@@ -1055,5 +1273,220 @@ mod broadcast_tests {
         let pair = format!("{{\"text\":\"{}udc00 e {}ud83d{}ude00 e {}{}ud83d\"}}", '\\', '\\', '\\', '\\', '\\');
         assert_eq!(parse_body(&Bytes::from(pair)), Some(("\u{FFFD} e \u{1F600} e \\ud83d".into(), false)));
         assert!(crate::session_write::table::body_ok(crate::session_write::table::WriteRoute::Steer, &b(r#"{"text":"\ud83d"}"#)));
+    }
+
+    #[test]
+    fn inline_pending_is_consumed_once_skips_slash_commands_and_clears_on_slash_clear() {
+        use hangar_conversation_transfer::{Store, TransferPhase, TransferRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let dossier = "<hangar-handoff-context transfer_id=\"11111111-1111-4111-8111-111111111111\">\nContexto\n</hangar-handoff-context>";
+
+        let make_record = |id: &str, name: &str, provider: &str, key: &str| TransferRecord {
+            id: id.into(),
+            name: name.into(),
+            source_life: format!("k:{key}"),
+            phase: TransferPhase::Complete,
+            source: None,
+            origin_meta: json!({"provider": "claude", "key": key}),
+            destination_meta: Some(json!({
+                "provider": provider,
+                "key": key,
+                "lifecycle_id": format!("k:{key}")
+            })),
+            boundary: None,
+            error_code: None,
+            inline_pending: Some(dossier.into()),
+        };
+
+        // 1) Comando /model não prefixa nem consome inline_pending
+        let id1 = "11111111-1111-4111-8111-111111111111";
+        store.save(&make_record(id1, "sess-agy", "antigravity", "key1")).unwrap();
+        let (out_cmd, claim_cmd) = prepare_inline_delivery(home, "sess-agy", "antigravity", "key1", "/model gemini-4-neon");
+        assert_eq!(out_cmd, "/model gemini-4-neon");
+        assert!(claim_cmd.is_none());
+        assert!(store.load(id1).unwrap().unwrap().inline_pending.is_some());
+
+        // 2) Primeira mensagem real consome inline_pending exatamente uma vez
+        let (out_first, claim_first) = prepare_inline_delivery(home, "sess-agy", "antigravity", "key1", "Continue o passo 2");
+        assert_eq!(out_first, format!("{dossier}\n\nContinue o passo 2"));
+        let claim = claim_first.expect("primeira mensagem deve devolver claim");
+        assert!(store.load(id1).unwrap().unwrap().inline_pending.is_none());
+
+        // 3) Segunda mensagem não recebe o dossiê de novo
+        let (out_second, claim_second) = prepare_inline_delivery(home, "sess-agy", "antigravity", "key1", "Outra mensagem");
+        assert_eq!(out_second, "Outra mensagem");
+        assert!(claim_second.is_none());
+
+        // 4) Falha de entrega restaura inline_pending para a próxima tentativa
+        finish_inline_delivery(home, Some(claim), false, false);
+        assert_eq!(store.load(id1).unwrap().unwrap().inline_pending.as_deref(), Some(dossier));
+
+        // 5) /clear só descarta inline_pending após sucesso (recusa mantém o dossiê)
+        let id2 = "22222222-2222-4222-8222-222222222222";
+        store.save(&make_record(id2, "sess-kimi", "kimi", "key2")).unwrap();
+        let (out_clear, action_clear) = prepare_inline_delivery(home, "sess-kimi", "kimi", "key2", "/clear");
+        assert_eq!(out_clear, "/clear");
+        // Ainda não pode ter apagado antes da resposta do ator
+        assert_eq!(
+            store.load(id2).unwrap().unwrap().inline_pending.as_deref(),
+            Some(dossier),
+            "/clear não pode limpar inline_pending antes de confirmar sucesso"
+        );
+        // Recusa do /clear preserva o dossiê
+        finish_inline_delivery(home, action_clear.clone(), false, false);
+        assert_eq!(
+            store.load(id2).unwrap().unwrap().inline_pending.as_deref(),
+            Some(dossier),
+            "/clear recusado deve preservar inline_pending"
+        );
+        // Sucesso do /clear limpa o dossiê
+        finish_inline_delivery(home, action_clear, true, false);
+        assert!(
+            store.load(id2).unwrap().unwrap().inline_pending.is_none(),
+            "/clear aceito deve limpar inline_pending"
+        );
+
+        // 6) Falha incerta (Disposition::Unknown / REPLY_LOST) NUNCA restaura inline_pending
+        let id3 = "33333333-3333-4333-8333-333333333333";
+        store.save(&make_record(id3, "sess-unc", "antigravity", "key3")).unwrap();
+        let (_, action_unc) = prepare_inline_delivery(home, "sess-unc", "antigravity", "key3", "Prompt incerto");
+        assert!(store.load(id3).unwrap().unwrap().inline_pending.is_none());
+        let unknown_reply = Ok(RuntimeReply {
+            operation_id: "op-u".into(),
+            disposition: Disposition::Unknown,
+            payload: json!({}),
+        });
+        assert!(unproven(&unknown_reply));
+        finish_inline_delivery(home, action_unc, false, unproven(&unknown_reply));
+        assert!(
+            store.load(id3).unwrap().unwrap().inline_pending.is_none(),
+            "falha incerta nunca pode restaurar/duplicar inline_pending"
+        );
+    }
+
+    #[test]
+    fn inline_pending_is_injected_into_first_non_command_waiting_row_in_queue() {
+        use hangar_conversation_transfer::{Store, TransferPhase, TransferRecord};
+        use crate::runtime::protocol::ClockSample;
+        use crate::runtime::queue::{Action, State as QueueState, open_observed_store};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let queue_dir = home.join(".claude/.hangar-queue");
+        let transfer_store = Store::new(home.join(".hangar/conversation-transfers"));
+        let dossier = "<hangar-handoff-context transfer_id=\"33333333-3333-4333-8333-333333333333\">\nDossiê fila\n</hangar-handoff-context>";
+
+        // Caso A: /model seguido de mensagem real esperando na fila -> injeta só na mensagem real
+        let id1 = "33333333-3333-4333-8333-333333333333";
+        let key1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        transfer_store
+            .save(&TransferRecord {
+                id: id1.into(),
+                name: "sess-q1".into(),
+                source_life: format!("k:{key1}"),
+                phase: TransferPhase::Publishing,
+                source: None,
+                origin_meta: json!({"provider": "claude", "key": key1}),
+                destination_meta: Some(json!({"provider": "antigravity", "key": key1, "lifecycle_id": format!("k:{key1}")})),
+                boundary: None,
+                error_code: None,
+                inline_pending: Some(dossier.into()),
+            })
+            .unwrap();
+        let (state_path, _) = crate::runtime::codex_terminal::queue_files(&queue_dir, key1);
+        std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        let clock = ClockSample { monotonic_s: 0.0, epoch_s: 1700000000.0 };
+        {
+            let mut q = open_observed_store(&state_path, &queue_dir, QueueState::new(key1, 1, "sess-q1", Vec::new())).unwrap();
+            q.exec(1, "add-1", clock, Action::Append { text: "/model fast".into(), delivered: false, ts: Some(1700000000.0), pre_transcript: true, entry_id: Some("e1".into()) }).unwrap();
+            q.exec(1, "add-2", clock, Action::Append { text: "Siga daqui".into(), delivered: false, ts: Some(1700000001.0), pre_transcript: true, entry_id: Some("e2".into()) }).unwrap();
+        }
+        assert!(crate::runtime::gateway::inject_inline_into_queue_file(&queue_dir, home, key1, id1, 1700000002.0).unwrap());
+        let q = open_observed_store(&state_path, &queue_dir, QueueState::new(key1, 1, "sess-q1", Vec::new())).unwrap();
+        assert_eq!(q.state().rows[0]["text"], "/model fast");
+        assert_eq!(q.state().rows[1]["text"], format!("{dossier}\n\nSiga daqui"));
+        assert!(transfer_store.load(id1).unwrap().unwrap().inline_pending.is_none());
+
+        // Caso B: /clear esperando antes de qualquer mensagem -> descarta inline_pending sem alterar a fila
+        let id2 = "44444444-4444-4444-8444-444444444444";
+        let key2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        transfer_store
+            .save(&TransferRecord {
+                id: id2.into(),
+                name: "sess-q2".into(),
+                source_life: format!("k:{key2}"),
+                phase: TransferPhase::Publishing,
+                source: None,
+                origin_meta: json!({"provider": "claude", "key": key2}),
+                destination_meta: Some(json!({"provider": "kimi", "key": key2, "lifecycle_id": format!("k:{key2}")})),
+                boundary: None,
+                error_code: None,
+                inline_pending: Some(dossier.into()),
+            })
+            .unwrap();
+        let (state_path2, _) = crate::runtime::codex_terminal::queue_files(&queue_dir, key2);
+        {
+            let mut q = open_observed_store(&state_path2, &queue_dir, QueueState::new(key2, 1, "sess-q2", Vec::new())).unwrap();
+            q.exec(1, "add-c", clock, Action::Append { text: "/clear".into(), delivered: false, ts: Some(1700000000.0), pre_transcript: true, entry_id: Some("ec".into()) }).unwrap();
+        }
+        assert!(crate::runtime::gateway::inject_inline_into_queue_file(&queue_dir, home, key2, id2, 1700000002.0).unwrap());
+        let q2 = open_observed_store(&state_path2, &queue_dir, QueueState::new(key2, 1, "sess-q2", Vec::new())).unwrap();
+        assert_eq!(q2.state().rows[0]["text"], "/clear");
+        assert!(transfer_store.load(id2).unwrap().unwrap().inline_pending.is_none());
+    }
+
+    #[test]
+    fn dossier_stays_with_the_queued_row_when_the_drain_fails_after_the_append() {
+        // A linha gravada antes da falha da drenagem já leva o dossiê: ele não volta ao registro.
+        let rows = json!([{"id": "op-1", "text": "dossiê\n\noi", "delivered": false}]);
+        assert!(entry_keeps_dossier(Some(&rows), "op-1"));
+        // Linha que não chegou a ser gravada, ou desistida, não leva nada: o dossiê volta.
+        assert!(!entry_keeps_dossier(Some(&json!([])), "op-1"));
+        assert!(!entry_keeps_dossier(Some(&rows), "op-2"));
+        let given_up = json!([{"id": "op-1", "delivered": true, "desistiu": true}]);
+        assert!(!entry_keeps_dossier(Some(&given_up), "op-1"));
+        // Fila ilegível não prova que a linha faltou.
+        assert!(entry_keeps_dossier(None, "op-1"));
+
+        // Recusa antes do ator não grava linha; `queue_io` da drenagem pode ter gravado.
+        assert!(never_reached(&Err(RuntimeError::new("runtime_closed", "x"))));
+        assert!(never_reached(&Err(RuntimeError::new("runtime_stopping", "x"))));
+        assert!(!never_reached(&Err(RuntimeError::new("queue_io", "x"))));
+        assert!(!never_reached(&Ok(RuntimeReply { operation_id: "op-1".into(), disposition: Disposition::Rejected, payload: json!({}) })));
+    }
+
+    #[test]
+    fn a_dossier_left_by_an_earlier_visit_is_never_delivered_after_a_newer_transfer() {
+        use hangar_conversation_transfer::{Store, TransferPhase, TransferRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let key = "cccccccccccccccccccccccccccccccc";
+        let record = |id: &str, dossier: &str| TransferRecord {
+            id: id.into(),
+            name: "sess-volta".into(),
+            source_life: format!("k:{key}"),
+            phase: TransferPhase::Complete,
+            source: None,
+            origin_meta: json!({"provider": "claude", "key": key}),
+            destination_meta: Some(json!({"provider": "kimi", "key": key, "lifecycle_id": format!("k:{key}")})),
+            boundary: None,
+            error_code: None,
+            inline_pending: Some(dossier.into()),
+        };
+        // Primeira visita ao Kimi saiu sem mensagem comum; a segunda volta à mesma chave.
+        let (old, new) = ("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888");
+        store.save(&record(old, "dossiê antigo")).unwrap();
+        store.save(&record(new, "dossiê novo")).unwrap();
+
+        let (first, _) = prepare_inline_delivery(home, "sess-volta", "kimi", key, "Primeira");
+        assert_eq!(first, "dossiê novo\n\nPrimeira");
+        let (second, action) = prepare_inline_delivery(home, "sess-volta", "kimi", key, "Segunda");
+        assert_eq!(second, "Segunda", "o dossiê da visita anterior não entra depois do atual");
+        assert!(action.is_none());
     }
 }

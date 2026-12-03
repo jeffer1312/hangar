@@ -24,6 +24,7 @@ pub const RENAME_APPLY: &str = "rename-apply";
 pub const RAIL: &str = "message-rail";
 pub const COMPOSER_GIT: &str = "composer-git";
 pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
+pub const LIMIT_SWITCH: &str = "settings-limit-switch";
 pub const SCHEDULED_TASKS: &str = "scheduled-tasks";
 pub const PICK_ELEMENT: &str = "browser-pick";
 /// A faixa de abas do navegador da sessão.
@@ -53,7 +54,7 @@ pub const SESSION_DESCRIPTION: &str = "session-description";
 pub const CODEX_HOOKS: &str = "codex-hooks";
 
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, SCHEDULED_TASKS, TOPBAR_REVIEWS,
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, CODEX_HOOKS];
 

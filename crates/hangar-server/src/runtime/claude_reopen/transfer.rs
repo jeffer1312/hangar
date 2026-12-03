@@ -1,4 +1,6 @@
 //! Adaptação da transferência ao ciclo de vida e aos processos já possuídos pelo servidor.
+mod destinations;
+
 use super::*;
 use crate::accounts::AccountService;
 use hangar_codex::client::{Client, Incoming};
@@ -54,9 +56,39 @@ pub(crate) struct Request {
     #[serde(default)]
     pub when_idle: bool,
 }
+
+/// Destino da transferência; validação e despacho leem a mesma classificação.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Claude,
+    Codex,
+    Antigravity,
+    Kimi,
+}
+
+fn target(credential_id: &str) -> Option<Target> {
+    [
+        ("claude:", Target::Claude),
+        ("codex:", Target::Codex),
+        ("antigravity:", Target::Antigravity),
+        ("kimi:", Target::Kimi),
+    ]
+    .into_iter()
+    .find_map(|(prefix, target)| {
+        credential_id
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.trim().is_empty())
+            .then_some(target)
+    })
+}
+
 impl Request {
+    fn target(&self) -> Option<Target> {
+        target(&self.credential_id)
+    }
+
     pub(crate) fn valid(&self) -> bool {
-        (self.credential_id.starts_with("codex:") || self.credential_id.starts_with("claude:"))
+        self.target().is_some()
             && !self.source_life.is_empty()
             && !self.source_jsonl.is_empty()
             && self.model.as_ref().is_none_or(|m| !m.trim().is_empty())
@@ -70,7 +102,415 @@ fn current_source(current:&Current,env:&crate::accounts::environment::AccountEnv
     match &current.life {
         Life::Terminal {target} => PathBuf::from(&target.transcript),
         Life::Antigravity {transcript,..} => transcript.clone(),
+        Life::Codex {rollout,..} => rollout.clone(),
+        Life::Kimi {transcript,..} => transcript.clone(),
         _ => super::super::claude_launch::transcript(env,&current.spec,&current.sid),
+    }
+}
+
+#[allow(dead_code)] // consumido por transfer_for_limit_switch (Task 4)
+pub(super) fn source_life_for_current(current: &Current) -> String {
+    match &current.life {
+        Life::Antigravity { meta: None, .. } | Life::Kimi { .. } => {
+            super::super::other_terminal::lifecycle_id(&current.spec.key, current.generation)
+        }
+        _ => format!("k:{}", current.spec.key),
+    }
+}
+
+pub(super) fn origin_metadata(
+    name: &str,
+    current: &Current,
+    source: &Path,
+    env: &crate::accounts::environment::AccountEnvironment,
+) -> Value {
+    let mut origin = json!({
+        "name": name,
+        "provider": current.spec.provider.name(),
+        "cwd": current.spec.cwd,
+        "jsonl": source,
+        "session_id": current.sid,
+        "key": current.spec.key,
+        "headless": current.spec.surface == Surface::Headless,
+        "model": current.spec.model,
+        "effort": current.spec.effort,
+        "permission_mode": current.spec.permission_mode.map(PermissionMode::name),
+        "previous_non_plan": current.previous_non_plan,
+        "subagent_model": current.spec.subagent_model,
+        "jev": current.spec.jev,
+    });
+    match current.spec.provider {
+        crate::session_open::AgentProvider::Antigravity => {
+            origin["config_dir"] = json!(
+                crate::session_open::agents::agy_account(&current.spec.account)
+                    .gemini_dir(&env.home)
+                    .to_string_lossy()
+                    .into_owned()
+            );
+        }
+        crate::session_open::AgentProvider::Codex => {
+            if let Life::Codex { codex_home, meta, .. } = &current.life {
+                origin["codex_home"] = json!(codex_home.to_string_lossy().into_owned());
+                origin["thread_id"] = json!(current.sid);
+                origin["rollout_path"] = json!(source);
+                if let Some(account) = meta["codex_account"].as_str() {
+                    origin["codex_account"] = json!(account);
+                }
+            }
+        }
+        crate::session_open::AgentProvider::Kimi => {
+            origin["config_dir"] = json!(destinations::default_kimi_credential(env));
+        }
+        _ => {
+            origin["config_dir"] = json!(
+                current
+                    .spec
+                    .account
+                    .config_dir()
+                    .map_or_else(|| env.claude_base.to_string_lossy().into_owned(), str::to_owned)
+            );
+        }
+    }
+    origin
+}
+
+fn strip_inline_from_normalized_line(line: &str) -> Result<String, TransferError> {
+    let mut row: Value = serde_json::from_str(line)
+        .map_err(|_| error("session_transfer_history_invalid"))?;
+    if row["type"] == "user" {
+        if let Some(text) = row["portable_text"].as_str() {
+            let stripped = hangar_conversation_transfer::strip_inline_dossier(text);
+            row["portable_text"] = Value::String(stripped);
+        }
+        if let Some(blocks) = row["message"]["content"].as_array_mut() {
+            for block in blocks {
+                if block["type"] == "text"
+                    && let Some(text) = block["text"].as_str()
+                {
+                    let stripped = hangar_conversation_transfer::strip_inline_dossier(text);
+                    block["text"] = Value::String(stripped);
+                }
+            }
+        }
+    }
+    let mut encoded = serde_json::to_string(&row)
+        .map_err(|_| error("session_transfer_history_invalid"))?;
+    encoded.push('\n');
+    Ok(encoded)
+}
+
+/// O dossiê inline vai no texto do primeiro pedido; achar o id dele no transcript prova que a
+/// conversa atual é a que recebeu a transferência. O transcript é JSON, com as aspas escapadas.
+fn carries_inline_dossier(transcript: &str, transfer_id: &str) -> bool {
+    [
+        format!("transfer_id=\\\"{transfer_id}\\\""),
+        format!("transfer_id=\"{transfer_id}\""),
+    ]
+    .iter()
+    .any(|needle| transcript.contains(needle.as_str()))
+}
+
+fn find_previous_transfer(
+    store: &Store,
+    name: &str,
+    provider: crate::session_open::AgentProvider,
+    source: &Path,
+    sid: &str,
+    lifecycle_id: &str,
+    codex_home: Option<&str>,
+) -> Result<Option<TransferRecord>, TransferError> {
+    use crate::session_open::AgentProvider as P;
+    let provider_name = provider.name();
+    let eligible = |record: &TransferRecord| -> bool {
+        record.phase == TransferPhase::Complete
+            && record.source.is_some()
+            && record
+                .destination_meta
+                .as_ref()
+                .and_then(|meta| meta["provider"].as_str())
+                == Some(provider_name)
+    };
+    if let Some(record) = store.for_conversation(provider_name, sid)?
+        && eligible(&record)
+    {
+        return Ok(Some(record));
+    }
+    if provider == P::Codex
+        && let Some(home) = codex_home
+        && let Some(record) = store.for_thread(home, sid)?
+        && eligible(&record)
+    {
+        return Ok(Some(record));
+    }
+    if matches!(provider, P::Antigravity | P::Kimi) {
+        let base_life = hangar_api::session::runtime_key(Some(lifecycle_id))
+            .map(|key| format!("k:{key}"));
+        let mut transcript: Option<String> = None;
+        for candidate in [Some(lifecycle_id), base_life.as_deref()] {
+            let Some(life) = candidate.filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(record) = store.for_session(name, Some(life), None, None, false)? else {
+                continue;
+            };
+            if !eligible(&record) {
+                continue;
+            }
+            // `k:K` ignora a geração: sem fronteira, outra conversa da mesma chave herdaria o histórico.
+            let same_conversation = match record.boundary.as_ref() {
+                Some(b) if !b.thread_id.is_empty() => b.thread_id == sid,
+                // Dossiê ainda não entregue vai para a conversa que estiver nesta chave.
+                _ if record.inline_pending.is_some() => true,
+                _ => {
+                    let text = transcript.get_or_insert_with(|| {
+                        std::fs::read(source)
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .unwrap_or_default()
+                    });
+                    carries_inline_dossier(text.as_str(), &record.id)
+                }
+            };
+            if same_conversation {
+                return Ok(Some(record));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_source_bytes(
+    store: &Store,
+    home: &Path,
+    name: &str,
+    provider: crate::session_open::AgentProvider,
+    source: &Path,
+    sid: &str,
+    cwd: &str,
+    lifecycle_id: &str,
+    codex_home: Option<&str>,
+    claude_config_dir: Option<&str>,
+) -> Result<Option<(Vec<u8>, Vec<u8>)>, TransferError> {
+    use crate::session_open::AgentProvider as P;
+    use hangar_conversation_transfer::SourceProvider as SP;
+
+    let previous =
+        find_previous_transfer(store, name, provider, source, sid, lifecycle_id, codex_home)?;
+
+    match provider {
+        P::Claude => {
+            let Some(previous) = previous else {
+                return Ok(None);
+            };
+            let row: hangar_api::session::SessionRow = serde_json::from_value(json!({
+                "name": name,
+                "provider": "claude",
+                "jsonl": source,
+                "conta": format!("claude:{}", claude_config_dir.unwrap_or("")),
+                "transfer_id": previous.id,
+            }))?;
+            let rows = crate::speech::history::transfer_history::portable_source_rows(&row, home)
+                .map_err(|_| error("session_transfer_history_invalid"))?
+                .ok_or_else(|| error("session_transfer_history_invalid"))?;
+            let normalized = hangar_conversation_transfer::compose_snapshot(&rows)?;
+            let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
+            Ok(Some((raw, normalized)))
+        }
+        P::Codex => {
+            let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
+            if let Some(previous) = previous {
+                let (mut rows, marker) =
+                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
+                        home,
+                        &previous.id,
+                    )
+                    .map_err(|_| error("session_transfer_history_invalid"))?;
+                let owner = codex_home
+                    .or_else(|| {
+                        previous
+                            .destination_meta
+                            .as_ref()
+                            .and_then(|meta| meta["codex_home"].as_str())
+                    })
+                    .ok_or_else(|| error("session_transfer_history_invalid"))?;
+                let suffix =
+                    crate::speech::history::transfer_history::codex_active_suffix_bytes(
+                        home,
+                        &previous.id,
+                        source,
+                        Path::new(owner),
+                    )
+                    .map_err(|_| error("session_transfer_history_invalid"))?;
+                let new_rows = if suffix.is_empty() {
+                    Vec::new()
+                } else {
+                    match hangar_conversation_transfer::normalize_source(SP::Codex, &suffix, sid, cwd) {
+                        Ok(bytes) => String::from_utf8(bytes)
+                            .map_err(|_| error("session_transfer_history_invalid"))?
+                            .lines()
+                            .filter(|line| !line.trim().is_empty())
+                            .map(|line| format!("{line}\n"))
+                            .collect(),
+                        Err(err) if err.code == "session_transfer_no_source_context" => Vec::new(),
+                        Err(err) => return Err(err),
+                    }
+                };
+                if !new_rows.is_empty() {
+                    rows.push(marker);
+                    rows.extend(new_rows);
+                }
+                let normalized = hangar_conversation_transfer::compose_snapshot(&rows)?;
+                return Ok(Some((raw, normalized)));
+            }
+            let normalized = hangar_conversation_transfer::normalize_source(SP::Codex, &raw, sid, cwd)?;
+            Ok(Some((raw, normalized)))
+        }
+        P::Antigravity | P::Kimi => {
+            let sp = if provider == P::Antigravity {
+                SP::Antigravity
+            } else {
+                SP::Kimi
+            };
+            let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
+            if let Some(previous) = previous {
+                let (mut rows, marker) =
+                    crate::speech::history::transfer_history::previous_source_rows_and_marker(
+                        home,
+                        &previous.id,
+                    )
+                    .map_err(|_| error("session_transfer_history_invalid"))?;
+                let new_rows = match hangar_conversation_transfer::normalize_source(sp, &raw, sid, cwd) {
+                    Ok(bytes) => {
+                        let text = String::from_utf8(bytes)
+                            .map_err(|_| error("session_transfer_history_invalid"))?;
+                        let mut cleaned = Vec::new();
+                        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                            cleaned.push(strip_inline_from_normalized_line(line)?);
+                        }
+                        cleaned
+                    }
+                    Err(err) if err.code == "session_transfer_no_source_context" => Vec::new(),
+                    Err(err) => return Err(err),
+                };
+                if !new_rows.is_empty() {
+                    rows.push(marker);
+                    rows.extend(new_rows);
+                }
+                let normalized = hangar_conversation_transfer::compose_snapshot(&rows)?;
+                return Ok(Some((raw, normalized)));
+            }
+            let normalized = hangar_conversation_transfer::normalize_source(sp, &raw, sid, cwd)?;
+            Ok(Some((raw, normalized)))
+        }
+        _ => Err(error("session_transfer_unsupported_provider")),
+    }
+}
+
+pub(super) fn source_root_and_original(current: &Current, origin_meta: &Value) -> (i64, Value) {
+    let root = match &current.life {
+        Life::Terminal { target } => i64::from(target.metadata.agent_pid),
+        Life::Headless { meta, .. } => meta["cano"]["pid"].as_i64().unwrap_or(0),
+        Life::Bare { pane_pid } => *pane_pid,
+        Life::Antigravity { root, .. } => *root,
+        Life::Codex { root, .. } => *root,
+        Life::Kimi { root, .. } => *root,
+    };
+    let original = match &current.life {
+        Life::Headless { meta, .. } => meta.clone(),
+        Life::Antigravity { meta: Some(meta), .. } => meta.clone(),
+        Life::Codex { meta, .. } => meta.clone(),
+        _ => origin_meta.clone(),
+    };
+    (root, original)
+}
+
+pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> SessionSpec {
+    let account_id = meta["codex_account"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_owned();
+    let surface = if meta["headless"] == true {
+        Surface::Headless
+    } else {
+        Surface::Terminal
+    };
+    let permission_mode = super::super::codex_launch::stored_mode(meta)
+        .ok()
+        .and_then(PermissionMode::codex)
+        .or(Some(PermissionMode::AskForApproval));
+    SessionSpec {
+        version: crate::session_open::SPEC_VERSION,
+        key: key.to_owned(),
+        name: name.to_owned(),
+        cwd: meta["cwd"].as_str().unwrap_or("").to_owned(),
+        provider: crate::session_open::AgentProvider::Codex,
+        surface,
+        account: Account::Codex { account_id },
+        account_source: crate::session_open::AccountSource::Explicit,
+        model: meta["model"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+        effort: meta["effort"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+        service_tier: None,
+        permission_mode,
+        subagent_model: None,
+        customizations: None,
+        jev: meta["jev"] == true,
+        code_mode: false,
+        read_only: false,
+        worktree: None,
+        creator: None,
+        created_at: meta["created"].as_f64().unwrap_or(0.0),
+        conversation: meta["thread_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+        name_auto: None,
+        rename_suggestion: None,
+        rename_weak_at: None,
+        rename_dismissed: false,
+        description: None,
+        description_suggestion: None,
+        hooks_off: false,
+        auto_continue_off: false,
+    }
+}
+
+pub(super) fn kimi_spec_from_info(
+    name: &str,
+    key: &str,
+    info: &crate::transcript::InternalInfo,
+) -> SessionSpec {
+    SessionSpec {
+        version: crate::session_open::SPEC_VERSION,
+        key: key.to_owned(),
+        name: name.to_owned(),
+        cwd: info
+            .cwd
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        provider: crate::session_open::AgentProvider::Kimi,
+        surface: Surface::Terminal,
+        account: Account::Default,
+        account_source: crate::session_open::AccountSource::Explicit,
+        model: None,
+        effort: None,
+        service_tier: None,
+        permission_mode: None,
+        subagent_model: None,
+        customizations: None,
+        jev: false,
+        code_mode: false,
+        read_only: false,
+        worktree: None,
+        creator: None,
+        created_at: 0.0,
+        conversation: (!info.session_key.is_empty()).then(|| info.session_key.clone()),
+        name_auto: None,
+        rename_suggestion: None,
+        rename_weak_at: None,
+        rename_dismissed: false,
+        description: None,
+        description_suggestion: None,
+        hooks_off: false,
+        auto_continue_off: false,
     }
 }
 
@@ -83,25 +523,126 @@ fn unchanged_source(current:&Current,fresh:&Current,env:&crate::accounts::enviro
         && crate::accounts::catalog::resolved(&current_source(current,env)) == crate::accounts::catalog::resolved(&current_source(fresh,env))
 }
 
-fn permission(current: &Current) -> Result<(&'static str, &'static str), TransferError> {
-    let mode = current
-        .spec
-        .permission_mode
-        .map(PermissionMode::name)
-        .unwrap_or("");
-    let base = if mode == "plan" {
-        current.previous_non_plan.as_deref().unwrap_or("")
-    } else {
-        mode
-    };
-    let permission = match base {
-        "bypassPermissions" => "Full Access",
-        "manual" | "default" => "Ask for approval",
-        "acceptEdits" => "Approve for me",
-        "auto" if current.spec.provider == crate::session_open::AgentProvider::Antigravity => "Ask for approval",
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CanonicalPermissionLevel {
+    Bypass,
+    AutoEdits,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CanonicalPermission {
+    pub level: CanonicalPermissionLevel,
+    pub plan: bool,
+}
+
+pub(crate) fn canonical_permission(
+    provider: crate::session_open::AgentProvider,
+    mode: Option<PermissionMode>,
+    previous_non_plan: Option<&str>,
+) -> Result<CanonicalPermission, TransferError> {
+    use crate::session_open::AgentProvider as P;
+    use CanonicalPermissionLevel as L;
+
+    if mode == Some(PermissionMode::Plan) {
+        let base = match previous_non_plan {
+            Some("bypassPermissions" | "Full Access" | "yolo") => L::Bypass,
+            Some("acceptEdits" | "Approve for me" | "auto") => L::AutoEdits,
+            Some("manual" | "default" | "Ask for approval") => L::Manual,
+            None if provider != P::Claude => L::Manual,
+            _ => return Err(error("session_transfer_invalid_permission_mode")),
+        };
+        return Ok(CanonicalPermission { level: base, plan: true });
+    }
+
+    let level = match mode {
+        Some(PermissionMode::BypassPermissions | PermissionMode::FullAccess | PermissionMode::Yolo) => L::Bypass,
+        Some(PermissionMode::AcceptEdits | PermissionMode::ApproveForMe) => L::AutoEdits,
+        Some(PermissionMode::Auto) if provider == P::Kimi => L::AutoEdits,
+        // No Antigravity, "auto" nunca escala para Approve for me / acceptEdits.
+        Some(PermissionMode::Auto) if provider == P::Antigravity => L::Manual,
+        Some(PermissionMode::Manual | PermissionMode::AskForApproval) => L::Manual,
+        // No Kimi, ausência de evento de permissão no wire é o estado inicial manual.
+        None if provider == P::Kimi => L::Manual,
         _ => return Err(error("session_transfer_invalid_permission_mode")),
     };
-    Ok((permission, if mode == "plan" { "plan" } else { "default" }))
+    Ok(CanonicalPermission { level, plan: false })
+}
+
+pub(crate) fn map_to_claude_permission(perm: CanonicalPermission) -> (PermissionMode, Option<&'static str>) {
+    use CanonicalPermissionLevel as L;
+    if perm.plan {
+        let base = match perm.level {
+            L::Bypass => "bypassPermissions",
+            L::AutoEdits => "acceptEdits",
+            L::Manual => "manual",
+        };
+        (PermissionMode::Plan, Some(base))
+    } else {
+        let mode = match perm.level {
+            L::Bypass => PermissionMode::BypassPermissions,
+            L::AutoEdits => PermissionMode::AcceptEdits,
+            L::Manual => PermissionMode::Manual,
+        };
+        (mode, None)
+    }
+}
+
+pub(crate) fn map_to_codex_permission(perm: CanonicalPermission) -> (&'static str, &'static str) {
+    use CanonicalPermissionLevel as L;
+    let base = match perm.level {
+        L::Bypass => "Full Access",
+        L::AutoEdits => "Approve for me",
+        L::Manual => "Ask for approval",
+    };
+    (base, if perm.plan { "plan" } else { "default" })
+}
+
+pub(crate) fn map_to_antigravity_permission(perm: CanonicalPermission) -> PermissionMode {
+    use CanonicalPermissionLevel as L;
+    if perm.plan {
+        PermissionMode::Plan
+    } else {
+        match perm.level {
+            L::Bypass => PermissionMode::BypassPermissions,
+            L::AutoEdits => PermissionMode::AcceptEdits,
+            L::Manual => PermissionMode::Manual,
+        }
+    }
+}
+
+pub(crate) fn map_to_kimi_permission(perm: CanonicalPermission) -> Option<PermissionMode> {
+    use CanonicalPermissionLevel as L;
+    // O Kimi não tem modo Plan: cai no nível base sem escalar permissão.
+    match perm.level {
+        L::Bypass => Some(PermissionMode::Yolo),
+        L::AutoEdits => Some(PermissionMode::Auto),
+        L::Manual => None,
+    }
+}
+
+pub(crate) fn target_surface(source: Surface, target: crate::session_open::AgentProvider) -> Surface {
+    if target == crate::session_open::AgentProvider::Kimi {
+        Surface::Terminal
+    } else {
+        source
+    }
+}
+
+pub(crate) fn antigravity_launch_permission(surface: Surface, mode: PermissionMode) -> PermissionMode {
+    if surface == Surface::Terminal && mode == PermissionMode::Manual {
+        PermissionMode::Plan
+    } else {
+        mode
+    }
+}
+
+fn permission(current: &Current) -> Result<CanonicalPermission, TransferError> {
+    canonical_permission(
+        current.spec.provider,
+        current.spec.permission_mode,
+        current.previous_non_plan.as_deref(),
+    )
 }
 
 fn verify_restored_antigravity_conversation(info:&crate::transcript::InternalInfo,sid:&str,expected:&Path) -> Result<(),TransferError> {
@@ -419,6 +960,7 @@ impl ImportClient {
 async fn check_target(
     service: &AccountService,
     id: &str,
+    cached_only: bool,
 ) -> Result<(crate::accounts::catalog::Account, String), TransferError> {
     let accounts = service
         .visible_codex_accounts()
@@ -437,7 +979,7 @@ async fn check_target(
         return Err(error("session_transfer_login_required"));
     }
     let quota = service
-        .quotas(None, false, false)
+        .quotas(None, false, cached_only)
         .await
         .map_err(|_| error("session_transfer_account_unavailable"))?;
     if quota
@@ -582,12 +1124,53 @@ impl RuntimeRegistry {
             .map(|_| ())
             .map_err(transfer_error)
     }
+    /// Entrada interna usada pela troca automática por limite (`limit_switch`): resolve automaticamente
+    /// a origem viva (`source_life` e `source_jsonl`) da sessão em qualquer um dos 4 harnesses e valida
+    /// cota apenas com cache (`cached_only = true`), sem bloquear em rede.
+    pub(crate) async fn transfer_for_limit_switch(
+        &self,
+        name: &str,
+        credential_id: String,
+        model: Option<String>,
+        effort: Option<String>,
+        service: AccountService,
+        models: Arc<crate::dictation::catalog::Models>,
+    ) -> Result<Value, TransferError> {
+        let current = self.transfer_current(name).await.map_err(transfer_error)?;
+        let env = self.codex_environment();
+        let source_jsonl = current_source(&current, &env).to_string_lossy().into_owned();
+        let source_life = source_life_for_current(&current);
+        let request = Request {
+            credential_id,
+            source_life,
+            source_jsonl,
+            model,
+            effort,
+            when_idle: false,
+        };
+        if !request.valid() {
+            return Err(error("session_transfer_unknown_account").with_status(400));
+        }
+        self.transfer_with_quota_mode(name, request, service, models, true).await
+    }
+
     pub(crate) async fn transfer_to_codex(
         &self,
         name: &str,
         request: Request,
         service: AccountService,
         models: Arc<crate::dictation::catalog::Models>,
+    ) -> Result<Value, TransferError> {
+        self.transfer_with_quota_mode(name, request, service, models, false).await
+    }
+
+    async fn transfer_with_quota_mode(
+        &self,
+        name: &str,
+        request: Request,
+        service: AccountService,
+        models: Arc<crate::dictation::catalog::Models>,
+        cached_only: bool,
     ) -> Result<Value, TransferError> {
         let env = self.codex_environment();
         let store = store(&env.home);
@@ -605,7 +1188,7 @@ impl RuntimeRegistry {
             .await
             .map_err(|_| error("session_transfer_gate_unavailable").with_status(503))?;
         let result = self
-            .transfer_locked(name, request, service, models, &store)
+            .transfer_locked(name, request, service, models, &store, cached_only)
             .await;
         if !self.transfer_blocked(name).await {
             self.ingress().release_transfer(name);
@@ -620,6 +1203,7 @@ impl RuntimeRegistry {
         service: AccountService,
         models: Arc<crate::dictation::catalog::Models>,
         store: &Store,
+        cached_only: bool,
     ) -> Result<Value, TransferError> {
         let current = self
             .transfer_current(name)
@@ -633,20 +1217,32 @@ impl RuntimeRegistry {
         }
         let env = self.codex_environment();
         let source = current_source(&current,&env);
-        let source_life_matches = (!matches!(&current.life,Life::Antigravity{meta:None,..}) && request.source_life == format!("k:{}", current.spec.key))
+        let source_life_matches = request.source_life == format!("k:{}", current.spec.key)
             || matches!(&current.life,Life::Terminal{target} if request.source_life==format!("t:{}",target.binding.created))
-            || matches!(&current.life,Life::Antigravity{meta:None,..} if request.source_life == super::super::other_terminal::lifecycle_id(&current.spec.key,current.generation));
+            || matches!(&current.life,Life::Antigravity{meta:None,..} | Life::Kimi{..} if request.source_life == super::super::other_terminal::lifecycle_id(&current.spec.key,current.generation));
         if !source_life_matches
             || crate::accounts::catalog::resolved(&source)
                 != crate::accounts::catalog::resolved(Path::new(&request.source_jsonl))
         {
             return Err(error("session_transfer_source_changed"));
         }
-        let (permission, collaboration) = permission(&current)?;
-        if request.credential_id.starts_with("claude:") {
-            return self.transfer_to_claude(name,request,service,models,store,current,source).await;
+        let canonical = permission(&current)?;
+        match request.target() {
+            Some(Target::Claude) => {
+                return self.transfer_to_claude(name,request,service,models,store,current,source,canonical,cached_only).await;
+            }
+            Some(Target::Antigravity) => {
+                return self.transfer_to_antigravity(name,request,service,store,current,source,canonical,cached_only).await;
+            }
+            Some(Target::Kimi) => {
+                return self.transfer_to_kimi(name,request,service,store,current,source,canonical,cached_only).await;
+            }
+            Some(Target::Codex) => {}
+            // Quem chama já passou por `valid`; destino desconhecido nunca cai no Codex.
+            None => return Err(error("session_transfer_unknown_account").with_status(400)),
         }
-        let (account, codex_version) = check_target(&service, &request.credential_id).await?;
+        let (permission, collaboration) = map_to_codex_permission(canonical);
+        let (account, codex_version) = check_target(&service, &request.credential_id, cached_only).await?;
         let (catalog, _) = models
             .get(
                 &service,
@@ -665,7 +1261,8 @@ impl RuntimeRegistry {
         )
         .map_err(|_| error("session_transfer_invalid_model_choice"))?;
         let handoff = request.when_idle && self.handoff_held(name);
-        self.transfer_queue_empty(name, &current.spec.key, handoff).await?;
+        let held = handoff || self.limit_held(name);
+        self.transfer_queue_empty_for(name, &current.spec.key, handoff).await?;
         // Reconfere sob a mesma porta depois das consultas à conta.
         let fresh = self
             .transfer_current(name)
@@ -674,13 +1271,7 @@ impl RuntimeRegistry {
         if !unchanged_source(&current,&fresh,&self.codex_environment()) {
             return Err(error("session_transfer_source_changed"));
         }
-        let origin = json!({"name":name,"provider":current.spec.provider.name(),"cwd":current.spec.cwd,"jsonl":source,"session_id":current.sid,"key":current.spec.key,
-            "config_dir":if current.spec.provider == crate::session_open::AgentProvider::Antigravity {
-                crate::session_open::agents::agy_account(&current.spec.account).gemini_dir(&env.home).to_string_lossy().into_owned()
-            } else {current.spec.account.config_dir().map_or_else(||env.claude_base.to_string_lossy().into_owned(),str::to_owned)},
-            "headless":current.spec.surface==Surface::Headless,"model":current.spec.model,"effort":current.spec.effort,
-            "permission_mode":current.spec.permission_mode.map(PermissionMode::name),"previous_non_plan":current.previous_non_plan,
-            "subagent_model":current.spec.subagent_model,"jev":current.spec.jev});
+        let origin = origin_metadata(name, &current, &source, &env);
         let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
         let mut record = TransferRecord {
             id,
@@ -692,22 +1283,13 @@ impl RuntimeRegistry {
             destination_meta: None,
             boundary: None,
             error_code: None,
+            inline_pending: None,
         };
-        let root = match &current.life {
-            Life::Terminal { target } => i64::from(target.metadata.agent_pid),
-            Life::Headless { meta, .. } => meta["cano"]["pid"].as_i64().unwrap_or(0),
-            Life::Bare { pane_pid } => *pane_pid,
-            Life::Antigravity { root, .. } => *root,
-        };
+        let (root, original) = source_root_and_original(&current, &record.origin_meta);
         let lives = if root > 0 {
             processes(root)?
         } else {
             json!({})
-        };
-        let original = match &current.life {
-            Life::Headless { meta, .. } => meta.clone(),
-            Life::Antigravity { meta:Some(meta), .. } => meta.clone(),
-            _ => record.origin_meta.clone(),
         };
         store.prepare_runtime(&record.id, original, lives)?;
         let mut private = store.runtime(&record.id)?;
@@ -727,12 +1309,17 @@ impl RuntimeRegistry {
             record.phase=TransferPhase::SourceStopped;store.save(&record)?;
             // O que chegou à fila na espera é mais velho que o terminal do Codex, que só entrega o que nasceu depois dele.
             // A vida sem terminal já podou o que era de antes dela; a com terminal, não: o corte é o da folga dela.
-            if handoff {
+            if held {
                 let since=match &current.life {Life::Terminal{target}=>target.created-900.0,_=>0.0};
                 self.restamp_asleep(&current.spec.key,since,true).await.map_err(|_|error("session_transfer_queue_unavailable"))?;
             }
             self.capture_transfer_source(store,&mut record,&source,&current).await?;
-            let context=hangar_conversation_transfer::portable_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
+            let header = crate::session_open::baton::collect_dossier_header(
+                &current.spec.cwd,
+                current.spec.provider.name(),
+                &source.to_string_lossy(),
+            );
+            let context=hangar_conversation_transfer::portable_dossier_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),&header,hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
             if record.source.as_ref().is_none_or(|source|source.digest!=context.source_digest) {return Err(error("session_transfer_source_changed"));}
             hangar_conversation_transfer::verify_source(record.source.as_ref().unwrap())?;
             record.source.as_mut().unwrap().selected_uuids=context.selected_uuids.iter().cloned().collect();store.save(&record)?;
@@ -764,8 +1351,13 @@ impl RuntimeRegistry {
             }
             let mut next=current.spec.clone();next.provider=crate::session_open::AgentProvider::Codex;next.account=Account::Codex{account_id:account.id.clone()};next.account_source=crate::session_open::AccountSource::Explicit;next.model=Some(prepared.model.clone());next.effort=prepared.effort.clone();next.conversation=Some(prepared.thread_id.clone());next.permission_mode=PermissionMode::codex(permission);next.subagent_model=None;next.customizations=None;
             crate::session_open::record::write(&env.home,&next).map_err(|_|error("session_transfer_publish_failed"))?;
-            self.remove_claude_sidecar(name).await.map_err(|_|error("session_transfer_publish_failed"))?;
-            if current.spec.provider == crate::session_open::AgentProvider::Antigravity { self.finish_leave_headless(name,&current.spec.key).await; }
+            self.cleanup_origin_sidecar(
+                name,
+                &current,
+                crate::session_open::AgentProvider::Codex,
+                next.surface,
+            )
+            .await;
             let mut complete=record.clone();complete.phase=TransferPhase::Complete;
             crate::speech::history::transfer_history::verify_boundary(&serde_json::to_value(&complete).map_err(|_|error("session_transfer_invalid_record"))?,Path::new(&prepared.rollout_path),&account.home).map_err(|_|error("session_transfer_import_persistence_mismatch"))?;
             record.phase=TransferPhase::Complete;store.save(&record)?;
@@ -784,6 +1376,11 @@ impl RuntimeRegistry {
             return Err(cause);
         }
         outcome
+    }
+
+    async fn transfer_queue_empty_for(&self, name: &str, key: &str, handoff: bool) -> Result<(), TransferError> {
+        let held = handoff || self.limit_held(name);
+        self.transfer_queue_empty(name, key, held).await
     }
 
     /// Com a fila segurada para a troca, só a linha entregue e ainda não confirmada segura: a que espera
@@ -945,14 +1542,19 @@ impl RuntimeRegistry {
             &super::super::codex_sidecar::dir(&env.home),
             name,
         )).map_err(|_| error("session_transfer_import_cleanup_unconfirmed"))? {
-            if meta.get("transfer_id").and_then(Value::as_str) != Some(&record.id) {
-                return Err(error("session_transfer_source_changed"));
+            let is_origin_codex = spec.provider == crate::session_open::AgentProvider::Codex
+                && meta.get("key").and_then(Value::as_str) == Some(spec.key.as_str())
+                && private["source_stopped"] != true;
+            if !is_origin_codex {
+                if meta.get("transfer_id").and_then(Value::as_str) != Some(&record.id) {
+                    return Err(error("session_transfer_source_changed"));
+                }
+                self.watcher_ref()
+                    .ok_or_else(|| error("session_transfer_native_unavailable"))?
+                    .abort_transfer(self, name, &record.id)
+                    .await
+                    .map_err(|_| error("session_transfer_import_cleanup_unconfirmed"))?;
             }
-            self.watcher_ref()
-                .ok_or_else(|| error("session_transfer_native_unavailable"))?
-                .abort_transfer(self, name, &record.id)
-                .await
-                .map_err(|_| error("session_transfer_import_cleanup_unconfirmed"))?;
         }
         if let Some(source) = &record.source {
             hangar_conversation_transfer::verify_source(source)?;
@@ -970,6 +1572,15 @@ impl RuntimeRegistry {
             self.restore_antigravity_transfer(store,record,&private,&spec).await?;
             return Ok(spec.provider);
         }
+        if spec.provider == crate::session_open::AgentProvider::Codex {
+            self.restore_codex_transfer(record, &private, &spec).await?;
+            return Ok(spec.provider);
+        }
+        if spec.provider == crate::session_open::AgentProvider::Kimi {
+            self.restore_kimi_transfer(record, &private, &spec).await?;
+            return Ok(spec.provider);
+        }
+        self.cleanup_failed_destination(record, &spec).await?;
         let sid = record.origin_meta["session_id"]
             .as_str()
             .ok_or_else(|| error("session_transfer_invalid_record"))?
@@ -1033,79 +1644,272 @@ impl RuntimeRegistry {
 impl RuntimeRegistry {
     async fn transfer_current(&self, name:&str) -> Result<Current,RuntimeError> {
         use super::super::gateway::EntryHandle;
-        let Some(open) = self.writable(name).await.filter(|open| open.provider == "antigravity") else {
+        let Some(open) = self.writable(name).await else {
             return self.claude_current(name,BusyCheck::Refuse,false).await;
         };
+        if open.provider == "claude" {
+            return self.claude_current(name, BusyCheck::Refuse, false).await;
+        }
         if !open.healthy || open.busy { return Err(busy("erro_sessao_iniciando")); }
         let env = self.codex_environment();
-        let mut spec = crate::session_open::record::read(&env.home,&open.key)
-            .map_err(|_|refused("session_spec_read","o registro da sessão não foi lido"))?
-            .filter(|s|s.provider == crate::session_open::AgentProvider::Antigravity && s.name == name)
-            .ok_or_else(||refused("runtime_binding","a origem mudou"))?;
-        let (transcript,sid,meta,root) = match open.handle {
-            EntryHandle::OtherTerminal { target,handle } => {
-                let snapshot = handle.snapshot().await?;
-                let state = &snapshot["view"]["public_state"];
-                if state["state"] != "idle" || !state["question"].is_null() { return Err(busy("erro_sessao_trabalhando")); }
-                let left = self.antigravity_terminal_left(name,Some(spec.permission_mode.unwrap_or(PermissionMode::Manual))).await
-                    .ok_or_else(||refused("runtime_binding","a origem mudou"))??;
-                spec.permission_mode = Some(left.mode);
-                if let Some(model) = snapshot.pointer("/view/public_state/footer_model/name").and_then(Value::as_str).filter(|model|!model.is_empty()) {
-                    let footer = crate::terminal_state::AgyFooter {mode:None,model:model.into(),effort:snapshot.pointer("/view/public_state/footer_model/effort").and_then(Value::as_str).map(str::to_owned)};
-                    spec.model = Some(footer.model_id());
-                }
-                (target.transcript.clone(),left.conversation,None,target.agent_pid)
-            },
-            EntryHandle::Headless(handle) => {
-                let view = handle.view().await?;
-                if view["ready"] != true || view["alive"] != true { return Err(busy("erro_sessao_iniciando")); }
-                if view["in_progress"] == true { return Err(busy("erro_sessao_trabalhando")); }
-                if view["pending"].as_array().is_some_and(|rows|!rows.is_empty()) || !view["question"].is_null() {
+        let held = self.queue_held(name);
+        match open.provider.as_str() {
+            "antigravity" => {
+                let mut spec = crate::session_open::record::read(&env.home,&open.key)
+                    .map_err(|_|refused("session_spec_read","o registro da sessão não foi lido"))?
+                    .filter(|s|s.provider == crate::session_open::AgentProvider::Antigravity && s.name == name)
+                    .ok_or_else(||refused("runtime_binding","a origem mudou"))?;
+                let (transcript,sid,meta,root) = match open.handle {
+                    EntryHandle::OtherTerminal { target,handle } => {
+                        let snapshot = handle.snapshot().await?;
+                        let state = &snapshot["view"]["public_state"];
+                        if state["state"] != "idle" || !state["question"].is_null() { return Err(busy("erro_sessao_trabalhando")); }
+                        let conversation = hangar_antigravity::paths::conversation_of_transcript(&target.transcript)
+                            .ok_or_else(|| refused("lifecycle_conversation", "a conversa ainda não foi identificada"))?;
+                        let mode = if spec.permission_mode == Some(PermissionMode::BypassPermissions) {
+                            PermissionMode::BypassPermissions
+                        } else {
+                            let probe_mode = state["claude_permission_mode"]
+                                .as_str()
+                                .and_then(PermissionMode::antigravity)
+                                .or(spec.permission_mode)
+                                .unwrap_or(PermissionMode::Manual);
+                            let probe_id = format!("agy-transfer:{}", crate::mods::state::random_hex(8));
+                            let ready = handle
+                                .control(
+                                    probe_id,
+                                    "set_permission_mode".into(),
+                                    json!({"mode": probe_mode.name(), "reopen": true}),
+                                )
+                                .await?;
+                            if ready.disposition != crate::runtime::protocol::Disposition::Accepted
+                                || ready.payload["requires_reopen"] != true
+                            {
+                                let code = ready.payload["error_code"]
+                                    .as_str()
+                                    .unwrap_or("erro_permissao_leitura");
+                                return Err(RuntimeError::new(
+                                    code,
+                                    "a tela do Antigravity não permite fechar o terminal agora",
+                                ));
+                            }
+                            ready.payload["current"]
+                                .as_str()
+                                .and_then(PermissionMode::antigravity)
+                                .unwrap_or(probe_mode)
+                        };
+                        spec.permission_mode = Some(mode);
+                        if let Some(model) = snapshot.pointer("/view/public_state/footer_model/name").and_then(Value::as_str).filter(|model|!model.is_empty()) {
+                            let footer = crate::terminal_state::AgyFooter {mode:None,model:model.into(),effort:snapshot.pointer("/view/public_state/footer_model/effort").and_then(Value::as_str).map(str::to_owned)};
+                            spec.model = Some(footer.model_id());
+                        }
+                        (target.transcript.clone(),conversation,None,target.agent_pid)
+                    },
+                    EntryHandle::Headless(handle) => {
+                        let view = handle.view().await?;
+                        if view["ready"] != true || view["alive"] != true { return Err(busy("erro_sessao_iniciando")); }
+                        if view["in_progress"] == true { return Err(busy("erro_sessao_trabalhando")); }
+                        if view["pending"].as_array().is_some_and(|rows|!rows.is_empty()) || !view["question"].is_null() {
+                            return Err(busy("erro_sessao_esperando_resposta"));
+                        }
+                        let meta = self.antigravity_headless_meta(name).await.ok_or_else(||refused("runtime_binding","a origem mudou"))?;
+                        let sid = meta["conversation_id"].as_str().filter(|s|hangar_antigravity::paths::valid_conversation_id(s))
+                            .ok_or_else(||refused("lifecycle_conversation","a conversa ainda não foi identificada"))?.to_owned();
+                        let transcript = Path::new(meta["brain_dir"].as_str().ok_or_else(||refused("launch_meta","a pasta da conversa não foi identificada"))?)
+                            .join(&sid).join(".system_generated/logs/transcript_full.jsonl");
+                        spec.permission_mode = Some(super::super::antigravity_launch::stored_mode(&meta)?);
+                        if let Some(model) = meta["model"].as_str().filter(|model|!model.is_empty()) { spec.model = Some(model.into()); }
+                        let root = meta["cano"]["pid"].as_i64().unwrap_or(0);
+                        (transcript,sid,Some(meta),root)
+                    },
+                    _ => return Err(refused("runtime_binding","a origem mudou")),
+                };
+                if spec.read_only { return Err(refused("session_transfer_read_only","a sessão é somente leitura")); }
+                self.transfer_queue_empty(name,&spec.key,held).await.map_err(|_|busy("erro_fila_pendente"))?;
+                let previous_non_plan = if spec.permission_mode == Some(PermissionMode::Plan) { Some("manual".into()) } else { None };
+                Ok(Current { spec,sid,generation:open.generation,life:Life::Antigravity {transcript,meta,root},previous_non_plan,settings:None })
+            }
+            "codex" => {
+                let (view, headless) = match &open.handle {
+                    EntryHandle::Headless(handle) => (handle.view().await?, true),
+                    EntryHandle::CodexTerminal { handle, .. } => (handle.view().await?, false),
+                    _ => return Err(refused("runtime_binding", "a origem mudou")),
+                };
+                let engine_up = if headless { view["ready"] == true } else { view["connected"] == true };
+                if view["alive"] != true || !engine_up { return Err(busy("erro_sessao_iniciando")); }
+                if view["in_progress"] == true || view["deliverable"] == false { return Err(busy("erro_sessao_trabalhando")); }
+                let has_items = |v: &Value| v.as_array().is_some_and(|a| !a.is_empty()) || v.as_object().is_some_and(|o| !o.is_empty());
+                if has_items(&view["pending"]) || has_items(&view["async_questions"]) {
                     return Err(busy("erro_sessao_esperando_resposta"));
                 }
-                let meta = self.antigravity_headless_meta(name).await.ok_or_else(||refused("runtime_binding","a origem mudou"))?;
-                let sid = meta["conversation_id"].as_str().filter(|s|hangar_antigravity::paths::valid_conversation_id(s))
-                    .ok_or_else(||refused("lifecycle_conversation","a conversa ainda não foi identificada"))?.to_owned();
-                let transcript = Path::new(meta["brain_dir"].as_str().ok_or_else(||refused("launch_meta","a pasta da conversa não foi identificada"))?)
-                    .join(&sid).join(".system_generated/logs/transcript_full.jsonl");
-                spec.permission_mode = Some(super::super::antigravity_launch::stored_mode(&meta)?);
-                if let Some(model) = meta["model"].as_str().filter(|model|!model.is_empty()) { spec.model = Some(model.into()); }
-                let root = meta["cano"]["pid"].as_i64().unwrap_or(0);
-                (transcript,sid,Some(meta),root)
-            },
-            _ => return Err(refused("runtime_binding","a origem mudou")),
-        };
-        if spec.read_only { return Err(refused("session_transfer_read_only","a sessão é somente leitura")); }
-        self.transfer_queue_empty(name,&spec.key,false).await.map_err(|_|busy("erro_fila_pendente"))?;
-        let previous_non_plan = if spec.permission_mode == Some(PermissionMode::Plan) { Some("manual".into()) } else { None };
-        Ok(Current { spec,sid,generation:open.generation,life:Life::Antigravity {transcript,meta,root},previous_non_plan,settings:None })
+                let sidecar_path = super::super::codex_sidecar::path(&super::super::codex_sidecar::dir(&env.home), name);
+                let meta_map = tokio::task::spawn_blocking(move || super::super::codex_sidecar::read(&sidecar_path))
+                    .await
+                    .map_err(|_| refused("session_spec_read", "falha ao ler sidecar Codex"))?
+                    .map_err(|_| refused("session_spec_read", "sidecar Codex ilegível"))?
+                    .ok_or_else(|| refused("runtime_binding", "a origem mudou"))?;
+                let meta = Value::Object(meta_map);
+                if meta["key"].as_str() != Some(open.key.as_str()) {
+                    return Err(refused("runtime_binding", "a origem mudou"));
+                }
+                let sid = meta["thread_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| refused("lifecycle_conversation", "a conversa Codex ainda não foi identificada"))?
+                    .to_owned();
+                let rollout = PathBuf::from(
+                    meta["rollout_path"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| refused("lifecycle_conversation", "o rollout Codex ainda não existe"))?,
+                );
+                let codex_home = PathBuf::from(
+                    meta["codex_home"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| refused("launch_meta", "a conta Codex não foi identificada"))?,
+                );
+                let mut spec = crate::session_open::record::read(&env.home, &open.key)
+                    .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
+                    .filter(|s| s.provider == crate::session_open::AgentProvider::Codex && s.name == name)
+                    .unwrap_or_else(|| codex_spec_from_meta(name, &open.key, &meta));
+                spec.surface = if headless { Surface::Headless } else { Surface::Terminal };
+                if let Some(model) = view["model"].as_str().filter(|m| !m.is_empty()) {
+                    spec.model = Some(model.to_owned());
+                }
+                if let Some(effort) = view["effort"].as_str().filter(|e| !e.is_empty()) {
+                    spec.effort = Some(effort.to_owned());
+                }
+                let stored_perm = super::super::codex_launch::stored_mode(&meta).unwrap_or("Ask for approval");
+                let is_plan = view["mode"].as_str() == Some("plan");
+                let previous_non_plan = if is_plan {
+                    spec.permission_mode = Some(PermissionMode::Plan);
+                    Some(stored_perm.to_owned())
+                } else {
+                    spec.permission_mode = PermissionMode::codex(stored_perm).or(Some(PermissionMode::AskForApproval));
+                    None
+                };
+                if spec.read_only { return Err(refused("session_transfer_read_only", "a sessão é somente leitura")); }
+                self.transfer_queue_empty(name, &spec.key, held).await.map_err(|_| busy("erro_fila_pendente"))?;
+                let mut pids = Vec::new();
+                for field in ["app_pid", "tui_pid", "launcher_pid"] {
+                    if let Some(pid) = meta[field].as_i64().filter(|p| *p > 0) {
+                        pids.push(pid);
+                    }
+                }
+                let root = if headless {
+                    meta["cano"]["pid"].as_i64().unwrap_or(0)
+                } else {
+                    pids.first().copied().unwrap_or(0)
+                };
+                Ok(Current {
+                    spec,
+                    sid,
+                    generation: open.generation,
+                    life: Life::Codex { rollout, meta, codex_home, headless, root, pids },
+                    previous_non_plan,
+                    settings: None,
+                })
+            }
+            "kimi" => {
+                let EntryHandle::OtherTerminal { target, handle } = open.handle else {
+                    return Err(refused("runtime_binding", "a origem mudou"));
+                };
+                let snapshot = handle.snapshot().await?;
+                let state = &snapshot["view"]["public_state"];
+                if state["state"] != "idle" || !state["question"].is_null() {
+                    return Err(busy("erro_sessao_trabalhando"));
+                }
+                let sid = target.binding.conversation.clone();
+                if sid.is_empty() || !target.transcript.is_file() {
+                    return Err(refused("lifecycle_conversation", "a conversa Kimi ainda não foi identificada"));
+                }
+                let mut spec = crate::session_open::record::read(&env.home, &open.key)
+                    .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
+                    .filter(|s| s.provider == crate::session_open::AgentProvider::Kimi && s.name == name)
+                    .unwrap_or_else(|| {
+                        let info = crate::transcript::InternalInfo {
+                            provider: "kimi".into(),
+                            jsonl: Some(target.transcript.clone()),
+                            session_key: sid.clone(),
+                            history: json!({}),
+                            headless: false,
+                            lifecycle_id: Some(super::super::other_terminal::lifecycle_id(&open.key, open.generation)),
+                            cwd: Some(PathBuf::from(&target.cwd)),
+                        };
+                        kimi_spec_from_info(name, &open.key, &info)
+                    });
+                spec.surface = Surface::Terminal;
+                if let Some(mode_str) = state["kimi_permission_mode"].as_str() {
+                    spec.permission_mode = match mode_str {
+                        "yolo" => Some(PermissionMode::Yolo),
+                        "auto" => Some(PermissionMode::Auto),
+                        "manual" | "default" => None,
+                        _ => spec.permission_mode,
+                    };
+                }
+                if let Some(model) = state["model"].as_str().filter(|m| !m.is_empty()) {
+                    spec.model = Some(model.to_owned());
+                }
+                if spec.read_only { return Err(refused("session_transfer_read_only", "a sessão é somente leitura")); }
+                self.transfer_queue_empty(name, &spec.key, held).await.map_err(|_| busy("erro_fila_pendente"))?;
+                Ok(Current {
+                    spec,
+                    sid,
+                    generation: open.generation,
+                    life: Life::Kimi { transcript: target.transcript.clone(), root: target.agent_pid },
+                    previous_non_plan: None,
+                    settings: None,
+                })
+            }
+            _ => Err(refused("runtime_binding", "provedor não suportado na transferência")),
+        }
     }
 
     async fn capture_transfer_source(&self, store:&Store, record:&mut TransferRecord, source:&Path, current:&Current) -> Result<(),TransferError> {
-        let path = if current.spec.provider == crate::session_open::AgentProvider::Antigravity {
-            let raw = std::fs::read(source).map_err(|_|error("session_transfer_source_unreadable"))?;
-            let raw_path = store.base().join(format!("{}.antigravity.jsonl",record.id));
-            super::super::queue::atomic_write(&raw_path,&raw).map_err(|_|error("session_transfer_source_unreadable"))?;
-            let normalized = hangar_conversation_transfer::normalize_source(hangar_conversation_transfer::SourceProvider::Antigravity,&raw,&current.sid,&current.spec.cwd)?;
-            let mut private = store.runtime(&record.id)?;
-            private["source_digest"] = json!(digest(&raw));
-            store.write_runtime(&record.id,&private)?;
-            let path = store.base().join(format!("{}.origin.jsonl",record.id));
-            super::super::queue::atomic_write(&path,&normalized).map_err(|_|error("session_transfer_source_unreadable"))?;
-            path
-        } else if let Some(previous) = store.for_conversation("claude",&current.sid)? {
-            let row:hangar_api::session::SessionRow = serde_json::from_value(json!({"name":record.name,"provider":"claude","jsonl":source,
-                "conta":format!("claude:{}",current.spec.account.config_dir().map(str::to_owned).unwrap_or_else(||self.codex_environment().claude_base.to_string_lossy().into_owned())),"transfer_id":previous.id}))?;
-            let rows = crate::speech::history::transfer_history::portable_source_rows(&row,&self.codex_environment().home)
-                .map_err(|_|error("session_transfer_history_invalid"))?.ok_or_else(||error("session_transfer_history_invalid"))?;
-            let normalized = hangar_conversation_transfer::compose_snapshot(&rows)?;
-            let raw = std::fs::read(source).map_err(|_|error("session_transfer_source_unreadable"))?;
-            let mut private = store.runtime(&record.id)?; private["source_digest"] = json!(digest(&raw)); store.write_runtime(&record.id,&private)?;
-            let path = store.base().join(format!("{}.origin.jsonl",record.id));
-            super::super::queue::atomic_write(&path,&normalized).map_err(|_|error("session_transfer_source_unreadable"))?;
-            path
-        } else { source.to_owned() };
-        *record = store.capture_snapshot(record,&path,Vec::new())?;
+        let env = self.codex_environment();
+        let source_provider_str = current.spec.provider.name();
+        let codex_home = match &current.life {
+            Life::Codex { meta, .. } => meta["codex_home"].as_str(),
+            _ => None,
+        };
+        let claude_config_dir = current
+            .spec
+            .account
+            .config_dir()
+            .map(str::to_owned)
+            .unwrap_or_else(|| env.claude_base.to_string_lossy().into_owned());
+        let lifecycle_id = source_life_for_current(current);
+        let prepared = compose_source_bytes(
+            store,
+            &env.home,
+            &record.name,
+            current.spec.provider,
+            source,
+            &current.sid,
+            &current.spec.cwd,
+            &lifecycle_id,
+            codex_home,
+            Some(claude_config_dir.as_str()),
+        )?;
+        let path = match prepared {
+            Some((raw, normalized)) => {
+                if current.spec.provider != crate::session_open::AgentProvider::Claude {
+                    let raw_path = store.base().join(format!("{}.{source_provider_str}.jsonl", record.id));
+                    super::super::queue::atomic_write(&raw_path, &raw)
+                        .map_err(|_| error("session_transfer_source_unreadable"))?;
+                }
+                let mut private = store.runtime(&record.id)?;
+                private["source_digest"] = json!(digest(&raw));
+                store.write_runtime(&record.id, &private)?;
+                let path = store.base().join(format!("{}.origin.jsonl", record.id));
+                super::super::queue::atomic_write(&path, &normalized)
+                    .map_err(|_| error("session_transfer_source_unreadable"))?;
+                path
+            }
+            None => source.to_owned(),
+        };
+        *record = store.capture_snapshot_with_provider(record, &path, source_provider_str, Vec::new())?;
         Ok(())
     }
 
@@ -1120,17 +1924,7 @@ impl RuntimeRegistry {
             if digest(&raw) != expected { return Err(error("session_transfer_source_changed")); }
         }
         stop_recorded(&private["processes"]).await?;
-        if record.destination_meta.as_ref().is_some_and(|meta|meta["provider"] == "claude") {
-            self.drop_failed_headless(&record.name,&spec.key).await.map_err(transfer_error)?;
-            self.drop_failed_terminal(&record.name,&spec.key).await.map_err(transfer_error)?;
-            self.remove_claude_sidecar(&record.name).await.map_err(transfer_error)?;
-            // A tentativa que não passou do contexto importado sai: sem isso o Arquivo, a busca e o /resume veem uma conversa órfã.
-            let destination = record.destination_meta.as_ref().and_then(|meta|meta["jsonl"].as_str());
-            let prefix = record.boundary.as_ref().and_then(|boundary|boundary.prefix_digest.as_deref());
-            if let (Some(path),Some(prefix)) = (destination,prefix) && std::fs::read(path).is_ok_and(|raw|digest(&raw) == prefix) {
-                std::fs::remove_file(path).map_err(|_|error("session_transfer_restore_failed"))?;
-            }
-        }
+        self.cleanup_failed_destination(record, spec).await?;
         crate::session_open::record::write(&env.home,spec).map_err(|_|error("session_transfer_restore_failed"))?;
         if spec.surface == Surface::Headless {
             let mut meta = private["original"].clone();
@@ -1186,8 +1980,7 @@ impl RuntimeRegistry {
 
 impl RuntimeRegistry {
     async fn transfer_to_claude(&self,name:&str,request:Request,service:AccountService,models:Arc<crate::dictation::catalog::Models>,store:&Store,
-        current:Current,source:PathBuf) -> Result<Value,TransferError> {
-        if current.spec.provider != crate::session_open::AgentProvider::Antigravity || request.when_idle { return Err(error("session_transfer_source_changed")); }
+        mut current:Current,source:PathBuf,canonical:CanonicalPermission,cached_only:bool) -> Result<Value,TransferError> {
         let catalog = service.claude_catalog().map_err(|_|error("session_transfer_account_unavailable"))?;
         let path = catalog.as_array().into_iter().flatten().filter_map(|row|row["path"].as_str())
             .find(|p|format!("claude:{}",crate::accounts::catalog::resolved(Path::new(p)).display()) == request.credential_id)
@@ -1195,56 +1988,70 @@ impl RuntimeRegistry {
         if !crate::accounts::claude_refresh::has_login(Path::new(&path)) { return Err(error("session_transfer_login_required")); }
         let key = crate::accounts::AccountKey::new(crate::accounts::Provider::Claude,Path::new(&path)).map_err(|_|error("session_transfer_unknown_account"))?;
         let _account_guard = service.locks.try_acquire(&key,crate::accounts::GuardMode::Shared).map_err(|_|error("session_transfer_account_unavailable"))?;
-        let quotas = service.quotas(None,false,false).await.map_err(|_|error("session_transfer_account_unavailable"))?;
+        let quotas = service.quotas(None,false,cached_only).await.map_err(|_|error("session_transfer_account_unavailable"))?;
         if quotas.as_array().into_iter().flatten().filter(|row|row["id"] == request.credential_id && row["estado"] == "lida")
             .any(|row|row["janelas"].as_array().into_iter().flatten().any(|w|w["por_modelo"] != true && w["pct"].as_f64().is_some_and(|pct|pct >= 99.))) {
             return Err(error("session_transfer_account_full"));
         }
-        let (catalog,_) = models.get(&service,&tokio::sync::Semaphore::new(1),"claude",Path::new(&path),false).await
-            .map_err(|_|error("session_transfer_native_unavailable"))?;
-        crate::dictation::catalog::validate(&catalog,request.model.as_deref(),request.effort.as_deref(),None)
-            .map_err(|_|error("session_transfer_invalid_model_choice"))?;
-        if request.model.is_none() { return Err(error("session_transfer_invalid_model_choice")); }
-        self.transfer_queue_empty(name,&current.spec.key,false).await?;
+        if request.model.is_some() || request.effort.is_some() {
+            let (catalog,_) = models.get(&service,&tokio::sync::Semaphore::new(1),"claude",Path::new(&path),false).await
+                .map_err(|_|error("session_transfer_native_unavailable"))?;
+            crate::dictation::catalog::validate(&catalog,request.model.as_deref(),request.effort.as_deref(),None)
+                .map_err(|_|error("session_transfer_invalid_model_choice"))?;
+        }
+        let handoff = request.when_idle && self.handoff_held(name);
+        let held = handoff || self.limit_held(name);
+        self.transfer_queue_empty_for(name,&current.spec.key,handoff).await?;
         let env = self.codex_environment();
         let id = crate::session_open::open::new_session_id();
+        let (claude_mode, prev_non_plan) = map_to_claude_permission(canonical);
         let mut next = current.spec.clone();
         next.provider = crate::session_open::AgentProvider::Claude;
+        next.surface = target_surface(current.spec.surface, crate::session_open::AgentProvider::Claude);
         next.account = Account::Claude {config_dir:path.clone()};
         next.account_source = crate::session_open::AccountSource::Explicit;
         next.model = request.model.clone(); next.effort = request.effort.clone(); next.service_tier = None;
+        next.permission_mode = Some(claude_mode);
         next.conversation = Some(id.clone()); next.subagent_model = None; next.customizations = None; next.code_mode = false;
         let (checked_env,mut checked,handle) = (env.clone(),next,tokio::runtime::Handle::current());
         let (next,mut warnings) = tokio::task::spawn_blocking(move || preflight(&checked_env,&mut checked,None,handle,false).map(|warnings|(checked,warnings)))
             .await.map_err(|_|error("session_transfer_native_unavailable"))?.map_err(destination_error)?;
-        if next.model != request.model {return Err(error("session_transfer_invalid_model_choice"));}
+        if request.model.is_some() && next.model != request.model {return Err(error("session_transfer_invalid_model_choice"));}
         warnings.extend(reconcile_account(&env,next.account.config_dir(),&next.cwd).await.map_err(destination_error)?);
         let fresh = self.transfer_current(name).await.map_err(transfer_error)?;
         if !unchanged_source(&current,&fresh,&env) {return Err(error("session_transfer_source_changed"));}
         let destination = super::super::claude_launch::transcript(&env,&next,&id);
         if destination.exists() { return Err(error("session_transfer_source_changed")); }
+        let origin = origin_metadata(name, &current, &source, &env);
         let mut record = TransferRecord {id:id.clone(),name:name.into(),source_life:request.source_life.clone(),phase:TransferPhase::Preparing,source:None,
-            origin_meta:json!({"name":name,"provider":"antigravity","cwd":current.spec.cwd,"jsonl":source,"session_id":current.sid,"key":current.spec.key,
-                "config_dir":crate::session_open::agents::agy_account(&current.spec.account).gemini_dir(&env.home),
-                "headless":current.spec.surface == Surface::Headless,"model":current.spec.model,"permission_mode":current.spec.permission_mode.map(PermissionMode::name)}),
+            origin_meta:origin,
             destination_meta:Some(json!({"name":name,"provider":"claude","cwd":next.cwd,"key":next.key,"jsonl":destination,"session_id":id,
                 "config_dir":path,"headless":next.surface == Surface::Headless,"model":next.model,"effort":next.effort,"lifecycle_id":format!("k:{}",next.key),"transfer_id":id})),
-            boundary:None,error_code:None};
-        let (root,original) = match &current.life {
-            Life::Antigravity {root,meta,..} => (*root,meta.clone().unwrap_or_else(||record.origin_meta.clone())),
-            _ => return Err(error("session_transfer_source_changed")),
-        };
+            boundary:None,error_code:None,inline_pending:None};
+        let (root, original) = source_root_and_original(&current, &record.origin_meta);
         store.prepare_runtime(&id,original,if root > 0 {processes(root)?} else {json!({})})?;
         let mut private = store.runtime(&id)?;
-        private["spec"] = serde_json::to_value(&current.spec)?; private["source_provider"] = json!("antigravity");
+        private["spec"] = serde_json::to_value(&current.spec)?; private["source_provider"] = json!(current.spec.provider.name());
         private["source_path"] = json!(source); if root > 0 {private["root_pid"] = json!(root);}
         store.write_runtime(&id,&private)?; store.save(&record)?;
+        if let Some(prev) = prev_non_plan {
+            current.previous_non_plan = Some(prev.to_owned());
+        }
         let outcome = async {
-            self.stop_claude(name,&current,Surface::Terminal).await.map_err(|_|error("session_transfer_source_not_stopped"))?;
+            self.stop_claude(name,&current,next.surface).await.map_err(|_|error("session_transfer_source_not_stopped"))?;
             private["source_stopped"] = json!(true); store.write_runtime(&id,&private)?;
             record.phase = TransferPhase::SourceStopped; store.save(&record)?;
+            if held {
+                let since = match &current.life { Life::Terminal { target } => target.created - 900.0, _ => 0.0 };
+                self.restamp_asleep(&current.spec.key, since, true).await.map_err(|_| error("session_transfer_queue_unavailable"))?;
+            }
             self.capture_transfer_source(store,&mut record,&source,&current).await?;
-            let context = hangar_conversation_transfer::portable_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
+            let header = crate::session_open::baton::collect_dossier_header(
+                &current.spec.cwd,
+                current.spec.provider.name(),
+                &source.to_string_lossy(),
+            );
+            let context = hangar_conversation_transfer::portable_dossier_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),&header,hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
             record.source.as_mut().unwrap().selected_uuids = context.selected_uuids.iter().cloned().collect();
             if context.omitted_images > 0 && let Some(meta) = record.destination_meta.as_mut() {meta["images_omitted"] = json!(true);}
             let raw = hangar_conversation_transfer::claude_history(&context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?;
@@ -1257,7 +2064,9 @@ impl RuntimeRegistry {
             record.phase = TransferPhase::Publishing; store.save(&record)?;
             crate::session_open::record::write(&env.home,&next).map_err(|_|error("session_transfer_publish_failed"))?;
             self.start_claude(name,&next,start,&id).await.map_err(destination_error)?;
-            self.finish_leave_headless(name,&current.spec.key).await;
+            if current.spec.provider == crate::session_open::AgentProvider::Antigravity {
+                self.finish_leave_headless(name,&current.spec.key).await;
+            }
             record.phase = TransferPhase::Complete; store.save(&record)?;
             Ok(json!({"ok":true,"provider":"claude","conta":request.credential_id,"model":next.model,"effort":next.effort,"transfer_id":id,"warnings":warnings,"images_omitted":context.omitted_images > 0}))
         }.await;
@@ -1320,7 +2129,7 @@ esac
         spec.provider = crate::session_open::AgentProvider::Antigravity;spec.surface = Surface::Terminal;spec.account = Account::Antigravity {gemini_home:None};
         origin["provider"] = json!("antigravity");
         let record = TransferRecord {id:"01234567-89ab-4cde-8fab-0123456789ab".into(),name:"session".into(),source_life:format!("k:{key}"),
-            phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:Some(json!({"provider":"claude","key":key,"session_id":"22345678-1234-4234-8234-123456789abc"})),boundary:None,error_code:None};
+            phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:Some(json!({"provider":"claude","key":key,"session_id":"22345678-1234-4234-8234-123456789abc"})),boundary:None,error_code:None,inline_pending:None};
         let store = store(home);store.save(&record).unwrap();store.prepare_runtime(&record.id,origin,json!({})).unwrap();
         let mut private = store.runtime(&record.id).unwrap();private["spec"] = serde_json::to_value(spec).unwrap();private["source_stopped"] = json!(true);store.write_runtime(&record.id,&private).unwrap();
         let mut command = tokio::process::Command::new("/usr/bin/cat");
@@ -1368,7 +2177,7 @@ esac
         spec.account = Account::Antigravity {gemini_home:None};spec.permission_mode = Some(PermissionMode::Manual);
         origin["provider"] = json!("antigravity");origin["permission_mode"] = json!("manual");
         let record = TransferRecord {id:"01234567-89ab-4cde-8fab-0123456789ab".into(),name:"session".into(),source_life:format!("k:{key}"),
-            phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:None,boundary:None,error_code:None};
+            phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:None,boundary:None,error_code:None,inline_pending:None};
         let store = store(home);store.save(&record).unwrap();store.prepare_runtime(&record.id,origin,json!({})).unwrap();
         let mut private = store.runtime(&record.id).unwrap();private["spec"] = serde_json::to_value(spec).unwrap();private["source_stopped"] = json!(true);store.write_runtime(&record.id,&private).unwrap();
         assert!(runtime.recover_transfer(record).await.is_err(),"abertura recusada não confirma a restauração");
@@ -1436,6 +2245,7 @@ esac
             destination_meta: None,
             boundary: None,
             error_code: None,
+            inline_pending: None,
         };
         let store = store(home);
         store.save(&record).unwrap();
@@ -1487,6 +2297,7 @@ esac
             destination_meta: None,
             boundary: None,
             error_code: None,
+            inline_pending: None,
         };
         let store = store(home);
         store.save(&record).unwrap();
@@ -1524,6 +2335,7 @@ esac
             destination_meta: None,
             boundary: None,
             error_code: None,
+            inline_pending: None,
         };
         let store = store(home);
         store.save(&record).unwrap();
@@ -1569,6 +2381,7 @@ esac
                 destination_meta: None,
                 boundary: None,
                 error_code: None,
+                inline_pending: None,
             };
             let store = store(home);
             store.save(&record).unwrap();
@@ -1609,6 +2422,7 @@ esac
             destination_meta: None,
             boundary: None,
             error_code: None,
+            inline_pending: None,
         };
         let broken = record("21234567-89ab-4cde-8fab-0123456789ab", "broken");
         let healthy = record("31234567-89ab-4cde-8fab-0123456789ab", "recoverable");
@@ -1696,7 +2510,524 @@ esac
         wrong["config_dir"] = json!("/claude");
         assert!(serde_json::from_value::<Request>(wrong).is_err());
         let mut wrong = base;
-        wrong["credential_id"] = json!("kimi:/account");
+        wrong["credential_id"] = json!("pi:/account");
         assert!(!serde_json::from_value::<Request>(wrong).unwrap().valid());
+    }
+
+    #[test]
+    fn dispatch_and_validation_classify_the_same_target() {
+        for (cred, expected) in [
+            ("claude:/home/u/.claude", Some(Target::Claude)),
+            ("codex:/home/u/.codex", Some(Target::Codex)),
+            ("antigravity:/home/u/.gemini", Some(Target::Antigravity)),
+            ("kimi:managed:kimi-code", Some(Target::Kimi)),
+            ("pi:/x", None),
+            ("codex: ", None),
+        ] {
+            assert_eq!(target(cred), expected, "{cred}");
+            let body = json!({"credential_id":cred,"source_life":"k:key","source_jsonl":"/source.jsonl"});
+            assert_eq!(serde_json::from_value::<Request>(body).unwrap().valid(), expected.is_some(), "{cred}");
+        }
+    }
+
+    #[test]
+    fn transfer_body_accepts_all_four_harness_credential_prefixes() {
+        for cred in [
+            "claude:/home/u/.claude",
+            "codex:/home/u/.codex",
+            "antigravity:/home/u/.gemini",
+            "kimi:managed:kimi-code",
+        ] {
+            let body = json!({
+                "credential_id": cred,
+                "source_life": "k:key",
+                "source_jsonl": "/source.jsonl"
+            });
+            assert!(
+                serde_json::from_value::<Request>(body).unwrap().valid(),
+                "credencial {cred} deve ser aceita"
+            );
+        }
+        for bad in ["pi:/x", "omp:/x", "claude:", "codex:", "antigravity:", "kimi:", ""] {
+            let body = json!({
+                "credential_id": bad,
+                "source_life": "k:key",
+                "source_jsonl": "/source.jsonl"
+            });
+            assert!(
+                !serde_json::from_value::<Request>(body).unwrap().valid(),
+                "credencial inválida {bad:?} deve ser recusada"
+            );
+        }
+    }
+
+    #[test]
+    fn dossier_header_collector_reads_plan_and_tolerates_non_git_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("source.jsonl");
+        std::fs::write(
+            &transcript,
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"docs/superpowers/plans/2026-12-02-plano.md\"}}]}}\n",
+        )
+        .unwrap();
+        let header = crate::session_open::baton::collect_dossier_header(
+            &dir.path().to_string_lossy(),
+            "claude",
+            &transcript.to_string_lossy(),
+        );
+        assert_eq!(header.cwd, dir.path().to_string_lossy());
+        assert_eq!(header.source_provider, "claude");
+        assert_eq!(header.source_path, transcript.to_string_lossy());
+        assert_eq!(header.git_branch, None);
+        assert!(header.modified_files.is_empty());
+        assert_eq!(
+            header.active_plan.as_deref(),
+            Some("docs/superpowers/plans/2026-12-02-plano.md")
+        );
+    }
+
+    #[test]
+    fn permission_and_surface_mapping_covers_all_four_harnesses_without_escalation() {
+        use crate::session_open::AgentProvider as P;
+        // Bypass <-> Full Access <-> bypassPermissions <-> yolo
+        let bypass = canonical_permission(P::Codex, Some(PermissionMode::FullAccess), None).unwrap();
+        assert_eq!(map_to_claude_permission(bypass), (PermissionMode::BypassPermissions, None));
+        assert_eq!(map_to_codex_permission(bypass), ("Full Access", "default"));
+        assert_eq!(map_to_antigravity_permission(bypass), PermissionMode::BypassPermissions);
+        assert_eq!(map_to_kimi_permission(bypass), Some(PermissionMode::Yolo));
+
+        // Auto/Edits <-> Approve for me <-> acceptEdits <-> auto
+        let edits = canonical_permission(P::Kimi, Some(PermissionMode::Auto), None).unwrap();
+        assert_eq!(map_to_claude_permission(edits), (PermissionMode::AcceptEdits, None));
+        assert_eq!(map_to_codex_permission(edits), ("Approve for me", "default"));
+        assert_eq!(map_to_antigravity_permission(edits), PermissionMode::AcceptEdits);
+        assert_eq!(map_to_kimi_permission(edits), Some(PermissionMode::Auto));
+
+        // Manual <-> Ask for approval <-> manual <-> None (manual no Kimi)
+        let manual = canonical_permission(P::Kimi, None, None).unwrap();
+        assert_eq!(map_to_claude_permission(manual), (PermissionMode::Manual, None));
+        assert_eq!(map_to_codex_permission(manual), ("Ask for approval", "default"));
+        assert_eq!(map_to_antigravity_permission(manual), PermissionMode::Manual);
+        assert_eq!(map_to_kimi_permission(manual), None);
+
+        // Plan preserva plan onde suportado e cai no previous_non_plan (sem escalar) no Kimi
+        let plan = canonical_permission(P::Claude, Some(PermissionMode::Plan), Some("acceptEdits")).unwrap();
+        assert_eq!(map_to_claude_permission(plan), (PermissionMode::Plan, Some("acceptEdits")));
+        assert_eq!(map_to_codex_permission(plan), ("Approve for me", "plan"));
+        assert_eq!(map_to_antigravity_permission(plan), PermissionMode::Plan);
+        assert_eq!(map_to_kimi_permission(plan), Some(PermissionMode::Auto));
+
+        // Superfície: Kimi sempre Terminal; Antigravity terminal + Manual lança em Plan
+        assert_eq!(target_surface(Surface::Headless, P::Kimi), Surface::Terminal);
+        assert_eq!(target_surface(Surface::Headless, P::Antigravity), Surface::Headless);
+        assert_eq!(target_surface(Surface::Terminal, P::Codex), Surface::Terminal);
+        assert_eq!(
+            antigravity_launch_permission(Surface::Terminal, PermissionMode::Manual),
+            PermissionMode::Plan
+        );
+        assert_eq!(
+            antigravity_launch_permission(Surface::Headless, PermissionMode::Manual),
+            PermissionMode::Manual
+        );
+    }
+
+    #[tokio::test]
+    async fn transfer_queue_empty_accepts_waiting_rows_when_limit_held_is_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let env = crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home.to_string_lossy().into_owned())].into(),
+        );
+        let queue_dir = env.claude_base.join(".hangar-queue");
+        let key = "11111111111111111111111111111111";
+        let (state_path, _) = crate::runtime::codex_terminal::queue_files(&queue_dir, key);
+        std::fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &state_path,
+            json!({
+                "rows": [
+                    {"id": "q1", "text": "esperando na fila", "delivered": false, "confirmed": false}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(env);
+        // Sem hold, fila pendente bloqueia
+        assert!(runtime.transfer_queue_empty_for("sess", key, false).await.is_err());
+        // Com limit_held ativo, fila esperando é permitida (será drenada no destino)
+        runtime.hold_limit_for_test("sess");
+        assert!(runtime.transfer_queue_empty_for("sess", key, false).await.is_ok());
+        // Mas linha entregue e não confirmada continua bloqueando mesmo com limit_held
+        std::fs::write(
+            &state_path,
+            json!({
+                "rows": [
+                    {"id": "q2", "text": "em voo", "delivered": true, "confirmed": false}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(runtime.transfer_queue_empty_for("sess", key, false).await.is_err());
+    }
+
+    #[test]
+    fn chained_transfer_from_codex_keeps_previous_origin_marker_and_only_new_codex_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+
+        let prev_source = home.join("prev_claude.jsonl");
+        let prev_bytes = format!(
+            "{}\n{}\n",
+            json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Pedido original no Claude"}]}}),
+            json!({"uuid":"a1","parentUuid":"u1","type":"assistant","timestamp":"2026-12-02T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Resposta original no Claude"}]}}),
+        )
+        .into_bytes();
+        std::fs::write(&prev_source, &prev_bytes).unwrap();
+
+        let codex_home = home.join(".codex-a");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let rollout = codex_home.join("rollout-2026-12-02T10-01-00-11111111-1111-4111-8111-111111111111.jsonl");
+        let prefix = format!(
+            "{}\n{}\n",
+            json!({"timestamp":"2026-12-02T10:00:59Z","type":"session_meta","payload":{"id":"11111111-1111-4111-8111-111111111111","cwd":"/tmp/repo"}}),
+            json!({"timestamp":"2026-12-02T10:01:00Z","type":"response_item","payload":{"id":"seed-prefix","type":"message","role":"user","content":[{"type":"input_text","text":"COPIA_INJETADA_NO_PREFIXO"}]}})
+        )
+        .into_bytes();
+        let active = format!(
+            "{}\n{}\n{}\n",
+            json!({"timestamp":"2026-12-02T10:01:01Z","type":"response_item","payload":{"id":"imp-1","type":"message","role":"user","content":[{"type":"input_text","text":"COPIA_IMPORTADA_ITEM_ID"}]}}),
+            json!({"timestamp":"2026-12-02T10:02:00Z","type":"response_item","payload":{"id":"new-u","type":"message","role":"user","content":[{"type":"input_text","text":"Novo passo no Codex"}]}}),
+            json!({"timestamp":"2026-12-02T10:02:05Z","type":"response_item","payload":{"id":"new-a","type":"message","role":"assistant","content":[{"type":"output_text","text":"Feito no Codex"}]}}),
+        )
+        .into_bytes();
+        let mut full_rollout = prefix.clone();
+        full_rollout.extend_from_slice(&active);
+        std::fs::write(&rollout, &full_rollout).unwrap();
+
+        let prev_id = "11111111-1111-4111-8111-111111111111";
+        store
+            .save(&TransferRecord {
+                id: prev_id.into(),
+                name: "sess-chain".into(),
+                source_life: "k:old".into(),
+                phase: TransferPhase::Complete,
+                source: Some(hangar_conversation_transfer::ConversationSource {
+                    path: prev_source.to_string_lossy().into_owned(),
+                    provider: "claude".into(),
+                    digest: digest(&prev_bytes),
+                    selected_uuids: vec!["u1".into(), "a1".into()],
+                }),
+                origin_meta: json!({"provider":"claude","model":"opus","key":"old"}),
+                destination_meta: Some(json!({
+                    "provider": "codex",
+                    "model": "gpt-6.2-sol",
+                    "key": "codex-key",
+                    "lifecycle_id": "k:codex-key",
+                    "codex_home": codex_home.to_string_lossy(),
+                    "thread_id": "11111111-1111-4111-8111-111111111111",
+                    "rollout_path": rollout.to_string_lossy(),
+                })),
+                boundary: Some(ImportBoundary {
+                    thread_id: "11111111-1111-4111-8111-111111111111".into(),
+                    rollout_path: rollout.to_string_lossy().into_owned(),
+                    min_offset: prefix.len() as u64,
+                    imported_item_ids: vec!["imp-1".into()],
+                    prefix_digest: Some(digest(&prefix)),
+                }),
+                error_code: None,
+                inline_pending: None,
+            })
+            .unwrap();
+
+        let (_, normalized) = compose_source_bytes(
+            &store,
+            home,
+            "sess-chain",
+            crate::session_open::AgentProvider::Codex,
+            &rollout,
+            "11111111-1111-4111-8111-111111111111",
+            "/tmp/repo",
+            "k:codex-key",
+            Some(&codex_home.to_string_lossy()),
+            None,
+        )
+        .unwrap()
+        .expect("snapshot encadeado saindo do Codex");
+
+        let text = String::from_utf8(normalized).unwrap();
+        assert!(text.contains("Pedido original no Claude"), "deve preservar origem anterior: {text}");
+        assert!(text.contains("\"subtype\":\"hangar_handoff\""), "deve incluir marcador hangar_handoff: {text}");
+        assert!(text.contains("Novo passo no Codex"), "deve incluir turno novo do Codex: {text}");
+        assert!(text.contains("Feito no Codex"), "deve incluir resposta nova do Codex: {text}");
+        assert!(!text.contains("COPIA_INJETADA_NO_PREFIXO"), "não pode duplicar prefixo importado: {text}");
+        assert!(!text.contains("COPIA_IMPORTADA_ITEM_ID"), "não pode duplicar imported_item_ids: {text}");
+    }
+
+    #[test]
+    fn chained_transfer_from_antigravity_and_kimi_keeps_previous_origin_marker_and_strips_inline_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+
+        let prev_source = home.join("prev_claude.jsonl");
+        let prev_bytes = format!(
+            "{}\n{}\n",
+            json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Origem no Claude"}]}}),
+            json!({"uuid":"a1","parentUuid":"u1","type":"assistant","timestamp":"2026-12-02T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Resposta no Claude"}]}}),
+        )
+        .into_bytes();
+        std::fs::write(&prev_source, &prev_bytes).unwrap();
+
+        // Caso 1: saída de Antigravity
+        let agy_conv = "904fd70e-847b-49ed-9999-a13d7a4d9a98";
+        let agy_path = home.join(agy_conv).join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(agy_path.parent().unwrap()).unwrap();
+        let agy_prompt = "<hangar-handoff-context transfer_id=\"22222222-2222-4222-8222-222222222222\">\nDOSSIE_ANTIGRAVITY\n</hangar-handoff-context>\n\nSiga no módulo C";
+        std::fs::write(
+            &agy_path,
+            format!(
+                "{}\n{}\n",
+                json!({"step_index":0,"type":"USER_INPUT","created_at":"2026-12-02T10:05:00Z","content":format!("<USER_REQUEST>{agy_prompt}</USER_REQUEST>")}),
+                json!({"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-02T10:05:05Z","content":"Avançando no Antigravity"}),
+            ),
+        )
+        .unwrap();
+        store
+            .save(&TransferRecord {
+                id: "22222222-2222-4222-8222-222222222222".into(),
+                name: "sess-agy".into(),
+                source_life: "k:old1".into(),
+                phase: TransferPhase::Complete,
+                source: Some(hangar_conversation_transfer::ConversationSource {
+                    path: prev_source.to_string_lossy().into_owned(),
+                    provider: "claude".into(),
+                    digest: digest(&prev_bytes),
+                    selected_uuids: vec!["u1".into(), "a1".into()],
+                }),
+                origin_meta: json!({"provider":"claude","model":"opus","key":"old1"}),
+                destination_meta: Some(json!({"provider":"antigravity","model":"gemini-4-neon","key":"agy1","lifecycle_id":"k:agy1"})),
+                boundary: Some(ImportBoundary {
+                    thread_id: agy_conv.into(),
+                    rollout_path: agy_path.to_string_lossy().into_owned(),
+                    min_offset: 0,
+                    imported_item_ids: Vec::new(),
+                    prefix_digest: None,
+                }),
+                error_code: None,
+                inline_pending: None,
+            })
+            .unwrap();
+
+        let (_, agy_norm) = compose_source_bytes(
+            &store,
+            home,
+            "sess-agy",
+            crate::session_open::AgentProvider::Antigravity,
+            &agy_path,
+            agy_conv,
+            "/tmp/repo",
+            "k:agy1",
+            None,
+            None,
+        )
+        .unwrap()
+        .expect("snapshot encadeado saindo do Antigravity");
+        let agy_text = String::from_utf8(agy_norm).unwrap();
+        assert!(agy_text.contains("Origem no Claude"), "Antigravity deve preservar origem anterior: {agy_text}");
+        assert!(agy_text.contains("\"subtype\":\"hangar_handoff\""), "Antigravity deve incluir marcador handoff: {agy_text}");
+        assert!(agy_text.contains("Siga no módulo C"), "Antigravity deve incluir turno novo: {agy_text}");
+        assert!(!agy_text.contains("DOSSIE_ANTIGRAVITY"), "Antigravity deve remover dossiê inline: {agy_text}");
+
+        // Caso 2: saída de Kimi (sem boundary prévio, resolvido pela vida da sessão)
+        let kimi_conv = "session_12345678-1234-4234-8234-123456789abc";
+        let kimi_path = home.join("kimi").join(kimi_conv).join("agents/main/wire.jsonl");
+        std::fs::create_dir_all(kimi_path.parent().unwrap()).unwrap();
+        let kimi_prompt = "<hangar-handoff-context transfer_id=\"33333333-3333-4333-8333-333333333333\">\nDOSSIE_KIMI\n</hangar-handoff-context>\n\nConclua o módulo D";
+        std::fs::write(
+            &kimi_path,
+            format!(
+                "{}\n{}\n",
+                json!({"type":"context.append_message","time":1767225700000_i64,"message":{"id":"m1","role":"user","origin":{"kind":"user"},"content":[{"type":"text","text":kimi_prompt}]}}),
+                json!({"type":"context.append_loop_event","time":1767225705000_i64,"event":{"uuid":"e1","type":"content.part","part":{"type":"text","text":"Concluído no Kimi"}}}),
+            ),
+        )
+        .unwrap();
+        let kimi_key = "abcdef0123456789abcdef0123456789";
+        store
+            .save(&TransferRecord {
+                id: "33333333-3333-4333-8333-333333333333".into(),
+                name: "sess-kimi".into(),
+                source_life: "k:old2".into(),
+                phase: TransferPhase::Complete,
+                source: Some(hangar_conversation_transfer::ConversationSource {
+                    path: prev_source.to_string_lossy().into_owned(),
+                    provider: "claude".into(),
+                    digest: digest(&prev_bytes),
+                    selected_uuids: vec!["u1".into(), "a1".into()],
+                }),
+                origin_meta: json!({"provider":"claude","model":"opus","key":"old2"}),
+                destination_meta: Some(json!({"provider":"kimi","model":"kimi-k3.1","key":kimi_key,"lifecycle_id":format!("k:{kimi_key}")})),
+                boundary: None,
+                error_code: None,
+                inline_pending: None,
+            })
+            .unwrap();
+
+        let (_, kimi_norm) = compose_source_bytes(
+            &store,
+            home,
+            "sess-kimi",
+            crate::session_open::AgentProvider::Kimi,
+            &kimi_path,
+            kimi_conv,
+            "/tmp/repo",
+            &format!("k:{kimi_key}:g:1"),
+            None,
+            None,
+        )
+        .unwrap()
+        .expect("snapshot encadeado saindo do Kimi");
+        let kimi_text = String::from_utf8(kimi_norm).unwrap();
+        assert!(kimi_text.contains("Origem no Claude"), "Kimi deve preservar origem anterior: {kimi_text}");
+        assert!(kimi_text.contains("\"subtype\":\"hangar_handoff\""), "Kimi deve incluir marcador handoff: {kimi_text}");
+        assert!(kimi_text.contains("Conclua o módulo D"), "Kimi deve incluir turno novo: {kimi_text}");
+        assert!(!kimi_text.contains("DOSSIE_KIMI"), "Kimi deve remover dossiê inline: {kimi_text}");
+    }
+
+    #[test]
+    fn boundaryless_kimi_transfer_is_not_inherited_by_another_conversation_of_the_same_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let kimi_key = "abcdef0123456789abcdef0123456789";
+        let transfer_id = "44444444-4444-4444-8444-444444444444";
+        store
+            .save(&TransferRecord {
+                id: transfer_id.into(),
+                name: "sess-kimi".into(),
+                source_life: "k:old".into(),
+                phase: TransferPhase::Complete,
+                source: Some(hangar_conversation_transfer::ConversationSource {
+                    path: home.join("prev.jsonl").to_string_lossy().into_owned(),
+                    provider: "claude".into(),
+                    digest: digest(b"prev"),
+                    selected_uuids: vec!["u1".into()],
+                }),
+                origin_meta: json!({"provider":"claude","model":"opus","key":"old"}),
+                destination_meta: Some(json!({"provider":"kimi","model":"kimi-k3.1","key":kimi_key,"lifecycle_id":format!("k:{kimi_key}")})),
+                boundary: None,
+                error_code: None,
+                inline_pending: None,
+            })
+            .unwrap();
+        // Outra geração da mesma chave: só a busca por `k:K` alcança o registro.
+        let life = format!("k:{kimi_key}:g:2");
+        let find = |path: &Path, sid: &str| {
+            find_previous_transfer(
+                &store,
+                "sess-kimi",
+                crate::session_open::AgentProvider::Kimi,
+                path,
+                sid,
+                &life,
+                None,
+            )
+            .unwrap()
+            .map(|record| record.id)
+        };
+        let user_row = |text: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"context.append_message","time":1767225700000_i64,"message":{"id":"m1","role":"user","origin":{"kind":"user"},"content":[{"type":"text","text":text}]}})
+            )
+        };
+
+        let other = home.join("other.jsonl");
+        std::fs::write(&other, user_row("Conversa nova sem dossiê")).unwrap();
+        assert_eq!(find(&other, "session_other"), None, "outra conversa da chave não herda o histórico");
+
+        let landed = home.join("landed.jsonl");
+        let prompt = format!(
+            "<hangar-handoff-context transfer_id=\"{transfer_id}\">\nDOSSIE\n</hangar-handoff-context>\n\nSiga"
+        );
+        std::fs::write(&landed, user_row(&prompt)).unwrap();
+        assert_eq!(find(&landed, "session_landed").as_deref(), Some(transfer_id));
+
+        // Dossiê ainda não entregue: a conversa atual da chave é a que vai recebê-lo.
+        assert!(
+            store
+                .set_inline_pending(transfer_id, format!("<hangar-handoff-context transfer_id=\"{transfer_id}\">\n</hangar-handoff-context>"))
+                .unwrap()
+        );
+        assert_eq!(find(&other, "session_other").as_deref(), Some(transfer_id));
+    }
+
+    #[test]
+    fn kimi_target_validation_and_origin_metadata_read_configured_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let env = crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home.to_string_lossy().into_owned())].into(),
+        );
+        // Sem config.toml: fallback seguro é kimi:managed:kimi-code e provedor inexistente é recusado
+        assert_eq!(destinations::default_kimi_credential(&env), "kimi:managed:kimi-code");
+        assert!(!destinations::kimi_credential_configured(&env, "kimi:inexistente"));
+
+        // Com config.toml válido: valida o provedor real e recusa qualquer outro
+        let kimi_dir = home.join(".kimi-code");
+        std::fs::create_dir_all(&kimi_dir).unwrap();
+        std::fs::write(
+            kimi_dir.join("config.toml"),
+            r#"
+default_model = "kimi-k3"
+
+[models."kimi-k3"]
+provider = "managed:kimi-code"
+
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "https://api.kimi.com/coding/v1"
+api_key = "sk-test-123"
+"#,
+        )
+        .unwrap();
+        assert!(
+            destinations::kimi_credential_configured(&env, "kimi:managed:kimi-code"),
+            "provedor Kimi configurado no config.toml deve ser aceito"
+        );
+        assert!(
+            !destinations::kimi_credential_configured(&env, "kimi:outro-inexistente"),
+            "provedor Kimi ausente no config.toml deve ser recusado"
+        );
+        assert_eq!(destinations::default_kimi_credential(&env), "kimi:managed:kimi-code");
+    }
+
+    #[test]
+    fn antigravity_headless_to_headless_never_cleans_up_new_sidecar() {
+        use crate::session_open::AgentProvider as P;
+        assert!(
+            !destinations::should_cleanup_origin_antigravity_headless(
+                P::Antigravity,
+                Surface::Headless,
+                P::Antigravity,
+                Surface::Headless,
+            ),
+            "Antigravity Headless -> Antigravity Headless não pode apagar o sidecar novo"
+        );
+        assert!(destinations::should_cleanup_origin_antigravity_headless(
+            P::Antigravity,
+            Surface::Headless,
+            P::Kimi,
+            Surface::Terminal,
+        ));
+        assert!(!destinations::should_cleanup_origin_antigravity_headless(
+            P::Antigravity,
+            Surface::Terminal,
+            P::Kimi,
+            Surface::Terminal,
+        ));
     }
 }

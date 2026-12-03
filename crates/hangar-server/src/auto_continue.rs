@@ -270,7 +270,11 @@ fn queue_unless_asleep(row: &SessionRow, read: Result<Vec<Value>, String>) -> Re
 
 /// Mensagem de alguém na fila; a nota da conversa e o próprio "continue" não contam.
 fn from_someone(entry: &Value) -> bool {
-    entry["papel"] != "assistant" && !text::is_auto_continue(entry["text"].as_str().unwrap_or_default())
+    if entry["papel"] == "assistant" {
+        return false;
+    }
+    let stripped = hangar_conversation_transfer::strip_inline_dossier(entry["text"].as_str().unwrap_or_default());
+    !text::is_auto_continue(&stripped)
 }
 
 fn facts_of(row: &SessionRow, rows: &[SessionRow], queue: &[Value], stopped_at: Option<f64>, handoff: bool) -> Facts {
@@ -697,5 +701,17 @@ mod tests {
         assert_eq!(refused.status(), StatusCode::FORBIDDEN);
         let raw = axum::body::to_bytes(refused.into_body(), usize::MAX).await.unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap()["detail"]["code"], "erro_so_dono");
+    }
+
+    #[test]
+    fn from_someone_ignores_auto_continue_with_inline_dossier() {
+        let entry = serde_json::json!({
+            "papel": "user",
+            "text": format!(
+                "<hangar-handoff-context from=\"claude\" transfer_id=\"t1\">\nResumo.\n</hangar-handoff-context>\n\n{}",
+                text::LIMIT
+            )
+        });
+        assert!(!from_someone(&entry), "auto-continue prefixado com dossiê inline não conta como mensagem humana");
     }
 }

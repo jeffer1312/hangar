@@ -35,6 +35,7 @@ fn native_conversation_is_found_without_a_sidecar_or_the_original_account_path()
             prefix_digest: Some(digest(b"prefix\n")),
         }),
         error_code: None,
+        inline_pending: None,
     };
     store.save(&record).unwrap();
     assert_eq!(

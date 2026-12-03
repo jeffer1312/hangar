@@ -12,7 +12,7 @@ const capitalized = (word: string): string => (word ? word[0]!.toUpperCase() + w
 export function modelDisplay(provider: string | null | undefined, model: string | null | undefined): string {
   const id = (model ?? '').trim();
   if (!id) return providerName(provider as SessionInfo['provider']);
-  if (provider === 'claude') return rotuloModelo(id);
+  if (provider === 'claude' || provider === 'antigravity') return rotuloModelo(id);
   const wide = id.endsWith('[1m]');
   const shown = (wide ? id.slice(0, -4) : id).split('-').map((p) => (p.toLowerCase() === 'gpt' ? 'GPT' : capitalized(p))).join('-');
   return wide ? `${shown} 1M` : shown;

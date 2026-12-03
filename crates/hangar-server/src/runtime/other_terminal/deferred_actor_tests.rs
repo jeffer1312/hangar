@@ -189,3 +189,119 @@ async fn confirm_republishes_the_snapshot_only_when_the_queue_changed() {
     assert!(seen.has_changed().unwrap());
     assert_eq!(seen.borrow_and_update()["queue"][0]["id"], "entry");
 }
+
+struct IdleNoWriteIo {
+    writes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl OtherIo for IdleNoWriteIo {
+    fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+        Box::pin(async { Ok(true) })
+    }
+    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+        Box::pin(async {
+            Ok(OtherFrame::from_styled(
+                "────────────────────────────────\n❯ \n────────────────────────────────\n".into(),
+            ))
+        })
+    }
+    fn write<'a>(
+        &'a self,
+        _: &'a OtherTarget,
+        _: &'a str,
+        _: bool,
+        _: Option<&'a OtherWriteGuard>,
+    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
+    }
+    fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn release<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn other_terminal_respects_queue_held_for_drain_input_and_steer() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(super::super::gateway::RuntimeRegistry::new("test".into()));
+    let mut target = tests::target();
+    target.provider = hangar_transcript::Provider::Kimi;
+    target.transcript = root.path().join("conversation.jsonl");
+    std::fs::write(&target.transcript, b"").unwrap();
+    target.state_path = root.path().join("state.json");
+    target.lease_path = root.path().join("state.lock");
+    target.projection_dir = root.path().join("queue");
+    let store = super::super::queue::Store::open(
+        &target.state_path,
+        &target.projection_dir,
+        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
+    )
+    .unwrap();
+    let queue = QueueActor::start(
+        store,
+        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
+    );
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut options = OtherOptions::new(
+        crate::terminal_control::TerminalPool::new(),
+        crate::provider_models::inbox::Store::new(),
+        Arc::new(crate::list::procs::SystemProcs::default()),
+        Arc::new(crate::interactions::InteractionStore::default()),
+    );
+    options.registry = Some(Arc::downgrade(&registry));
+    options.io_override = Some(Arc::new(IdleNoWriteIo { writes: writes.clone() }));
+    options.tick = Duration::from_secs(3600);
+    let name = target.name.clone();
+    registry.hold_limit_for_test(&name);
+
+    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
+    let mut frames = handle.last_frame();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while frames.borrow().is_none() {
+            frames.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    // Input com queue_held ativo deve enfileirar e devolver Deferred("queue_held"), sem escrever no terminal.
+    let reply = handle
+        .control(
+            "op-held-1".into(),
+            "input".into(),
+            json!({"text": "mensagem retida", "pre_transcript": false}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.disposition, Disposition::Deferred, "input com queue_held deve ser adiado");
+    assert_eq!(reply.payload["code"], "queue_held");
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "não pode escrever no terminal com queue_held");
+
+    // Comando de barra não tem linha na fila: com a retenção, também não chega ao terminal de origem.
+    let slash = handle
+        .control("op-held-slash".into(), "input".into(), json!({"text": "/clear"}))
+        .await
+        .unwrap();
+    assert_eq!(slash.disposition, Disposition::Deferred, "comando de barra com queue_held deve ser adiado");
+    assert_eq!(slash.payload["code"], "queue_held");
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "comando de barra não pode escrever com queue_held");
+
+    // Drain explícito também não pode drenar enquanto queue_held estiver ativo.
+    let _ = handle.drain().await;
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "drain não pode drenar com queue_held");
+
+    // Steer* deve ser recusado enquanto queue_held estiver ativo.
+    for kind in ["steer_queue", "steer_entry", "steer_first"] {
+        let steer = handle
+            .control(format!("op-{kind}"), kind.into(), json!({}))
+            .await
+            .unwrap();
+        assert_eq!(steer.disposition, Disposition::Rejected, "{kind} deve ser recusado com queue_held");
+        assert_eq!(steer.payload["code"], "session_transfer_busy");
+    }
+
+    drop(handle);
+}

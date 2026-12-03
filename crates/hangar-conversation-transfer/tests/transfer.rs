@@ -184,6 +184,7 @@ fn record() -> TransferRecord {
             prefix_digest: None,
         }),
         error_code: None,
+        inline_pending: None,
     }
 }
 
@@ -362,6 +363,147 @@ fn transfer_store_association_survives_close_but_not_name_reuse_or_clear() {
             .for_session(&r.name, Some("k:old"), Some(&meta), None, false)
             .unwrap()
             .is_none()
+    );
+}
+
+#[test]
+fn transfer_store_accepts_all_supported_source_providers_and_rejects_unknown() {
+    let dir = tempfile::tempdir().expect("diretório temporário");
+    let store = Store::new(dir.path().join("store"));
+    let original = dir.path().join("original.jsonl");
+    std::fs::write(&original, b"linha\n").expect("gravar snapshot");
+
+    for (idx, provider) in ["claude", "antigravity", "codex", "kimi"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut r = record();
+        r.id = format!("00000000-0000-4000-8000-00000000001{idx}");
+        store.save(&r).expect("salvar registro inicial");
+        let captured = store
+            .capture_snapshot_with_provider(&r, &original, provider, vec!["u0".into()])
+            .expect("provedor suportado deve ser aceito");
+        assert_eq!(
+            captured.source.as_ref().expect("source gravado").provider,
+            provider
+        );
+        assert_eq!(store.load(&r.id).expect("carregar registro"), Some(captured));
+    }
+
+    let mut invalid_rec = record();
+    invalid_rec.id = "00000000-0000-4000-8000-000000000099".into();
+    store.save(&invalid_rec).expect("salvar registro");
+    let err = store
+        .capture_snapshot_with_provider(&invalid_rec, &original, "desconhecido", vec!["u0".into()])
+        .unwrap_err();
+    assert_eq!(err.code, "session_transfer_invalid_record");
+
+    // Provedor inválido não deve gravar snapshot órfão no disco.
+    let isolated = Store::new(dir.path().join("isolated-store"));
+    isolated.save(&invalid_rec).expect("salvar registro isolado");
+    let orphan_err = isolated
+        .capture_snapshot_with_provider(&invalid_rec, &original, "desconhecido", vec!["u0".into()])
+        .unwrap_err();
+    assert_eq!(orphan_err.code, "session_transfer_invalid_record");
+    assert!(
+        !isolated.base().join("snapshots").exists(),
+        "provedor inválido não pode gravar snapshot órfão"
+    );
+}
+
+#[test]
+fn transfer_store_roundtrips_legacy_nine_field_and_inline_pending_records() {
+    let dir = tempfile::tempdir().expect("diretório temporário");
+    let store = Store::new(dir.path().join("store"));
+    let r = record();
+    store.save(&r).expect("salvar registro");
+
+    // Simula arquivo legado com exatamente os 9 campos obrigatórios (sem inline_pending).
+    let legacy_json = json!({
+        "id": r.id,
+        "name": r.name,
+        "source_life": r.source_life,
+        "phase": "source_stopped",
+        "source": null,
+        "origin_meta": r.origin_meta,
+        "destination_meta": r.destination_meta,
+        "boundary": r.boundary,
+        "error_code": null
+    });
+    let record_path = store.base().join(format!("{}.json", r.id));
+    std::fs::write(
+        &record_path,
+        serde_json::to_vec(&legacy_json).expect("serializar legado"),
+    )
+    .expect("gravar legado");
+    let loaded = store
+        .load(&r.id)
+        .expect("registro legado de 9 campos deve carregar")
+        .expect("registro existe");
+    assert_eq!(loaded.inline_pending, None);
+
+    // Grava inline_pending (10 campos) e verifica leitura, limpeza e consumo atômico.
+    let dossier = "<hangar-handoff-context transfer_id=\"1\">\nResumo\n</hangar-handoff-context>";
+    assert!(
+        store
+            .set_inline_pending(&r.id, dossier.to_owned())
+            .expect("gravar inline_pending")
+    );
+    let with_inline = store
+        .load(&r.id)
+        .expect("registro com 10 campos deve carregar")
+        .expect("registro existe");
+    assert_eq!(with_inline.inline_pending.as_deref(), Some(dossier));
+
+    assert!(
+        store
+            .clear_inline_pending(&r.id)
+            .expect("limpar inline_pending")
+    );
+    assert!(
+        !store
+            .clear_inline_pending(&r.id)
+            .expect("segunda limpeza retorna false")
+    );
+    assert_eq!(
+        store
+            .load(&r.id)
+            .expect("recarregar após limpeza")
+            .expect("registro existe")
+            .inline_pending,
+        None
+    );
+
+    assert!(
+        store
+            .set_inline_pending(&r.id, dossier.to_owned())
+            .expect("regravar inline_pending")
+    );
+    assert_eq!(
+        store
+            .take_inline_pending(&r.id)
+            .expect("consumir inline_pending")
+            .as_deref(),
+        Some(dossier)
+    );
+    assert_eq!(
+        store
+            .take_inline_pending(&r.id)
+            .expect("segundo consumo retorna None"),
+        None
+    );
+
+    // Campo desconhecido extra continua sendo recusado.
+    let mut extra_field = legacy_json;
+    extra_field["unknown_field"] = json!("nope");
+    std::fs::write(
+        &record_path,
+        serde_json::to_vec(&extra_field).expect("serializar inválido"),
+    )
+    .expect("gravar inválido");
+    assert_eq!(
+        store.load(&r.id).unwrap_err().code,
+        "session_transfer_invalid_record"
     );
 }
 

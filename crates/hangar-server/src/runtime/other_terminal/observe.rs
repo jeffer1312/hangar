@@ -12,6 +12,10 @@ pub(super) struct Observation {
     pub now: f64,
     /// O rodapé do `agy`: modelo e esforço vão ao retrato, que a lista lê.
     pub footer: Option<crate::terminal_state::AgyFooter>,
+    /// Erro de cota/rate-limit no `wire.jsonl` do Kimi no turno atual.
+    pub kimi_limit_error: Option<String>,
+    /// ID de credencial `kimi:<provider>` resolvido a partir da conversa/config do Kimi.
+    pub kimi_account: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct FileCache {
@@ -183,6 +187,23 @@ pub(super) fn read(
     } else {
         vec![]
     };
+    let mut kimi_limit_error = None;
+    let mut kimi_account = None;
+    if target.provider == hangar_transcript::Provider::Kimi
+        && let Ok(facts) = cache.kimi_wire.read(&target.transcript).cloned()
+    {
+        // Erro gravado antes deste processo nascer é da vida anterior: a mesma conversa retomada não pede outra troca.
+        kimi_limit_error = facts
+            .limit_error
+            .clone()
+            .filter(|_| facts.limit_error_ms.is_none_or(|ms| ms / 1000.0 >= target.agent_birth));
+        let config = cache.kimi_config.get(&target.dirs.kimi_home.join("config.toml"), |bytes| {
+            std::str::from_utf8(bytes).ok()?.parse().ok()
+        });
+        // O limite é da conta do modelo ativo quando o erro foi gravado, não do escolhido depois.
+        let alias = if kimi_limit_error.is_some() { facts.limit_error_alias.as_deref() } else { facts.alias.as_deref() };
+        kimi_account = super::kimi_status::credential_id(alias, config);
+    }
     Ok(Observation {
         state,
         memory: reduced.memory,
@@ -191,6 +212,8 @@ pub(super) fn read(
         marker: marker.map(|marker| (marker.state, marker.ts)),
         now,
         footer,
+        kimi_limit_error,
+        kimi_account,
     })
 }
 
