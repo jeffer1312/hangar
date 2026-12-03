@@ -64,7 +64,7 @@ else
 fi
 if [ -e "$ROOT/python-calls" ]; then flunk "nenhum Python chamado" "$ROOT/python-calls"; else pass "nenhum Python chamado"; fi
 # L-27: o texto que as sessões leem segue citando o hangar-conta pelo nome.
-grep -qF 'hangar-conta --list' "$ROOT/block" && pass "o bloco cita hangar-conta --list" || flunk "o bloco cita hangar-conta --list" "$ROOT/block"
+grep -qF 'hangar-conta --list' "$REPO/crates/hangar-registration/src/claude_md_block.md" && pass "o bloco cita hangar-conta --list" || flunk "o bloco cita hangar-conta --list" "$REPO/crates/hangar-registration/src/claude_md_block.md"
 # S-55: o nome antigo cp-send não é mais criado.
 [ -e "$H/.local/bin/cp-send" ] || [ -L "$H/.local/bin/cp-send" ] && flunk "cp-send não é criado" || pass "cp-send não é criado"
 
