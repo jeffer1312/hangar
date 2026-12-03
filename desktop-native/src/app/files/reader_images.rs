@@ -62,10 +62,13 @@ impl ReaderImages {
         false
     }
 
-    /// A poda de novo, depois que a proteção das imagens na tela venceu.
-    pub fn trim(&self) {
-        if let Ok(mut state) = self.cache.lock() { Self::evict(&mut state, self.budget, self.in_use, None); }
+    /// A poda de novo, depois que a proteção das imagens na tela venceu. Diz se ainda passou do teto: quem chama agenda
+    /// outra para depois de `in_use`.
+    pub fn trim(&self) -> bool {
+        self.cache.lock().is_ok_and(|mut state| Self::evict(&mut state, self.budget, self.in_use, None))
     }
+
+    pub fn in_use(&self) -> Duration { self.in_use }
 
     /// Diz se o cache ficou acima do teto por imagens na tela: quem chama agenda um `trim` para depois de `in_use`.
     fn finish(state: &std::sync::Mutex<State>, budget: usize, in_use: Duration, key: &str, target: &LoadedImage,

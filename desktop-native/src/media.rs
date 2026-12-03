@@ -320,6 +320,13 @@ impl<K: Eq + Hash + Clone + std::fmt::Debug> MediaCache<K> {
         evicted
     }
 
+    /// Tira a entrada, qualquer que seja o estado; devolve a imagem para liberar do atlas.
+    pub fn remove(&mut self, key: &K) -> Option<Arc<RenderImage>> {
+        let entry = self.map.remove(key)?;
+        self.bytes -= cost(&entry.state);
+        match entry.state { MediaState::Image(image) => Some(image), _ => None }
+    }
+
     /// Tira a falha guardada para a próxima leitura buscar de novo. Só a falha: imagem ou busca em curso ficam.
     pub fn retry(&mut self, key: &K) -> bool {
         if !self.map.get(key).is_some_and(|entry| matches!(entry.state, MediaState::Failed(_))) { return false; }
@@ -365,6 +372,8 @@ mod tests {
         assert_eq!(dropped.len(), 1, "a imagem pronta sai para o atlas soltar");
         assert!(cache.contains(&"carregando"));
         assert!(!cache.contains(&"pronta"));
+        assert!(cache.remove(&"carregando").is_none(), "busca em curso não tem imagem a soltar");
+        assert!(!cache.contains(&"carregando"));
     }
 
     #[test]

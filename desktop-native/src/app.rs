@@ -2693,6 +2693,14 @@ impl Hangar {
                     }).map_err(|error| Self::failure(&error)));
                 }
             }
+            // Chegou com a janela na bandeja, que já soltou as miniaturas: esta também sai, e a volta busca de novo.
+            Payload::Media(key, source, _, result) if self.window_tray.hidden => {
+                if let Ok(Some((image, frames))) = result {
+                    cx.drop_image(image, Some(window));
+                    for frame in frames { cx.drop_image(frame, Some(window)); }
+                }
+                if let Some(image) = self.media.remove(&(key, source)) { cx.drop_image(image, Some(window)); }
+            }
             Payload::Media(key, source, width, result) => {
                 // Revelação que ninguém desenhou até o fim (a conversa saiu da tela) é solta aqui. Sem desenho, espera o
                 // prazo de mensagem ao vivo: quem volta à conversa nesse tempo ainda vê a imagem abrir.

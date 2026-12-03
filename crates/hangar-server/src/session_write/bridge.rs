@@ -83,6 +83,8 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     // Ainda com o nome reservado: atalho de uma sessão nova com o mesmo nome não pode ser alcançado.
     let mut cleanup = if closed.is_ok() { close_shortcuts(&st, &name).await } else { Vec::new() };
+    // Também com o nome reservado: depois dele, as páginas seriam as de uma sessão nova com o mesmo nome.
+    if closed.is_ok() { forget_session_indexes(&st, &name); }
     drop(closing);
     let closed = match closed {
         Ok(closed) => closed,
@@ -295,7 +297,6 @@ async fn after_close(st: &Arc<AppState>, name: &str) -> Vec<Value> {
         tracing::error!(session = %name, code = "loop_forget_failed", kind = ?error.kind(), "loop da sessão encerrada não saiu");
         warnings.push(cleanup_failed(st, name, "loop_forget_failed", "o loop da sessão encerrada não saiu"));
     }
-    forget_session_indexes(st, name);
     st.list.forget(name);
     st.list.invalidate();
     warnings
