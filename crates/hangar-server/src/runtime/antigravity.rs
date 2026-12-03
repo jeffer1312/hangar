@@ -304,8 +304,8 @@ impl Engine {
                     "questions": [{
                         "header": "",
                         "question": question_text,
-                        "multi_select": false,
-                        "is_other": false,
+                        "multiSelect": false,
+                        "isOther": false,
                         "options": ask_options
                     }]
                 }).as_object().cloned();

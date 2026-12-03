@@ -118,8 +118,7 @@ pub fn agy_question_interaction(question: &hangar_core::terminal_state::AgyQuest
         "header": "",
         "question": question.question,
         "multiSelect": question.multi_select,
-        "multi_select": question.multi_select,
-        "is_other": question.other_option.is_some(),
+        "isOther": question.other_option.is_some(),
         "options": options,
     });
     let semantic = json!({
