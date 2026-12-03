@@ -438,11 +438,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rota, name, chat, serverId]);
-  // Recarregar: recicla o processo na mesma conversa pra reler MCP/hooks/settings; no Claude com
-  // terminal, o pane reabre com o comando de hoje, e o Codex com terminal o servidor recusa. O motivo
-  // só existe sem terminal (vem do `state`); sem motivo a ação fica só no "⋯".
   const semTerminal = !!(stateEvent?.headless ?? currentSession?.headless);
-  const recarregavel = currentSession?.provider === 'claude' || (currentSession?.provider === 'codex' && semTerminal);
+  // Codex com terminal fica fora: o servidor recusa o reinício dele.
+  const recarregavel = !soLeitura && (currentSession?.provider === 'claude' || (currentSession?.provider === 'codex' && semTerminal));
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
   const dead = stateEvent?.state === 'dead';
   useEffect(() => {

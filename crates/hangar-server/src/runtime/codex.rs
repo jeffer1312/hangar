@@ -817,12 +817,13 @@ impl Engine {
         // Com terminal não há Recarregar: o servidor recusa o reinício.
         let restart = if self.headless { "recarregue a sessão" } else { "feche e reabra a sessão" };
         if !self.alive { return refuse("codex_compact_not_alive",&format!("O Codex não está de pé; {restart} antes de compactar.")); }
+        // Pedido aberto vem antes do turno: o turno só anda quando a pessoa responde.
+        if !self.server_requests.is_empty() { return refuse("codex_compact_request_open","Responda à pergunta ou à permissão aberta antes de compactar."); }
         if self.in_progress { return refuse("codex_compact_turn_running","Espere o Codex terminar o turno antes de compactar."); }
         if !self.headless && !self.subscribed {
             return refuse("codex_compact_unsubscribed","O Hangar ainda não acompanha esta conversa no Codex; tente de novo em instantes.");
         }
         if !self.sendable() { return refuse("codex_compact_not_ready","O Codex ainda está abrindo a conversa; tente de novo em instantes."); }
-        if !self.server_requests.is_empty() { return refuse("codex_compact_request_open","Responda à pergunta ou à permissão aberta antes de compactar."); }
         if !self.lost_requests.is_empty() {
             return refuse("codex_compact_request_lost",&format!("Um pedido do Codex ficou sem resposta registrada; {restart} antes de compactar."));
         }
