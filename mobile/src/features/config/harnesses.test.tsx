@@ -8,7 +8,7 @@ import * as m from '../../paraglide/messages';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const calls = vi.hoisted(() => ({
-  accounts: vi.fn(), preparation: vi.fn(), harnesses: vi.fn(), install: vi.fn(), config: vi.fn(), integration: vi.fn(), options: vi.fn(),
+  accounts: vi.fn(), preparation: vi.fn(), harnesses: vi.fn(), install: vi.fn(), config: vi.fn(), integration: vi.fn(), options: vi.fn(), hooks: vi.fn(),
   getString: vi.fn(), set: vi.fn(),
 }));
 const state = vi.hoisted(() => ({ server: { id: 'a', label: 'server-a', baseUrl: 'https://a.test', token: 'token-a' } }));
@@ -28,6 +28,7 @@ vi.mock('@hangar/core', async original => ({
   getConfigForServer: calls.config,
   getCodexIntegrationForServer: calls.integration,
   codexOpcoes: calls.options,
+  codexHooksForServer: calls.hooks,
 }));
 vi.mock('react-native', async original => ({
   ...await original<typeof import('react-native')>(),
@@ -93,6 +94,7 @@ beforeEach(() => {
   calls.config.mockResolvedValue({ campos: {} });
   calls.integration.mockResolvedValue({ estado: 'ocioso', automatica: false, memoria: false });
   calls.options.mockResolvedValue({ contexto_estendido: false, modelos: [] });
+  calls.hooks.mockResolvedValue({ hooks: [] });
 });
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());

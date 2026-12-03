@@ -11,7 +11,8 @@ ring.workspace = true
 reqwest.workspace = true
 regex.workspace = true
 futures-util.workspace = true
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["process", "sync", "time"] }
+tracing.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]

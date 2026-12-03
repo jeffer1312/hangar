@@ -141,7 +141,8 @@ impl AccountService {
         }
         let guard = self
             .locks
-            .try_acquire(&key, GuardMode::Exclusive)
+            .acquire(&key, GuardMode::Exclusive, self.background_deadline(&key))
+            .await
             .map_err(|_| AccountError::codex(409, "codex_account_in_use", Some(&account.id)))?;
         let current = self.resolve(Provider::Codex, &account.id)?;
         if AccountKey::new(Provider::Codex, &current.home)
@@ -358,7 +359,8 @@ impl AccountService {
         }
         let _guard = self
             .locks
-            .try_acquire(&key, GuardMode::Exclusive)
+            .acquire(&key, GuardMode::Exclusive, self.background_deadline(&key))
+            .await
             .map_err(|_| in_use())?;
         let current = self.resolve(Provider::Codex, &account.id)?;
         if AccountKey::new(Provider::Codex, &current.home).ok().as_ref() != Some(&key) {

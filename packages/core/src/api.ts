@@ -2121,6 +2121,17 @@ export function worktreeLabel(s: SessionInfo): string | null {
 export function getCodexIntegrationForServer(server: Server, signal?: AbortSignal): Promise<CodexIntegracaoEstado> {
   return apiFetchForServer(server, '/api/harness/codex/integracao', { signal: comTeto(signal, 8000) });
 }
+export interface CodexHook {
+  id: string; name: string; event: string; matcher: string | null; command: string; enabled: boolean;
+  reason: 'event' | 'tool' | 'type' | null;
+}
+// Hooks pessoais do Claude; `change` liga ou desliga um no Codex.
+export function codexHooksForServer(server: Server, signal?: AbortSignal,
+  change?: { id: string; enabled: boolean }): Promise<{ hooks: CodexHook[] }> {
+  return apiFetchForServer(server, '/api/harness/codex/hooks', {
+    signal: comTeto(signal, 8000), method: change ? 'POST' : 'GET', body: change ? JSON.stringify(change) : undefined,
+  });
+}
 export function startCodexIntegrationForServer(server: Server): Promise<CodexIntegracaoEstado> {
   return apiFetchForServer(server, '/api/harness/codex/integracao', { method: 'POST' });
 }

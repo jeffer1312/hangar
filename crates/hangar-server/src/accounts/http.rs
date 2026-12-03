@@ -319,7 +319,7 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     }
     let guard = match service
         .locks
-        .acquire(&key, GuardMode::Exclusive, std::time::Instant::now())
+        .acquire(&key, GuardMode::Exclusive, service.background_deadline(&key))
         .await
     {
         Ok(guard) => guard,
@@ -421,7 +421,7 @@ async fn prepare_response(
     }
     let result = state.accounts.preparation_status(&account, &bridge).await;
     if let Some(cwd) =
-        cwd.filter(|_| matches!(result["status"].as_str(), Some("ready" | "partial")))
+        cwd.filter(|_| super::AccountService::prepared(&account) || matches!(result["status"].as_str(), Some("ready" | "partial")))
     {
         match state.accounts.pretrust(&account, bridge, cwd).await {
             Ok(result) => Json(result).into_response(),

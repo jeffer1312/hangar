@@ -711,7 +711,10 @@ impl ClaudeEngine {
                 let Some(written) = self.gentle.get(entry).cloned() else { return refuse("steer_not_pending") };
                 if !self.in_progress { return refuse("steer_no_turn"); }
                 if !self.pending.is_empty() || self.question.is_some() { return refuse("steer_question_open"); }
-                if self.steer_now.is_some() { return refuse("steer_in_flight"); }
+                // Só o corte de outra guardada leva esta junto; o do Orientar responde por si.
+                if let Some(cutting) = &self.steer_now {
+                    return refuse(if self.gentle.values().any(|id|id == cutting) { "steer_in_flight" } else { "steer_busy" });
+                }
                 // Ela continua em `gentle` até o `started`/`cancelled` dela: corte não escrito ou recusado deixa
                 // o "Enviar agora" valer de novo.
                 // A mensagem já está na CLI: o corte só tira a espera pela pausa, e ela vira o turno seguinte como no Orientar.

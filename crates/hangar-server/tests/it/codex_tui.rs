@@ -83,7 +83,7 @@ fn a_new_session_runs_the_tui_over_its_app_server_and_cleans_up() {
         "default", "--model", "gpt-6", "--effort", "high", "--approval-policy", "on-request", "--sandbox", "workspace-write",
         "--tool-output-token-limit", "144000", "--service-tier", "priority", "--prompt", "olá, começa", "--config", "model_verbosity=\"low\""]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stderr(&output), "hangar-codex-tui: conferindo os plugins…\nhangar-codex-tui: subindo o app-server do Codex…\n");
+    assert_eq!(stderr(&output), "hangar-codex-tui: subindo o app-server do Codex…\n");
     let [server] = case.role("codex app-server").try_into().unwrap();
     let endpoint = endpoint(&server);
     let token_file = server["argv"][6].as_str().unwrap().to_owned();
@@ -109,7 +109,7 @@ fn a_new_session_runs_the_tui_over_its_app_server_and_cleans_up() {
         .filter(|line: &Value| line["evento"] == "codex.abertura.etapas").collect();
     let [opened] = stages.try_into().unwrap();
     assert_eq!(opened["abriu"], "sim");
-    for stage in ["preparo", "porta_e_token", "atualizacao", "plugins", "subir_app_server", "esperar_porta", "hooks", "escuta", "tui"] {
+    for stage in ["preparo", "porta_e_token", "atualizacao", "subir_app_server", "esperar_porta", "hooks", "escuta", "tui"] {
         assert!(opened[format!("{stage}_ms")].is_number(), "{stage}: {opened}");
     }
     assert!(!opened.to_string().contains(token));
@@ -158,9 +158,9 @@ fn without_codex_the_pane_stays_open_with_the_error() {
     let stages: Vec<&Value> = lines.iter().filter(|line| line["evento"] == "codex.abertura.etapas").collect();
     assert_eq!(stages.len(), 1);
     assert_eq!(stages[0]["abriu"], "nao");
-    assert!(stages[0]["plugins_ms"].is_number() && stages[0].get("tui_ms").is_none(), "{}", stages[0]);
+    assert!(stages[0]["atualizacao_ms"].is_number() && stages[0].get("tui_ms").is_none(), "{}", stages[0]);
     assert!(stages[0]["interrompida_ms"].is_number(), "a etapa que parou entra com o seu tempo: {}", stages[0]);
-    assert_eq!(stages[0]["parou_depois_de"], "plugins");
+    assert_eq!(stages[0]["parou_depois_de"], "atualizacao");
 }
 
 /// App-server que morre na largada: a cauda do stderr na tela, sem TUI, pane aberto
@@ -171,7 +171,7 @@ fn an_app_server_that_dies_at_start_shows_why_and_opens_no_tui() {
     let output = case.run(&["--cwd", case.work.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let [server] = case.role("codex app-server").try_into().unwrap();
-    assert_eq!(stderr(&output), format!("hangar-codex-tui: conferindo os plugins…\nhangar-codex-tui: subindo o app-server do Codex…\n\
+    assert_eq!(stderr(&output), format!("hangar-codex-tui: subindo o app-server do Codex…\n\
         hangar-codex-tui: o app-server saiu com codigo 3 antes de abrir {}:\nlinha privada\nerror: unexpected argument '--listen' found\n\
         Pressione Enter para fechar esta sessão.\n", endpoint(&server)));
     assert!(case.role("codex tui").is_empty());

@@ -45,6 +45,8 @@ const IGNORED: &[&str] = &[
     "forced_chatgpt_workspace_id",
     "marketplaces",
     "plugins",
+    // O preparo do sandbox do Windows é de cada conta.
+    "windows",
 ];
 const PROVIDER_ENV: &[&str] = &[
     "OPENAI_BASE_URL",

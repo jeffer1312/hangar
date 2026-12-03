@@ -1107,8 +1107,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             crate::harness_setup::persona::sync_kimi(host.home(), &kimi);
         }
         AgentProvider::Antigravity => agents::agy_pretrust(host.home(), host.env(), &spec.account, &spec.cwd),
-        // A conta adicional confia pelo preparo que o lançador pede antes da TUI.
-        AgentProvider::Codex if matches!(&spec.account, Account::Codex { account_id } if account_id == "default") => {
+        AgentProvider::Codex => {
             super::codex::pretrust(Path::new(codex_home.unwrap_or_default()), &spec.cwd);
         }
         _ => {}

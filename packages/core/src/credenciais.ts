@@ -188,6 +188,13 @@ export function codexAccountMessage(issue: { code: string; params?: Record<strin
   return mensagemDeErro(issue.code, issue.params) ?? m.codex_account_error_unknown();
 }
 
+/** A pendência com o plugin ou o catálogo a que ela se refere. */
+export function codexAccountIssueText(issue: { code: string; params?: Record<string, string> }): string {
+  const text = codexAccountMessage(issue);
+  const target = issue.params?.plugin ?? issue.params?.marketplace;
+  return target ? `${text.replace(/\.$/, '')}: ${target}` : text;
+}
+
 export function codexPreparationMessage(stage?: string | null): string {
   if (stage === 'principal') return m.codex_etapa_principal();
   if (stage === 'configuracoes') return m.codex_etapa_configuracoes();

@@ -175,6 +175,8 @@ pub fn headless_sidecar(spec: &SessionSpec, codex_home: &str) -> Map<String, Val
     meta.as_object().cloned().unwrap_or_default()
 }
 
+const PRETRUST_ATTEMPTS: usize = 5;
+
 /// Onde a ponte de skills começa o bloco dela no `config.toml`: a confiança entra antes.
 const MANAGED_BLOCK: &str = "# >>> hangar:";
 
@@ -187,20 +189,29 @@ pub fn pretrust(codex_home: &Path, cwd: &str) {
     let _guard = PRETRUST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let config = codex_home.join("config.toml");
     let result = (|| -> std::io::Result<()> {
-        let raw = match std::fs::read_to_string(&config) {
-            Ok(raw) => raw,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error),
-        };
-        let parsed: toml::Table = toml::from_str(&raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-        if parsed.get("projects").and_then(|p| p.as_table()).is_some_and(|p| p.contains_key(cwd)) { return Ok(()); }
-        let entry = format!("[projects.{}]\ntrust_level = \"trusted\"\n\n", serde_json::to_string(cwd).unwrap_or_default());
-        let text = match raw.find(MANAGED_BLOCK) {
-            Some(at) => format!("{}{entry}{}", &raw[..at], &raw[at..]),
-            None => format!("{raw}\n{entry}"),
-        };
-        std::fs::create_dir_all(codex_home)?;
-        write_keeping_mode(&config, text.as_bytes())
+        // O Codex e a integração também gravam este arquivo: texto que mudou desde a leitura é lido de novo.
+        for _ in 0..PRETRUST_ATTEMPTS {
+            let raw = match std::fs::read_to_string(&config) {
+                Ok(raw) => raw,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => return Err(error),
+            };
+            let parsed: toml::Table = toml::from_str(&raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+            if parsed.get("projects").and_then(|p| p.as_table()).is_some_and(|p| p.contains_key(cwd)) { return Ok(()); }
+            let entry = format!("[projects.{}]\ntrust_level = \"trusted\"\n\n", serde_json::to_string(cwd).unwrap_or_default());
+            let text = match raw.find(MANAGED_BLOCK) {
+                Some(at) => format!("{}{entry}{}", &raw[..at], &raw[at..]),
+                None => format!("{raw}\n{entry}"),
+            };
+            std::fs::create_dir_all(codex_home)?;
+            match std::fs::read_to_string(&config) {
+                Ok(current) if current != raw => continue,
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            return write_keeping_mode(&config, text.as_bytes());
+        }
+        Err(std::io::Error::other("o config.toml mudou durante a escrita"))
     })();
     if let Err(error) = result {
         tracing::warn!(config = %config.display(), %error, "pré-confiar a pasta no Codex falhou; a TUI pergunta na abertura");

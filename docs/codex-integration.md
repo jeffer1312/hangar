@@ -34,14 +34,15 @@ intervalo de 6 horas do Hangar não depende dessa opção, e o Hangar não a lig
 Executar o CLI sozinho não reconcilia nada: quem reconcilia é o backend, e o lançador da TUI
 só o avisa ao abrir a sessão — com o backend fora do ar, a sessão abre com o que já está lá.
 
-O gatilho automático (abertura de sessão) obedece a três portões, e o botão
+O gatilho automático (manutenção ao fundo: servidor pronto, de hora em hora e depois de uma abertura) obedece a três portões, e o botão
 **Reconciliar agora** a nenhum deles: o interruptor **Sincronização automática** do card do Codex
 (`codex_sync` no `runtime-config.json`, ligado por padrão), o kill-switch geral de automações
 (`automations`) e `CP_CODEX_SYNC_ENABLED=0`, o desligamento duro por ambiente. Nenhum deles é uma
 preferência escrita no Codex. A suíte de testes usa a variável para não acionar a integração no
 perfil de quem executa os testes; os testes específicos instanciam o serviço com diretórios
-temporários. O lançador da TUI espera a reconciliação por até 20 segundos e abre a sessão sem ela
-quando o prazo estoura, avisando no pane.
+temporários. A abertura só espera o primeiro preparo de uma conta; depois, a sessão abre com o que
+está gravado. A conferência dos catálogos de plugins não depende desses portões: sem ela, o app-server
+reinstalaria o plugin com a sessão aberta.
 
 Os hooks do próprio Hangar (`backend/hooks/`) não passam pelo importador: o hook de estado do
 Codex é instalado por `crates/hangar-server/src/harness_setup/codex_hooks.rs` na subida do servidor, como no Claude

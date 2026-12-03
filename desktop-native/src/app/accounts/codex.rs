@@ -93,7 +93,11 @@ pub(in crate::app) enum CodexReply {
 
 /// Mensagem de um código do servidor, como o `codexAccountMessage` do web.
 fn issue_text(issue: &Issue) -> String {
-    crate::i18n::tr_web(&issue.code, &issue.params).or_else(|| crate::i18n::tr_web("codex_account_error_unknown", &HashMap::new())).unwrap_or_else(|| issue.code.clone())
+    let text = crate::i18n::tr_web(&issue.code, &issue.params).or_else(|| crate::i18n::tr_web("codex_account_error_unknown", &HashMap::new())).unwrap_or_else(|| issue.code.clone());
+    match issue.params.get("plugin").or_else(|| issue.params.get("marketplace")) {
+        Some(target) => format!("{}: {target}", text.trim_end_matches('.')),
+        None => text,
+    }
 }
 
 fn preparation_text(stage: Option<&str>) -> String {

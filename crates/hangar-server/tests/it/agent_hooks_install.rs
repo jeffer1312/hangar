@@ -88,8 +88,7 @@ fn h71_broken_codex_hooks_json_is_kept_and_a_missing_account_is_skipped() {
     assert!(codex_hooks::sync(&root.path().join(".codex-nao-existe"), root.path(), cfg!(windows)).unwrap().is_empty());
 }
 
-/// No Codex, o `pair-context` que veio de um binário de teste passa ao programa dos
-/// hooks com os mesmos argumentos, e o `codex-hook-allow.py` de um checkout vira o `codex-hook-allow`.
+/// No Codex, o `pair-context` do Hangar sai (só o Claude reinjeta o grupo), e o `codex-hook-allow.py` de um checkout vira o `codex-hook-allow`.
 #[test]
 fn h82_codex_machine_repairs_point_to_the_package_commands() {
     let pair = "\"/home/u/.hangar/teste-renomear/hangar-server\" pair-context \"/home/u/.claude/.hangar-pair\" || exit 0";
@@ -100,7 +99,7 @@ fn h82_codex_machine_repairs_point_to_the_package_commands() {
         "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": allow}, {"type": "command", "command": personal}]}],
     }});
     codex_hooks::reconcile(&mut data, Path::new(PROGRAM), ALLOW, false);
-    assert_eq!(commands(&data, "SessionStart"), vec![format!("\"{PROGRAM}\" pair-context \"/home/u/.claude/.hangar-pair\" || exit 0")]);
+    assert!(data["hooks"].get("SessionStart").is_none(), "{data}");
     let pre = commands(&data, "PreToolUse");
     assert!(pre.iter().any(|c| c.contains(ALLOW) && c.ends_with("codex-hook-allow -- rtk hook claude")), "{pre:?}");
     assert!(pre.contains(&personal.to_owned()), "comando pessoal fica: {pre:?}");
@@ -263,6 +262,8 @@ fn h67_import_to_codex_excludes_the_hangar_subcommands() {
         format!("\"{PROGRAM}\" pair-context \"/h/.claude/.hangar-pair\" || exit 0"),
         "\"/h/.hangar/current/scripts/hangar-server-command\" guard-tmux".to_owned(),
         "\"C:\\Users\\u\\.hangar\\bin\\hangar-launcher.exe\" nav-hook || exit 0".to_owned(),
+        "\"/h/.hangar/bin/hangar-hooks\" preview-hook || exit 0".to_owned(),
+        "& \"C:\\Users\\u\\.hangar\\bin\\hangar-hooks.exe\" askq-capture ; exit 0".to_owned(),
         "\"/v/python3\" \"/v/backend/hooks/askq_capture.py\" || exit 0".to_owned(),
     ];
     let mut hooks_value = json!({"UserPromptSubmit": [{"hooks": []}]});
