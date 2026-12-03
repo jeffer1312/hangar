@@ -272,6 +272,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   automaticamente. Estar idle não prova ausência de entrega; o transcript confirma a entrada.
   Medição: [retomada longa e envio sem confirmação](#codex-retomada-longa-e-envio-sem-confirmação).
 
+- **Pi, omp, Kimi e Antigravity desistem sozinhos da entrega incerta que segura a escrita.** Passados
+  30 s do despacho gravado, com a sessão `idle` e a caixa lida vazia por uma observação que deu certo,
+  a entrada vira `desistiu`, sem reenvio, e a fila volta a andar, como no Claude com terminal. A
+  aceita sem prova tem o mesmo prazo: o Kimi desiste fora de `working`, como antes; o Antigravity só
+  sem a trava, `idle` e com a caixa vazia. Texto ainda na caixa fica com o Descartar.
+
 - **Observação terminal tem uma captura canônica por rodada, sem grade auxiliar.** O controle
   tmux confere sessão/pane a cada leitura; a análise acompanha esse quadro. Em Claude com
   terminal e o Rust de pé, o estado temporal é do `Monitor` do crate `hangar-terminal-monitor`,

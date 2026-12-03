@@ -237,6 +237,53 @@ mod tests {
         assert_eq!(after.rows[0]["desistiu"], json!(true));
         assert_eq!(after.rows[1]["delivered"], json!(false), "próxima mensagem segue pronta para drenar");
     }
+
+    #[tokio::test]
+    async fn antigravity_gives_up_an_unproved_entry_only_when_idle_with_the_composer_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.provider = hangar_transcript::Provider::Antigravity;
+        target.transcript = root.path().join("transcript_full.jsonl");
+        std::fs::write(&target.transcript, b"").unwrap();
+        let store = super::super::queue::Store::open(
+            &root.path().join("state.json"),
+            &root.path().join("queue"),
+            super::super::queue::State::new(&target.key, target.generation, &target.name, vec![]),
+        ).unwrap();
+        let queue = Arc::new(QueueActor::start(
+            store,
+            super::super::queue::acquire_lease(&root.path().join("state.lock")).unwrap(),
+        ));
+        queue.exec(target.generation, "append", clock(), Action::Append {
+            text: "aceita sem prova".into(),
+            delivered: true,
+            ts: Some(1.0),
+            pre_transcript: false,
+            entry_id: Some("lost".into()),
+        }).await.unwrap();
+        let receipt = Arc::new(std::sync::Mutex::new(super::super::receipt::ReceiptIndex::new(
+            target.provider.as_str(),
+            &target.binding.conversation,
+        )));
+        let view = |state: &str| json!({"key": target.key, "generation": target.generation, "view": {"public_state": {"state": state}}});
+        let (snapshots, _) = tokio::sync::watch::channel(view("awaiting_input"));
+        let empty_frame = OtherFrame::from_styled(
+            "──────────────────────────────\n> \n──────────────────────────────\n? for shortcuts   auto · Gemini 4 Neon · high\n".into()
+        );
+        let busy_frame = OtherFrame::from_styled(
+            "──────────────────────────────\n> aceita sem prova\n──────────────────────────────\n? for shortcuts   auto · Gemini 4 Neon · high\n".into()
+        );
+
+        confirm(&target, &queue, &receipt, &snapshots, Some(&empty_frame)).await.unwrap();
+        assert_ne!(queue.snapshot().await.unwrap().rows[0]["desistiu"], json!(true), "esperando resposta, a linha não vira desistida");
+
+        snapshots.send_replace(view("idle"));
+        confirm(&target, &queue, &receipt, &snapshots, Some(&busy_frame)).await.unwrap();
+        assert_ne!(queue.snapshot().await.unwrap().rows[0]["desistiu"], json!(true), "texto ainda na caixa não vira desistido");
+
+        confirm(&target, &queue, &receipt, &snapshots, Some(&empty_frame)).await.unwrap();
+        assert_eq!(queue.snapshot().await.unwrap().rows[0]["desistiu"], json!(true));
+    }
 }
 
 use super::{
@@ -1115,47 +1162,55 @@ async fn confirm(
     let public_state = snapshot.borrow()["view"]["public_state"]["state"].as_str().map(str::to_owned);
     let state = queue.snapshot().await.map_err(|_| failed("queue_io"))?;
     let sample = clock();
+    let blocked = state.terminal_write_blocked(&target.binding.conversation);
+    let composer_free = || public_state.as_deref() == Some("idle") && composer_free_for_give_up(target, frame);
+    let mut given_up = false;
     // Entrega incerta que segue sem prova depois do prazo, com o agente parado e a caixa vazia, é
     // desistida sozinha (sem reenviar), soltando a `terminal_write_barrier` para a fila voltar a andar.
-    if state.terminal_write_blocked(&target.binding.conversation) {
-        if public_state.as_deref() == Some("idle") && composer_free_for_give_up(target, frame) {
-            let owner = state.runtime_state["terminal_write_barrier"]["operation_id"].as_str();
-            let entry = owner
-                .and_then(|id| state.operations.get(id))
-                .and_then(|op| op.entry_id.clone())
-                .or_else(|| {
-                    state.rows.iter()
-                        .find(|row| row["delivered"] == true && row["confirmed"] != true && row["desistiu"] != true)
-                        .and_then(|row| row["id"].as_str().map(str::to_owned))
-                });
-            if let Some(entry_id) = entry {
-                let dispatched = state.rows.iter()
-                    .find(|row| row["id"].as_str() == Some(entry_id.as_str()))
-                    .and_then(|row| ["attempt_ts", "dispatched_ts", "claimed_ts", "ts"].iter().find_map(|key| row[*key].as_f64()));
-                if dispatched.is_some_and(|ts| sample.epoch_s - ts >= UNPROVED_GIVE_UP_AFTER) {
-                    let given = queue.exec(
-                        target.generation,
-                        &format!("other-give-up:{entry_id}:{}", state.next_seq),
-                        sample,
-                        Action::GiveUp { entry_id: entry_id.clone() },
-                    ).await.map_err(|_| failed("queue_io"))?;
-                    if given == json!(true) {
-                        tracing::warn!(
-                            key = %target.key,
-                            session = %target.name,
-                            code = "delivery_given_up",
-                            entry = %entry_id,
-                            "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
-                        );
-                    }
+    if blocked && composer_free() {
+        let owner = state.runtime_state["terminal_write_barrier"]["operation_id"].as_str();
+        let entry = owner
+            .and_then(|id| state.operations.get(id))
+            .and_then(|op| op.entry_id.clone())
+            // Trava sem dona gravada: a incerta que segura a escrita, nunca outra linha à espera de prova.
+            .or_else(|| {
+                state.operations.iter()
+                    .find(|(key, op)| !key.starts_with("call::") && op.status == super::queue::Status::Unknown
+                        && op.entry_id.is_some() && op.payload["kind"] == "input")
+                    .and_then(|(_, op)| op.entry_id.clone())
+            });
+        if let Some(entry_id) = entry {
+            let dispatched = state.rows.iter()
+                .find(|row| row["id"].as_str() == Some(entry_id.as_str()))
+                .and_then(|row| ["attempt_ts", "dispatched_ts", "claimed_ts", "ts"].iter().find_map(|key| row[*key].as_f64()));
+            if dispatched.is_some_and(|ts| sample.epoch_s - ts >= UNPROVED_GIVE_UP_AFTER) {
+                let given = queue.exec(
+                    target.generation,
+                    &format!("other-give-up:{entry_id}:{}", state.next_seq),
+                    sample,
+                    Action::GiveUp { entry_id: entry_id.clone() },
+                ).await.map_err(|_| failed("queue_io"))?;
+                if given == json!(true) {
+                    given_up = true;
+                    tracing::warn!(
+                        key = %target.key,
+                        session = %target.name,
+                        code = "delivery_given_up",
+                        entry = %entry_id,
+                        "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
+                    );
                 }
             }
         }
-    } else if (target.provider == hangar_transcript::Provider::Kimi
-        || (target.provider == hangar_transcript::Provider::Antigravity && frame.is_some()))
-        && public_state.as_deref() != Some("working")
-        && state.unproved_due(sample.epoch_s, UNPROVED_GIVE_UP_AFTER)
-    {
+    }
+    // Entrega aceita sem prova: o Kimi desiste parado como antes; o Antigravity só sem a trava, parado e com a
+    // caixa lida vazia, senão o texto ainda no prompt viraria "não chegou" e a pessoa o mandaria de novo.
+    let unproved_allowed = || match target.provider {
+        hangar_transcript::Provider::Kimi => public_state.as_deref() != Some("working"),
+        hangar_transcript::Provider::Antigravity => !blocked && composer_free(),
+        _ => false,
+    };
+    if !given_up && state.unproved_due(sample.epoch_s, UNPROVED_GIVE_UP_AFTER) && unproved_allowed() {
         queue.exec(target.generation, &format!("other-unproved:{}", state.next_seq), sample,
             Action::GiveUpUnproved { now: sample.epoch_s, grace: UNPROVED_GIVE_UP_AFTER }).await.map_err(|_| failed("queue_io"))?;
     }
