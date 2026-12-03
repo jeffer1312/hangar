@@ -68,7 +68,7 @@ export function readRowSummary(
 
 /**
  * A linha só troca quando há texto novo: no vão entre etapas ou estados (atividade some entre chamadas, turno começa
- * sem rótulo, parou e a resposta ainda não chegou) segura a anterior, para o card não encolher de 3 para 2 linhas.
+ * sem rótulo, parou e a resposta ainda não chegou) segura a anterior, para o card não encolher e voltar a crescer.
  * Conversa trocada (outro transcript ou `/clear` com `jsonl: null` e `tracked: false`) descarta a guardada;
  * transcript desconhecido sem `tracked: false` preserva o já visto.
  */

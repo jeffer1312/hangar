@@ -4975,7 +4975,9 @@ impl Hangar {
         let sidebar = if a.navigation.tabs() { 0. }
             else if self.rail() { sidebar::RAIL_WIDTH } else { a.full_sidebar_width() };
         let side = self.side_width(window).unwrap_or(0.);
-        let area = (viewport - sidebar - side - 32.).max(0.);
+        // No layout flutuante o corpo tem margem de 10 px e 10 px entre a conversa e o painel lateral.
+        let floating = if theme::is_floating() { 20. + if side > 0. { 10. } else { 0. } } else { 0. };
+        let area = (viewport - sidebar - side - floating - 32.).max(0.);
         let scale = a.column as f32 / 100.;
         let ceiling = if viewport >= 1900. { 1440. } else if viewport >= 1600. { 1320. } else { 1200. };
         let col = (area * scale.min(1.)).min(ceiling * scale);

@@ -321,10 +321,16 @@ fn clear_agy_ticket_if_empty(value: &Value, base: &Path, pane: Option<&str>, psm
     let existing = serde_json::from_slice::<Value>(&raw).map_err(|_| "agy_ticket_unreadable")?;
     let had_session = existing["session_id"].as_str().is_some_and(|s| !s.is_empty());
     if !had_session { return Ok(()); }
+    let bound_ts = existing["ts"].as_f64();
+    // Vínculo gravado há instantes pode ser mais novo que o retrato desta statusline: a próxima, ainda vazia, limpa.
+    if bound_ts.is_some_and(|ts| ts > timestamp() - AGY_TICKET_SETTLE) { return Ok(()); }
     // A statusline também chega vazia logo que o `agy` abre, antes de retomar a conversa: o `ts` do bilhete diz
     // à descoberta se o vínculo limpo era desta vida ou de uma anterior.
-    mark_agy_ticket_cleared(&path, existing["ts"].as_f64())
+    mark_agy_ticket_cleared(&path, bound_ts)
 }
+
+/// Segundos que um vínculo novo do bilhete fica a salvo da limpeza pela statusline (que chega a cada poucos segundos).
+const AGY_TICKET_SETTLE: f64 = 5.0;
 
 fn write_kimi(
     value: &Value,

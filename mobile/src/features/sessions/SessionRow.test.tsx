@@ -691,7 +691,7 @@ describe('SessionRow', () => {
       expect(subtitle).toBeDefined();
       expect(subtitle?.style.fontStyle).toBe('italic');
 
-      // Label some no poll seguinte: mantém o texto para o card não encolher de 3 para 2 linhas.
+      // Label some no poll seguinte: mantém o texto para o card não encolher.
       await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', label: null, jsonl: '/a.pb' });
       subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Loading...') as HTMLElement | undefined;
       expect(subtitle).toBeDefined();

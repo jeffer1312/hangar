@@ -3,7 +3,7 @@ import {
   type AggSession, type KeptRowSummary, type RowSummary,
 } from '@hangar/core';
 
-// Última segunda linha exibida de cada sessão viva: evita que o card encolha de 3 para 2 linhas quando
+// Última segunda linha exibida de cada sessão viva: evita que o card encolha e volte a crescer quando
 // atividade/rótulo/resposta some entre uma etapa e outra, inclusive quando a linha desmonta no scroll.
 // Somente `trackSessionSummaries` (chamado pelo store de sessões) grava/poda o cache; componentes fazem
 // leitura pura (`readSessionSummary`), evitando mutação em render e contaminação por animações/prévias.
