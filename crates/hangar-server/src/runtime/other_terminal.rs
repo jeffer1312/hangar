@@ -775,6 +775,7 @@ impl OtherHandle {
                                         });
                                     }
                                     let frame = frames.borrow().clone();
+                                    let sent_at = crate::provider_hooks::timestamp();
                                     let reply = dispatch::direct_prompt(&target, &options, &io, &id, text, frame.as_deref(), &mut deferred_episode).await?;
                                     if target.provider == hangar_transcript::Provider::Antigravity
                                         && text.split_whitespace().next() == Some("/clear")
@@ -786,10 +787,11 @@ impl OtherHandle {
                                         let processes = options.processes.clone();
                                         let marked = tokio::task::spawn_blocking(move || {
                                             let path = crate::list::discover_other::agy_ticket_path(&pane, Some(pane_pid), &*processes, &dirs);
-                                            crate::provider_hooks::mark_agy_ticket_cleared(&path, None)
+                                            crate::provider_hooks::clear_agy_ticket_after(&path, sent_at)
                                         }).await;
                                         match marked {
-                                            Ok(Ok(())) => {
+                                            Ok(Ok(false)) => tracing::debug!(session = %target.name, "bilhete do agy regravado depois do /clear: vínculo mais novo fica"),
+                                            Ok(Ok(true)) => {
                                                 if !flight.swap(true, Ordering::SeqCst) {
                                                     if let Some(registry) = options.registry.as_ref().and_then(std::sync::Weak::upgrade) {
                                                         let name = target.name.clone();

@@ -304,6 +304,17 @@ pub(crate) fn mark_agy_ticket_cleared(path: &Path, bound_ts: Option<f64>) -> Res
     .map_err(|_| "marker_write_failed")
 }
 
+/// `/clear` aceito pelo Hangar: marca o bilhete como limpo, salvo quando ele foi regravado depois do envio
+/// (`sent_at`), que é um vínculo mais novo que o `/clear`. `false` quando não marcou.
+pub(crate) fn clear_agy_ticket_after(path: &Path, sent_at: f64) -> Result<bool, &'static str> {
+    let newer = fs::read(path).ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|ticket| ticket["ts"].as_f64())
+        .is_some_and(|ts| ts > sent_at);
+    if newer { return Ok(false); }
+    mark_agy_ticket_cleared(path, None).map(|()| true)
+}
+
 /// Quando a statusline do `agy` chega sem conversa ativa (`conversation_id` e `session_id` vazios) num pane
 /// que tinha bilhete ligado a uma conversa, marca esse bilhete como limpo para o Hangar refletir o `/clear`.
 fn clear_agy_ticket_if_empty(value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>) -> Result<(), &'static str> {
@@ -465,7 +476,7 @@ fn pane_key(pane: Option<&str>, psmux: Option<&str>) -> String {
     pane.unwrap_or_default().trim_start_matches('%').to_owned()
 }
 
-fn timestamp() -> f64 {
+pub(crate) fn timestamp() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1798,4 +1809,21 @@ fn named_character(chars: &[char], i: &mut usize) -> Option<u32> {
     }
     *i = end + 1;
     Some(u32::from(character))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hangar_clear_spares_a_ticket_rewritten_after_it_was_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".hangar-agy/7.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"session_id":"b","ts":200.0}"#).unwrap();
+        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(super::clear_agy_ticket_after(&path, 100.0), Ok(false), "vínculo gravado depois do /clear fica");
+        assert_eq!(read()["session_id"], "b");
+        assert_eq!(super::clear_agy_ticket_after(&path, 300.0), Ok(true));
+        assert_eq!(read()["cleared"], true);
+        assert!(read()["session_id"].is_null());
+    }
 }
