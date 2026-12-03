@@ -29,22 +29,30 @@ describe('página ao vivo (SSE page)', () => {
 
   it('some quando o tool_result com a mesma página chega, mesmo antes da chamada no lote', () => {
     const list = [live('a'), live('b')];
-    expect(unseenLivePages(list, [call('t1')])).toBe(list);
-    const after = unseenLivePages(list, [result('t1', 'a', { ts: 50 }), call('t1')]);
+    expect(unseenLivePages(list, [call('t1')], 'working')).toBe(list);
+    const after = unseenLivePages(list, [result('t1', 'a', { ts: 50 }), call('t1')], 'working');
     expect(after.map((p) => p.page.id)).toEqual(['b']);
-    expect(unseenLivePages(list, [call('t1'), result('t1', 'a'), call('t2'), result('t2', 'b')])).toEqual([]);
+    expect(unseenLivePages(list, [call('t1'), result('t1', 'a'), call('t2'), result('t2', 'b')], 'working')).toEqual([]);
   });
 
   it('resultado com erro ou de outra tool não tira a página', () => {
     const list = [live('a')];
-    expect(unseenLivePages(list, [call('t1'), result('t1', 'a', { is_error: true })])).toBe(list);
+    expect(unseenLivePages(list, [call('t1'), result('t1', 'a', { is_error: true })], 'working')).toBe(list);
     const bash: ChatEvent = { kind: 'tool_use', id: 'ub', tool_name: 'Bash', tool_use_id: 't9', ts: 50 };
-    expect(unseenLivePages(list, [bash, result('t9', 'a')])).toBe(list);
+    expect(unseenLivePages(list, [bash, result('t9', 'a')], 'working')).toBe(list);
   });
 
   it('página publicada antes do trecho carregado fica de fora', () => {
     const list = [live('velha', 10), live('nova', 100)];
-    expect(unseenLivePages(list, [call('t1', 50)]).map((p) => p.page.id)).toEqual(['nova']);
-    expect(unseenLivePages(list, [])).toBe(list);
+    expect(unseenLivePages(list, [call('t1', 50)], 'working').map((p) => p.page.id)).toEqual(['nova']);
+    expect(unseenLivePages(list, [], 'working')).toBe(list);
+  });
+
+  it('só num turno: parada, o transcript manda; estado ainda não lido não decide', () => {
+    const list = [live('a')];
+    expect(unseenLivePages(list, [call('t1')], 'awaiting_input')).toBe(list);
+    expect(unseenLivePages(list, [call('t1')], 'idle')).toEqual([]);
+    expect(unseenLivePages(list, [call('t1')], 'dead')).toEqual([]);
+    expect(unseenLivePages(list, [call('t1')], null)).toBe(list);
   });
 });

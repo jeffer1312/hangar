@@ -744,8 +744,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
             ? { pending: curPending.map((p) => ({ ...p, solid: true })) }
             : {};
         prevState = ev.state;
+        // Sessão parada: as páginas que esperavam o transcript saem (script interrompido nunca grava o resultado).
+        const waiting = useChatStore.getState().livePages;
+        const livePages = waiting.length ? unseenLivePages(waiting, useChatStore.getState().events, ev.state) : waiting;
         useChatStore.setState({
           stateEvent: ev,
+          livePages,
           statusLine: ev.status_line ?? null,
           turnSeen,
           ...solidPatch,
@@ -893,7 +897,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       const page = parseLivePage(e.data as string);
       if (!page) { quadroFalhou('page'); return; }
       const s = useChatStore.getState();
-      const livePages = unseenLivePages(addLivePage(s.livePages, page), s.events);
+      const livePages = unseenLivePages(addLivePage(s.livePages, page), s.events, s.stateEvent?.state ?? null);
       if (livePages !== s.livePages) useChatStore.setState({ livePages });
     });
 

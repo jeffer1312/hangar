@@ -37,6 +37,8 @@ pub struct Chat {
     pub queue_server: Option<crate::queue_panel::QueuePanel>,
     /// Páginas do evento `page` que o transcript carregado ainda não trouxe, na ordem de publicação, com a hora dela.
     pub pending_pages: Vec<(PageRef, f64)>,
+    /// Pendentes que saíram sem cartão do transcript: a vista delas fica sem dono e é solta no próximo `sync_rows`.
+    pub orphan_pages: Vec<String>,
     /// Muda a cada evento trocado no lugar, inserido ou removido: quem deriva dos eventos sabe que precisa refazer
     /// mesmo quando o número e o último id continuam iguais.
     version: u64,
@@ -82,8 +84,13 @@ impl Chat {
         self.settle_pending_pages();
     }
 
+    /// A sessão está num turno: só aí a página pendente aparece.
+    pub fn in_turn(&self) -> bool { matches!(self.state.state.as_str(), "working" | "awaiting_input") }
+
     /// Sai a pendente que o transcript já mostra e a publicada antes do começo da janela carregada: o resultado dela
-    /// existe, só não veio.
+    /// existe, só não veio. Com a sessão parada saem todas, e o transcript manda: script interrompido nunca grava o
+    /// resultado, e o cartão ficaria para sempre no fim. Estado ainda não lido (vazio) não decide. As que saem sem
+    /// cartão do transcript para assumir a vista delas vão para `orphan_pages`.
     pub fn settle_pending_pages(&mut self) {
         if self.pending_pages.is_empty() { return; }
         let calls: HashMap<&str, &str> = self.events.iter()
@@ -94,7 +101,13 @@ impl Chat {
                 .filter_map(|e| page_from_result(calls.get(e.tool_use_id.as_deref()?)?, e.result.as_deref()?)).map(|page| page.id).collect()
         };
         let start = self.events.iter().find_map(|e| e.ts);
-        self.pending_pages.retain(|(page, ts)| !shown.contains(&page.id) && start.is_none_or(|start| *ts >= start));
+        let stopped = !self.state.state.is_empty() && !self.in_turn();
+        let orphans = &mut self.orphan_pages;
+        self.pending_pages.retain(|(page, ts)| {
+            let keep = !stopped && !shown.contains(&page.id) && start.is_none_or(|start| *ts >= start);
+            if !keep && !shown.contains(&page.id) { orphans.push(page.id.clone()); }
+            keep
+        });
     }
 
     pub fn apply(&mut self, event: ChatEvent) {
@@ -516,19 +529,34 @@ mod tests {
     fn pending_page_leaves_when_the_transcript_brings_its_result() {
         let page = |id: &str| serde_json::from_value::<PageRef>(serde_json::json!({"id": id, "title": "T"})).unwrap();
         let mut chat = Chat::default();
+        chat.update_state(SessionState { state: "working".into(), ..Default::default() });
         chat.apply(ChatEvent { ts: Some(100.), ..event("user_msg", "u1", "mostra") });
         chat.add_pending_page(page("p1"), 150.);
         chat.add_pending_page(page("p1"), 150.);
         chat.add_pending_page(page("antiga"), 50.);
         let ids = |chat: &Chat| chat.pending_pages.iter().map(|(p, _)| p.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&chat), ["p1"], "reenvio não duplica; anterior à janela tem o resultado fora dela");
+        assert_eq!(std::mem::take(&mut chat.orphan_pages), ["antiga"]);
         chat.apply(ChatEvent { tool_use_id: Some("t1".into()), tool_name: Some("mcp__hangar__html_render".into()), ..event("tool_use", "c1", "") });
         chat.settle_pending_pages();
         assert_eq!(ids(&chat), ["p1"], "chamada sem resultado ainda não mostra a página");
         chat.apply(ChatEvent { tool_use_id: Some("t1".into()), result: Some(r#"{"hangar_page":{"id":"p1","title":"T"}}"#.into()),
             ..event("tool_result", "r1", "") });
         chat.settle_pending_pages();
-        assert!(chat.pending_pages.is_empty(), "o cartão do transcript toma o lugar");
+        assert!(chat.pending_pages.is_empty() && chat.orphan_pages.is_empty(), "o cartão do transcript toma o lugar e a vista");
+        // Script interrompido: sem resultado no transcript, a pendente sai quando o turno acaba, e a vista com ela.
+        chat.add_pending_page(page("p2"), 160.);
+        chat.update_state(SessionState { state: "awaiting_input".into(), ..Default::default() });
+        chat.settle_pending_pages();
+        assert!(chat.orphan_pages.is_empty() && ids(&chat) == ["p2"], "pergunta aberta é turno");
+        chat.update_state(SessionState { state: "idle".into(), ..Default::default() });
+        chat.settle_pending_pages();
+        assert!(chat.pending_pages.is_empty());
+        assert_eq!(std::mem::take(&mut chat.orphan_pages), ["p2"]);
+        // Conversa parada aberta depois: a reenviada pelo servidor não volta.
+        chat.add_pending_page(page("p3"), 170.);
+        assert!(chat.pending_pages.is_empty(), "parada, o transcript manda");
+        assert_eq!(chat.orphan_pages, ["p3"], "sem vista, soltar não custa nada");
     }
 
     #[test]

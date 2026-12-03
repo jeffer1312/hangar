@@ -68,9 +68,12 @@ const NO_LIVE: readonly LivePage[] = [];
 
 // O que ainda não tem cartão real: some quando um tool_result da conversa carregada traz a página de mesmo id.
 // Publicada antes do início do trecho carregado, o cartão real dela fica no histórico que não veio: não entra.
+// Só num turno (`working`/`awaiting_input`): com a sessão parada o transcript manda, porque script interrompido
+// nunca grava o resultado e o cartão ficaria para sempre no fim. `state` null = ainda não lido, não decide.
 // Devolve a mesma lista quando nada sai, para a linha que a desenha não redesenhar.
-export function unseenLivePages(live: readonly LivePage[], events: readonly ChatEvent[]): readonly LivePage[] {
+export function unseenLivePages(live: readonly LivePage[], events: readonly ChatEvent[], state: string | null): readonly LivePage[] {
   if (!live.length) return NO_LIVE;
+  if (state !== null && state !== 'working' && state !== 'awaiting_input') return NO_LIVE;
   const names = new Map<string, string | null | undefined>();
   const seen = new Set<string>();
   let since: number | null = null;

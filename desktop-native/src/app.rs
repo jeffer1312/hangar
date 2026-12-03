@@ -3066,7 +3066,15 @@ impl Hangar {
             "reset" => Ok(ChatUpdate::Reset),
             "page" => match page_card::page_from_event(data) {
                 Some((page, ts)) => Ok(ChatUpdate::Page(page, ts)),
-                None => { self.error = Some(tr("invalid_response")); return (false, Changed::Screen); }
+                // Falha de acompanhamento, não da pessoa: o transcript ainda traz a página. Vai ao diário, sem aviso.
+                None => {
+                    if let Some(api) = self.session_api() {
+                        let _runtime = self.runtime.enter();
+                        crate::api::diary::screen_line(&api, page_card::invalid_event_line());
+                    }
+                    // Valeu: `false` derrubaria o fluxo da conversa por um cartão que o transcript ainda traz.
+                    return (true, Changed::Nothing);
+                }
             },
             "suggest" => {
                 self.terminal_suggestion = data.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -3228,7 +3236,10 @@ impl Hangar {
                 // Com a entrega parada a mensagem espera no painel, não na conversa: a linha dela muda sem evento novo.
                 let stalled_changed = (self.chat.state.problema.as_deref() == Some(STALLED)) != (state.problema.as_deref() == Some(STALLED));
                 let had_ask = self.chat.ask.is_some();
+                // Página pendente só aparece num turno: entrar ou sair dele refaz as linhas.
+                let pages_turned = !self.chat.pending_pages.is_empty() && self.chat.in_turn() != matches!(state.state.as_str(), "working" | "awaiting_input");
                 self.chat.update_state(state);
+                if pages_turned && !native_changed && !stalled_changed { self.sync_rows(cx); self.redraw(panes::Area::Conversation, cx); }
                 if native_changed { self.sync_codex_subagents(cx); self.sync_rows(cx); }
                 if stalled_changed {
                     self.chat.invalidate();
@@ -4592,6 +4603,10 @@ impl Hangar {
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
         if self.in_tab_preview {self.sync_tab_preview_rows(cx);return;}
         self.chat.settle_pending_pages();
+        // Pendente que saiu sem o cartão do transcript (turno acabou, script interrompido): a vista não tem mais linha.
+        // A que o cartão do transcript já desenhou aponta para a linha dele e fica.
+        let orphans: HashSet<String> = std::mem::take(&mut self.chat.orphan_pages).into_iter().map(|id| format!("{PENDING_PAGE}{id}")).collect();
+        if !orphans.is_empty() { self.pages.retain_rows(|row| !orphans.contains(row), cx); }
         let a = appearance::get();
         let stable = self.chat.take_unsynced();
         self.conversation.require_agent_states(self.provider().0 == "codex");
@@ -4656,7 +4671,8 @@ impl Hangar {
             (id, signature)
         }).unzip();
         // Publicada dentro de um script que ainda roda: fica depois da última mensagem até o resultado chegar ao transcript.
-        for (page, _) in &self.chat.pending_pages { ids.push(format!("{PENDING_PAGE}{}", page.id)); signatures.push(String::new()); }
+        // Só num turno: com a sessão parada o transcript manda.
+        if self.chat.in_turn() { for (page, _) in &self.chat.pending_pages { ids.push(format!("{PENDING_PAGE}{}", page.id)); signatures.push(String::new()); } }
         // A bolha local de quem acabou de enviar fica onde a linha do servidor vai entrar: logo depois das mensagens.
         if local_send { ids.push(send_flight::LOCAL_SEND.into()); signatures.push(String::new()); }
         if !self.chat.live_thinking.is_empty() { ids.push(LIVE_THINKING.into()); signatures.push(String::new()); }

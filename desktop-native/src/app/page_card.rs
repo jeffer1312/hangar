@@ -163,6 +163,11 @@ pub(super) fn exceptions_line(count: u32) -> Value {
     json!({"evento": "page.exceptions", "nivel": "aviso", "codigo": "page_exception", "quantidade": count})
 }
 
+/// Evento `page` ilegível: o mesmo registro do Expo para quadro do SSE que não abriu.
+pub(super) fn invalid_event_line() -> Value {
+    json!({"evento": "sse.quadro_falhou", "nivel": "erro", "tela": "chat", "codigo": "page"})
+}
+
 /// Manda a contagem de exceções da página ao diário quando o motor cai, uma linha por vida.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(super) struct ErrorTally { pub(super) engine: Rc<Engine>, pub(super) api: Api, pub(super) runtime: Arc<Runtime> }

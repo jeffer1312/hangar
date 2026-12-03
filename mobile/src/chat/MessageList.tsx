@@ -143,7 +143,9 @@ export function MessageList({
     pagesEnabled: !!sessionName, running: new Set(agentesRodando.map((a) => a.id)), queuePanel: hiddenQueue,
   });
   // Quando o tool_result da página entra no transcript, o cartão real toma o lugar do que esperava aqui.
-  const waitingPages = useMemo(() => (sessionName ? unseenLivePages(livePages, events) : SEM_PAGINAS), [sessionName, livePages, events]);
+  // Só num turno: sem estado lido ainda, ou com a sessão parada, o transcript manda.
+  const turnState = stateEvent?.state || null;
+  const waitingPages = useMemo(() => (sessionName && turnState ? unseenLivePages(livePages, events, turnState) : SEM_PAGINAS), [sessionName, livePages, events, turnState]);
   // Render descartado ou repetido não publica o seu cache nem modifica o snapshot anterior.
   useLayoutEffect(() => { previous.current = projection; }, [projection]);
   const data = projection.data;

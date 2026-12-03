@@ -2,7 +2,7 @@
 //! O hub de cada sessão: reparte, entre os aparelhos daquele chat, o que o leitor do transcript e
 //! as fontes do Rust (estado, mods, fila, faixa) produzem.
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -1132,7 +1132,7 @@ impl Hub {
                 continue;
             }
             frames.extend(cached);
-            frames.extend(self.ctx.hubs.recent_pages(&self.name, &b.binding.key));
+            frames.extend(self.ctx.hubs.recent_pages(&self.name, &b.binding.key, &b.binding.jsonl));
             return Some(Attach { generation: b.generation, rx, frames, ui, has_ui });
         }
     }
@@ -1240,10 +1240,10 @@ async fn seed_committed(hub: &Weak<Hub>, only_if_empty: bool) {
 
 /// O hub de cada sessão, com a contagem de aparelhos.
 type HubMap = Mutex<HashMap<String, (Arc<Hub>, usize)>>;
-/// Por sessão: a conversa das páginas e os quadros `page`, do mais velho ao mais novo. Fica fora do hub
-/// porque a página pode sair sem ninguém com o chat aberto.
+/// Por sessão: a conversa das páginas (chave e transcript, que o `/clear` troca mantendo a chave) e os quadros
+/// `page`, do mais velho ao mais novo. Fica fora do hub porque a página pode sair sem ninguém com o chat aberto.
 // ponytail: uma entrada por nome que já publicou desde a subida (no máximo 8 quadros pequenos); limpar no fechamento se pesar.
-type RecentPages = Mutex<HashMap<String, (String, VecDeque<Bytes>)>>;
+type RecentPages = Mutex<HashMap<String, (String, PathBuf, VecDeque<Bytes>)>>;
 
 /// Hubs vivos por nome de sessão, com a contagem de aparelhos.
 #[derive(Clone, Default)]
@@ -1306,30 +1306,31 @@ impl Hubs {
         WeakHubs(Arc::downgrade(&self.0), Arc::downgrade(&self.1), Arc::downgrade(&self.2))
     }
 
-    /// Página publicada pela sessão `name` na conversa `key`: entra no retrato mesmo sem hub e sai aos aparelhos
-    /// abertos nessa conversa.
-    pub fn publish_page(&self, name: &str, key: &str, data: &str) {
+    /// Página publicada pela sessão `name` na conversa `key`/`jsonl`: entra no retrato mesmo sem hub e sai aos
+    /// aparelhos abertos nessa conversa.
+    pub fn publish_page(&self, name: &str, key: &str, jsonl: &Path, data: &str) {
         let frame = sse_frame("page", data, None);
         {
             let mut pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
-            let slot = pages.entry(name.to_owned()).or_insert_with(|| (key.to_owned(), VecDeque::new()));
-            // Outra conversa (`/clear`, sessão nova com o mesmo nome): as páginas da anterior não voltam.
-            if slot.0 != key { *slot = (key.to_owned(), VecDeque::new()); }
-            slot.1.push_back(frame.clone());
-            if slot.1.len() > PAGES_KEPT { slot.1.pop_front(); }
+            let slot = pages.entry(name.to_owned()).or_insert_with(|| (key.to_owned(), jsonl.to_owned(), VecDeque::new()));
+            // Outra conversa (`/clear` troca só o transcript; sessão nova com o mesmo nome troca a chave): as páginas
+            // da anterior não voltam.
+            if slot.0 != key || slot.1 != jsonl { *slot = (key.to_owned(), jsonl.to_owned(), VecDeque::new()); }
+            slot.2.push_back(frame.clone());
+            if slot.2.len() > PAGES_KEPT { slot.2.pop_front(); }
         }
         let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
         if let Some(hub) = hub {
             // Sob a trava da ligação, como o `rebind`: depois da troca, a página da conversa anterior não sai.
             let bound = hub.bound.lock().unwrap();
-            if bound.as_ref().is_some_and(|b| b.binding.key == key) { let _ = hub.tx.send(Out::Side(frame)); }
+            if bound.as_ref().is_some_and(|b| b.binding.key == key && b.binding.jsonl == jsonl) { let _ = hub.tx.send(Out::Side(frame)); }
         }
     }
 
-    /// As páginas da conversa `key` da sessão, na ordem em que saíram.
-    fn recent_pages(&self, name: &str, key: &str) -> Vec<Bytes> {
+    /// As páginas da conversa `key`/`jsonl` da sessão, na ordem em que saíram.
+    fn recent_pages(&self, name: &str, key: &str, jsonl: &Path) -> Vec<Bytes> {
         let pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
-        pages.get(name).filter(|(k, _)| k == key).map(|(_, frames)| frames.iter().cloned().collect()).unwrap_or_default()
+        pages.get(name).filter(|(k, j, _)| k == key && j == jsonl).map(|(_, _, frames)| frames.iter().cloned().collect()).unwrap_or_default()
     }
 
     /// Evento do próprio Rust (interface dos mods) para o hub da sessão. Sem aparelho não há hub, e o
@@ -1556,25 +1557,30 @@ mod tests {
     }
 
     /// Páginas publicadas sem ninguém com o chat aberto chegam, em ordem, a quem conecta depois; a de outra
-    /// conversa não volta, e nenhuma vai ao convidado.
+    /// conversa (outra chave, ou a mesma chave antes do `/clear`) não volta, e nenhuma vai ao convidado.
     #[tokio::test]
     async fn pages_published_before_attach_replay_in_order_and_are_owner_only() {
         let dir = tempfile::tempdir().unwrap();
         let jsonl = dir.path().join("conv.jsonl");
         std::fs::write(&jsonl, "").unwrap();
+        let before_clear = dir.path().join("before-clear.jsonl");
         let ctx = test_ctx();
-        ctx.hubs.publish_page("pages", "old", r#"{"hangar_page":{"id":"p0"}}"#);
-        ctx.hubs.publish_page("pages", "conv", r#"{"hangar_page":{"id":"p1"}}"#);
-        ctx.hubs.publish_page("pages", "conv", r#"{"hangar_page":{"id":"p2"}}"#);
-        let lease = ctx.hubs.acquire("pages", Binding { provider: Provider::ClaudeHeadless, jsonl, key: "conv".into(), headless: true, life: None }, &ctx);
+        // `/clear`: a chave fica, o transcript muda.
+        ctx.hubs.publish_page("pages", "conv", &before_clear, r#"{"hangar_page":{"id":"antes-do-clear"}}"#);
+        assert!(ctx.hubs.recent_pages("pages", "conv", &jsonl).is_empty(), "página de antes do /clear não volta");
+        ctx.hubs.publish_page("pages", "old", &jsonl, r#"{"hangar_page":{"id":"p0"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p1"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p2"}}"#);
+        let lease = ctx.hubs.acquire("pages", Binding { provider: Provider::ClaudeHeadless, jsonl: jsonl.clone(), key: "conv".into(), headless: true, life: None }, &ctx);
         let att = lease.hub.attach(None).await.unwrap();
         let pages: Vec<String> = att.frames.iter().filter(|f| f.starts_with(b"event: page\r\n")).map(|f| String::from_utf8_lossy(f).into_owned()).collect();
         assert_eq!(pages.len(), 2, "{pages:?}");
         assert!(pages[0].contains("\"p1\"") && pages[1].contains("\"p2\""), "{pages:?}");
         assert!(att.frames.iter().filter(|f| f.starts_with(b"event: page\r\n")).all(|f| owner_only(f)), "convidado não recebe");
-        // Com o chat aberto, a página sai ao vivo.
+        // Com o chat aberto, a página sai ao vivo; a da conversa de antes do `/clear` não.
         let mut rx = att.rx;
-        ctx.hubs.publish_page("pages", "conv", r#"{"hangar_page":{"id":"p3"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &before_clear, r#"{"hangar_page":{"id":"antes-do-clear"}}"#);
+        ctx.hubs.publish_page("pages", "conv", &jsonl, r#"{"hangar_page":{"id":"p3"}}"#);
         let live = tokio::time::timeout(Duration::from_secs(2), async {
             loop { if let Ok(Out::Side(f)) = rx.recv().await && f.starts_with(b"event: page\r\n") { return f; } }
         }).await.unwrap();
