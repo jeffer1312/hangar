@@ -958,6 +958,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         queuePanel: null,
         queueEdit: null,
         queueEditExit: null,
+        queueBusy: false,
+        queueError: null,
         error: '',
         olderFailed: '',
         loading: true,
