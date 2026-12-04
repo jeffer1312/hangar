@@ -82,6 +82,8 @@ function Reset-State {
     $script:tableFails = $false
     $script:processRows = $rows
     $script:lastRun = $old
+    $script:lastResult = 0
+    $script:startResult = 0
 }
 # Processo vivo que nao e da tarefa (o executor da atualizacao sai do Job): nao a segura em Running.
 function Get-TaskLive { @($script:live.Keys | Where-Object { [int]$_ -notin $script:apart }).Count }
@@ -96,7 +98,7 @@ function Test-Path { param($LiteralPath)
     return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
 }
 function Get-ScheduledTask { param($TaskName, $ErrorAction) return $script:task }
-function Get-ScheduledTaskInfo { param($TaskName, $ErrorAction) return @{ LastRunTime = $script:lastRun } }
+function Get-ScheduledTaskInfo { param($TaskName, $ErrorAction) return @{ LastRunTime = $script:lastRun; LastTaskResult = $script:lastResult } }
 function Set-ScheduledTask { param($TaskName, $Settings, $ErrorAction) $script:events += "settings:$($Settings.RestartCount)" }
 function Get-NetTCPConnection { param($State, $LocalPort, $ErrorAction)
     if ($LocalPort -eq 8765 -and $script:listening) { return @{ OwningProcess = 500 } }
@@ -127,7 +129,7 @@ function Start-ScheduledTask { param($TaskName, $ErrorAction)
     Assert (-not (Get-TaskLive) -and -not $script:owner) 'Nova instancia iniciada antes de encerrar a antiga'
     $script:events += 'start'
     if ($script:ignoredStarts -gt 0) { $script:ignoredStarts--; return }
-    if (-not $script:frozenLastRun) { $script:lastRun = $script:lastRun.AddSeconds(1) }
+    if (-not $script:frozenLastRun) { $script:lastRun = $script:lastRun.AddSeconds(1); $script:lastResult = $script:startResult }
     if ($script:phantomStarts -gt 0) { $script:phantomStarts--; $script:task.State = 'Ready'; return }
     $script:task.State = 'Running'
     $script:listening = -not $script:noPort
@@ -177,6 +179,32 @@ try {
     $failed = $null
     try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' } catch { $failed = "$_" }
     Assert ($failed -match 'nao iniciou') "Inicio que nunca deixou processo passou por reiniciado: $failed"
+    # A falha final leva o codigo da ultima execucao: sem ele o relatorio nao separa as causas.
+    Reset-State
+    $script:phantomStarts = 99
+    $script:startResult = 1
+    $failed = $null
+    try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
+    Assert ($failed -match 'nao iniciou' -and $failed -match '0x00000001') "Falha final sem o LastTaskResult: $failed"
+    # 0xC0000142: o Windows nao abriu o wscript.exe (memoria de desktop esgotada); repetir nao resolve.
+    # O codigo chega como UInt32 ou como Int32 negativo, conforme quem o le.
+    foreach ($code in @([uint32]3221225794, [int]-1073741502)) {
+        Reset-State
+        $script:phantomStarts = 99
+        $script:startResult = $code
+        $failed = $null
+        try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
+        Assert (@($script:events | Where-Object { $_ -eq 'start' }).Count -eq 1) "0xC0000142 ($($code.GetType().Name)) foi repetido: $($script:events -join ',')"
+        Assert ($failed -match '0xC0000142' -and $failed -match 'wscript') "0xC0000142 ($($code.GetType().Name)) sem o erro proprio: $failed"
+    }
+    # O mesmo codigo de uma execucao anterior (LastRunTime parado) nao interrompe as tentativas.
+    Reset-State
+    $script:phantomStarts = 99
+    $script:frozenLastRun = $true
+    $script:lastResult = [uint32]3221225794
+    $failed = $null
+    try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
+    Assert (@($script:events | Where-Object { $_ -eq 'start' }).Count -eq 3 -and $failed -match 'nao iniciou') "0xC0000142 antigo interrompeu as tentativas: $failed"
     # O hangar-server sai sozinho com o Python dele: sumir antes da parada nao pode cancelar o inicio.
     Reset-State
     $script:exitsBeforeStop = 11

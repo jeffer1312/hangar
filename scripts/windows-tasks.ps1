@@ -155,8 +155,13 @@ function Start-HangarTask([string]$name, [int]$port) {
         Write-Output ("hangar-tarefa: $name tentativa=$attempt porta=$(if ($open) { 'sim' } else { 'nao' }) estado=$state " +
             ("antes={0:s}/0x{1:X8} depois={2:s}/0x{3:X8} ms={4}" -f $before.LastRunTime, $before.LastTaskResult, $after.LastRunTime, $after.LastTaskResult, $watch.ElapsedMilliseconds))
         if ($open -or $state -eq 'Running') { return }
+        # STATUS_DLL_INIT_FAILED: sem memoria de desktop o Windows nao abre processo nenhum; repetir nao muda.
+        # O codigo chega como UInt32 ou Int32 negativo: a mascara compara os dois.
+        if (([int64]$after.LastTaskResult -band 0xFFFFFFFFL) -eq 0xC0000142L -and $after.LastRunTime -gt $before.LastRunTime) {
+            throw "Tarefa ${name}: o Windows nao abriu o wscript.exe (0xC0000142); reinicie a sessao ou a maquina"
+        }
     }
-    throw "Tarefa $name nao iniciou depois de 3 tentativas"
+    throw ("Tarefa $name nao iniciou depois de 3 tentativas (LastTaskResult 0x{0:X8})" -f ([int64]$after.LastTaskResult -band 0xFFFFFFFFL))
 }
 
 # Confere a identidade e para o processo. O que saiu sozinho entre a leitura e a parada (o
