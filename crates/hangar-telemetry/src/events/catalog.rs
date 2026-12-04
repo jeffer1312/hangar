@@ -176,7 +176,7 @@ pub const SERVER_CODES: &[&str] = &[
 pub const WARN_CODES: &[&str] = &[
     "access_line_body_unreadable", "account_reconcile_warning", "account_release_kill_failed",
     "account_release_moved", "account_release_mux", "account_unlock_failed", "account_usage_task_failed",
-    "agy_account_check_failed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
+    "agy_account_check_failed", "agy_cli_home_failed", "agy_cli_home_not_removed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
     "agy_models_failed", "agy_parent_unreadable", "agy_persona_failed", "agy_persona_truncated",
     "agy_prompt_inactive", "agy_quota_forget_failed", "agy_quota_unparsed", "agy_quota_unreadable",
     "agy_rule_failed", "agy_rule_unreadable", "agy_signed_probe_failed", "agy_statusline_not_written",
@@ -342,11 +342,13 @@ pub const WARN_CODES: &[&str] = &[
     "vault_key_no_collection", "vault_key_no_logon_session", "web_ui_read_failed", "web_ui_unavailable",
     "window_capture_failed", "window_mux_refused", "window_width_unread", "work_review_asset_cache_join",
     "work_review_asset_cache_write", "workspace_error", "worktree_branch_not_dropped",
+    "worktree_discovery_pool_failed", "worktree_discovery_thread_failed",
     "server_boot_trace_unwritable",
     "guest_life_unknown", "guest_life_unsaved", "guest_owner_missing", "guest_unclaimed_session_alive",
     "guest_unclaimed_worktree_left", "mcp_caller_unknown",
     "list_failed",
     "claude_mcp_mirror_lock_unavailable", "claude_trust_lock_unavailable", "skills_bridge_failed", "skills_sources_unreadable",
+    "tail_watch_error", "tail_watch_overflow",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.

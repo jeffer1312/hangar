@@ -135,7 +135,7 @@ impl Hangar {
         if self.terminal.as_ref().is_some_and(|panel| panel.server_is(server)) { self.sync_hangar_tabs(); }
         self.sync_question(window, cx);
         self.keep_live_clock(cx);
-        cx.notify();
+        self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::SIDE, cx);
     }
 
     /// O tempo de "rodando · 3 min" anda enquanto houver um terminal de atalho vivo com hora de início.
@@ -145,7 +145,10 @@ impl Hangar {
         if self.live_clock.is_some() || !self.live_running() { return; }
         self.live_clock = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(30)).await;
-            let keep = this.update(cx, |this, cx| { cx.notify(); this.live_running() });
+            let keep = this.update(cx, |this, cx| {
+                if !this.window_tray.hidden { this.notify_areas(panes::AreaSet::NAV | panes::AreaSet::SIDE, cx); }
+                this.live_running()
+            });
             if !matches!(keep, Ok(true)) {
                 let _ = this.update(cx, |this, _| this.live_clock = None);
                 break;

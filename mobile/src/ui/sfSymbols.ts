@@ -107,6 +107,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   MessageSquare: 'text.bubble',
   Mic: 'mic',
   MicOff: 'mic.slash',
+  Minimize2: 'arrow.down.right.and.arrow.up.left',
   Monitor: 'desktopcomputer',
   Moon: 'moon',
   Network: 'network',

@@ -832,7 +832,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   lança) e `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
   vermelha do `orq advance`). Precedência única: runtime-config acima do ambiente. O modelo auxiliar (texto e
   imagem) também é um só, `jev_aux_*`, lido pelo navegador e pelo Computer Use; com
-  `jev_aux_mode=session` nenhum dos dois o chama e a dúvida volta à sessão que chamou o Jev. O hangar-preview
+  `jev_aux_mode=session` (ou vazio sem auxiliar gravado) nenhum dos dois o chama e a dúvida volta à sessão que chamou o
+  Jev; no hangar-preview, a API que recusa por crédito ou chave (400 a 403) também devolve a dúvida e o texto cai no comando local. O hangar-preview
   manda o print ao Jev só quando a decisão sem ele sai fraca (o `confere`, só na faixa de dúvida); o
   Computer Use manda em todo passo; o print vai ao provedor do Jev sem exceção. Pelo OpenRouter a
   imagem só vale como parte `image_url` no `state` (o `assets` da Typesafe é ignorado calado); o

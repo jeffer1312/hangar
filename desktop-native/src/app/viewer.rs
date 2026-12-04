@@ -104,9 +104,8 @@ fn burn(bytes: &[u8], shown: (f32, f32), marks: &[Mark]) -> Option<Vec<u8>> {
     let mut image = crate::media::oriented(bytes)?.to_rgba8();
     let (w, h) = image.dimensions();
     let mut options = resvg::usvg::Options::default();
-    // A fonte do app, embutida: o texto da nota sai igual em qualquer máquina.
-    options.fontdb_mut().load_font_data(include_bytes!("../../assets/fonts/Geist-SemiBold.ttf").to_vec());
-    options.fontdb_mut().load_font_data(include_bytes!("../../assets/fonts/Geist-Bold.ttf").to_vec());
+    // A fonte do app, embutida e compartilhada: o texto da nota sai igual em qualquer máquina.
+    options.fontdb = crate::media::svg_fonts();
     let tree = resvg::usvg::Tree::from_str(&marks_svg(marks, (w, h), (w as f32 / shown.0, h as f32 / shown.1)), &options).ok()?;
     let mut layer = resvg::tiny_skia::Pixmap::new(w, h)?;
     resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut layer.as_mut());

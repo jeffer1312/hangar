@@ -36,7 +36,12 @@ pub async fn clone(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     };
     let dir = crate::worktree_context::expanded(asked.dir.trim(), &st.accounts.env);
     let diag = st.diag.clone();
-    let result = tokio::task::spawn_blocking(move || clone_into(&asked.origin, &dir, CLONE_WAIT, &diag)).await
+    // Dentro do trabalho bloqueante: pedido cancelado no meio não impede o aviso de clone pronto.
+    let result = tokio::task::spawn_blocking(move || {
+        let cloned = clone_into(&asked.origin, &dir, CLONE_WAIT, &diag);
+        if cloned.is_ok() { hangar_workspace::worktrees::discovery_changed(); }
+        cloned
+    }).await
         .unwrap_or_else(|_| Err(refusal(500, "placement_clone_failed", "o clone não terminou", json!({}))));
     match result {
         Ok(root) => json_response(StatusCode::OK, json!({"root": root})),

@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -27,6 +27,7 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, Failure>>>>>
 #[derive(Default)]
 struct Events {
     queue: Mutex<VecDeque<Value>>,
+    closed: AtomicBool,
     ready: Notify,
 }
 impl Events {
@@ -39,11 +40,21 @@ impl Events {
         drop(q);
         self.ready.notify_one();
     }
-    async fn next(&self) -> Value {
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.ready.notify_waiters();
+    }
+    async fn next(&self) -> Option<Value> {
         loop {
             let ready = self.ready.notified();
+            tokio::pin!(ready);
+            // Registra o waiter antes de ler `closed` para não perder `notify_waiters`.
+            ready.as_mut().enable();
             if let Some(value) = self.queue.lock().unwrap().pop_front() {
-                return value;
+                return Some(value);
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                return None;
             }
             ready.await;
         }
@@ -69,12 +80,13 @@ impl Drop for Waiting {
         self.pending.lock().unwrap().remove(&self.id);
     }
 }
-struct PumpEnd(Pending);
+struct PumpEnd(Pending, Arc<Events>);
 impl Drop for PumpEnd {
     fn drop(&mut self) {
         for (_, reply) in self.0.lock().unwrap().drain() {
             let _ = reply.send(Err(Failure::connection("CDP fechou")));
         }
+        self.1.close();
     }
 }
 async fn closing(
@@ -120,7 +132,7 @@ impl Cdp {
         let events = Arc::new(Events::default());
         let output = events.clone();
         let task = tokio::spawn(async move {
-            let _end = PumpEnd(waiters.clone());
+            let _end = PumpEnd(waiters.clone(), output.clone());
             let mut next_ping = tokio::time::Instant::now() + Duration::from_secs(20);
             let mut pong: Option<(Vec<u8>, tokio::time::Instant)> = None;
             let mut ping_id = 0u64;
@@ -175,7 +187,7 @@ impl Cdp {
                             ))) => {
                                 // Comando enviado durante a drenagem falha na hora, como no socket fechado do Python.
                                 receive.close();
-                                drop(PumpEnd(waiters.clone()));
+                                drop(PumpEnd(waiters.clone(), output.clone()));
                                 let _ = socket.close(Some(CloseFrame {
                                     code: CloseCode::Size,
                                     reason: format!("frame with {size} bytes exceeds limit of {max_size} bytes").into(),
@@ -194,7 +206,7 @@ impl Cdp {
                     },
                     _ = tokio::time::sleep_until(pong.as_ref().map(|(_, until)| *until).unwrap_or(next_ping)), if pong.is_some() => {
                         receive.close();
-                        drop(PumpEnd(waiters.clone()));
+                        drop(PumpEnd(waiters.clone(), output.clone()));
                         closing(&mut socket, Some(CloseFrame {
                             code: CloseCode::Error,
                             reason: "keepalive ping timeout".into(),
@@ -251,7 +263,7 @@ impl Cdp {
             .map_err(|_| Failure::timeout())?
             .map_err(|_| Failure::connection("CDP fechou"))?
     }
-    pub(super) async fn event(&self) -> Value {
+    pub(super) async fn event(&self) -> Option<Value> {
         self.events.next().await
     }
     pub(super) async fn close(&mut self) {
@@ -361,7 +373,7 @@ mod gap_tests {
             cdp.cmd("Gap.first", json!([]), Duration::from_secs(10)),
             cdp.cmd("Gap.second", json!(false), Duration::from_secs(10)));
         let replies = [first, second].into_iter().map(|value| value.unwrap_or_else(|error| panic!("resposta perdida: {}", error.message))).collect::<Vec<_>>();
-        let event = tokio::time::timeout(Duration::from_secs(3), cdp.event()).await.unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(3), cdp.event()).await.unwrap().unwrap();
         assert_eq!(json!({"replies": replies, "event": event,
             "events_remaining": cdp.events.queue.lock().unwrap().len(), "pending": cdp.pending.lock().unwrap().len()}), expected["out_of_order"]);
         cdp.close().await;

@@ -47,3 +47,8 @@ Os testes que montam `KeyDownEvent` passam `physical_digit: None`, o campo novo 
 Acessibilidade do `Button`: sem rótulo nem `accessibility_label`, o nome acessível é o texto da dica (botão só de
 ícone); `Button::aria_selected` marca a escolha (abas, modo) sem o visual de `selected`. Botão com `selected` anuncia selecionado. O
 invólucro do diálogo (`dialog/dialog.rs`) tem o papel de diálogo.
+
+- `src/text/mod.rs`: `component_code_block_highlighter` normaliza o nome da linguagem para o canônico do `LanguageRegistry`
+  (colapsando aliases como `rs`→`rust`, `ts`→`typescript`, `sh`/`shell`/`zsh`→`bash`, etc.), evita guardar highlighters
+  para linguagens sem parser e aplica teto LRU (`MAX_CACHED_HIGHLIGHTERS = 8`) no `thread_local! HIGHLIGHTERS`. Motivo:
+  evitar duplicação de parsers e retenção ilimitada de árvores/ropes em memória por aliases de blocos de código.

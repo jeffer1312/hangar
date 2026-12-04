@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use gpui_kit::base::{Align, Placement, Positioner};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::{Element, ElementId, GlobalElementId, InspectorElementId, LayoutId};
-use super::panes::Area;
+use super::panes::{Area, AreaSet};
 
 thread_local! {
     // ponytail: uma janela só; com várias, o id do gatilho precisaria levar a janela.
@@ -68,6 +68,15 @@ impl Anchors {
         let mark = self.marks.get(id)?;
         let on_screen = mark.scope.is_none_or(|area| self.shown.get(&area) == Some(&self.generation(None)));
         (on_screen && mark.generation == self.generation(mark.scope)).then_some(mark.bounds)
+    }
+
+    /// Diz se alguma âncora lida neste quadro pertencia a `area` e ficou sem ser gravada no redesenho atual
+    /// (ex.: linha desmontada numa rolagem rápida da lista virtualizada).
+    fn missing_reader(&self, area: Area) -> bool {
+        let generation = self.generation(Some(area));
+        self.read.iter().any(|id| {
+            self.marks.get(id).is_some_and(|mark| mark.scope == Some(area) && mark.generation < generation)
+        })
     }
 }
 
@@ -157,7 +166,13 @@ impl Element for AreaScope {
         window: &mut Window, cx: &mut App) {
         let outer = ANCHORS.with(|a| std::mem::replace(&mut a.borrow_mut().drawing, Some(self.area)));
         self.child.prepaint(window, cx);
-        ANCHORS.with(|a| a.borrow_mut().drawing = outer);
+        let missing = ANCHORS.with(|a| {
+            let mut a = a.borrow_mut();
+            a.drawing = outer;
+            a.missing_reader(self.area)
+        });
+        // Âncora lida pela raiz (balão do tour ou popover) foi desmontada: pede um quadro novo da raiz para soltá-la.
+        if missing { window.on_next_frame(|window, _| window.refresh()); }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (),
@@ -317,11 +332,11 @@ impl Hangar {
         let dismiss = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             this.close_popups();
             cx.stop_propagation();
-            cx.notify();
+            this.notify_areas(AreaSet::TOP | AreaSet::BOTTOM | AreaSet::NAV, cx);
         });
         let close = cx.listener(|this, _: &(), _, cx| {
             this.close_popups();
-            cx.notify();
+            this.notify_areas(AreaSet::TOP | AreaSet::BOTTOM | AreaSet::NAV, cx);
         });
         Some(layer(trigger, placement, align, surface, visible, leaving, card, dismiss, close))
     }
@@ -537,6 +552,22 @@ mod tests {
         assert!(ANCHORS.with(|a| !a.borrow().read.contains("row")), "a varredura não pede outro quadro");
         assert_eq!(anchor_bounds("row"), Some(at(1.)));
         assert!(ANCHORS.with(|a| a.borrow().read.contains("row")));
+    }
+
+    #[test]
+    fn missing_reader_flags_read_anchor_unmounted_on_area_redraw() {
+        let mut anchors = Anchors::default();
+        let nav = Some(Area::Nav);
+        frame(&mut anchors, nav);
+        anchors.advance(nav);
+        anchors.record("session-row:a".into(), at(1.), nav, anchors.generation(nav));
+        anchors.read.insert("session-row:a".into());
+        assert!(!anchors.missing_reader(Area::Nav), "gravada na geração atual");
+        // Rolagem rápida redesenha `Nav` sem montar `session-row:a`.
+        anchors.advance(nav);
+        assert!(anchors.missing_reader(Area::Nav), "âncora lida e desmontada deve pedir novo quadro da raiz");
+        anchors.read.clear();
+        assert!(!anchors.missing_reader(Area::Nav), "sem leitor ativo não pede quadro extra");
     }
 
     #[test]

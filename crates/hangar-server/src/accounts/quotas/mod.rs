@@ -146,8 +146,11 @@ pub(crate) async fn refresh_agy_quota(
     // Diário só quando a falha muda: a mesma falha volta a cada minuto enquanto a tela pede.
     static LAST: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
     let program = crate::cli_probe::resolve_program("agy", env)?;
-    let process = hangar_antigravity::env::process_env(&account, env.base.keys().cloned());
     let home = env.home.clone();
+    let process = match hangar_antigravity::env::cli_env(&account, &home, env.base.keys().cloned()) {
+        Ok(process) => process,
+        Err(error) => return Some(Outcome::Failed("agy_cli_home_failed", error.to_string())),
+    };
     let outcome = tokio::task::spawn_blocking(move || hangar_antigravity::usage::refresh(&program, &account, &home, &process, force, now))
         .await
         .unwrap_or_else(|error| Outcome::Failed("agy_usage_task_failed", error.to_string()));

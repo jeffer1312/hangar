@@ -138,12 +138,67 @@ pub struct Index {
     inner: Arc<Inner>,
 }
 
+const MAX_IDLE_READERS: usize = 4;
+
+#[derive(Default)]
+struct ReaderPool {
+    conns: Vec<Connection>,
+    /// Sobe quando o banco é descartado/reconstruído para descartar conexões da geração anterior.
+    generation: u64,
+    #[cfg(test)]
+    opened: usize,
+}
+
+struct ReaderGuard<'a> {
+    pool: &'a Mutex<ReaderPool>,
+    conn: Option<Connection>,
+    generation: u64,
+    poisoned: bool,
+}
+
+impl ReaderGuard<'_> {
+    fn discard(&mut self) {
+        self.poisoned = true;
+    }
+}
+
+impl std::ops::Deref for ReaderGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Self::Target {
+        self.conn.as_ref().expect("conexão presente enquanto guard vive")
+    }
+}
+
+impl std::ops::DerefMut for ReaderGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("conexão presente enquanto guard vive")
+    }
+}
+
+impl Drop for ReaderGuard<'_> {
+    fn drop(&mut self) {
+        let Some(conn) = self.conn.take() else { return };
+        if self.poisoned {
+            drop(conn);
+            return;
+        }
+        let mut pool = self.pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pool.generation == self.generation && pool.conns.len() < MAX_IDLE_READERS {
+            pool.conns.push(conn);
+        } else {
+            drop(pool);
+            drop(conn);
+        }
+    }
+}
+
 struct Inner {
     path: PathBuf,
     accounts: AccountSource,
     report: Reporter,
     timing: Timing,
     writer: Mutex<Option<Connection>>,
+    readers: Mutex<ReaderPool>,
     ready: AtomicBool,
     last_pass: Mutex<Option<Instant>>,
     watch_ok: AtomicBool,
@@ -178,7 +233,7 @@ impl Index {
     pub fn new(dir: &Path, accounts: AccountSource, report: Reporter, timing: Timing) -> Self {
         Self { inner: Arc::new(Inner {
             path: dir.join(FILE_NAME), accounts, report, timing,
-            writer: Mutex::new(None), ready: AtomicBool::new(false), last_pass: Mutex::new(None),
+            writer: Mutex::new(None), readers: Mutex::new(ReaderPool::default()), ready: AtomicBool::new(false), last_pass: Mutex::new(None),
             watch_ok: AtomicBool::new(false), started: AtomicBool::new(false), wake: Mutex::new(None),
             watched: Mutex::new(None), agents: std::sync::OnceLock::new(), reported: Mutex::new(HashSet::new()),
             rebuilds: std::sync::atomic::AtomicU32::new(0), stopping: AtomicBool::new(false),
@@ -301,6 +356,7 @@ impl Index {
             // Conexão sobre arquivo corrompido não se recupera: solta, apaga, e a próxima passada refaz.
             if matches!(&e, IndexError::Sqlite(s) if db::corrupt(s)) {
                 *writer = None;
+                self.clear_readers();
                 // O banco some agora: até a passada refazê-lo, a busca vai à varredura.
                 self.inner.ready.store(false, Ordering::Release);
                 tracing::warn!(error = %e, "índice da busca corrompido durante a passada, reconstruindo");
@@ -347,10 +403,21 @@ impl Index {
 
     /// Abre (ou reconstrói) o banco e lê se ele já estava pronto.
     fn open(&self) -> Result<Connection, IndexError> {
+        // Solta leitores ociosos antes de abrir: em caso de reconstrução/corrupção no Windows o arquivo precisa estar livre.
+        self.clear_readers();
         let conn = db::open(&self.inner.path)?;
         let built: Option<String> = conn.query_row("SELECT v FROM meta WHERE k='built'", [], |r| r.get(0)).optional()?;
         self.inner.ready.store(built.is_some(), Ordering::Release);
         Ok(conn)
+    }
+
+    pub(super) fn clear_readers(&self) {
+        let dropped = {
+            let mut pool = self.inner.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.generation = pool.generation.wrapping_add(1);
+            std::mem::take(&mut pool.conns)
+        };
+        drop(dropped);
     }
 
     /// Abre o banco agora (subida do produtor): índice já pronto em disco responde antes da 1ª passada.
@@ -415,10 +482,23 @@ impl Index {
         }
     }
 
-    fn reader(&self) -> rusqlite::Result<Connection> {
-        let conn = Connection::open(&self.inner.path)?;
-        conn.busy_timeout(Duration::from_secs(10))?;
-        Ok(conn)
+    fn reader(&self) -> rusqlite::Result<ReaderGuard<'_>> {
+        let (cached, generation) = {
+            let mut pool = self.inner.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (pool.conns.pop(), pool.generation)
+        };
+        let conn = match cached {
+            Some(conn) => conn,
+            None => {
+                let conn = db::open_readonly(&self.inner.path)?;
+                #[cfg(test)]
+                {
+                    self.inner.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).opened += 1;
+                }
+                conn
+            }
+        };
+        Ok(ReaderGuard { pool: &self.inner.readers, conn: Some(conn), generation, poisoned: false })
     }
 
     /// Trechos dos termos na ordem de `cap` (D28), até 3 por arquivo, conversa interna fora.
@@ -434,85 +514,157 @@ impl Index {
         self.notice_catalog();
         let (long, short): (Vec<&String>, Vec<&String>) = terms.iter().partition(|t| t.chars().count() >= 3);
         let short: Vec<String> = short.into_iter().map(|t| fold(t)).collect();
-        let matches = |text: &str| short.is_empty() || { let f = fold(text); short.iter().all(|t| f.contains(t.as_str())) };
+        let all_short_ascii = short.iter().all(|t| t.is_ascii());
+        let matches = |text: &str| short_matches(text, &short, all_short_ascii);
         let folded: Vec<String> = terms.iter().map(|t| fold(t)).collect();
-        let conn = self.reader()?;
-        // O cwd de cada candidato é conferido uma vez por pasta.
-        let known = std::cell::RefCell::new(HashMap::<String, bool>::new());
-        let keep = |c: &Candidate| root.is_none_or(|root| c.row.cwd.as_deref().is_some_and(|cwd|
-            *known.borrow_mut().entry(cwd.to_owned()).or_insert_with(|| crate::archive_list::inside_root(root, cwd))));
-        let mut batch: Vec<Candidate> = Vec::new();
-        if long.is_empty() {
-            // Só termos curtos: o FTS não forma trigrama; percorre do mais novo, dobrando aqui.
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {CANDIDATE_COLUMNS} FROM msg m JOIN files f ON f.id = m.file_id \
-                 WHERE COALESCE(f.internal, 0) = 0 ORDER BY m.id DESC"))?;
-            let mut rows = stmt.query([])?;
-            let mut examined = 0;
-            while let Some(row) = rows.next()? {
-                examined += 1;
-                if examined > SHORT_SCAN_ROWS { break; }
-                let c = Candidate::from_row(row)?;
-                if matches(&c.row.text) && keep(&c) {
-                    batch.push(c);
-                    if batch.len() >= CANDIDATES { break; }
+        let mut conn = self.reader()?;
+        let res: Result<Vec<Candidate>, IndexError> = (|| {
+            // O cwd de cada candidato é conferido uma vez por pasta.
+            let known = std::cell::RefCell::new(HashMap::<String, bool>::new());
+            let keep = |c: &Candidate| root.is_none_or(|root| c.row.cwd.as_deref().is_some_and(|cwd|
+                *known.borrow_mut().entry(cwd.to_owned()).or_insert_with(|| crate::archive_list::inside_root(root, cwd))));
+            let mut batch: Vec<Candidate> = Vec::new();
+            if long.is_empty() {
+                // Só termos curtos: o FTS trigrama não indexa < 3 chars. Uma transação DEFERRED
+                // fixa um snapshot WAL único para evitar que um arquivo marcado `internal = 1` entre
+                // consultas vaze na busca; varre `msg` sem JOIN e busca colunas completas só nos hits.
+                let tx = conn.transaction()?;
+                let internal_files: HashSet<i64> = tx.prepare_cached("SELECT id FROM files WHERE internal = 1")?
+                    .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                let allowed_files: Option<HashSet<i64>> = match root {
+                    None => None,
+                    Some(root) => {
+                        let mut cwd_ok: HashMap<String, bool> = HashMap::new();
+                        let mut allowed = HashSet::new();
+                        let mut stmt = tx.prepare_cached("SELECT id, cwd FROM files WHERE COALESCE(internal, 0) = 0")?;
+                        let mut rows = stmt.query([])?;
+                        while let Some(row) = rows.next()? {
+                            let id: i64 = row.get(0)?;
+                            let cwd: Option<String> = row.get(1)?;
+                            if let Some(cwd) = cwd {
+                                let ok = *cwd_ok.entry(cwd.clone()).or_insert_with(|| crate::archive_list::inside_root(root, &cwd));
+                                if ok { allowed.insert(id); }
+                            }
+                        }
+                        Some(allowed)
+                    }
+                };
+                let mut matched_ids = Vec::new();
+                {
+                    let mut stmt = tx.prepare_cached("SELECT id, file_id, text FROM msg ORDER BY id DESC")?;
+                    let mut rows = stmt.query([])?;
+                    let mut examined = 0;
+                    while let Some(row) = rows.next()? {
+                        let file_id: i64 = row.get(1)?;
+                        if internal_files.contains(&file_id) { continue; }
+                        examined += 1;
+                        if examined > SHORT_SCAN_ROWS { break; }
+                        if allowed_files.as_ref().is_some_and(|ok| !ok.contains(&file_id)) { continue; }
+                        let text = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+                        if matches(text) {
+                            matched_ids.push(row.get::<_, i64>(0)?);
+                            if matched_ids.len() >= CANDIDATES { break; }
+                        }
+                    }
                 }
-            }
-        } else {
-            let query = long.iter().map(|t| format!("\"{}\"", t.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND ");
-            // Cada lote sai do FTS em rowid decrescente e para no LIMIT, como no Python. O convidado pagina
-            // pelo rowid até juntar o lote inteiro dentro da pasta dele, como se as outras não existissem.
-            let lot = |table: &str| -> Result<Vec<Candidate>, IndexError> {
-                let mut stmt = conn.prepare(&format!(
-                    "SELECT {CANDIDATE_COLUMNS} FROM {table} JOIN msg m ON m.id = {table}.rowid JOIN files f ON f.id = m.file_id \
-                     WHERE {table} MATCH ?1 AND COALESCE(f.internal, 0) = 0 AND {table}.rowid < ?3 ORDER BY {table}.rowid DESC LIMIT ?2"))?;
-                let (mut out, mut before) = (Vec::new(), i64::MAX);
-                loop {
-                    let page = stmt.query_map(rusqlite::params![query, CANDIDATES as i64, before], Candidate::from_row)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    let full = page.len() == CANDIDATES;
-                    if let Some(last) = page.last() { before = last.id; }
-                    out.extend(page.into_iter().filter(|c| keep(c)));
-                    if root.is_none() || !full || out.len() >= CANDIDATES { break; }
+                if !matched_ids.is_empty() {
+                    let mut fetch = tx.prepare_cached(&format!(
+                        "SELECT {CANDIDATE_COLUMNS} FROM msg m JOIN files f ON f.id = m.file_id \
+                         WHERE m.id = ?1 AND COALESCE(f.internal, 0) = 0"))?;
+                    for id in matched_ids {
+                        if let Some(c) = fetch.query_row([id], Candidate::from_row).optional()? {
+                            batch.push(c);
+                        }
+                    }
                 }
-                out.truncate(CANDIDATES);
-                Ok(out)
-            };
-            // Palavra inteira com lote próprio (D28): pedaço comum ("estoura") não tira do lote a
-            // conversa velha com "tour" inteiro. Termo só de pontuação não forma palavra: fica na trigram.
-            if long.iter().all(|t| t.chars().any(char::is_alphanumeric)) {
-                batch.extend(lot("msg_words")?.into_iter().filter(|c| matches(&c.row.text) && hits::whole(&c.row.text, &folded)));
+                tx.finish()?;
+            } else {
+                let query = long.iter().map(|t| format!("\"{}\"", t.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND ");
+                // Cada lote sai do FTS em rowid decrescente e para no LIMIT, como no Python. O convidado pagina
+                // pelo rowid até juntar o lote inteiro dentro da pasta dele, como se as outras não existissem.
+                let lot = |table: &str| -> Result<Vec<Candidate>, IndexError> {
+                    let mut stmt = conn.prepare_cached(&format!(
+                        "SELECT {CANDIDATE_COLUMNS} FROM {table} JOIN msg m ON m.id = {table}.rowid JOIN files f ON f.id = m.file_id \
+                         WHERE {table} MATCH ?1 AND COALESCE(f.internal, 0) = 0 AND {table}.rowid < ?3 ORDER BY {table}.rowid DESC LIMIT ?2"))?;
+                    let (mut out, mut before) = (Vec::new(), i64::MAX);
+                    loop {
+                        let page = stmt.query_map(rusqlite::params![query, CANDIDATES as i64, before], Candidate::from_row)?
+                            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        let full = page.len() == CANDIDATES;
+                        if let Some(last) = page.last() { before = last.id; }
+                        out.extend(page.into_iter().filter(|c| keep(c)));
+                        if root.is_none() || !full || out.len() >= CANDIDATES { break; }
+                    }
+                    out.truncate(CANDIDATES);
+                    Ok(out)
+                };
+                // Palavra inteira com lote próprio (D28): pedaço comum ("estoura") não tira do lote a
+                // conversa velha com "tour" inteiro. Termo só de pontuação não forma palavra: fica na trigram.
+                if long.iter().all(|t| t.chars().any(char::is_alphanumeric)) {
+                    batch.extend(lot("msg_words")?.into_iter().filter(|c| matches(&c.row.text) && hits::whole(&c.row.text, &folded)));
+                }
+                let seen: HashSet<i64> = batch.iter().map(|c| c.id).collect();
+                batch.extend(lot("msg_fts")?.into_iter().filter(|c| !seen.contains(&c.id) && matches(&c.row.text)));
             }
-            let seen: HashSet<i64> = batch.iter().map(|c| c.id).collect();
-            batch.extend(lot("msg_fts")?.into_iter().filter(|c| !seen.contains(&c.id) && matches(&c.row.text)));
+            Ok(batch)
+        })();
+        match res {
+            Ok(batch) => Ok(Some(cap(batch, limit, &folded))),
+            Err(e) => {
+                conn.discard();
+                Err(e)
+            }
         }
-        Ok(Some(cap(batch, limit, &folded)))
     }
 
     /// A última mensagem de cada transcript não interno cujo caminho real está em `reals`.
     pub(crate) fn last_messages(&self, reals: &HashSet<String>) -> Result<Vec<Row>, IndexError> {
         if reals.is_empty() { return Ok(Vec::new()); }
-        let conn = self.reader()?;
-        // Pelo nome do arquivo: o caminho do índice pode passar por link da conta; o real confere.
-        let mut files = conn.prepare("SELECT id, path FROM files WHERE COALESCE(internal, 0) = 0 AND substr(path, -length(?1)) = ?1")?;
-        let mut last = conn.prepare(&format!(
-            "SELECT {CANDIDATE_COLUMNS} FROM msg m JOIN files f ON f.id = m.file_id WHERE m.file_id = ?1 ORDER BY m.id DESC LIMIT 1"))?;
-        let mut out = Vec::new();
-        for real in reals {
-            let Some(name) = Path::new(real).file_name() else { continue };
-            let ids = files.query_map([name.to_string_lossy()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, _) in ids.into_iter().filter(|(_, path)| crate::list::discover::real(path) == *real) {
-                if let Some(c) = last.query_row([id], Candidate::from_row).optional()? { out.push(c.row); }
+        let mut conn = self.reader()?;
+        let res: rusqlite::Result<Vec<Row>> = (|| {
+            // Caminho exato primeiro (índice UNIQUE em `path`); se passar por symlink da conta,
+            // cai no índice `files_file_name` (basename) e confere pelo caminho real.
+            let mut by_path = conn.prepare_cached("SELECT id FROM files WHERE path = ?1 AND COALESCE(internal, 0) = 0")?;
+            // Banco v4 aberto antes do `open_now()` migrar ainda não tem `file_name`: cai no sufixo de `path`.
+            let mut by_name = conn.prepare_cached("SELECT id, path FROM files WHERE file_name = ?1 AND COALESCE(internal, 0) = 0")
+                .or_else(|_| conn.prepare_cached("SELECT id, path FROM files WHERE COALESCE(internal, 0) = 0 AND substr(path, -length(?1)) = ?1"))?;
+            let mut last = conn.prepare_cached(&format!(
+                "SELECT {CANDIDATE_COLUMNS} FROM msg m JOIN files f ON f.id = m.file_id WHERE m.file_id = ?1 ORDER BY m.id DESC LIMIT 1"))?;
+            let mut out = Vec::new();
+            for real in reals {
+                let mut ids: Vec<i64> = by_path.query_row([real], |r| r.get(0)).optional()?.into_iter().collect();
+                if ids.is_empty()
+                    && let Some(name) = Path::new(real).file_name()
+                {
+                    let rows = by_name.query_map([name.to_string_lossy()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    ids.extend(rows.into_iter().filter(|(_, path)| crate::list::discover::real(path) == *real).map(|(id, _)| id));
+                }
+                for id in ids {
+                    if let Some(c) = last.query_row([id], Candidate::from_row).optional()? { out.push(c.row); }
+                }
+            }
+            Ok(out)
+        })();
+        match res {
+            Ok(rows) => Ok(rows),
+            Err(e) => {
+                conn.discard();
+                Err(e.into())
             }
         }
-        Ok(out)
     }
 
     /// Transcripts não internos do índice: as conversas que a busca considera.
     pub fn conversations(&self) -> Result<usize, IndexError> {
-        let n: i64 = self.reader()?.query_row("SELECT COUNT(*) FROM files WHERE COALESCE(internal, 0) = 0", [], |r| r.get(0))?;
-        Ok(usize::try_from(n).unwrap_or(0))
+        let mut conn = self.reader()?;
+        match conn.query_row("SELECT COUNT(*) FROM files WHERE COALESCE(internal, 0) = 0", [], |r| r.get::<_, i64>(0)) {
+            Ok(n) => Ok(usize::try_from(n).unwrap_or(0)),
+            Err(e) => {
+                conn.discard();
+                Err(e.into())
+            }
+        }
     }
 
     /// Os transcripts que o índice já marcou como internos; sem índice ou com erro, nenhum (o erro vai ao log).
@@ -521,10 +673,13 @@ impl Index {
             return HashSet::new();
         }
         let read = || -> rusqlite::Result<HashSet<String>> {
-            let conn = self.reader()?;
-            let mut stmt = conn.prepare("SELECT path FROM files WHERE internal = 1")?;
-            let paths = stmt.query_map([], |r| r.get(0))?.collect();
-            paths
+            let mut conn = self.reader()?;
+            let res: rusqlite::Result<HashSet<String>> = (|| {
+                let mut stmt = conn.prepare_cached("SELECT path FROM files WHERE internal = 1")?;
+                stmt.query_map([], |r| r.get(0))?.collect()
+            })();
+            if res.is_err() { conn.discard(); }
+            res
         };
         read().unwrap_or_else(|e| {
             tracing::warn!(error = %e, "busca: conversas internas do índice ilegíveis");
@@ -536,12 +691,15 @@ impl Index {
     /// Arquivo lê do disco, como o `_heads` do Python.
     pub fn archive_rows(&self) -> HashMap<String, ArchiveRow> {
         let read = || -> rusqlite::Result<HashMap<String, ArchiveRow>> {
-            let conn = self.reader()?;
-            let mut stmt = conn.prepare(
-                "SELECT path, size, mtime_ns, preview, cwd, has_user, COALESCE(internal, 0), last_text FROM files")?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, ArchiveRow { size: r.get(1)?, mtime_ns: r.get(2)?, preview: r.get(3)?,
-                cwd: r.get(4)?, has_user: r.get::<_, i64>(5)? != 0, internal: r.get::<_, i64>(6)? != 0, last_text: r.get(7)? })))?.collect();
-            rows
+            let mut conn = self.reader()?;
+            let res: rusqlite::Result<HashMap<String, ArchiveRow>> = (|| {
+                let mut stmt = conn.prepare_cached(
+                    "SELECT path, size, mtime_ns, preview, cwd, has_user, COALESCE(internal, 0), last_text FROM files")?;
+                stmt.query_map([], |r| Ok((r.get(0)?, ArchiveRow { size: r.get(1)?, mtime_ns: r.get(2)?, preview: r.get(3)?,
+                    cwd: r.get(4)?, has_user: r.get::<_, i64>(5)? != 0, internal: r.get::<_, i64>(6)? != 0, last_text: r.get(7)? })))?.collect()
+            })();
+            if res.is_err() { conn.discard(); }
+            res
         };
         if !self.inner.path.exists() {
             return HashMap::new();
@@ -608,6 +766,38 @@ fn cap(batch: Vec<Candidate>, limit: usize, folded: &[String]) -> Vec<Row> {
 
 /// Passada normal leva milissegundos: só a lenta merece linha INFO no journal.
 fn slow_pass(spent: Duration) -> bool { spent > Duration::from_secs(1) }
+
+fn short_matches(text: &str, short: &[String], all_short_ascii: bool) -> bool {
+    if short.is_empty() {
+        return true;
+    }
+    if all_short_ascii && text.is_ascii() {
+        return short.iter().all(|t| contains_ascii_ci(text.as_bytes(), t.as_bytes()));
+    }
+    let folded = fold(text);
+    short.iter().all(|t| folded.contains(t.as_str()))
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = haystack.len() - needle.len();
+    let mut i = 0;
+    while i <= last_start {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 
 fn now_text() -> String {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()).to_string()

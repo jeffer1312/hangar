@@ -222,6 +222,7 @@ async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_g
             let repo = repo
                 .map(|r| reach_repo(guest.as_ref(), &r).and_then(|()| worktrees::allowed_repo(&r, &ctx.roots)))
                 .transpose()?;
+            worktrees::refresh_discovery(&ctx.roots, worktrees::DISCOVERY_SCREEN_FRESH);
             let mut repos = worktrees::list_all(
                 &ctx.cwds,
                 &ctx.sessions,

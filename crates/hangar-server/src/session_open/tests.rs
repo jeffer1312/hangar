@@ -865,18 +865,28 @@ fn antigravity_without_a_choice_follows_the_claude_default_mode() {
     assert!(resolved.warnings.iter().any(|w| w.contains("modo padrão do Claude")));
 }
 
-/// O `agy` grava os dados em `~/.gemini` com qualquer `GEMINI_HOME`: conta adicional é recusada com e sem
-/// terminal, a padrão (sem pasta) abre.
+/// O `agy` com terminal só lê `~/.gemini`: a conta adicional abre só sem terminal, e escolhê-la sem dizer a
+/// superfície já abre sem terminal. A padrão (sem pasta) abre nas duas.
 #[test]
-fn antigravity_refuses_an_additional_account_with_and_without_a_terminal() {
+fn antigravity_opens_an_additional_account_only_without_a_terminal() {
+    let mut fixture = with_saved_default("antigravity", Value::Null);
+    fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
     for headless in [false, true] {
-        let mut fixture = with_saved_default("antigravity", Value::Null);
-        fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
         fixture["scenario"]["steps"][0]["json"]["headless"] = json!(headless);
         assert!(resolve_fixture(&fixture).is_ok(), "a conta padrão abre (headless={headless})");
-        fixture["scenario"]["steps"][0]["json"]["config_dir"] = json!("<ROOT>/home/.antigravity-trabalho");
-        let error = resolve_fixture(&fixture).unwrap_err();
-        assert_eq!((error.status, error.code), (409, Some("erro_conta_antigravity_adicional")), "headless={headless}");
+    }
+    let home = tempfile::tempdir().unwrap();
+    let account = home.path().join(".antigravity-trabalho");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::write(account.join(hangar_antigravity::paths::MARKER), "").unwrap();
+    fixture["scenario"]["steps"][0]["json"]["config_dir"] = json!(account);
+    fixture["scenario"]["steps"][0]["json"]["headless"] = json!(false);
+    let error = resolve_fixture(&fixture).unwrap_err();
+    assert_eq!((error.status, error.code), (409, Some("erro_conta_antigravity_adicional")));
+    for headless in [json!(true), Value::Null] {
+        fixture["scenario"]["steps"][0]["json"]["headless"] = headless.clone();
+        let resolved = resolve_fixture(&fixture).unwrap_or_else(|e| panic!("headless={headless}: {e:?}"));
+        assert_eq!(resolved.spec.surface, Surface::Headless, "headless={headless}");
     }
 }
 
@@ -1713,7 +1723,7 @@ fn what_the_creation_changed_by_itself_is_in_the_log() {
 /// O auxiliar do Jev de antes da configuração única vem do `jev_texto_*` sem o `/chat/completions`.
 #[test]
 fn the_jev_auxiliary_model_falls_back_to_the_browser_one() {
-    let runtime = json!({"jev_api_key": "sk-or-x", "jev_texto_base_url": "https://h/v1/chat/completions?api-version=2",
+    let runtime = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_texto_base_url": "https://h/v1/chat/completions?api-version=2",
         "jev_texto_modelo": "m", "jev_texto_cmd": "texto"});
     let pairs = claude::jev_pairs(true, &runtime);
     let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
@@ -1729,6 +1739,11 @@ fn the_session_itself_helps_instead_of_the_auxiliary_model() {
         "jev_aux_api_key": "sk-ant-x", "jev_aux_modelo": "claude-sonnet-5-5"});
     let keys: Vec<String> = claude::jev_pairs(true, &runtime).into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"]);
+    let unchosen = json!({"jev_api_key": "sk-or-x", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
+    let keys: Vec<String> = claude::jev_pairs(true, &unchosen).into_iter().map(|(k, _)| k).collect();
+    assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "sem escolha, o auxiliar gravado vem primeiro: {keys:?}");
+    let keys: Vec<String> = claude::jev_pairs(true, &json!({"jev_api_key": "sk-or-x"})).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"], "sem auxiliar gravado, a sessão ajuda");
     let api = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
     let keys: Vec<String> = claude::jev_pairs(true, &api).into_iter().map(|(k, _)| k).collect();
     assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "{keys:?}");

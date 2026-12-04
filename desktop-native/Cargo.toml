@@ -6,11 +6,11 @@ publish = false
 
 [dependencies]
 gpui-kit = { version = "=0.9.1", features = [
-    "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-csharp",
+    "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp",
     "tree-sitter-css", "tree-sitter-diff", "tree-sitter-elixir", "tree-sitter-go", "tree-sitter-html",
-    "tree-sitter-java", "tree-sitter-javascript", "tree-sitter-kotlin", "tree-sitter-lua", "tree-sitter-make",
+    "tree-sitter-java", "tree-sitter-javascript", "tree-sitter-lua", "tree-sitter-make",
     "tree-sitter-markdown", "tree-sitter-php", "tree-sitter-python", "tree-sitter-ruby", "tree-sitter-rust",
-    "tree-sitter-scala", "tree-sitter-sql", "tree-sitter-svelte", "tree-sitter-swift", "tree-sitter-toml",
+    "tree-sitter-scala", "tree-sitter-sql", "tree-sitter-svelte", "tree-sitter-toml",
     "tree-sitter-tsx", "tree-sitter-typescript", "tree-sitter-yaml", "tree-sitter-zig",
 ] }
 tokio = { version = "=1.53.1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "process"] }

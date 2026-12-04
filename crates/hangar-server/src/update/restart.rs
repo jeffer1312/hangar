@@ -56,8 +56,9 @@ fn task_attempts(output: &str) -> Vec<serde_json::Value> {
 }
 
 impl SystemRestarter {
-    /// O comando de reinício desta máquina; `None` na mão.
-    fn command(&self) -> Result<Option<String>, String> {
+    /// O comando de reinício desta máquina; `None` na mão. `scripts`: a versão de onde vem o script do
+    /// Windows, quando não é a do `current`.
+    fn command(&self, scripts: Option<&Path>) -> Result<Option<String>, String> {
         Ok(Some(match self.topology {
             Topology::Manual => return Ok(None),
             // O backend por último: sem escopo próprio, o reinício dele leva quem pediu junto.
@@ -66,16 +67,18 @@ impl SystemRestarter {
                 format!("systemctl --user restart {}hangar-backend.service", if front { "hangar-frontend.service " } else { "" })
             }
             // O `windows-tasks.ps1` da versão para onde o `current` aponta agora (a troca já
-            // aconteceu): derruba os processos das tarefas e as sobe de novo, sem o instalador.
+            // aconteceu): derruba os processos das tarefas e as sobe de novo, sem o instalador. O
+            // checkout pode trazer um script anterior ao servidor de pé, que não o reconheceria.
             Topology::Windows => {
                 let current = crate::install_root::current(&self.home);
                 let root = std::fs::canonicalize(&current).map(crate::list::links::without_verbatim)
                     .map_err(|e| format!("{} ilegível: {e}", current.display()))?;
+                let helper = scripts.unwrap_or(root.as_path()).join("scripts").join("windows-tasks.ps1");
                 // O PowerShell fecha a string em qualquer aspa simples tipográfica também.
                 let quote = |p: &Path| p.display().to_string().chars()
                     .flat_map(|c| if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') { vec![c, c] } else { vec![c] }).collect::<String>();
                 format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", guarded_ps(&format!(". '{}'; Restart-HangarTasks '{}' {} {}",
-                    quote(&root.join("scripts").join("windows-tasks.ps1")), quote(&root), self.port, front_port(&self.home, &root)?)))
+                    quote(&helper), quote(&root), self.port, front_port(&self.home, &root)?)))
             }
         }))
     }
@@ -105,7 +108,7 @@ fn tail(output: &str) -> String {
 impl Restarter for SystemRestarter {
     /// Na mão nada para: uma marca ali explicaria a queda de outra coisa.
     async fn restart(&self, why: RestartIntent) -> Result<(), String> {
-        let Some(command) = self.command()? else { return Ok(()) };
+        let Some(command) = self.command(why.scripts.as_deref())? else { return Ok(()) };
         let intent = super::stop_intent::mark(&why, &super::Layout::new(&self.home).hangar);
         let restarted = self.run(command).await;
         intent.settle(&restarted);
@@ -253,6 +256,23 @@ mod tests {
         assert_eq!(runner.ran.lock().unwrap().as_slice(), [format!(
             "powershell -NoProfile -ExecutionPolicy Bypass -Command \"try {{ . '{}'; Restart-HangarTasks '{}' 8765 5173 }} catch {{ Write-Output ($_ | Out-String); exit 1 }}\"",
             helper.display(), root.display())]);
+    }
+
+    /// O `current` já no checkout, cujo script pode ser anterior ao servidor de pé: quem o derruba é o
+    /// script da versão pedida, e as tarefas sobem do `current`.
+    #[tokio::test]
+    async fn update_windows_restart_runs_the_tasks_helper_of_the_requested_version() {
+        let (dir, version) = windows_home("0.1.0.13065");
+        let checkout = dir.path().join("hangar");
+        std::fs::create_dir_all(&checkout).unwrap();
+        crate::update::swap(&crate::update::Layout::new(dir.path()), &checkout).unwrap();
+        let checkout = crate::list::links::without_verbatim(std::fs::canonicalize(&checkout).unwrap());
+        let runner = script(|_| code(0, ""));
+        restarter(Topology::Windows, runner.clone(), dir.path()).restart(why().with_scripts(Some(version.clone()))).await.unwrap();
+        let helper = version.join("scripts").join("windows-tasks.ps1");
+        assert_eq!(runner.ran.lock().unwrap().as_slice(), [format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"try {{ . '{}'; Restart-HangarTasks '{}' 8765 5173 }} catch {{ Write-Output ($_ | Out-String); exit 1 }}\"",
+            helper.display(), checkout.display())]);
     }
 
     #[tokio::test]

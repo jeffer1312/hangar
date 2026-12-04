@@ -1,6 +1,7 @@
 //! Revisão do trabalho (`work_review/v1`) ligada ao servidor: a identidade da sessão (a mesma da tool
-//! `mission`), o diário e a releitura no fim de cada turno pelas linhas da lista. A lista só é assinada
-//! enquanto houver conector ligado com a capacidade: sem ele, o produtor para quando não há app aberto.
+//! `mission`), o diário e a releitura no fim de cada turno pelas linhas da lista. O vigia observa a
+//! lista de forma passiva quando não há sessão trabalhando e só segura assinatura interna enquanto
+//! houver turno `working`, para o `ListHub` dormir quando nenhum cliente está aberto e tudo está parado.
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -11,10 +12,10 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::diag::DiagClient;
+use crate::list::hub::InternalSubscription;
 use crate::mission_notify::SessionNotify;
 use crate::routes::AppState;
 
-const TICK: Duration = Duration::from_secs(2);
 /// Conector ligado ou desligado só é relido nesse intervalo: o catálogo mora em disco.
 const RECHECK: Duration = Duration::from_secs(60);
 const EVENT: &str = "rust.work_review";
@@ -109,24 +110,74 @@ async fn run(st: Arc<AppState>) {
             tokio::time::sleep(RECHECK).await;
             continue;
         }
-        let sub = st.hub.subscribe_internal(&st.list, &st.devices, &st.diag);
+        let mut observer = st.hub.observe();
+        let mut sub: Option<InternalSubscription> = None;
+        let mut error_since: Option<Instant> = None;
         let mut tracker = TurnTracker::new();
-        let mut checked = Instant::now();
         let mut live: Option<Vec<(String, Option<String>)>> = None;
+        let mut next_recheck = Instant::now() + RECHECK;
+        let initial = observer.rows_and_update();
+        process_rows(&st, &engine, &mut tracker, &mut live, &mut sub, &mut error_since, initial);
         loop {
-            tokio::time::sleep(TICK).await;
-            let rows = sub.rows().map(|rows| turn_rows(&rows));
-            if let Some(rows) = &rows { prune(&engine, rows, &mut live); }
-            let ended = tracker.ended(rows.as_deref());
-            if !ended.is_empty() { tokio::spawn(reread(st.clone(), engine.clone(), ended)); }
-            if checked.elapsed() >= RECHECK {
-                checked = Instant::now();
-                // A releitura que termina depois da poda recria a vaga de quem já saiu: poda de novo no próximo tique.
-                live = None;
-                if !offered(&st, &mut failing).await { break; }
+            tokio::select! {
+                changed = observer.changed() => {
+                    if changed.is_err() { return; }
+                    let rows = observer.rows_and_update();
+                    process_rows(&st, &engine, &mut tracker, &mut live, &mut sub, &mut error_since, rows);
+                }
+                () = tokio::time::sleep_until(next_recheck) => {
+                    next_recheck = Instant::now() + RECHECK;
+                    // A releitura que termina depois da poda recria a vaga de quem já saiu: poda de novo na próxima leitura.
+                    live = None;
+                    if !offered(&st, &mut failing).await {
+                        drop(sub);
+                        break;
+                    }
+                    // Produtor preso em erro durante todo o intervalo sem cliente: solta a assinatura para evitar laço ocioso.
+                    if sub.is_some() && error_since.is_some_and(|since| since.elapsed() >= RECHECK) {
+                        sub = None;
+                        error_since = None;
+                    }
+                }
             }
         }
     }
+}
+
+fn process_rows(
+    st: &Arc<AppState>,
+    engine: &Arc<Engine>,
+    tracker: &mut TurnTracker,
+    live: &mut Option<Vec<(String, Option<String>)>>,
+    sub: &mut Option<InternalSubscription>,
+    error_since: &mut Option<Instant>,
+    rows: Option<Arc<Vec<SessionRow>>>,
+) {
+    let Some(rows) = rows else {
+        if sub.is_some() {
+            error_since.get_or_insert_with(Instant::now);
+        }
+        return;
+    };
+    *error_since = None;
+    let turn = turn_rows(&rows);
+    prune(engine, &turn, live);
+    let any_working = should_hold_subscription(&turn);
+    let ended = tracker.ended(Some(&turn));
+    if !ended.is_empty() {
+        tokio::spawn(reread(st.clone(), engine.clone(), ended));
+    }
+    if any_working {
+        sub.get_or_insert_with(|| st.hub.subscribe_internal(&st.list, &st.devices, &st.diag));
+    } else {
+        *sub = None;
+    }
+}
+
+/// Só mantém o produtor da lista acordado sem cliente aberto enquanto algum turno estiver trabalhando,
+/// para não perder a transição `working -> !working` se o app fechar no meio do turno.
+fn should_hold_subscription(rows: &[TurnRow]) -> bool {
+    rows.iter().any(|row| row.state == "working")
 }
 
 /// Catálogo que não se lê conta como "sem conector" e é relido no próximo `RECHECK`; vai ao diário só
@@ -185,5 +236,40 @@ async fn resolved(st: &AppState, name: String) -> Option<SessionRef> {
             }
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, state: &str, reply: Option<f64>) -> TurnRow {
+        TurnRow { name: name.into(), lifecycle_id: Some("life-1".into()), state: state.into(), last_reply_at: reply, branch: Some("main".into()) }
+    }
+
+    #[test]
+    fn subscription_is_held_only_while_a_session_is_working_and_tracker_survives_idle_gap() {
+        let mut tracker = TurnTracker::new();
+        let working = vec![row("s1", "working", Some(10.0)), row("s2", "idle", Some(5.0))];
+        assert!(should_hold_subscription(&working));
+        assert_eq!(tracker.ended(Some(&working)).len(), 2, "primeira vista");
+
+        let finished = vec![row("s1", "idle", Some(20.0)), row("s2", "idle", Some(5.0))];
+        assert!(!should_hold_subscription(&finished), "nenhuma sessão trabalhando solta a assinatura");
+        let ended = tracker.ended(Some(&finished));
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].name, "s1");
+        assert!(!ended[0].first_sight);
+
+        // Produtor dormiu (None): o tracker preserva o estado anterior.
+        assert!(tracker.ended(None).is_empty());
+
+        // Produtor acordou mais tarde depois de um turno terminado fora de vista: last_reply_at novo dispara releitura.
+        let woke = vec![row("s1", "idle", Some(20.0)), row("s2", "idle", Some(30.0))];
+        assert!(!should_hold_subscription(&woke));
+        let ended = tracker.ended(Some(&woke));
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].name, "s2");
+        assert!(!ended[0].first_sight);
     }
 }

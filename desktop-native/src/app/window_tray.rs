@@ -10,11 +10,50 @@ pub(super) struct WindowTray {
     pub(super) error: Option<String>,
     /// A janela está escondida na bandeja.
     pub(super) hidden: bool,
+    /// SSE da lista ativa (remota) pausado enquanto a janela está na bandeja.
+    pub(super) list_paused: bool,
+    /// SSEs de listas remotas não-loopback pausados enquanto a janela está na bandeja.
+    pub(super) remote_paused: bool,
+    /// SSE da conversa aberta pausado enquanto a janela está na bandeja.
+    pub(super) session_paused: bool,
+    /// Lista loopback mudou na bandeja sem atualizar a UI; reconcilia ao mostrar a janela.
+    pub(super) list_dirty: bool,
+    /// Sessões da lista ativa encerradas enquanto a janela estava oculta; reconcilia `forget_closed` e recentes ao voltar.
+    pub(super) closed_sessions: Vec<String>,
+    /// Servidores cujo `live_terms` (`shortcut_terminals` ou queda) mudou na bandeja; reconcilia `live_changed` ao voltar.
+    pub(super) live_dirty: HashSet<String>,
+    /// Servidores remotos loopback que receberam atualização na bandeja; reconcilia `remote_changed` ao voltar.
+    pub(super) remote_dirty: HashSet<String>,
+    /// Sessões encerradas em servidores remotos loopback enquanto a janela estava oculta.
+    pub(super) remote_closed: HashMap<String, Vec<String>>,
+    /// Posição, nome e alça fraca da aba da lista ativa que tinha foco antes de o ramo oculto substituir `self.sessions`.
+    pub(super) hidden_focused_tab: Option<(usize, String, WeakFocusHandle)>,
     last_toggle: Option<Instant>,
 }
 
 impl WindowTray {
-    pub(super) fn new(events: async_channel::Sender<TrayEvent>) -> Self { Self { events, icon: None, starting: false, error: None, hidden: false, last_toggle: None } }
+    pub(super) fn new(events: async_channel::Sender<TrayEvent>) -> Self {
+        Self {
+            events, icon: None, starting: false, error: None, hidden: false,
+            list_paused: false, remote_paused: false, session_paused: false, list_dirty: false,
+            closed_sessions: Vec::new(), live_dirty: HashSet::new(),
+            remote_dirty: HashSet::new(), remote_closed: HashMap::new(),
+            hidden_focused_tab: None,
+            last_toggle: None,
+        }
+    }
+
+    pub(super) fn clear_paused(&mut self) {
+        self.list_paused = false;
+        self.remote_paused = false;
+        self.session_paused = false;
+        self.list_dirty = false;
+        self.closed_sessions.clear();
+        self.live_dirty.clear();
+        self.remote_dirty.clear();
+        self.remote_closed.clear();
+        self.hidden_focused_tab = None;
+    }
 }
 
 /// O segundo clique de um duplo clique no ícone chega como outro pedido: sem isto a janela aparecia e sumia.
@@ -107,6 +146,9 @@ impl Hangar {
         self.presence_leave();
         // Na bandeja ninguém lê a página: a conexão do retrato fecha já, sem esperar o próximo evento.
         self.status_left();
+        // Pausa SSEs de UI (conversa e servidores remotos) e timers periódicos; mantém o SSE loopback
+        // vivo para pedidos de navegador (`nav` / `cdp`) sem trabalho de UI.
+        self.suspend_background_for_tray();
         // Libera caches de imagem, efeitos e prévia de aba enquanto a janela fica oculta.
         self.close_tab_preview(cx);
         if let Some(old) = self.tab_preview_wallpaper.take() { cx.drop_image(old, Some(window)); }
@@ -129,6 +171,7 @@ impl Hangar {
             self.window_tray.hidden = false;
             self.client_telemetry.shown(Instant::now());
             self.presence_beat();
+            self.resume_background_from_tray(window, cx);
             let a = appearance::get();
             if a.background == appearance::Background::Image
                 || (a.background == appearance::Background::Desktop && a.wallpaper == appearance::Wallpaper::Glass) {
@@ -142,7 +185,144 @@ impl Hangar {
             self.redraw(panes::Area::Conversation, cx);
             self.redraw(panes::Area::Side, cx);
         }
-        cx.notify();
+        self.notify_all(cx);
+    }
+
+    /// Pausa streams e timers de UI enquanto a janela está oculta na bandeja.
+    /// Servidores loopback mantêm o SSE de lista vivo para atender `hangar-preview` (`nav` / `/cdp`).
+    fn suspend_background_for_tray(&mut self) {
+        self.stop_subagent_timer();
+        self.side.stop_cost();
+        if let Some(task) = self.session_task.take() {
+            task.abort();
+            self.window_tray.session_paused = true;
+            self.chat_online = false;
+        }
+        if self.api.as_ref().is_some_and(|api| !api.is_loopback())
+            && let Some(task) = self.list_task.take()
+        {
+            task.abort();
+            self.window_tray.list_paused = true;
+        }
+        let mut paused_remote = false;
+        self.remote_tasks.retain(|(loopback, task)| {
+            if *loopback {
+                true
+            } else {
+                task.abort();
+                paused_remote = true;
+                false
+            }
+        });
+        if paused_remote {
+            self.window_tray.remote_paused = true;
+        }
+    }
+
+    /// Reconecta SSEs pausados na bandeja e retoma imediatamente os timers de UI.
+    fn resume_background_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.window_tray.list_paused)
+            && self.list_task.is_none()
+            && let Some(api) = self.api.clone()
+        {
+            let tx = self.tx.clone();
+            let connection = self.connection;
+            self.list_task = Some(self.runtime.spawn(async move {
+                api::route::ensure(&api).await;
+                let result = api.sessions().await;
+                let fatal = result.as_ref().err().is_some_and(|e| matches!(e.status, Some(401 | 403 | 410)));
+                if tx.send(Envelope { connection, selection: None, payload: Payload::Sessions(result) }).await.is_err() || fatal { return; }
+                forward_stream(api, None, connection, None, tx).await;
+            }));
+        }
+        if std::mem::take(&mut self.window_tray.remote_paused) {
+            self.start_remote_lists(cx);
+        }
+        if std::mem::take(&mut self.window_tray.list_dirty) {
+            let list = self.sessions.clone();
+            let mut gone = std::mem::take(&mut self.window_tray.closed_sessions);
+            let had_closed = !gone.is_empty();
+            // Sessão encerrada e recriada com o mesmo nome na bandeja já está viva: não limpar estado dela.
+            gone.retain(|name| !self.sessions.iter().any(|s| &s.name == name));
+            gone.sort();
+            gone.dedup();
+            self.sync_tab_focus(cx);
+            if let Some((ix, name, weak_focus)) = self.window_tray.hidden_focused_tab.take()
+                && !self.tab_focus.contains_key(&name)
+                && (window.focused(cx).is_none() || weak_focus.upgrade().is_some_and(|h| h.is_focused(window)))
+            {
+                let targets = self.visible_order(cx);
+                match targets.len().checked_sub(1).map(|last| ix.min(last)) {
+                    Some(next) => {
+                        if let Some(focus) = self.row_focus(&targets[next]) { focus.focus(window, cx); }
+                        self.scroll_target_tab(&targets[next]);
+                    }
+                    None => self.root_focus.focus(window, cx),
+                }
+            }
+            self.recents_sessions_changed(had_closed, cx);
+            self.reload_missions_if_open(window, cx);
+            if self.selected.is_some() && self.open_api.is_none() {
+                self.follow_open(&list, window, cx);
+            }
+            if !gone.is_empty() {
+                let server = self.active_key();
+                self.forget_closed(&server, &gone, cx);
+                self.forget_closed_questions(&server, &gone);
+            }
+            self.sidebar_sessions_changed(window, cx);
+            self.resolve_local_dirs(cx);
+            self.tour_dirty = true;
+        }
+        let remote_dirty = std::mem::take(&mut self.window_tray.remote_dirty);
+        let mut remote_closed = std::mem::take(&mut self.window_tray.remote_closed);
+        if !remote_dirty.is_empty() {
+            self.sync_updater_offline(cx);
+            for key in remote_dirty {
+                self.remote_changed(&key, window, cx);
+                if let Some(mut gone) = remote_closed.remove(&key) {
+                    if let Some(list) = self.remote.get(&key) {
+                        gone.retain(|name| !list.sessions.iter().any(|s| &s.name == name));
+                    }
+                    gone.sort();
+                    gone.dedup();
+                    self.forget_closed(&key, &gone, cx);
+                }
+            }
+        }
+        for (key, mut gone) in remote_closed {
+            if let Some(list) = self.remote.get(&key) {
+                gone.retain(|name| !list.sessions.iter().any(|s| &s.name == name));
+            }
+            gone.sort();
+            gone.dedup();
+            self.forget_closed(&key, &gone, cx);
+        }
+        self.window_tray.hidden_focused_tab = None;
+        for server in std::mem::take(&mut self.window_tray.live_dirty) {
+            self.live_changed(&server, window, cx);
+        }
+        if std::mem::take(&mut self.window_tray.session_paused)
+            && self.session_task.is_none()
+            && let Some(session) = self.selected.clone()
+            && (session.readable() || session.waiting_for_first_input())
+            && let Some(api) = self.session_api()
+        {
+            let has_rows = !self.chat.events.is_empty() || !self.row_ids.is_empty();
+            self.chat_online = false;
+            self.etag = None;
+            self.session_task = Some(self.runtime.spawn(forward_stream(
+                api, Some(session.name), self.connection, Some(self.selection), self.tx.clone(),
+            )));
+            self.load_history(cx);
+            if has_rows { self.loading = false; }
+        }
+        if self.history_installed {
+            self.restart_subagent_count(cx);
+        }
+        if self.files_visible() {
+            self.poll_file_changes(cx);
+        }
     }
 
     fn restart_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {

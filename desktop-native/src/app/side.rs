@@ -221,7 +221,7 @@ impl Side {
         self.git = None;
     }
 
-    fn stop_cost(&mut self) {
+    pub(super) fn stop_cost(&mut self) {
         if let Some((_, task)) = self.cost_task.take() { task.abort(); }
         self.cost_gen += 1;
     }
@@ -375,7 +375,7 @@ impl Hangar {
         // Preso ao espaço de agora: arrastar além dele não acumula largura que depois teria de ser desfeita.
         if self.side_browser() { self.side.browser_width = Some(wanted.clamp(BROWSER_MIN.min(room), room.max(MIN_WIDTH))); }
         else { self.side.width = wanted.clamp(MIN_WIDTH, room.max(MIN_WIDTH)); }
-        cx.notify();
+        self.notify_areas(panes::AreaSet::SIDE | panes::AreaSet::TOP, cx);
     }
 
     pub(super) fn side_dragging(&self) -> bool { self.side.drag.is_some() }
@@ -390,7 +390,7 @@ impl Hangar {
 
     // Custo do Codex: só com o painel visível e a sessão aberta; troca de sessão cancela a leitura em curso.
     fn sync_cost(&mut self, visible: bool) {
-        let want = self.selected_key().filter(|_| visible && self.provider().0 == "codex" && self.chat_online && !self.open_read_only());
+        let want = self.selected_key().filter(|_| !self.window_tray.hidden && visible && self.provider().0 == "codex" && self.chat_online && !self.open_read_only());
         if self.side.cost_task.as_ref().map(|(key, _)| key) == want.as_ref() { return; }
         self.side.stop_cost();
         let (Some(key), Some(api)) = (want, self.session_api()) else { return; };

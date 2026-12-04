@@ -1,4 +1,4 @@
-//! Política de repetição da recusa transitória de um escopo systemd.
+//! Política de repetição da recusa transitória de um escopo systemd e o espaço livre que a explica.
 use std::time::Duration;
 
 /// Recusa do systemd ao criar um escopo logo depois de outro ("Failed to start transient scope unit:
@@ -11,6 +11,33 @@ pub const SCOPE_UNIT_MISSING: &str = "systemd_scope_unit_missing";
 pub fn scope_wait(base: Duration) -> Duration {
     let spread = u64::from_str_radix(&hangar_core::ids::random_hex(2), 16).unwrap_or(0);
     base + base.mul_f64(spread as f64 / 65536.0)
+}
+
+/// Livre, em MiB, no sistema de arquivos de `dir`; `None` quando o `statvfs` falha (pasta ausente).
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code, clippy::unnecessary_cast)] // os campos do `statvfs` mudam de largura entre sistemas
+pub fn free_mib(dir: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: caminho terminado em zero e destino do tamanho do `statvfs`, preenchido quando volta 0.
+    while unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { return None; }
+    }
+    // SAFETY: a chamada acima devolveu 0.
+    let stat = unsafe { stat.assume_init() };
+    Some((stat.f_frsize as u64).saturating_mul(stat.f_bavail as u64) >> 20)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn free_mib(_dir: &std::path::Path) -> Option<u64> { None }
+
+/// Valor do campo `runtime_dir_livre_mb` dos avisos de escopo recusado: o `XDG_RUNTIME_DIR` é o tmpfs
+/// onde o systemd do usuário grava as units, e cheio ele recusa o escopo com "Unit … not found".
+/// Só o número, nunca o caminho; `nao_lido` sem a variável ou com o `statvfs` falhando.
+pub fn runtime_dir_free() -> String {
+    std::env::var_os("XDG_RUNTIME_DIR").and_then(|dir| free_mib(dir.as_ref()))
+        .map_or_else(|| "nao_lido".to_owned(), |mb| mb.to_string())
 }
 
 pub fn scope_unit_missing(stderr: &[u8]) -> Option<String> {
