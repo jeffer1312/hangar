@@ -1231,8 +1231,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#sessão-filha-ligada-a-quem-a-abriu) e
   [plataforma.md](docs/decisoes/plataforma.md#filhas-ligadas-pergunta-ao-pai-parar-só-na-sessão-e-pai-que-fecha-27112026).
 - **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
-  endereço; o segredo é gerado na subida e nunca sai dele. Uma captura canônica
-  por rodada, sem grade auxiliar: quem captura o pane de Claude com terminal para o
+  endereço; o segredo é gerado na subida e nunca sai dele. O pane é lido da tela-sombra do
+  `TerminalPool` (`hangar-terminal-shadow`, alimentada pelo `%output` do observador `-C`), com
+  `capture-pane` só quando ela não pode responder: quem lê o pane de Claude com terminal para o
   estado ao vivo é o `Monitor` (abaixo; modo de permissão, entrega e captura avulsa do push também
   são do Rust); o Python não observa pane para estado nem prévia. Pi, omp e Kimi compartilham a captura
   e o estado temporal no ator Rust; Codex conserva estado e prévia nativos. `/clear` ou troca do filho

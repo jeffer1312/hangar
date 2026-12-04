@@ -99,6 +99,8 @@ const SHADOW_NOTICES: [&[u8]; 9] = [
     b"%window-pane-changed", b"%window-close", b"%unlinked-window-close", b"%pane-mode-changed",
     b"%client-session-changed",
 ];
+/// Vagas da fila do ator (32) que a leitura rápida nunca ocupa.
+const PEEK_QUEUE_RESERVE: usize = 8;
 
 fn notice(line: &[u8], list: &[&[u8]]) -> Option<String> {
     list.iter().find(|n| line.starts_with(n) && line.get(n.len()).is_none_or(|b| *b == b' '))
@@ -369,6 +371,8 @@ impl TerminalPool {
             let entries = self.entries.lock().await;
             select_actor(&entries.actors, name, pane).map(|entry| entry.tx.clone())
         }?;
+        // A leitura abandonada pelo prazo segue na fila: sem reserva, o `Monitor` receberia "terminal queue full".
+        if tx.capacity() < PEEK_QUEUE_RESERVE { return None; }
         let (reply, receive) = oneshot::channel();
         if tx.try_send(Request::PeekShadow { pane: pane.to_owned(), expected_created, lines, colors, join, reply }).is_err() {
             return None;
@@ -594,7 +598,8 @@ impl Observer {
                                     self.notify_change();
                                 }
                             }
-                        } else if !bytes.is_empty() {
+                        } else if !bytes.is_empty() && !self.shadow_disabled {
+                            // Sombra desligada não volta nesta vida: acordar a cada saída só multiplicaria capturas diretas.
                             self.notify_change();
                         }
                     }
