@@ -26,6 +26,8 @@ pub(super) struct WindowTray {
     pub(super) remote_dirty: HashSet<String>,
     /// Sessões encerradas em servidores remotos loopback enquanto a janela estava oculta.
     pub(super) remote_closed: HashMap<String, Vec<String>>,
+    /// Posição e nome da aba da lista ativa que tinha foco antes de o ramo oculto substituir `self.sessions`.
+    pub(super) hidden_focused_tab: Option<(usize, String)>,
     last_toggle: Option<Instant>,
 }
 
@@ -36,6 +38,7 @@ impl WindowTray {
             list_paused: false, remote_paused: false, session_paused: false, list_dirty: false,
             closed_sessions: Vec::new(), live_dirty: HashSet::new(),
             remote_dirty: HashSet::new(), remote_closed: HashMap::new(),
+            hidden_focused_tab: None,
             last_toggle: None,
         }
     }
@@ -49,6 +52,7 @@ impl WindowTray {
         self.live_dirty.clear();
         self.remote_dirty.clear();
         self.remote_closed.clear();
+        self.hidden_focused_tab = None;
     }
 }
 
@@ -243,6 +247,19 @@ impl Hangar {
             gone.sort();
             gone.dedup();
             self.sync_tab_focus(cx);
+            if let Some((ix, name)) = self.window_tray.hidden_focused_tab.take()
+                && !self.tab_focus.contains_key(&name)
+                && window.focused(cx).is_none()
+            {
+                let targets = self.visible_order(cx);
+                match targets.len().checked_sub(1).map(|last| ix.min(last)) {
+                    Some(next) => {
+                        if let Some(focus) = self.row_focus(&targets[next]) { focus.focus(window, cx); }
+                        self.scroll_target_tab(&targets[next]);
+                    }
+                    None => self.root_focus.focus(window, cx),
+                }
+            }
             self.recents_sessions_changed(had_closed, cx);
             self.reload_missions_if_open(window, cx);
             if self.selected.is_some() && self.open_api.is_none() {
@@ -281,6 +298,7 @@ impl Hangar {
             gone.dedup();
             self.forget_closed(&key, &gone, cx);
         }
+        self.window_tray.hidden_focused_tab = None;
         for server in std::mem::take(&mut self.window_tray.live_dirty) {
             self.live_changed(&server, window, cx);
         }

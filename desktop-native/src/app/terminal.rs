@@ -645,7 +645,6 @@ impl Hangar {
                 }
             }
         }
-        cx.notify();
     }
 
     /// Devolve se ficou algo esperando a fila do socket: quem chama arma o reenvio (`keep_sending`).

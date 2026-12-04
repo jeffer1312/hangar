@@ -815,15 +815,23 @@ impl Hangar {
     }
 
     /// Um microfone para dois ouvintes: enquanto ele dita, a voz ligada fica surda, como no silenciar do painel dela.
-    fn silence_voice_for_dictation(&mut self) {
-        let Some(call) = &self.voice.call else { return };
+    fn silence_voice_for_dictation(&mut self) -> bool {
+        let Some(call) = &self.voice.call else { return false };
+        let before = self.voice.muted;
         self.voice.muted = self.dictation.hold_voice(self.voice.muted);
         call.set_muted(self.voice.muted);
+        self.voice.muted != before
     }
 
-    fn give_voice_mic_back(&mut self) {
-        let Some(muted) = self.dictation.release_voice() else { return };
-        if let Some(call) = &self.voice.call { self.voice.muted = muted; call.set_muted(muted); }
+    fn give_voice_mic_back(&mut self) -> bool {
+        let Some(muted) = self.dictation.release_voice() else { return false };
+        if let Some(call) = &self.voice.call {
+            let before = self.voice.muted;
+            self.voice.muted = muted;
+            call.set_muted(muted);
+            return self.voice.muted != before;
+        }
+        false
     }
 
     fn dictation_ready(&self, cx: &App) -> bool {
@@ -983,9 +991,10 @@ impl Hangar {
         self.dictation.snapshot_style=self.dictation.style(self.connection);
         let max_seconds=self.dictation_selection(cx).map_or(5*60,|selection|selection.max_seconds);
         // Folga sobre a parada: o relógio do microfone desvia, e o buffer cheio antes dela cortaria o fim calado.
+        let mut voice_muted_changed = false;
         match Recorder::start(pcm_limit(max_seconds + 5)) {
             Ok(recorder) => {
-                self.silence_voice_for_dictation();
+                voice_muted_changed = self.silence_voice_for_dictation();
                 self.dictation.owner = self.dictation_owner(cx);
                 self.dictation.target = self.open_dictation_target();
                 // Servidor sem a organização no Rust não tem `/dictation/transcribe` nem `relimpar`: arquivo inteiro.
@@ -1042,7 +1051,11 @@ impl Hangar {
             }
             Err(error) => window.push_notification(Notification::error(Self::dictation_failure(&error)), cx),
         }
-        self.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx);
+        let mut areas = panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION;
+        if voice_muted_changed {
+            areas |= panes::AreaSet::TOP | panes::AreaSet::SIDE;
+        }
+        self.notify_areas(areas, cx);
     }
 
     pub(super) fn transcribe_file(&mut self, key: &SessionKey, filename: String, bytes: Vec<u8>, cx: &mut Context<Self>) -> Result<(), String> {
@@ -1096,7 +1109,10 @@ impl Hangar {
         let Some(recorder) = self.dictation.recorder.take() else { return; };
         let pieces = self.dictation.pieces.take();
         let stopped = Instant::now();
-        self.give_voice_mic_back();
+        if self.give_voice_mic_back() {
+            self.redraw(panes::Area::Top, cx);
+            self.redraw(panes::Area::Side, cx);
+        }
         let Some((api, session)) = self.dictation_request(cx) else { self.cancel_dictation(); return; };
         self.dictation.auto_send = silence && self.dictation.hands_free;
         self.dictation.timed_out = timed_out;

@@ -364,6 +364,8 @@ pub(super) struct SidebarListKey {
     pub(super) key: String,
     pub(super) height_sig: u64,
     pub(super) focus: Option<FocusHandle>,
+    /// A linha tem um tab stop interno (ex.: botão de opções visível quando focada).
+    pub(super) has_inner_tab_stop: bool,
 }
 
 impl Sidebar {
