@@ -42,7 +42,7 @@ impl NativeScopes {
     }
 }
 
-fn account_info(
+pub(super) fn account_info(
     config: &Path,
     home: &Path,
     fallback: &str,
