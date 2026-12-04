@@ -1070,6 +1070,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/engine/model", axum::routing::post(crate::session_write::engine::model).fallback(pass_registered))
         .route("/api/sessions/{name}/engine/provider", axum::routing::post(crate::session_write::engine::provider).fallback(pass_registered))
         .route("/api/costs", get(crate::costs_routes::costs).fallback(pass_registered))
+        .route("/api/costs/week", get(crate::costs_routes::week).fallback(pass_registered))
+        .route("/api/costs/week/local", get(crate::costs_routes::week_machine).fallback(pass_registered))
         .route("/api/cotacao", get(crate::costs_routes::cotacao).fallback(pass_registered))
         .route("/api/uso", get(crate::costs_routes::usage).fallback(pass_registered))
         .route("/api/search", get(crate::search::http::route).fallback(pass_registered))
@@ -1115,7 +1117,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Sugestão de nome da sessão genérica: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/sessions/{name}/rename-suggestion", axum::routing::post(crate::dictation::rename_suggestion::route).delete(crate::dictation::rename_suggestion::route))
         // Descrição da sessão no cabeçalho: só o dono, nunca repassada (o Python não tem a rota).
-        .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route))
+        .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route).post(crate::session_description::route))
         // Continuar sozinho depois de queda: interruptor e Cancelar, só do dono (o Python não tem a rota).
         .route("/api/sessions/{name}/auto-continue", axum::routing::put(crate::auto_continue::route).delete(crate::auto_continue::route))
         .route("/api/peers", axum::routing::any(crate::machine_peers::handle))

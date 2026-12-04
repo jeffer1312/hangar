@@ -467,6 +467,7 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         rename_dismissed: false,
         description: None,
         description_suggestion: None,
+        description_auto_done: false,
         hooks_off: false,
         auto_continue_off: false,
     }
@@ -509,6 +510,7 @@ pub(super) fn kimi_spec_from_info(
         rename_dismissed: false,
         description: None,
         description_suggestion: None,
+        description_auto_done: false,
         hooks_off: false,
         auto_continue_off: false,
     }

@@ -1979,6 +1979,8 @@ dependencies = [
  "regex",
  "reqwest",
  "ring",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha1_smol",

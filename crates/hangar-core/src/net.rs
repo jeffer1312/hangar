@@ -1,3 +1,4 @@
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -5,11 +6,49 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 
+/// Configuração TLS compartilhada por todo `http_client()` do processo: carrega as raízes do sistema
+/// (ou o verificador nativo no Windows/macOS) uma única vez, sem reler `/etc/ssl/certs` a cada build.
+fn shared_tls() -> Option<rustls::ClientConfig> {
+    static TLS: OnceLock<Option<rustls::ClientConfig>> = OnceLock::new();
+    TLS.get_or_init(|| {
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+        let verifier = match rustls_platform_verifier::Verifier::new(provider.clone()) {
+            Ok(verifier) => verifier,
+            Err(error) => {
+                tracing::warn!(%error, "TLS compartilhado não inicializou; usando o padrão do reqwest");
+                return None;
+            }
+        };
+        let mut config = match rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(rustls::ALL_VERSIONS)
+        {
+            Ok(builder) => builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(verifier))
+                .with_no_client_auth(),
+            Err(error) => {
+                tracing::warn!(%error, "versões TLS padrão falharam; usando o padrão do reqwest");
+                return None;
+            }
+        };
+        // `reqwest` só preenche ALPN sozinho no caminho `TlsBackend::Rustls`, não no pré-configurado.
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Some(config)
+    })
+    .clone()
+}
+
 /// Todo cliente HTTP do servidor nasce aqui. Uma dependência liga `gzip`, `http2` e (no Windows)
 /// `native-tls` no reqwest, e o Cargo estende isso a todo cliente: sem estes desligamentos ele
 /// passaria a descomprimir sozinho, negociar HTTP/2 e usar o TLS do sistema.
 pub fn http_client() -> reqwest::ClientBuilder {
-    reqwest::Client::builder().no_gzip().http1_only().tls_backend_rustls()
+    let builder = reqwest::Client::builder().no_gzip().http1_only();
+    match shared_tls() {
+        Some(tls) => builder.tls_backend_preconfigured(tls),
+        None => builder.tls_backend_rustls(),
+    }
 }
 
 /// Todo socket TCP do servidor, aceito ou aberto. Sem isso o Nagle segura o último pedaço de uma
@@ -98,6 +137,16 @@ mod tests {
         }
         assert_eq!(pick(ErrorKind::ConnectionRefused, ErrorKind::ConnectionRefused), ErrorKind::ConnectionRefused);
         assert_eq!(pick(ErrorKind::TimedOut, ErrorKind::AddrNotAvailable), ErrorKind::AddrNotAvailable);
+    }
+
+    #[test]
+    fn http_client_builds_with_shared_preconfigured_tls() {
+        let tls = super::shared_tls().expect("verificador TLS do sistema disponível");
+        assert_eq!(tls.alpn_protocols, vec![b"http/1.1".to_vec()]);
+        // Prova que o `reqwest::ClientBuilder::tls_backend_preconfigured` aceitou a versão do `rustls::ClientConfig`.
+        let first = super::http_client().build().expect("primeiro cliente HTTP");
+        let second = super::http_client().build().expect("segundo cliente HTTP");
+        drop((first, second));
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@
 use crate::costs::collect::{CollectError, Ready};
 use crate::costs::index::IndexError;
 use crate::costs::py::LocalTs;
-use crate::costs::{CacheKey, codex, report_costs, report_uso, session_cost};
+use crate::costs::{CacheKey, codex, report_costs, report_uso, session_cost, week};
 use crate::costs_failure::FailureReason;
 use crate::routes::{AppState, cors, gate, maybe_gzip, maybe_gzip_async, pass, refuse_without_python, route_failed};
 use axum::body::Body;
@@ -266,6 +266,130 @@ pub async fn costs(
     .await;
     report_unread(&state, "costs");
     finish(&state, request, "costs", result).await
+}
+
+/// O pedido de uma máquina do dono: `c=<identidade>@<início em segundos>`, uma por conta.
+fn week_asks(query: Option<&str>) -> Vec<(String, f64)> {
+    form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == "c")
+        .filter_map(|(_, value)| value.rsplit_once('@').and_then(|(id, at)| Some((id.to_owned(), at.parse::<f64>().ok().filter(|s| s.is_finite())?))))
+        .collect()
+}
+
+fn codex_keys(state: &AppState) -> Result<Vec<(String, std::path::PathBuf)>, FailureReason> {
+    Ok(state.accounts.snapshot(crate::accounts::Provider::Codex).map_err(|_| FailureReason::Accounts)?.into_iter()
+        .map(|account| { let home = crate::accounts::catalog::resolved(&account.home); (format!("codex:{}", home.display()), home) })
+        .collect())
+}
+
+enum WeekLocal { Warming(usize, usize), Ready(Vec<(String, week::Spent)>) }
+
+/// O gasto desta máquina por identidade, cada uma a partir do próprio início.
+fn week_local(state: &AppState, asks: &[(String, f64)]) -> Result<WeekLocal, FailureReason> {
+    if let Ready::Warming { read, total } = state.costs.prepare_blocking(false).map_err(|error| error_reason(&error))? {
+        return Ok(WeekLocal::Warming(read, total));
+    }
+    let Some(first) = asks.iter().map(|(_, start)| *start).reduce(f64::min) else { return Ok(WeekLocal::Ready(Vec::new())) };
+    // Um dia antes: o `dia` do índice é o do fuso da máquina, e o filtro fino é pelo instante.
+    let since = LocalTs(((first - 86400.0) * 1e6) as i64).day();
+    let rows = state.costs.read_costs(Some(&since)).map_err(|error| error_reason(&error))?;
+    let codex = codex_keys(state)?;
+    let pricing = state.costs.pricing();
+    let spent = asks.iter().map(|(id, start)| {
+        let keys = week::local_keys(id, &codex).map_err(|_| FailureReason::Accounts)?;
+        Ok((id.clone(), week::spent(&rows, &keys, *start, &pricing)))
+    }).collect::<Result<Vec<_>, FailureReason>>()?;
+    if spent.iter().any(|(_, s)| !s.finite()) { return Err(FailureReason::NonFinite); }
+    Ok(WeekLocal::Ready(spent))
+}
+
+/// `GET /api/costs/week/local`: o gasto desta máquina, pedido pela máquina que monta o limite semanal.
+pub async fn week_machine(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    request: Request,
+) -> Response {
+    let (forward, owner) = match gate(&state, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
+    if request.method() != Method::GET { return pass(&state, request, &forward).await; }
+    if !owner { return refuse_without_python(&state, peer, request, None).await; }
+    let asks = week_asks(request.uri().query());
+    let worker = state.clone();
+    let result = blocking(move || match week_local(&worker, &asks)? {
+        WeekLocal::Warming(read, total) => Ok(Prepared::Warming(read, total)),
+        WeekLocal::Ready(spent) => {
+            let contas: serde_json::Map<String, serde_json::Value> = spent.into_iter()
+                .map(|(id, s)| (id, serde_json::to_value(s).unwrap_or_default())).collect();
+            Ok(Prepared::Body(serde_json::json!({"contas": contas}).to_string().into_bytes()))
+        }
+    }).await;
+    finish(&state, request, "costs_week_local", result).await
+}
+
+/// `GET /api/costs/week`: cada conta com a janela de 7 dias lida aqui, com o uso desde a renovação nesta máquina e nas
+/// outras do `peers.json`. Máquina que não respondeu fica fora da soma e vem em `maquinas` com o motivo.
+pub async fn week(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
+    request: Request,
+) -> Response {
+    let (forward, owner) = match gate(&state, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
+    if request.method() != Method::GET { return pass(&state, request, &forward).await; }
+    if !owner { return refuse_without_python(&state, peer, request, None).await; }
+    let (quotas, _) = state.accounts.quotas_within(None, false, crate::accounts::quotas::CLIENT_DEADLINE, None).await;
+    let quotas = match quotas {
+        Ok(quotas) => quotas,
+        Err(err) => {
+            state.diag.report("rust.costs_week_failed", "costs_week", err.code, "cotas indisponíveis");
+            return finish(&state, request, "costs_week", Err(FailureReason::Quotas)).await;
+        }
+    };
+    let worker = state.clone();
+    let local = tokio::task::spawn_blocking(move || {
+        let home = worker.accounts.env.home.clone();
+        let now = chrono::Utc::now().timestamp() as f64;
+        let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home)).map_err(|_| FailureReason::Accounts)?;
+        let asks: Vec<_> = windows.iter().map(|w| (w.identity.clone(), w.start())).collect();
+        week_local(&worker, &asks).map(|local| (windows, local))
+    }).await.map_err(|_| FailureReason::WorkerJoin).and_then(|r| r);
+    let (windows, mut spent) = match local {
+        Ok((_, WeekLocal::Warming(read, total))) => return finish(&state, request, "costs_week", Ok(Prepared::Warming(read, total))).await,
+        Ok((windows, WeekLocal::Ready(spent))) => (windows, spent),
+        Err(reason) => return finish(&state, request, "costs_week", Err(reason)).await,
+    };
+    let path = {
+        let mut query = form_urlencoded::Serializer::new(String::from("/api/costs/week/local?"));
+        for w in &windows { query.append_pair("c", &format!("{}@{}", w.identity, w.start())); }
+        query.finish()
+    };
+    let peers: Vec<String> = state.peers.enabled_ids().into_iter().filter(|id| *id != state.server_id).collect();
+    let answers = futures_util::future::join_all(peers.iter().map(|id| state.peers.call_status(id, reqwest::Method::GET, &path, None))).await;
+    let mut machines = vec![serde_json::json!({"id": state.server_id, "estado": "ok", "local": true})];
+    for (id, answer) in peers.iter().zip(answers) {
+        let status = match answer {
+            Ok((202, _)) => "aquecendo",
+            Ok((_, Some(body))) => {
+                // Uma conta que não veio ou não decodifica derruba a máquina inteira: somar só parte dela esconderia uso.
+                let theirs: Option<Vec<week::Spent>> = spent.iter()
+                    .map(|(identity, _)| body["contas"].get(identity.as_str()).and_then(|v| serde_json::from_value::<week::Spent>(v.clone()).ok()).filter(week::Spent::finite))
+                    .collect();
+                match theirs {
+                    Some(theirs) => { spent.iter_mut().zip(&theirs).for_each(|((_, total), t)| total.add(t)); "ok" }
+                    None => "falhou",
+                }
+            }
+            Ok((_, None)) => "falhou",
+            Err(error) if error.missing_route() => "sem_versao",
+            Err(error) if error.is_transport() => "fora",
+            Err(_) => "falhou",
+        };
+        machines.push(serde_json::json!({"id": id, "estado": status}));
+    }
+    let contas: Vec<_> = windows.iter().zip(&spent).map(|(w, (_, s))| serde_json::json!({
+        "id": w.identity, "label": w.label, "provedor": w.provider, "pct": w.pct, "reset_ts": w.reset_ts,
+        "inicio_ts": w.start(), "lido_ts": w.read_ts, "uso": s,
+    })).collect();
+    let body = serde_json::json!({"contas": contas, "maquinas": machines, "usd_brl": state.fx.usd_brl()});
+    finish(&state, request, "costs_week", Ok(Prepared::Body(body.to_string().into_bytes()))).await
 }
 
 pub async fn cotacao(

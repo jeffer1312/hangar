@@ -4,8 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { AppState, type AppStateStatus } from 'react-native';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureLocale, localeAtual, mergeReports, zeroUso, type ComboRow, type CostReport, type Server, type UsoFiltros } from '@hangar/core';
-const net = vi.hoisted(() => ({ costs: vi.fn(), usage: vi.fn(), push: vi.fn(), back: vi.fn(), screen: vi.fn(), canGoBack: false, focused: true }));
-vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), fetchCostsForServer: net.costs, fetchUsoForServer: net.usage }));
+const net = vi.hoisted(() => ({ costs: vi.fn(), usage: vi.fn(), week: vi.fn(), push: vi.fn(), back: vi.fn(), screen: vi.fn(), canGoBack: false, focused: true }));
+vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), fetchCostsForServer: net.costs, fetchUsoForServer: net.usage, fetchCostsWeekForServer: net.week }));
 vi.mock('react-native-unistyles', async (original) => {
   const module = await original<typeof import('react-native-unistyles')>();
   return { ...module, useUnistyles: () => { const value = module.useUnistyles(); return { ...value, theme: new Proxy(value.theme, {}) }; } };
@@ -74,6 +74,7 @@ beforeEach(() => {
   vi.clearAllMocks(); net.focused = true; net.canGoBack = false;
   net.costs.mockImplementation((_server: Server, period: string) => Promise.resolve(costs(period)));
   net.usage.mockImplementation((_server: Server, period: string, filters: UsoFiltros) => Promise.resolve(usage(period, filters)));
+  net.week.mockResolvedValue({ contas: [], maquinas: [], usd_brl: null });
   useServers.setState({ servers: [a, b, { ...a, id: 'guest', invite: true }, { ...a, id: 'disabled', disabled: true }] });
   useUsagePreferences.setState({ period: '30d', off: [] });
   node = document.createElement('div'); root = createRoot(node);
@@ -258,7 +259,7 @@ it('barras de custos preservam rótulo e valores grandes em linhas próprias', a
 
 it('custos sequenciais preservam oito indicadores e análises com controles compactos', async () => {
   await act(async () => root.render(React.createElement(CostsScreen)));
-  const headings = [m.custos_periodo_30d(), m.mobile_costs_filters(), m.custos_todas_fontes(), m.custos_custo_periodo(), m.custos_tokens_novos(), m.custos_tokens_processados(), m.custos_cache_na_entrada(), m.custos_economia_cache(), m.custos_custo_por_milhao(), m.custos_cache_perdido(), m.custos_uso_por_dia(), m.custos_para_onde_dolar(), m.custos_o_que_cache(), m.custos_cache_1h(), m.custos_por_provedor(), m.custos_por_fonte(), m.custos_por_maquina(), m.uso_graf_areas(), m.custos_por_projeto(), m.custos_sessoes_caras(), m.custos_por_modelo(), m.lista_comparar(), m.custos_como_calculamos()];
+  const headings = [m.custos_periodo_30d(), m.mobile_costs_filters(), m.custos_todas_fontes(), m.custos_custo_periodo(), m.custos_entrada_saida(), m.custos_tokens_processados(), m.custos_cache_na_entrada(), m.custos_economia_cache(), m.custos_custo_por_milhao(), m.custos_cache_perdido(), m.custos_uso_por_dia(), m.custos_para_onde_dolar(), m.custos_o_que_cache(), m.custos_cache_1h(), m.custos_por_provedor(), m.custos_por_fonte(), m.custos_por_maquina(), m.uso_graf_areas(), m.custos_por_projeto(), m.custos_sessoes_caras(), m.custos_por_modelo(), m.lista_comparar(), m.custos_como_calculamos()];
   const text = node.textContent!;
   let previous = -1;
   for (const label of headings) {
@@ -267,7 +268,7 @@ it('custos sequenciais preservam oito indicadores e análises com controles comp
     previous = index;
   }
   for (const label of [m.custos_uso_por_dia(), m.custos_por_provedor(), m.custos_por_projeto(), m.custos_por_modelo(), m.lista_comparar()]) expect(node.querySelector(`button[aria-label="${label}"]`)).toBeNull();
-  const kpi = [...node.querySelectorAll('span')].find((span) => span.textContent === m.custos_tokens_novos())!;
+  const kpi = [...node.querySelectorAll('span')].find((span) => span.textContent === m.custos_entrada_saida())!;
   let row = kpi.parentElement;
   while (row && !row.style.flexWrap) row = row.parentElement;
   expect(row?.style.flexWrap).toBe('wrap');
@@ -423,7 +424,7 @@ it.each(['pt', 'en'] as const)('diário usa colunas empilhadas tocáveis, legend
   await click(m.native_close());
   await click('codex');
   expect(costChart.querySelectorAll('rect')).toHaveLength(1);
-  await click('claude · 130');
+  await click('claude · 110 / 20');
   const kpi = [...node.querySelectorAll('span')].find((span) => span.textContent === m.custos_tokens_processados())?.parentElement;
   expect(kpi?.textContent).toContain('180');
   expect(node.textContent).toContain(m.custos_por_modelo());
@@ -719,7 +720,8 @@ it('custos listas expandem projetos e sessões e modelos conservam todos os camp
   const sessions = section(m.custos_sessoes_caras());
   expect(sessions.textContent).toContain('/session-09');
   expect(sessions.textContent).not.toContain('/session-10');
-  expect(sessions.textContent).toContain(m.custos_sessao_tokens_novos({ tokens: '130' }));
+  expect(sessions.textContent).toContain(m.custos_sessao_entrada({ tokens: '110' }));
+  expect(sessions.textContent).toContain(m.custos_sessao_saida({ tokens: '20' }));
   expect(sessions.textContent).toContain(m.custos_sessao_cache_perdido({ valor: 'US$ 0,25' }));
   expect(sessions.textContent).toContain(`${m.custos_subagentes()}: 2`);
   await click(m.custos_ver_sessoes({ n: 30 }));
