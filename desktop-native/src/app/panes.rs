@@ -7,7 +7,52 @@ use super::Hangar;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Area { Nav, Conversation, Bottom, Side, Top, Dictation }
 
-pub(super) struct Pane { hangar: WeakEntity<Hangar>, area: Area, _observe: Option<Subscription> }
+const ALL_AREAS: [Area; 6] = [Area::Nav, Area::Conversation, Area::Bottom, Area::Side, Area::Top, Area::Dictation];
+
+/// Conjunto de áreas a invalidar numa notificação roteada.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AreaSet(u8);
+
+impl AreaSet {
+    pub(super) const NONE: Self = Self(0);
+    pub(super) const NAV: Self = Self(1 << 0);
+    pub(super) const CONVERSATION: Self = Self(1 << 1);
+    pub(super) const BOTTOM: Self = Self(1 << 2);
+    pub(super) const SIDE: Self = Self(1 << 3);
+    pub(super) const TOP: Self = Self(1 << 4);
+    pub(super) const DICTATION: Self = Self(1 << 5);
+    pub(super) const ALL: Self = Self(0b0011_1111);
+
+    pub(super) const fn from_area(area: Area) -> Self {
+        match area {
+            Area::Nav => Self::NAV,
+            Area::Conversation => Self::CONVERSATION,
+            Area::Bottom => Self::BOTTOM,
+            Area::Side => Self::SIDE,
+            Area::Top => Self::TOP,
+            Area::Dictation => Self::DICTATION,
+        }
+    }
+
+    pub(super) const fn contains(self, area: Area) -> bool {
+        (self.0 & Self::from_area(area).0) != 0
+    }
+
+    pub(super) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl std::ops::BitOr for AreaSet {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self::Output { self.union(rhs) }
+}
+
+impl std::ops::BitOrAssign for AreaSet {
+    fn bitor_assign(&mut self, rhs: Self) { self.0 |= rhs.0; }
+}
+
+pub(super) struct Pane { hangar: WeakEntity<Hangar>, area: Area }
 
 pub(super) struct Panes {
     pub nav: Entity<Pane>,
@@ -16,6 +61,7 @@ pub(super) struct Panes {
     pub side: Entity<Pane>,
     pub top: Entity<Pane>,
     pub dictation: Entity<Pane>,
+    _router: Subscription,
     /// O `beside` da barra do app no último desenho: vem de medidas da raiz que mudam sem aviso (painel deslizando).
     pub top_beside: Cell<Option<f32>>,
     /// Altura medida da faixa de baixo: a view guardada precisa de altura definida, e o compositor cresce com o texto.
@@ -45,15 +91,21 @@ pub(super) type MarkPlaces = Rc<RefCell<Vec<MarkPlace>>>;
 impl Panes {
     pub fn new(cx: &mut Context<Hangar>) -> Self {
         let hangar = cx.entity();
-        let mut pane = |area: Area| cx.new(|cx| Pane {
-            hangar: hangar.downgrade(), area,
-            // A view guardada não enxerga o `notify` do `Hangar`, que é ancestral dela: sem isto, o que mudou nele não
-            // chegaria à área.
-            _observe: Some(cx.observe(&hangar, |_, _, cx| cx.notify())),
+        let mut pane = |area: Area| cx.new(|_| Pane { hangar: hangar.downgrade(), area });
+        let (nav, conversation, bottom, side, top, dictation) = (
+            pane(Area::Nav), pane(Area::Conversation), pane(Area::Bottom),
+            pane(Area::Side), pane(Area::Top), pane(Area::Dictation),
+        );
+        let ids = [nav.entity_id(), conversation.entity_id(), bottom.entity_id(), side.entity_id(), top.entity_id(), dictation.entity_id()];
+        // Um único observador por janela para o broadcast global (`cx.notify()`): notificações seletivas (`notify_areas`)
+        // não passam por `cx.notify()` no `Hangar`, então nunca rebaixam um broadcast enfileirado no mesmo ciclo.
+        let _router = cx.observe(&hangar, move |_, _, cx| {
+            for id in ids {
+                App::notify(cx, id);
+            }
         });
         Self {
-            nav: pane(Area::Nav), conversation: pane(Area::Conversation), bottom: pane(Area::Bottom), side: pane(Area::Side),
-            top: pane(Area::Top), dictation: pane(Area::Dictation), top_beside: Cell::new(None),
+            nav, conversation, bottom, side, top, dictation, _router, top_beside: Cell::new(None),
             bottom_height: Rc::new(Cell::new(120.)), column_height: Rc::new(Cell::new(0.)), vault_height: Rc::new(Cell::new(0.)),
             docked_term: Cell::new(0.), marks: Rc::default(),
         }
@@ -151,6 +203,24 @@ impl Hangar {
     pub(super) fn redraw(&self, area: Area, cx: &mut Context<Self>) {
         // Notificar pelo id, sem `update`: chamado de dentro do desenho da própria área, o `update` dela entra em pânico.
         App::notify(cx, self.pane(area).entity_id());
+    }
+
+    /// Redesenha a raiz e apenas as áreas em `areas`, mantendo as demais em cache (e preservando suas âncoras do `tour/`).
+    /// Como não chama `cx.notify()` no `Hangar`, uma invalidação global no mesmo ciclo nunca é rebaixada.
+    pub(super) fn notify_areas(&self, areas: AreaSet, cx: &mut Context<Self>) {
+        for area in ALL_AREAS {
+            if areas.contains(area) {
+                App::notify(cx, self.pane(area).entity_id());
+            }
+        }
+        if !crate::motion::tick_root(cx) {
+            cx.notify();
+        }
+    }
+
+    /// Invalidação global explícita: dispara o observador de `Hangar` e redesenha a raiz e todas as 6 áreas.
+    pub(super) fn notify_all(&self, cx: &mut Context<Self>) {
+        cx.notify();
     }
 
     /// A faixa de baixo ancorada no pé da caixa: crescendo, ela sobe por cima da conversa no mesmo quadro, e a medida
@@ -321,5 +391,24 @@ impl Element for FloatingMark {
         for (child, clip) in state {
             window.with_content_mask(Some(ContentMask { bounds: *clip }), |window| child.paint(window, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Area, AreaSet};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn area_set_accumulates_without_waking_unrelated_areas() {
+        let targets = AreaSet::NAV | AreaSet::SIDE;
+        assert!(targets.contains(Area::Nav));
+        assert!(targets.contains(Area::Side));
+        assert!(!targets.contains(Area::Conversation));
+        assert!(!targets.contains(Area::Bottom));
+        assert!(!targets.contains(Area::Top));
+        assert!(!targets.contains(Area::Dictation));
+        assert_eq!(AreaSet::NONE | AreaSet::TOP, AreaSet::TOP);
+        assert!(AreaSet::ALL.contains(Area::Dictation));
     }
 }

@@ -168,6 +168,37 @@ impl ListHub {
     pub(crate) fn subscribe_internal(self: &Arc<Self>, list: &Arc<ListBridge>, devices: &Arc<Registry>, diag: &DiagClient) -> InternalSubscription {
         InternalSubscription(self.subscribe(list, devices, diag, false))
     }
+
+    /// Observa o que o produtor publica sem mantê-lo acordado: sem cliente nem assinatura ativa,
+    /// o produtor para e o observador acorda assim que outro consumidor religar a lista.
+    pub(crate) fn observe(&self) -> PassiveObserver {
+        PassiveObserver { rx: self.tx.subscribe() }
+    }
+}
+
+/// Observador passivo das publicações da lista, sem contar como cliente nem manter o produtor vivo.
+pub(crate) struct PassiveObserver {
+    rx: watch::Receiver<Arc<Published>>,
+}
+
+impl PassiveObserver {
+    /// Linhas da última produção boa; `None` antes dela, com o produtor parado ou com a lista em erro.
+    pub(crate) fn rows(&self) -> Option<Arc<Vec<SessionRow>>> {
+        let p = self.rx.borrow();
+        if p.error.is_some() { return None; }
+        p.rows.as_ref().map(|r| r.rows.clone())
+    }
+
+    /// Como `rows`, marcando a versão atual como vista para o próximo `changed()`.
+    pub(crate) fn rows_and_update(&mut self) -> Option<Arc<Vec<SessionRow>>> {
+        let p = self.rx.borrow_and_update();
+        if p.error.is_some() { return None; }
+        p.rows.as_ref().map(|r| r.rows.clone())
+    }
+
+    pub(crate) async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        self.rx.changed().await
+    }
 }
 
 /// Assinatura interna; solta a contagem ao cair.
@@ -1385,5 +1416,24 @@ mod tests {
         let is_outbox = |f: &Bytes| f.starts_with(b"event: whatsapp_outbox\r\n");
         assert!(drain(owner_rx).await.iter().any(is_outbox));
         assert!(!drain(guest_rx).await.iter().any(is_outbox));
+    }
+
+    #[tokio::test]
+    async fn passive_observer_sees_published_rows_without_counting_as_subscriber() {
+        let hub = Arc::new(ListHub::default());
+        let mut observer = hub.observe();
+        {
+            let r = lock(&hub.refs);
+            assert_eq!((r.clients, r.guests, r.running), (0, 0, false), "observe não liga o produtor nem conta cliente");
+        }
+        assert!(observer.rows().is_none());
+        let row: SessionRow = serde_json::from_value(json!({"name": "s1", "state": "working"})).unwrap();
+        let produced = Produced { rows: Arc::new(vec![row]), facts: Arc::new(crate::list::facts::ListFacts::default()), facts_ok: true };
+        publish(&hub.tx, &mut Last::default(), Ok(produced), &DiagClient::new(), None);
+        observer.changed().await.unwrap();
+        let rows = observer.rows_and_update().expect("linhas publicadas chegam ao observador passivo");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "s1");
+        assert_eq!(rows[0].state, "working");
     }
 }

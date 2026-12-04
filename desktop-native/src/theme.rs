@@ -661,6 +661,8 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     };
     theme.mono_font_size = px(appearance.code_size as f32 / 2.);
     theme.highlight_theme = crate::code_theme::highlight_theme(dark);
+    // Para de piscar após 10 s parado (mantendo o cursor visível) para não acordar a janela a 2 Hz ociosa.
+    theme.cursor_blink = gpui_kit::base::input::CursorBlink::default().with_idle_timeout(std::time::Duration::from_secs(10));
     Theme::sync_base(cx);
 }
 

@@ -141,14 +141,25 @@ impl AssetSource for AppAssets {
     }
 }
 
+/// Bytes das fontes embutidas compartilhados entre GPUI, rasterização SVG (`media`/`viewer`) e páginas (`page_card`),
+/// evitando `include_bytes!` repetidos no binário.
+pub(crate) mod embedded_fonts {
+    pub(crate) const GEIST_REGULAR: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
+    pub(crate) const GEIST_MEDIUM: &[u8] = include_bytes!("../assets/fonts/Geist-Medium.ttf");
+    pub(crate) const GEIST_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
+    pub(crate) const GEIST_BOLD: &[u8] = include_bytes!("../assets/fonts/Geist-Bold.ttf");
+    pub(crate) const GEIST_ITALIC: &[u8] = include_bytes!("../assets/fonts/Geist-Italic.ttf");
+    pub(crate) const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf");
+}
+
 const FONTS: [&[u8]; 11] = [
-    include_bytes!("../assets/fonts/Geist-Regular.ttf"), include_bytes!("../assets/fonts/Geist-Medium.ttf"),
-    include_bytes!("../assets/fonts/Geist-SemiBold.ttf"), include_bytes!("../assets/fonts/Geist-Bold.ttf"),
-    include_bytes!("../assets/fonts/Geist-Italic.ttf"),
+    embedded_fonts::GEIST_REGULAR, embedded_fonts::GEIST_MEDIUM,
+    embedded_fonts::GEIST_SEMIBOLD, embedded_fonts::GEIST_BOLD,
+    embedded_fonts::GEIST_ITALIC,
     include_bytes!("../assets/fonts/inter/Inter-Regular.ttf"), include_bytes!("../assets/fonts/inter/Inter-Medium.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-SemiBold.ttf"), include_bytes!("../assets/fonts/inter/Inter-Bold.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-Italic.ttf"),
-    include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"),
+    embedded_fonts::JETBRAINS_MONO_REGULAR,
 ];
 
 /// Só para medir: HANGAR_NATIVE_WINDOW=LxA abre a janela nesse tamanho lógico. Sem a variável, 1180×800.

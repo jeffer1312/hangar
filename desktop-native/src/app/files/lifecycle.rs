@@ -172,8 +172,8 @@ impl Hangar {
         }
     }
 
-    fn poll_file_changes(&mut self, cx: &mut Context<Self>) {
-        if !self.files_visible() { return; }
+    pub(in crate::app) fn poll_file_changes(&mut self, cx: &mut Context<Self>) {
+        if self.window_tray.hidden || !self.files_visible() { return; }
         let Some(tab) = self.files.tabs.get(self.files.active) else { return };
         let Some(Ok(doc)) = &tab.content else { return };
         // Arquivo grande não é relido a cada 5 s: Recarregar continua valendo.

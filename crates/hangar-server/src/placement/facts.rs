@@ -27,6 +27,9 @@ pub async fn facts(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
     }
 }
 
+/// Teto de `git config` simultâneos: usa o pool de blocking do Tokio sem instanciar o pool global do Rayon.
+const ORIGIN_CONCURRENCY: usize = 8;
+
 /// Os fatos desta máquina; `project` deixa em `repos` só as raízes desse projeto. Sem `repos` (a escolha feita
 /// aqui, que não olha os repositórios daqui) pula a varredura: `repos` e `clone_dir` vêm vazios.
 pub(crate) async fn local(st: &Arc<AppState>, project: Option<&ProjectId>, with_repos: bool) -> Result<MachineFacts, &'static str> {
@@ -44,24 +47,54 @@ pub(crate) async fn local(st: &Arc<AppState>, project: Option<&ProjectId>, with_
     // Sessão morta (até ser dispensada) e adormecida seguem na lista sem processo: não ocupam a máquina.
     let open = u32::try_from(rows.iter().filter(|row| row.state != "dead" && !row.asleep).count()).unwrap_or(u32::MAX);
     let folders = rows.iter().filter_map(|row| row.git_cwd.clone().filter(|c| !c.is_empty()).or_else(|| row.cwd.clone())).collect::<Vec<_>>();
-    let project = project.cloned();
-    let repos = if !with_repos { Vec::new() } else { tokio::task::spawn_blocking(move || {
-        roots.extend(worktrees::main_repos(folders.iter().map(String::as_str)));
-        roots.sort();
-        roots.dedup();
-        // Um `git config` por raiz, em paralelo (pool do rayon): em série, centenas de raízes passariam dos 2 s de quem pergunta.
-        use rayon::prelude::*;
-        roots.into_par_iter()
-            .filter_map(|root| Some(KnownRepo { project: ProjectId::from_origin(&worktrees::origin_url(&root)?)?, root }))
-            .filter(|repo| project.as_ref().is_none_or(|p| &repo.project == p))
-            .collect::<Vec<_>>()
-    }).await.map_err(|_| "placement_facts_unavailable")? };
+    let repos = if !with_repos { Vec::new() } else {
+        roots = tokio::task::spawn_blocking(move || {
+            roots.extend(worktrees::main_repos(folders.iter().map(String::as_str)));
+            roots.sort();
+            roots.dedup();
+            roots
+        }).await.map_err(|_| "placement_facts_unavailable")?;
+        collect_known_repos(roots, project).await?
+    };
     let version = crate::update::running_package().map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), |p| p.version.clone());
     Ok(MachineFacts {
         server_id: st.current_server_id(), version, capable: true,
         mem_total: load.mem_total, mem_available: load.mem_available, working, open: Some(open), cpu_pct: load.cpu_pct,
         repos, clone_dir,
     })
+}
+
+async fn collect_known_repos(roots: Vec<String>, project: Option<&ProjectId>) -> Result<Vec<KnownRepo>, &'static str> {
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let project = project.cloned();
+    if roots.len() <= 2 {
+        return tokio::task::spawn_blocking(move || {
+            roots.into_iter()
+                .filter_map(|root| Some(KnownRepo { project: ProjectId::from_origin(&worktrees::origin_url(&root)?)?, root }))
+                .filter(|repo| project.as_ref().is_none_or(|p| &repo.project == p))
+                .collect::<Vec<_>>()
+        }).await.map_err(|_| "placement_facts_unavailable");
+    }
+    use futures_util::stream::{self, StreamExt};
+    let mut out = Vec::new();
+    let mut tasks = stream::iter(roots)
+        .map(move |root| {
+            let project = project.clone();
+            tokio::task::spawn_blocking(move || {
+                let origin = worktrees::origin_url(&root)?;
+                let project_id = ProjectId::from_origin(&origin)?;
+                project.as_ref().is_none_or(|p| p == &project_id).then_some(KnownRepo { project: project_id, root })
+            })
+        })
+        .buffered(ORIGIN_CONCURRENCY);
+    while let Some(res) = tasks.next().await {
+        if let Some(repo) = res.map_err(|_| "placement_facts_unavailable")? {
+            out.push(repo);
+        }
+    }
+    Ok(out)
 }
 
 type Scan = (Vec<String>, Option<String>, hangar_status::host::PlacementLoad);
