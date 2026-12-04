@@ -1,6 +1,7 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useEffect, useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import Svg, { Circle, Line, Polygon, Polyline, Rect } from 'react-native-svg';
+import Animated, { Easing, useAnimatedProps, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
+import Svg, { Circle, G, Line, Polygon, Polyline, Rect } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -256,3 +257,51 @@ export function ActionButton({ label, icon, onPress }: { label: string; icon: Ic
     <Text style={{ color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium }}>{label}</Text>
   </Pressable>;
 }
+
+/** Cores das três faixas, as mesmas no ícone, no painel e na tela. */
+export function useBandColors(): { hangar: string; agents: string; rest: string } {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return { hangar: c.accent, agents: theme.tokens.status.success, rest: withAlpha(c.text, 0.28) };
+}
+
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+// O mesmo tempo do RING_FILL do nativo: anda só quando o dado muda.
+const RING_FILL = { duration: 500, easing: Easing.out(Easing.cubic) };
+
+/** Arco de 0 até `to` (fração da volta); só o `strokeDashoffset` anima, na thread de UI. */
+function Arc({ cx, r, width, color, to }: { cx: number; r: number; width: number; color: string; to: number }) {
+  const reduced = useReducedMotion();
+  const length = 2 * Math.PI * r;
+  const shown = useSharedValue(reduced ? to : 0);
+  useEffect(() => { shown.value = reduced ? to : withTiming(to, RING_FILL); }, [to, reduced, shown]);
+  const props = useAnimatedProps(() => ({ strokeDashoffset: length * (1 - shown.value) }));
+  return <AnimatedCircle cx={cx} cy={cx} r={r} fill="none" stroke={color} strokeWidth={width} strokeDasharray={`${length} ${length}`} animatedProps={props} />;
+}
+
+/**
+ * Anel em faixas, a partir do topo: cada arco vai do zero até a soma das faixas até ele e o de baixo
+ * é desenhado primeiro. Assim cada um anima sozinho, sem girar o desenho.
+ */
+export function RingArcs({ cx, r, width, parts }: { cx: number; r: number; width: number; parts: { value: number; color: string }[] }) {
+  const c = useSettingsColors();
+  let sum = 0;
+  const ends = parts.map((p) => (sum = Math.min(1, sum + Math.max(0, p.value))));
+  return <G rotation={-90} origin={`${cx}, ${cx}`}>
+    <Circle cx={cx} cy={cx} r={r} fill="none" stroke={c.hover} strokeWidth={width} />
+    {parts.map((p, i) => ({ p, i })).reverse().map(({ p, i }) => <Arc key={i} cx={cx} r={r} width={width} color={p.color} to={ends[i]} />)}
+  </G>;
+}
+
+/** Minigráfico sem toque, de uma série crua (CPU por rodada). */
+export const MiniSpark = memo(function MiniSpark({ values, color, width, height, max }: { values: number[]; color: string; width: number; height: number; max?: number }) {
+  if (values.length < 2) return <View style={{ width, height }} />;
+  const top = max ?? (Math.max(...values) * 1.15 || 1);
+  const x = (i: number) => i / (values.length - 1) * width;
+  const y = (v: number) => height - Math.min(1, v / top) * (height - 2) - 1;
+  const line = values.map((v, i) => `${x(i)},${y(v)}`).join(' ');
+  return <Svg width={width} height={height}>
+    <Polygon points={`0,${height} ${line} ${width},${height}`} fill={color} fillOpacity={0.18} />
+    <Polyline points={line} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" />
+  </Svg>;
+});

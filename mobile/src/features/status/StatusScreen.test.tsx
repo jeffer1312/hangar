@@ -14,7 +14,7 @@ const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 't
 
 type Bucket = { server: Server; error: string | null; offlineSince?: number };
 const calls = vi.hoisted(() => ({
-  getStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(),
+  getStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(), params: {} as { jump?: string },
   servers: [] as Server[], activeId: null as string | null, byServer: [] as Bucket[],
 }));
 
@@ -34,7 +34,8 @@ vi.mock('../../stores/sessions', () => ({
 }));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
-  return { Stack: { Screen: () => null }, useFocusEffect: (cb: () => void | (() => void)) => { useEffect(() => cb(), [cb]); } };
+  return { Stack: { Screen: () => null }, useFocusEffect: (cb: () => void | (() => void)) => { useEffect(() => cb(), [cb]); },
+    useRouter: () => ({ push: calls.push, setParams: calls.setParams }), useLocalSearchParams: () => calls.params };
 });
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
@@ -55,10 +56,15 @@ vi.mock('../usage/ReportUI', () => ({
 }));
 
 import StatusScreen from './StatusScreen';
-import { bytes } from './format';
+import { HealthIcon } from './HealthIcon';
+import { bandsOf, bytes, memoryGroups, pct, sessionRows } from './format';
 import { dayIndex, dayStartOf, weekBounds } from './StatusBlocks';
 import { minutesBefore } from './StatusParts';
-import { STATUS_WATCHDOG_MS, keepUnchanged } from './useStatus';
+import { STATUS_WATCHDOG_MS, _resetStatusFeedsForTests, keepUnchanged } from './useStatus';
+
+// Servidor de antes das faixas e da lista de sessões: a tela mostra os blocos antigos no lugar.
+const OLD: StatusSnapshot = { ...FIXTURE, pc: undefined, sessions: { ...FIXTURE.sessions!, items: undefined } };
+const FULL = { light: false };
 
 function fakeSource() {
   const listeners = new Map<string, (ev: { data: string }) => void>();
@@ -90,6 +96,8 @@ beforeEach(() => {
   calls.activeId = 'a';
   calls.byServer = [{ server: a, error: null }];
   calls.parked.mockReturnValue(false);
+  calls.params = {};
+  _resetStatusFeedsForTests();
 });
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
@@ -103,8 +111,9 @@ describe('tela Status', () => {
     calls.openStream.mockReturnValue(source);
     const c = await mount();
     const text = c.textContent ?? '';
-    expect(calls.getStatus).toHaveBeenCalledWith(a);
+    expect(calls.getStatus).toHaveBeenCalledWith(a, FULL);
     expect(calls.openStream).toHaveBeenCalledTimes(1);
+    expect(calls.openStream).toHaveBeenCalledWith(a, undefined, FULL);
     expect(text).toContain(m.status_health_attention({ count: '4' }));
     expect(button(c, m.status_attention_disk_full({ pct: '76' }))).not.toBeNull();
     expect(button(c, m.status_attention_machine_outdated({ name: 'Casa', version: '0.1.0.10790' }))).not.toBeNull();
@@ -112,21 +121,15 @@ describe('tela Status', () => {
     expect(text).toContain('DELPHI-02');
     expect(text).toContain(m.status_machines_outdated());
     expect(text).toContain(m.status_sessions_dead_one({ name: 'hangar-3' }));
+    expect(text).toContain(m.status_pc_title());
+    expect(text).toContain(m.status_parts_title());
+    expect(text).toContain(m.status_part_server());
+    expect(text).toContain(m.status_memory_title());
+    expect(text).toContain('chrome');
     expect(text).toContain('GET /api/costs');
     expect(text).toContain(m.status_host_title());
     expect(text).toContain(m.status_leftover_tmux({ count: '2', names: 'cx-antigo, teste-voz' }));
     expect(text).toContain(m.status_update_available({ version: '0.1.0.10833' }));
-
-    // Fatia grande (Claude, ~62%) leva o valor dentro; a pequena (Pi, ~5%) fica sem rótulo.
-    const bar = () => c.querySelector<HTMLElement>(`[role="image"][aria-label^="${m.status_sessions_title()}:"]`)!;
-    const providers = FIXTURE.sessions!.by_provider;
-    expect(bar().getAttribute('aria-label')).toContain('Codex');
-    expect(bar().children[0].textContent).toBe(bytes(providers[0].rss_bytes));
-    expect(providers[2].key).toBe('pi');
-    expect(bar().children[2].textContent).toBe('');
-    // Provedor e processo: a mesma barra troca de divisão.
-    await act(async () => button(c, m.status_sessions_by_process())!.click());
-    expect(bar().getAttribute('aria-label')).toContain(m.status_process_codex_app_server());
 
     await act(async () => source.emit('status', JSON.stringify({ ...FIXTURE, attention: [] })));
     expect(c.textContent).toContain(m.status_health_ok());
@@ -232,7 +235,7 @@ describe('tela Status', () => {
 
   it('curva e colunas: controle ajustável que diz o valor, e o ponto escolhido segue o minuto', async () => {
     const source = fakeSource();
-    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.getStatus.mockResolvedValue(OLD);
     calls.openStream.mockReturnValue(source);
     const c = await mount();
     const series = FIXTURE.server!.rss_series;
@@ -243,7 +246,7 @@ describe('tela Status', () => {
     expect(c.textContent).toContain(m.status_point_ago({ value: bytes(lastV), n: '0' }));
     // Um minuto depois a série anda: o ponto escolhido é o mesmo, agora "há 1 min".
     const next = [...series.slice(1), { ts: '2026-11-17T14:24:00Z', v: lastV * 2 }];
-    await act(async () => source.emit('status', JSON.stringify({ ...FIXTURE, server: { ...FIXTURE.server!, rss_series: next } })));
+    await act(async () => source.emit('status', JSON.stringify({ ...OLD, server: { ...FIXTURE.server!, rss_series: next } })));
     expect(c.textContent).toContain(m.status_point_ago({ value: bytes(lastV), n: '1' }));
 
     const hours = FIXTURE.slow!.hours;
@@ -287,7 +290,7 @@ describe('tela Status', () => {
     calls.servers = [renewed];
     await render();
     expect(calls.openStream).toHaveBeenCalledTimes(2);
-    expect(calls.openStream).toHaveBeenLastCalledWith(renewed);
+    expect(calls.openStream).toHaveBeenLastCalledWith(renewed, undefined, FULL);
   });
 
   it('retrato igual bloco a bloco mantém a referência do bloco', () => {
@@ -329,6 +332,150 @@ describe('tela Status', () => {
     const points = [{ ts: '2026-11-17T14:00:00Z', v: 1 }, { ts: '2026-11-17T14:05:00Z', v: 2 }, { ts: '2026-11-17T14:06:00Z', v: 3 }];
     expect(minutesBefore(points, 0, 2)).toBe(6);
     expect(minutesBefore(points, 2, 2)).toBe(0);
+  });
+
+  it('servidor antigo: sem faixas nem lista, ficam a barra por provedor e os blocos de antes', async () => {
+    calls.getStatus.mockResolvedValue(OLD);
+    calls.openStream.mockReturnValue(fakeSource());
+    const c = await mount();
+    expect(c.textContent).not.toContain(m.status_pc_title());
+    expect(c.textContent).not.toContain(m.status_memory_title());
+    expect(c.textContent).toContain(m.status_days_title());
+    // Fatia grande (Claude, ~62%) leva o valor dentro; a pequena (Pi, ~5%) fica sem rótulo.
+    const bar = () => c.querySelector<HTMLElement>(`[role="image"][aria-label^="${m.status_sessions_title()}:"]`)!;
+    const providers = FIXTURE.sessions!.by_provider;
+    expect(bar().getAttribute('aria-label')).toContain('Codex');
+    expect(bar().children[0].textContent).toBe(bytes(providers[0].rss_bytes));
+    expect(providers[2].key).toBe('pi');
+    expect(bar().children[2].textContent).toBe('');
+    await act(async () => button(c, m.status_sessions_by_process())!.click());
+    expect(bar().getAttribute('aria-label')).toContain(m.status_process_codex_app_server());
+  });
+
+  it('tabela de sessões: CPU decrescente, filtro por tipo e o toque abre a conversa', async () => {
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockReturnValue(fakeSource());
+    const c = await mount();
+    const rows = () => [...c.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
+      .map((b) => b.getAttribute('aria-label')!).filter((l) => FIXTURE.sessions!.items!.some((s) => l.startsWith(`${s.name}, `)))
+      .map((l) => l.split(',')[0]);
+    // 3,2 > 0,4 = 0,4 (ordem estável) > dormindo sem leitura, por último.
+    expect(rows()).toEqual(['hangar-status', 'cx-revisao', 'pi-notas', 'antiga']);
+    await act(async () => button(c, m.status_table_without_terminal())!.click());
+    expect(rows()).toEqual(['cx-revisao', 'antiga']);
+    await act(async () => button(c, m.status_table_all())!.click());
+    await act(async () => button(c, m.status_server_memory())!.click());
+    expect(rows()).toEqual(['hangar-status', 'cx-revisao', 'pi-notas', 'antiga']);
+    await act(async () => button(c, m.status_table_sort_age())!.click());
+    expect(rows()).toEqual(['antiga', 'pi-notas', 'hangar-status', 'cx-revisao']);
+    const row = c.querySelector<HTMLButtonElement>('button[aria-label^="pi-notas, "]')!;
+    await act(async () => row.click());
+    expect(calls.push).toHaveBeenCalledWith('/s/a/pi-notas');
+  });
+
+  it('faixas: frações da memória total e da CPU da máquina; sem faixas, tudo em Resto', () => {
+    const host = FIXTURE.host!;
+    const pc = FIXTURE.pc!;
+    const bands = bandsOf(FIXTURE)!;
+    expect(bands.mem).toEqual([pc.hangar.rss_bytes / host.mem_total, pc.agents.rss_bytes / host.mem_total, pc.rest.rss_bytes / host.mem_total]);
+    [pc.hangar, pc.agents, pc.rest].forEach((s, i) => expect(bands.cpu[i]).toBeCloseTo(s.cpu_pct! / 100, 9));
+    const old = bandsOf(OLD)!;
+    expect(old.mem).toEqual([0, 0, (host.mem_total - host.mem_available) / host.mem_total]);
+    expect(old.cpu.slice(0, 2)).toEqual([0, 0]);
+    expect(old.cpu[2]).toBeCloseTo(host.cpu_pct! / 100, 9);
+    expect(bandsOf({ ...FIXTURE, host: undefined })).toBeNull();
+  });
+
+  it('linhas da tabela: valor ausente vai para o fim em qualquer ordem', () => {
+    const items = FIXTURE.sessions!.items!;
+    expect(sessionRows(items, 'memory', 'all').map((s) => s.name)).toEqual(['hangar-status', 'cx-revisao', 'pi-notas', 'antiga']);
+    expect(sessionRows(items, 'age', 'terminal').map((s) => s.name)).toEqual(['pi-notas', 'hangar-status']);
+    expect(sessionRows(items, 'cpu', 'headless').map((s) => s.name)).toEqual(['cx-revisao', 'antiga']);
+  });
+
+  it('memória em três grupos: partes do Hangar, sessões e programas de fora com a sobra em "outros"', () => {
+    const [hangar, agents, rest] = memoryGroups(FIXTURE)!;
+    // Maior primeiro; o servidor (432 MB) vem antes do app (300 MB).
+    const sizes = hangar.cells.map((x) => x.bytes);
+    expect(sizes).toEqual([...sizes].sort((p, q) => q - p));
+    const labels = hangar.cells.map((x) => x.label);
+    expect(labels.indexOf(m.status_part_server())).toBeLessThan(labels.indexOf(m.status_part_app()));
+    // As três sessões com memória cabem inteiras: sem "+ N sessões"; a sobra dos agentes vira a célula dela.
+    expect(agents.cells.slice(0, 3).map((x) => x.label)).toEqual(['hangar-status', 'cx-revisao', 'pi-notas']);
+    expect(agents.cells.some((x) => x.label.startsWith('+'))).toBe(false);
+    expect(rest.cells.map((x) => x.label)).toEqual(['chrome', 'code', 'slack', m.status_memory_others()]);
+    const pc = FIXTURE.pc!;
+    expect(rest.cells[3].bytes).toBe(pc.rest.rss_bytes - pc.rest_top.reduce((s, n) => s + n.rss_bytes, 0));
+    expect(memoryGroups(OLD)).toBeNull();
+  });
+
+  it('retrato com uma sessão nova mantém a referência das linhas que não mudaram', () => {
+    const items = FIXTURE.sessions!.items!;
+    const next: StatusSnapshot = { ...FIXTURE, sessions: { ...FIXTURE.sessions!, items: [...JSON.parse(JSON.stringify(items.slice(0, 3))), { ...items[3], asleep: false, rss_bytes: 1 }] } };
+    const out = keepUnchanged(FIXTURE, next);
+    expect(out.sessions!.items![0]).toBe(items[0]);
+    expect(out.sessions!.items![2]).toBe(items[2]);
+    expect(out.sessions!.items![3]).not.toBe(items[3]);
+  });
+
+  it('"Ver no Status" do painel rola até o bloco e limpa o pedido', async () => {
+    calls.params = { jump: 'machines' };
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockReturnValue(fakeSource());
+    await mount();
+    expect(calls.setParams).toHaveBeenCalledWith({ jump: undefined });
+  });
+
+  it('ícone: número só para problema sério de agora; servidor fora vira "!"', async () => {
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockReturnValue(fakeSource());
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.add(root);
+    await act(async () => root.render(createElement(HealthIcon)));
+    const icon = () => container.querySelector<HTMLElement>(`button[aria-label="${m.status_icon_label()}"]`)!;
+    // A fixture tem dois "bad": a máquina fora conta, a queda que já passou (exits_crash) não.
+    expect(icon().getAttribute('aria-valuetext')).toBe(m.status_pop_bad_one());
+    expect(icon().textContent).toBe('1');
+    calls.byServer = [{ server: a, error: 'offline', offlineSince: Date.now() }];
+    await act(async () => root.render(createElement(HealthIcon)));
+    expect(icon().getAttribute('aria-valuetext')).toBe(m.status_dot_down());
+    expect(icon().textContent).toBe('!');
+  });
+
+  it('ícone e tela dividem uma conexão; sem a tela aberta o retrato vem leve', async () => {
+    const sources: ReturnType<typeof fakeSource>[] = [];
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockImplementation(() => { const s = fakeSource(); sources.push(s); return s; });
+    const root = createRoot(document.createElement('div'));
+    roots.add(root);
+    const render = (screen: boolean) => act(async () => root.render(createElement('div', null,
+      createElement(HealthIcon), screen ? createElement(StatusScreen) : null)));
+    await render(false);
+    expect(calls.getStatus).toHaveBeenLastCalledWith(a, { light: true });
+    expect(calls.openStream).toHaveBeenCalledTimes(1);
+    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, { light: true });
+    await render(true);
+    expect(sources[0].close).toHaveBeenCalled();
+    expect(calls.openStream).toHaveBeenCalledTimes(2);
+    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, FULL);
+    await render(false);
+    expect(sources[1].close).toHaveBeenCalled();
+    expect(calls.openStream).toHaveBeenCalledTimes(3);
+    expect(calls.openStream).toHaveBeenLastCalledWith(a, undefined, { light: true });
+    await act(async () => root.unmount());
+    roots.delete(root);
+    expect(sources[2].close).toHaveBeenCalled();
+  });
+
+  it('os valores da tabela das faixas saem do retrato', async () => {
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockReturnValue(fakeSource());
+    const text = (await mount()).textContent ?? '';
+    expect(text).toContain(bytes(FIXTURE.pc!.rest.rss_bytes));
+    expect(text).toContain(pct(FIXTURE.pc!.rest.cpu_pct));
+    const server = FIXTURE.pc!.hangar_parts.find((p) => p.key === 'server')!;
+    expect(text).toContain(m.status_part_cpu({ value: pct(server.cpu_pct) }));
   });
 
   describe('com relógio falso', () => {

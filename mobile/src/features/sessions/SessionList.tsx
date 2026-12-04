@@ -31,7 +31,7 @@ import {
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
-import { HangarMark } from '../../ui/HangarMark';
+import { HealthIcon } from '../status/HealthIcon';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
@@ -568,7 +568,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
 
   const topo = (
     <View style={styles.topo}>
-      <HangarMark size={20} color={theme.tokens.text.primary} />
+      <HealthIcon />
       <Text style={[styles.marca, { color: theme.tokens.text.primary }]} numberOfLines={1} accessibilityRole="header">
         {m.native_brand()}
       </Text>

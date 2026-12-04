@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
-import { useFocusEffect } from 'expo-router';
 import { STATUS_EVENT, baseOf, getStatus, isServerParked, openStatusStream, parseStatusEvent, registrarDiag,
-  type EventSourceLike, type StatusSnapshot } from '@hangar/core';
+  type EventSourceLike, type Server, type StatusSnapshot } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 
@@ -30,123 +29,206 @@ function failureOf(e: unknown): StatusFailure {
   };
 }
 
-/** Retrato novo com cada bloco igual ao anterior na mesma referência: os cartões em `memo` não redesenham. */
+/**
+ * Retrato novo com cada bloco igual ao anterior na mesma referência: os cartões em `memo` não redesenham.
+ * Dentro das sessões, a linha que não mudou também fica a mesma, pelo nome.
+ */
 export function keepUnchanged(prev: StatusSnapshot | undefined, next: StatusSnapshot): StatusSnapshot {
   if (!prev) return next;
   const out: Record<string, unknown> = { ...next };
   for (const key of Object.keys(next) as (keyof StatusSnapshot)[]) {
     if (JSON.stringify(prev[key]) === JSON.stringify(next[key])) out[key] = prev[key];
   }
+  const items = next.sessions?.items;
+  const before = prev.sessions?.items;
+  if (out.sessions !== prev.sessions && items && before) {
+    const old = new Map(before.map((it) => [it.name, it]));
+    const same = items.map((it) => { const was = old.get(it.name); return was && JSON.stringify(was) === JSON.stringify(it) ? was : it; });
+    out.sessions = { ...next.sessions, items: same };
+  }
   return out as unknown as StatusSnapshot;
 }
 
+// Uma conexão por servidor, dividida entre a tela e o ícone: o primeiro assinante abre, o último fecha.
+// Sem a tela aberta o retrato vem leve (sem as séries longas); abrir ou fechar a tela troca a conexão.
+// O último retrato fica por servidor depois de fechar, para a volta não piscar o carregando.
+type FeedState = { snap?: StatusSnapshot; failure?: StatusFailure };
+type Feed = { screen: number; icon: number; light: boolean; stop: () => void };
+const feeds = new Map<string, Feed>();
+const states = new Map<string, FeedState>();
+const watchers = new Map<string, Set<() => void>>();
+
+function publish(id: string, next: FeedState) {
+  states.set(id, next);
+  watchers.get(id)?.forEach((fn) => fn());
+}
+
+function watch(id: string, fn: () => void) {
+  const set = watchers.get(id) ?? new Set();
+  watchers.set(id, set);
+  set.add(fn);
+  return () => { set.delete(fn); };
+}
+
+const connectionKey = (s: Server) => `${s.id}\n${s.token}\n${baseOf(s)}`;
+
+/** Abre a leitura e o SSE; devolve quem para tudo. */
+function connect(server: Server, light: boolean): () => void {
+  let alive = true;
+  let source: EventSourceLike | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let watchdog: ReturnType<typeof setTimeout> | null = null;
+  let tries = 0;
+  let had = false;
+  const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
+  const close = () => { unwatch(); source?.close(); source = null; };
+  const halt = () => { alive = false; if (timer) clearTimeout(timer); timer = null; close(); };
+  const keep = (snap: StatusSnapshot) => publish(server.id, { snap: keepUnchanged(states.get(server.id)?.snap, snap) });
+  // Estacionado com a conexão aberta: para tudo e avisa quem assina, que passa a mostrar "parado".
+  const stopIfParked = () => {
+    if (!isServerParked(server.id)) return false;
+    halt();
+    publish(server.id, { ...states.get(server.id) });
+    return true;
+  };
+  const later = () => {
+    if (!alive || timer || stopIfParked()) return;
+    timer = setTimeout(() => { timer = null; if (alive && !stopIfParked()) void load(); }, RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]);
+  };
+  // Caiu ou ficou mudo (rede, servidor reiniciando): relê o retrato e reabre com espera crescente.
+  const drop = () => { close(); later(); };
+  const arm = () => {
+    unwatch();
+    watchdog = setTimeout(() => { watchdog = null; drop(); }, STATUS_WATCHDOG_MS);
+  };
+  const open = () => {
+    if (stopIfParked()) return;
+    source = openStatusStream(server, undefined, { light });
+    arm();
+    source.addEventListener('ping', () => { if (alive && !stopIfParked()) arm(); });
+    source.addEventListener(STATUS_EVENT, (ev) => {
+      if (!alive || stopIfParked()) return;
+      arm();
+      const snap = parseStatusEvent(ev.data);
+      if (!snap) return;
+      tries = 0;
+      keep(snap);
+    });
+    source.onerror = drop;
+  };
+  const load = async () => {
+    try {
+      const snap = await getStatus(server, { light });
+      if (!alive) return;
+      had = true;
+      keep(snap);
+      open();
+    } catch (e) {
+      if (!alive) return;
+      const failure = failureOf(e);
+      registrarDiag({ evento: 'status.leitura_falhou', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
+      // Releitura depois de uma queda do SSE: o último retrato fica e tenta de novo; só a primeira vira erro.
+      if (had) later();
+      else publish(server.id, { failure });
+    }
+  };
+  void load();
+  return halt;
+}
+
+type Mode = 'screen' | 'icon';
+
+/** Conexão nova quando a tela abre ou fecha, para o retrato trocar entre leve e completo. */
+function settle(server: Server, feed: Feed) {
+  const light = feed.screen === 0;
+  if (light === feed.light) return;
+  feed.stop();
+  feed.light = light;
+  feed.stop = connect(server, light);
+}
+
+function subscribe(server: Server, mode: Mode): () => void {
+  const key = connectionKey(server);
+  let feed = feeds.get(key);
+  if (!feed) {
+    feed = { screen: 0, icon: 0, light: mode === 'icon', stop: () => {} };
+    feed.stop = connect(server, feed.light);
+    feeds.set(key, feed);
+  }
+  feed[mode]++;
+  settle(server, feed);
+  // Pela chave, não pelo objeto: "Tentar de novo" troca a conexão e leva a contagem junto.
+  return () => {
+    const current = feeds.get(key);
+    if (!current) return;
+    current[mode] = Math.max(0, current[mode] - 1);
+    if (current.screen + current.icon > 0) { settle(server, current); return; }
+    current.stop();
+    feeds.delete(key);
+  };
+}
+
+/** Tenta de novo do zero: some o último retrato e a conexão aberta relê. */
+function restart(server: Server) {
+  publish(server.id, {});
+  const feed = feeds.get(connectionKey(server));
+  if (!feed) return;
+  feed.stop();
+  feed.stop = connect(server, feed.light);
+}
+
+// só para testes
+export function _resetStatusFeedsForTests(): void {
+  feeds.forEach((f) => f.stop());
+  feeds.clear();
+  states.clear();
+}
+
 /**
- * Retrato do servidor ativo e o SSE dele, só com a tela em foco, o app em primeiro plano e o servidor
- * respondendo. Estacionado ou fora do ar, nada sai do aparelho: a tela só informa.
+ * Retrato do servidor ativo e o SSE dele, com o app em primeiro plano e o servidor respondendo.
+ * `active` diz se quem chama está à vista (a tela em foco, o ícone sem nada por cima). `screen` pede o retrato
+ * completo; `icon` se contenta com o leve.
+ * Estacionado ou fora do ar, nada sai do aparelho: quem assina só informa.
  */
-export function useStatus(): { view: StatusView; retry: () => void } {
+export function useStatus(mode: Mode, active: boolean): { view: StatusView; retry: () => void; serverId?: string } {
   const server = useServers((s) => s.servers.find((x) => x.id === s.activeId) ?? null);
-  // O store recria o servidor quando muda outro campo (rótulo); o SSE só reabre quando muda o que a
-  // conexão usa: id, token e endereço.
+  // O store recria o servidor quando muda outro campo (rótulo); a conexão só reabre quando muda o que ela
+  // usa: id, token e endereço.
   const serverRef = useRef(server);
   serverRef.current = server;
   const serverId = server?.id;
   const token = server?.token;
   const base = server ? baseOf(server) : null;
-  const bucket = useSessions((s) => s.byServer.find((b) => b.server.id === server?.id));
+  const bucket = useSessions((s) => s.byServer?.find((b) => b.server.id === server?.id));
   const offline = bucket?.error === 'offline';
-  // `parked` só força o redesenho: o estacionamento não avisa, quem o descobre é o laço abaixo.
-  const [, setParked] = useState(0);
   const down = !!server && (offline || isServerParked(server.id));
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
-  const [attempt, setAttempt] = useState(0);
-  const [data, setData] = useState<{ id: string; snap?: StatusSnapshot; failure?: StatusFailure } | null>(null);
+  const state = useSyncExternalStore(
+    useCallback((fn: () => void) => (serverId ? watch(serverId, fn) : () => {}), [serverId]),
+    () => (serverId ? states.get(serverId) : undefined),
+  );
 
   // A lista ao vivo é quem diz que o servidor caiu ou voltou.
   useEffect(() => useSessions.getState().retain(), []);
   useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
+    const sub = AppState.addEventListener('change', (next) => setForeground(next === 'active'));
     return () => sub.remove();
   }, []);
 
-  useFocusEffect(useCallback(() => {
-    const server = serverRef.current;
-    if (!server || down || !foreground) return;
-    const current = () => serverRef.current ?? server;
-    let alive = true;
-    let source: EventSourceLike | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let watchdog: ReturnType<typeof setTimeout> | null = null;
-    let tries = 0;
-    let had = false;
-    const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
-    const close = () => { unwatch(); source?.close(); source = null; };
-    // Estacionado com a tela aberta: para tudo e redesenha, e o render passa a mostrar "parado".
-    const stopIfParked = () => {
-      if (!isServerParked(server.id)) return false;
-      close();
-      if (timer) clearTimeout(timer);
-      timer = null;
-      alive = false;
-      setParked((n) => n + 1);
-      return true;
-    };
-    const later = () => {
-      if (!alive || timer || stopIfParked()) return;
-      timer = setTimeout(() => { timer = null; if (alive && !stopIfParked()) void load(); }, RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]);
-    };
-    // Caiu ou ficou mudo (rede, servidor reiniciando): relê o retrato e reabre com espera crescente.
-    const drop = () => { close(); later(); };
-    const arm = () => {
-      unwatch();
-      watchdog = setTimeout(() => { watchdog = null; drop(); }, STATUS_WATCHDOG_MS);
-    };
-    const open = () => {
-      if (stopIfParked()) return;
-      source = openStatusStream(current());
-      arm();
-      source.addEventListener('ping', () => { if (alive && !stopIfParked()) arm(); });
-      source.addEventListener(STATUS_EVENT, (ev) => {
-        if (!alive || stopIfParked()) return;
-        arm();
-        const snap = parseStatusEvent(ev.data);
-        if (!snap) return;
-        tries = 0;
-        setData((d) => ({ id: server.id, snap: keepUnchanged(d?.id === server.id ? d.snap : undefined, snap) }));
-      });
-      source.onerror = drop;
-    };
-    const load = async () => {
-      try {
-        const snap = await getStatus(current());
-        if (!alive) return;
-        had = true;
-        setData((d) => ({ id: server.id, snap: keepUnchanged(d?.id === server.id ? d.snap : undefined, snap) }));
-        open();
-      } catch (e) {
-        if (!alive) return;
-        const failure = failureOf(e);
-        registrarDiag({ evento: 'status.leitura_falhou', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
-        // Releitura depois de uma queda do SSE: o último retrato fica e tenta de novo; só a primeira vira erro.
-        if (had) later();
-        else setData({ id: server.id, failure });
-      }
-    };
-    void load();
-    return () => { alive = false; if (timer) clearTimeout(timer); close(); };
-  }, [serverId, token, base, down, foreground, attempt]));
+  const live = !!server && !down && foreground;
+  useEffect(() => (active && live && serverRef.current ? subscribe(serverRef.current, mode) : undefined), [mode, active, serverId, token, base, live]);
 
   const retry = useCallback(() => {
-    setData(null);
+    const current = serverRef.current;
+    if (!current) return;
     if (down) useSessions.getState().reconnect();
-    setAttempt((n) => n + 1);
+    restart(current);
   }, [down]);
 
   if (!server) return { view: { kind: 'none' }, retry };
   const label = server.label;
-  if (down) return { view: { kind: 'down', label, since: bucket?.offlineSince }, retry };
-  const mine = data?.id === server.id ? data : null;
-  if (mine?.snap) return { view: { kind: 'ok', label, snap: mine.snap }, retry };
-  if (mine?.failure) return { view: { kind: 'error', label, failure: mine.failure }, retry };
-  return { view: { kind: 'loading', label }, retry };
+  if (down) return { view: { kind: 'down', label, since: bucket?.offlineSince }, retry, serverId };
+  if (state?.snap) return { view: { kind: 'ok', label, snap: state.snap }, retry, serverId };
+  if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, retry, serverId };
+  return { view: { kind: 'loading', label }, retry, serverId };
 }

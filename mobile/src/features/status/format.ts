@@ -1,4 +1,4 @@
-import { intlLocale, type StatusAttention, type StatusExit, type StatusUpdateBlock } from '@hangar/core';
+import { intlLocale, type StatusAttention, type StatusExit, type StatusPart, type StatusSessionUse, type StatusSnapshot, type StatusUpdateBlock } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 
 const MIB = 1024 * 1024;
@@ -100,4 +100,103 @@ export function platformName(platform: string): string {
     case 'macos': return 'macOS';
     default: return platform;
   }
+}
+
+export type Band = 'hangar' | 'agents' | 'rest';
+export const BANDS: Band[] = ['hangar', 'agents', 'rest'];
+
+export function bandName(band: Band): string {
+  return band === 'hangar' ? m.status_band_hangar() : band === 'agents' ? m.status_band_agents() : m.status_band_rest();
+}
+
+/**
+ * Frações da máquina (0–1) por faixa, na ordem Hangar, Agentes, Resto: `mem` sobre a memória total e
+ * `cpu` sobre a CPU inteira. Servidor sem faixas: o uso todo entra em Resto. Sem a máquina, `null`.
+ */
+export function bandsOf(snap: Pick<StatusSnapshot, 'host' | 'pc'>): { mem: number[]; cpu: number[] } | null {
+  const host = snap.host;
+  if (!host || host.mem_total <= 0) return null;
+  const total = host.mem_total;
+  const pc = snap.pc;
+  if (pc) {
+    const shares = [pc.hangar, pc.agents, pc.rest];
+    return { mem: shares.map((s) => s.rss_bytes / total), cpu: shares.map((s) => (s.cpu_pct ?? 0) / 100) };
+  }
+  return { mem: [0, 0, (total - host.mem_available) / total], cpu: [0, 0, (host.cpu_pct ?? 0) / 100] };
+}
+
+export type SessionSort = 'cpu' | 'memory' | 'age';
+export type SessionFilter = 'all' | 'terminal' | 'headless';
+
+const HOT_CPU = 50;
+const HOT_RSS = 1024 * 1024 * 1024;
+/** Faixa amarela da linha: CPU acima de meio núcleo ou memória acima de 1 GiB. */
+export const isHot = (s: StatusSessionUse) => (s.cpu_pct ?? 0) > HOT_CPU || (s.rss_bytes ?? 0) > HOT_RSS;
+
+/** Linhas da tabela filtradas e ordenadas; valor ausente (dormindo, sem spec) vai para o fim. */
+export function sessionRows(items: StatusSessionUse[], sort: SessionSort, filter: SessionFilter): StatusSessionUse[] {
+  const shown = items.filter((s) => filter === 'all' || (filter === 'headless') === s.headless);
+  const key = (s: StatusSessionUse): number | undefined => {
+    if (sort === 'cpu') return s.cpu_pct;
+    if (sort === 'memory') return s.rss_bytes;
+    const t = s.created_at ? Date.parse(s.created_at) : NaN;
+    return Number.isFinite(t) ? -t : undefined;
+  };
+  return shown.map((s) => ({ s, k: key(s) })).sort((p, q) => {
+    if (p.k === undefined || q.k === undefined) return p.k === undefined ? (q.k === undefined ? 0 : 1) : -1;
+    return q.k - p.k;
+  }).map(({ s }) => s);
+}
+
+/** As que mais gastam CPU agora, para o painel do ícone. */
+export const topSessions = (items: StatusSessionUse[] | undefined, n = 3) =>
+  sessionRows((items ?? []).filter((s) => !s.asleep && s.cpu_pct !== undefined), 'cpu', 'all').slice(0, n);
+
+export function stateText(s: StatusSessionUse): string {
+  if (s.asleep) return m.status_state_asleep();
+  switch (s.state) {
+    case 'working': return m.status_state_working();
+    case 'awaiting_input': return m.status_state_awaiting();
+    case 'idle': return m.status_state_idle();
+    default: return s.state;
+  }
+}
+
+export function partName(p: StatusPart): { name: string; sub: string } {
+  switch (p.key) {
+    case 'server': return { name: m.status_part_server(), sub: 'hangar-server' };
+    case 'app': return { name: m.status_part_app(), sub: m.status_part_app_sub() };
+    case 'cano': return { name: m.status_part_cano(), sub: m.status_part_cano_sub({ count: String(p.count) }) };
+    case 'tmux': return { name: m.status_part_tmux(), sub: m.status_part_tmux_sub() };
+    case 'helpers': return { name: m.status_part_helpers(), sub: m.status_part_helpers_sub() };
+    default: return { name: p.key, sub: '' };
+  }
+}
+
+export interface MemoryCell { label: string; bytes: number }
+export interface MemoryGroup { band: Band; bytes: number; cells: MemoryCell[] }
+
+/**
+ * Treemap da memória em três grupos: as partes do Hangar, as três sessões que mais gastam com o resto
+ * somado e os programas de fora com "outros". A sobra que não cabe no detalhe vira a última célula.
+ */
+export function memoryGroups(snap: StatusSnapshot): MemoryGroup[] | null {
+  const pc = snap.pc;
+  if (!pc) return null;
+  const rest = (total: number, cells: MemoryCell[], label: string) => {
+    const left = total - cells.reduce((s, c) => s + c.bytes, 0);
+    return left > total * 0.02 ? [...cells, { label, bytes: left }] : cells;
+  };
+  const parts = pc.hangar_parts.filter((p) => (p.rss_bytes ?? 0) > 0).sort((p, q) => (q.rss_bytes ?? 0) - (p.rss_bytes ?? 0))
+    .map((p) => ({ label: partName(p).name, bytes: p.rss_bytes ?? 0 }));
+  const sessions = sessionRows((snap.sessions?.items ?? []).filter((s) => (s.rss_bytes ?? 0) > 0), 'memory', 'all');
+  const top = sessions.slice(0, 3).map((s) => ({ label: s.name, bytes: s.rss_bytes ?? 0 }));
+  const more = sessions.length - top.length;
+  const agents = more > 0 ? rest(pc.agents.rss_bytes, top, m.status_memory_more({ count: String(more) })) : top;
+  const outside = rest(pc.rest.rss_bytes, pc.rest_top.map((n) => ({ label: n.name, bytes: n.rss_bytes })), m.status_memory_others());
+  return [
+    { band: 'hangar', bytes: pc.hangar.rss_bytes, cells: parts },
+    { band: 'agents', bytes: pc.agents.rss_bytes, cells: agents },
+    { band: 'rest', bytes: pc.rest.rss_bytes, cells: outside },
+  ];
 }

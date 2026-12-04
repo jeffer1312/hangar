@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Platform, ScrollView, Text, View } from 'react-native';
-import { Stack } from 'expo-router';
+import { Platform, ScrollView, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
@@ -12,13 +12,21 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { ActionButton } from './StatusParts';
-import { DaysCard, dayStartOf, HealthCard, HostCard, MachinesCard, OutsideCard, ServerTiles, SessionsCard, SlowCard } from './StatusBlocks';
-import { duration } from './format';
+import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCard, MachinesCard, MemoryCard, OutsideCard, PcCard, ServerTiles,
+  SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
+import { duration, memoryGroups } from './format';
 import { useStatus, type StatusFailure } from './useStatus';
 import * as m from '../../paraglide/messages';
 
+const TARGETS: StatusAttentionTarget[] = ['server', 'exits', 'machines', 'sessions', 'slow', 'host', 'outside'];
+// Largura em que a tela passa a duas colunas (tablet).
+const WIDE = 900;
+
 export default function StatusScreen() {
-  const { view, retry } = useStatus();
+  // A conexão só fica aberta com a tela em foco.
+  const [focused, setFocused] = useState(false);
+  useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
+  const { view, retry, serverId } = useStatus('screen', focused);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const scroll = useRef<ScrollView | null>(null);
@@ -27,23 +35,33 @@ export default function StatusScreen() {
     {view.kind === 'none' ? <InfoNotice text={m.maquinas_vazio()} /> : <>
       <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xs, marginBottom: -SPACE[2] }}>{view.label}</Text>
       {view.kind === 'loading' ? <Loading /> : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
-        : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body snap={view.snap} scroll={scroll} />}
+        : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body snap={view.snap} scroll={scroll} serverId={serverId} />}
     </>}
   </Pagina>;
 }
 
-function Body({ snap, scroll }: { snap: StatusSnapshot; scroll: RefObject<ScrollView | null> }) {
+function Body({ snap, scroll, serverId }: { snap: StatusSnapshot; scroll: RefObject<ScrollView | null>; serverId?: string }) {
   const header = useHeaderHeight();
-  const places = useRef<Partial<Record<StatusAttentionTarget, number>>>({});
+  const router = useRouter();
+  const wide = useWindowDimensions().width >= WIDE;
+  // "Ver no Status" do painel do ícone chega com o bloco do aviso.
+  const { jump: asked } = useLocalSearchParams<{ jump?: string }>();
+  // Posição de cada bloco dentro da linha dele e de cada linha na rolagem (duas colunas no tablet).
+  const places = useRef<Partial<Record<StatusAttentionTarget, { y: number; row?: string }>>>({});
+  const rows = useRef<Record<string, number>>({});
   const [flash, setFlash] = useState<StatusAttentionTarget | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-  // Uma função por alvo, a mesma em todo retrato: os cartões em `memo` não redesenham por ela.
-  const placers = useRef<Partial<Record<StatusAttentionTarget, (y: number) => void>>>({});
-  const place = (target: StatusAttentionTarget) => (placers.current[target] ??= (y: number) => { places.current[target] = y; });
+  // Uma função por alvo e linha, a mesma em todo retrato: os cartões em `memo` não redesenham por ela.
+  const placers = useRef<Record<string, (y: number) => void>>({});
+  const rowPlacers = useRef<Record<string, (e: LayoutChangeEvent) => void>>({});
+  const place = (target: StatusAttentionTarget, row?: string) =>
+    (placers.current[`${target}:${row ?? ''}`] ??= (y: number) => { places.current[target] = { y, row }; });
+  const placeRow = (row: string) => (rowPlacers.current[row] ??= (e) => { rows.current[row] = e.nativeEvent.layout.y; });
   const jump = useCallback((target: StatusAttentionTarget) => {
-    const y = places.current[target];
-    if (y === undefined) return;
+    const at = places.current[target];
+    if (!at) return;
+    const y = at.y + (at.row ? rows.current[at.row] ?? 0 : 0);
     // No iOS o recuo do cabeçalho é do próprio ScrollView: o deslocamento zero fica embaixo dele.
     const top = Platform.OS === 'ios' ? header : 0;
     scroll.current?.scrollTo({ y: Math.max(-top, y - top - SPACE[3]), animated: true });
@@ -51,15 +69,45 @@ function Body({ snap, scroll }: { snap: StatusSnapshot; scroll: RefObject<Scroll
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => setFlash(null), 1200);
   }, [header, scroll]);
-  const at = (target: StatusAttentionTarget) => ({ flash: flash === target, onLayout: place(target) });
+  useEffect(() => {
+    const target = TARGETS.find((t) => t === asked);
+    if (!target) return;
+    // Espera os blocos medirem antes de rolar.
+    const t = setTimeout(() => jump(target), 350);
+    router.setParams({ jump: undefined });
+    return () => clearTimeout(t);
+  }, [asked, jump, router]);
+  const at = (target: StatusAttentionTarget, row?: string): Place => ({ flash: flash === target, onLayout: place(target, wide ? row : undefined) });
+  // No tablet, duas colunas lado a lado; no celular, uma embaixo da outra.
+  const pair = (row: string, left: ReactNode, right: ReactNode, ratio = 1) => wide && left && right
+    ? <View onLayout={placeRow(row)} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: SPACE[4] }}>
+      <View style={{ flex: ratio, minWidth: 0, gap: SPACE[4] }}>{left}</View>
+      <View style={{ flex: 1, minWidth: 0, gap: SPACE[4] }}>{right}</View>
+    </View>
+    : <>{left}{right}</>;
+  const today = dayStartOf(snap.generated_at);
+  const { host, pc, sessions } = snap;
+  const items = sessions?.items;
+  const groups = memoryGroups(snap);
+  // Servidor antigo (sem faixas ou sem a lista de sessões): os blocos de antes no lugar dos novos.
+  const pcBlock = host && pc ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} {...at('exits', 'pc')} />
+    : <>
+      {snap.server ? <ServerTiles server={snap.server} onLayout={place('server')} /> : null}
+      {snap.exits || snap.update ? <DaysCard exits={snap.exits} update={snap.update} today={today} {...at('exits')} /> : null}
+    </>;
+  const side = items || pc ? <>
+    {items ? <SessionsKindCard items={items} /> : null}
+    {pc ? <HangarPartsCard pc={pc} {...at('server', 'pc')} /> : null}
+  </> : null;
   return <>
     <HealthCard attention={snap.attention} server={snap.server} onJump={jump} />
-    {snap.server ? <ServerTiles server={snap.server} onLayout={place('server')} /> : null}
-    {snap.exits || snap.update ? <DaysCard exits={snap.exits} update={snap.update} today={dayStartOf(snap.generated_at)} {...at('exits')} /> : null}
-    {snap.machines ? <MachinesCard machines={snap.machines} {...at('machines')} /> : null}
-    {snap.sessions ? <SessionsCard sessions={snap.sessions} {...at('sessions')} /> : null}
+    {pair('pc', pcBlock, side)}
+    {pair('cpu', pc ? <CpuLiveCard history={pc.cpu_history ?? []} /> : null,
+      snap.machines ? <MachinesCard machines={snap.machines} {...at('machines', 'cpu')} /> : null, 2)}
+    {groups && host ? <MemoryCard groups={groups} used={host.mem_total - host.mem_available} total={host.mem_total} /> : null}
+    {sessions ? items ? <SessionTableCard sessions={sessions} serverId={serverId} {...at('sessions')} /> : <SessionsCard sessions={sessions} {...at('sessions')} /> : null}
     {snap.slow ? <SlowCard slow={snap.slow} {...at('slow')} /> : null}
-    {snap.host ? <HostCard host={snap.host} {...at('host')} /> : null}
+    {host ? <HostCard host={host} {...at('host')} /> : null}
     {snap.outside || snap.leftovers ? <OutsideCard outside={snap.outside} leftovers={snap.leftovers} {...at('outside')} /> : null}
   </>;
 }
@@ -73,11 +121,11 @@ function Loading() {
       <View style={{ width: 52, height: 52, borderRadius: RADIUS.full, backgroundColor: c.hover }} />
       <View style={{ flex: 1, gap: SPACE[2] }}>{bone(16, 160)}{bone(11, 200)}</View>
     </View>
-    <View style={{ flexDirection: 'row', gap: SPACE[2] }}>
-      <View style={{ flex: 1 }}>{card(60, 0)}</View>
-      <View style={{ flex: 1 }}>{card(60, 1)}</View>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[4], padding: SPACE[4], borderRadius: RADIUS.lg, backgroundColor: c.inset }}>
+      <View style={{ width: 150, height: 150, borderRadius: RADIUS.full, borderWidth: 13, borderColor: c.hover }} />
+      <View style={{ flex: 1, gap: SPACE[2] }}>{bone(11, 80)}{bone(14)}{bone(14)}{bone(14)}</View>
     </View>
-    {[58, 110].map(card)}
+    {[86, 120, 160].map(card)}
   </View>;
 }
 

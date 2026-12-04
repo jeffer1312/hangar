@@ -94,6 +94,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' },
   // A conta do Google adicional só se escolhe ao abrir a sessão: a dica aponta a escolha na criação.
   { id: 'agy-account', anchor: 'create-agy-account', need: 'none', screen: 'home' },
+  // Os anéis parecem enfeite da marca: a dica diz o que medem e que tocar abre o resumo.
+  { id: 'health-icon', anchor: 'health-icon', need: 'none', screen: 'home' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

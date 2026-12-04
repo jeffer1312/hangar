@@ -1,20 +1,23 @@
-import { memo, useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import Svg, { Line, Polygon, Polyline } from 'react-native-svg';
+import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { intlLocale, providerName, type Provider, type StatusAttention, type StatusAttentionTarget, type StatusExit, type StatusExitsBlock, type StatusHostBlock,
   type StatusLeftoversBlock, type StatusMachine, type StatusOutsideBlock, type StatusPoint, type StatusServerBlock, type StatusSessionsBlock,
-  type StatusSlowBlock, type StatusUpdateBlock, type StatusUsage } from '@hangar/core';
+  type StatusSlowBlock, type StatusUpdateBlock, type StatusUsage, type StatusBandPoint, type StatusPcBlock, type StatusPart, type StatusSessionUse } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { Segmented } from '../usage/CostsVisuals';
 import { Composition, useChartColors } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { INK, RADIUS, SPACE } from '../../theme/scale';
-import { Block, Chip, Chips, HourColumns, Legend, Meter, Mono, SegBar, Signal, Sparkline, type HourColumn } from './StatusParts';
-import { attentionText, bytes, duration, exitDetail, exitKindText, num, pct, platformName, processName, since, updateLines, when } from './format';
+import { Block, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, useBandColors, type HourColumn } from './StatusParts';
+import { attentionText, BANDS, bandName, bandsOf, bytes, duration, exitDetail, exitKindText, isHot, num, partName, pct, platformName, processName,
+  sessionRows, since, stateText, updateLines, when, type MemoryGroup, type SessionFilter, type SessionSort } from './format';
 import * as m from '../../paraglide/messages';
 
-type Place = { flash?: boolean; onLayout?: (y: number) => void };
+export type Place = { flash?: boolean; onLayout?: (y: number) => void };
 
 export const HealthCard = memo(function HealthCard({ attention, server, onJump }: { attention: StatusAttention[]; server?: StatusServerBlock; onJump: (target: StatusAttentionTarget) => void }) {
   const c = useSettingsColors();
@@ -134,31 +137,45 @@ function groupExits(items: StatusExit[], bounds: number[], at: (ts: number) => n
 
 // `today` vem do retrato (`dayStartOf`): em `memo`, a janela vira de dia com o próximo retrato, não só quando as saídas mudam.
 export const DaysCard = memo(function DaysCard({ exits, update, today, flash, onLayout }: { exits?: StatusExitsBlock; update?: StatusUpdateBlock; today: number } & Place) {
+  return <Block title={m.status_days_title()} hint={daysHint(exits, today)} flash={flash} onLayout={onLayout}>
+    <DaysBody exits={exits} update={update} today={today} />
+  </Block>;
+});
+
+// A janela do servidor é móvel (168 h) e a linha começa à meia-noite: o que fica antes não é desenhado nem contado.
+const weekExits = (exits: StatusExitsBlock | undefined, bounds: number[]) => (exits?.items ?? []).filter((e) => dayIndex(bounds, Date.parse(e.ts)) >= 0);
+
+function daysHint(exits: StatusExitsBlock | undefined, today: number): string | undefined {
+  if (!exits) return undefined;
+  const items = weekExits(exits, weekBounds(today));
+  const crashes = items.filter((e) => e.kind === 'crash').length;
+  const updates = items.filter((e) => e.kind === 'update').length;
+  return [
+    crashes === 0 ? m.status_days_none() : crashes === 1 ? m.status_days_crashes_one() : m.status_days_crashes({ count: String(crashes) }),
+    ...(updates === 0 ? [] : [updates === 1 ? m.status_days_updates_one() : m.status_days_updates({ count: String(updates) })]),
+  ].join(' · ');
+}
+
+/** Linha dos 7 dias com as quedas e atualizações, e a atualização embaixo. */
+function DaysBody({ exits, update, today }: { exits?: StatusExitsBlock; update?: StatusUpdateBlock; today: number }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const [width, setWidth] = useState(300);
   // O `ts` de uma saída do alvo escolhido: o retrato seguinte pode trazer outra lista e o índice mudaria de dono.
   const [picked, setPicked] = useState<string | null>(null);
   const bounds = weekBounds(today);
-  // A janela do servidor é móvel (168 h) e a linha começa à meia-noite: o que fica antes não é desenhado nem contado.
-  const items = (exits?.items ?? []).filter((e) => dayIndex(bounds, Date.parse(e.ts)) >= 0);
+  const items = weekExits(exits, bounds);
   const days = bounds.slice(0, 7).map((b) => new Date(b));
   const at = (ts: number) => {
     const i = dayIndex(bounds, ts);
     return (i < 0 ? 0 : (i + (ts - bounds[i]) / (bounds[i + 1] - bounds[i])) / 7) * width;
   };
   const groups = groupExits(items, bounds, at);
-  const crashes = items.filter((e) => e.kind === 'crash').length;
-  const updates = items.filter((e) => e.kind === 'update').length;
-  const hint = !exits ? undefined : [
-    crashes === 0 ? m.status_days_none() : crashes === 1 ? m.status_days_crashes_one() : m.status_days_crashes({ count: String(crashes) }),
-    ...(updates === 0 ? [] : [updates === 1 ? m.status_days_updates_one() : m.status_days_updates({ count: String(updates) })]),
-  ].join(' · ');
   const colorOf = (e: StatusExit) => e.kind === 'crash' ? theme.tokens.status.error : e.kind === 'update' ? c.accent : c.faint;
   const details = new Map(items.map((e) => [e, exitDetail(e)]));
   const labelOf = (e: StatusExit) => `${exitKindText(e.kind)} · ${when(e.ts)}${details.get(e) ? ` · ${details.get(e)}` : ''}`;
   const sel = picked !== null ? groups.find((g) => g.some((e) => e.ts === picked)) : undefined;
-  return <Block title={m.status_days_title()} hint={hint} flash={flash} onLayout={onLayout}>
+  return <>
     {exits ? <>
       <View onLayout={(e) => setWidth(Math.max(1, e.nativeEvent.layout.width))} style={{ height: 52 }}>
         <View style={{ position: 'absolute', left: 0, right: 0, top: 14, height: 2, borderRadius: 1, backgroundColor: c.borderStrong }} />
@@ -202,8 +219,8 @@ export const DaysCard = memo(function DaysCard({ exits, update, today, flash, on
       </View> : null}
     </> : null}
     {update ? <UpdateRow update={update} divider={!!exits} /> : null}
-  </Block>;
-});
+  </>;
+}
 
 function UpdateRow({ update, divider }: { update: StatusUpdateBlock; divider: boolean }) {
   const c = useSettingsColors();
@@ -417,5 +434,271 @@ export const OutsideCard = memo(function OutsideCard({ outside, leftovers, flash
       {cano !== undefined ? cano ? <Chip icon="Recycle" text={cano === 1 ? m.status_leftover_cano_one() : m.status_leftover_cano({ count: String(cano) })} />
         : <Chip icon="Check" tone="ok" text={m.status_leftover_cano_none()} /> : null}
     </Chips> : null}
+  </Block>;
+});
+
+/** Duas colunas de tabela à direita: valor alinhado e em algarismos de largura fixa. */
+function Num({ children, color, strong }: { children: string; color?: string; strong?: boolean }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <Text numberOfLines={1} style={{ minWidth: 64, textAlign: 'right', color: color ?? c.text, fontSize: theme.base.text.xs,
+    fontWeight: strong ? theme.base.weight.semibold : theme.base.weight.normal, fontVariant: ['tabular-nums'] }}>{children}</Text>;
+}
+
+/** O PC agora: anel de fora memória, de dentro CPU, as três faixas em cada um; embaixo, os 7 dias. */
+export const PcCard = memo(function PcCard({ host, pc, exits, update, today, flash, onLayout }: {
+  host: StatusHostBlock; pc: StatusPcBlock; exits?: StatusExitsBlock; update?: StatusUpdateBlock; today: number;
+} & Place) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const colors = useBandColors();
+  const bands = bandsOf({ host, pc })!;
+  const shares = { hangar: pc.hangar, agents: pc.agents, rest: pc.rest };
+  const used = host.mem_total - host.mem_available;
+  const memPct = host.mem_total > 0 ? used / host.mem_total * 100 : 0;
+  const ring = (values: number[]) => BANDS.map((b, i) => ({ value: values[i], color: colors[b] }));
+  const label = BANDS.map((b) => `${bandName(b)}: ${bytes(shares[b].rss_bytes)}, ${pct(shares[b].cpu_pct)}`).join(' · ');
+  return <Block title={m.status_pc_title()} hint={m.status_pc_live()} flash={flash} onLayout={onLayout}>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: SPACE[4] }}>
+      <View accessible accessibilityRole="image" accessibilityLabel={`${m.status_pc_title()}: ${num(memPct)} % ${m.status_pc_memory()} · ${label}`}
+        style={{ width: 150, height: 150, alignSelf: 'center' }}>
+        <Svg width={150} height={150}>
+          <RingArcs cx={75} r={66} width={13} parts={ring(bands.mem)} />
+          <RingArcs cx={75} r={48} width={13} parts={ring(bands.cpu)} />
+        </Svg>
+        <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ color: c.text, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] }}>{`${num(memPct)} %`}</Text>
+          <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{m.status_pc_memory()}</Text>
+        </View>
+      </View>
+      <View style={{ flex: 1, minWidth: 220, gap: SPACE[1.5] }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
+          <View style={{ width: 10 }} />
+          <Text style={{ flex: 1, color: c.faint, fontSize: theme.base.text.xxs }}>{m.status_pc_band()}</Text>
+          <Num color={c.faint}>{m.status_server_memory()}</Num>
+          <Num color={c.faint}>{m.status_server_cpu()}</Num>
+        </View>
+        {BANDS.map((b) => <View key={b} style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
+          <View style={{ width: 10, height: 10, borderRadius: RADIUS.xs, backgroundColor: colors[b] }} />
+          <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontSize: theme.base.text.sm }}>{bandName(b)}</Text>
+          <Num strong>{bytes(shares[b].rss_bytes)}</Num>
+          <Num strong>{pct(shares[b].cpu_pct)}</Num>
+        </View>)}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
+          <View style={{ width: 10 }} />
+          <Text style={{ flex: 1, color: c.muted, fontSize: theme.base.text.sm }}>{m.status_host_free()}</Text>
+          <Num color={c.muted}>{bytes(host.mem_available)}</Num>
+          <Num color={c.muted}>{host.cpu_pct === undefined ? '—' : pct(Math.max(0, 100 - host.cpu_pct))}</Num>
+        </View>
+        <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{m.status_pc_rings()}</Text>
+      </View>
+    </View>
+    {exits || update ? <View style={{ gap: SPACE[2], paddingTop: SPACE[3], borderTopWidth: 1, borderTopColor: c.border }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: SPACE[2] }}>
+        <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{m.status_days_title()}</Text>
+        {exits ? <Text style={{ color: c.faint, fontSize: theme.base.text.xs }}>{daysHint(exits, today)}</Text> : null}
+      </View>
+      <DaysBody exits={exits} update={update} today={today} />
+    </View> : null}
+  </Block>;
+});
+
+/** Sessões abertas por tipo: rosca com terminal, sem terminal e dormindo. */
+export const SessionsKindCard = memo(function SessionsKindCard({ items }: { items: StatusSessionUse[] }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const total = items.length;
+  const kinds = [
+    { label: m.status_kind_terminal(), n: items.filter((s) => !s.asleep && !s.headless).length, color: c.accent },
+    { label: m.status_kind_headless(), n: items.filter((s) => !s.asleep && s.headless).length, color: c.accentText },
+    { label: m.status_kind_asleep(), n: items.filter((s) => s.asleep).length, color: c.faint },
+  ];
+  return <Block title={m.status_kind_title()} hint={m.status_kind_hint()}>
+    <View accessible accessibilityLabel={`${m.status_kind_title()}: ${total} · ${kinds.map((k) => `${k.label} ${k.n}`).join(' · ')}`}
+      style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[4] }}>
+      <Svg width={86} height={86}>
+        <RingArcs cx={43} r={34} width={12} parts={kinds.map((k) => ({ value: total ? k.n / total : 0, color: k.color }))} />
+      </Svg>
+      <View style={{ gap: SPACE[1] }}>
+        <Text style={{ color: c.text, fontSize: theme.base.text.xxl, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] }}>{String(total)}</Text>
+        {kinds.map((k) => <View key={k.label} style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5] }}>
+          <View style={{ width: 10, height: 10, borderRadius: RADIUS.xs, backgroundColor: k.color }} />
+          <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{k.label}</Text>
+          <Text style={{ color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{String(k.n)}</Text>
+        </View>)}
+      </View>
+    </View>
+  </Block>;
+});
+
+const PART_ICON: Record<string, IconName> = { server: 'Server', app: 'Monitor', cano: 'Plug', tmux: 'Terminal', helpers: 'Workflow' };
+
+function PartRow({ part, color }: { part: StatusPart; color: string }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const { name, sub } = partName(part);
+  const cpu = part.cpu_pct === undefined ? '—' : m.status_part_cpu({ value: pct(part.cpu_pct) });
+  return <View accessible accessibilityLabel={`${name}: ${bytes(part.rss_bytes)} · ${cpu}`} style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[3] }}>
+    <View style={{ width: 30, height: 30, borderRadius: RADIUS.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: withAlpha(color, 0.2) }}>
+      <Icon name={PART_ICON[part.key] ?? 'Box'} size={15} color={color} />
+    </View>
+    <View style={{ flex: 1, minWidth: 0 }}>
+      <Text numberOfLines={1} style={{ color: c.text, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold }}>{name}</Text>
+      {sub ? <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{sub}</Text> : null}
+    </View>
+    <MiniSpark values={part.cpu_series ?? []} color={color} width={64} height={28} />
+    <View style={{ alignItems: 'flex-end', minWidth: 84 }}>
+      <Text style={{ color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>{bytes(part.rss_bytes)}</Text>
+      <Text style={{ color: c.faint, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{cpu}</Text>
+    </View>
+  </View>;
+}
+
+/** O Hangar em si: servidor, app, canos, tmux e auxiliares, cada um com a CPU da última hora. */
+export const HangarPartsCard = memo(function HangarPartsCard({ pc, flash, onLayout }: { pc: StatusPcBlock } & Place) {
+  const colors = useChartColors();
+  return <Block title={m.status_parts_title()} hint={`${bytes(pc.hangar.rss_bytes)} · ${pct(pc.hangar.cpu_pct)}`} flash={flash} onLayout={onLayout}>
+    <View style={{ gap: SPACE[3] }}>
+      {pc.hangar_parts.map((p, i) => <PartRow key={p.key} part={p} color={colors[[0, 4, 2, 5, 1][i % 5]]} />)}
+    </View>
+  </Block>;
+});
+
+const FIVE_MIN = 20;
+
+/** CPU do PC ao vivo, empilhada pelas três faixas (porcentagem da máquina). */
+export const CpuLiveCard = memo(function CpuLiveCard({ history }: { history: StatusBandPoint[] }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const colors = useBandColors();
+  const [range, setRange] = useState<'5m' | '1h'>('5m');
+  const [width, setWidth] = useState(300);
+  const height = 120;
+  const points = range === '5m' ? history.slice(-FIVE_MIN) : history;
+  const last = history[history.length - 1];
+  const tabs = <Segmented label={m.status_cpu_range()} value={range} onChange={(k) => setRange(k as '5m' | '1h')}
+    options={[{ key: '5m', label: m.status_cpu_5min() }, { key: '1h', label: m.status_cpu_1h() }]} />;
+  const legend = <Legend items={BANDS.map((b) => ({ label: bandName(b), color: colors[b], extra: last ? pct(last[b]) : undefined }))} />;
+  if (points.length < 2) {
+    return <Block title={m.status_cpu_title()} right={tabs}>
+      <Text style={{ color: c.faint, fontSize: theme.base.text.xs }}>{m.status_cpu_collecting()}</Text>
+      {legend}
+    </Block>;
+  }
+  const stack = points.map((p) => [p.hangar, p.hangar + p.agents, p.hangar + p.agents + p.rest]);
+  const max = Math.min(100, Math.max(25, ...stack.map((s) => s[2] * 1.15)));
+  const x = (i: number) => i / (points.length - 1) * width;
+  const y = (v: number) => height - Math.min(1, v / max) * height;
+  const line = (k: number) => stack.map((s, i) => `${x(i)},${y(s[k])}`).join(' ');
+  const a11y = last ? m.status_cpu_chart({ hangar: pct(last.hangar), agents: pct(last.agents), rest: pct(last.rest) }) : m.status_cpu_title();
+  return <Block title={m.status_cpu_title()} right={tabs}>
+    <View accessible accessibilityRole="image" accessibilityLabel={a11y} onLayout={(e) => setWidth(Math.max(1, e.nativeEvent.layout.width))} style={{ height }}>
+      <Svg width={width} height={height}>
+        {[0.25, 0.5, 0.75].map((f) => <Line key={f} x1={0} x2={width} y1={height * f} y2={height * f} stroke={c.border} strokeWidth={1} strokeDasharray="3 5" />)}
+        {[2, 1, 0].map((k) => [
+          <Polygon key={`a${k}`} points={`0,${height} ${line(k)} ${width},${height}`} fill={colors[BANDS[k]]} fillOpacity={0.55} />,
+          <Polyline key={`l${k}`} points={line(k)} fill="none" stroke={colors[BANDS[k]]} strokeWidth={1.5} />,
+        ])}
+      </Svg>
+      <Text style={{ position: 'absolute', top: 0, right: 0, color: c.faint, fontSize: theme.base.text.xxxs }}>{pct(max)}</Text>
+    </View>
+    {legend}
+  </Block>;
+});
+
+/** Onde está a memória: três colunas do tamanho de cada faixa, com as partes de cada uma. */
+export const MemoryCard = memo(function MemoryCard({ groups, used, total }: { groups: MemoryGroup[]; used: number; total: number }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const colors = useBandColors();
+  const sum = groups.reduce((s, g) => s + g.bytes, 0) || 1;
+  return <Block title={m.status_memory_title()} hint={m.status_memory_hint({ used: bytes(used), total: bytes(total) })}>
+    <View style={{ flexDirection: 'row', gap: SPACE[1.5] }}>
+      {groups.map((g) => {
+        const cells = g.cells.length ? g.cells : [{ label: bandName(g.band), bytes: g.bytes }];
+        const solid = g.band !== 'rest';
+        return <View key={g.band} style={{ flex: Math.max(0.2, g.bytes / sum), minWidth: 0, gap: SPACE[1] }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
+            <View style={{ width: 8, height: 8, borderRadius: RADIUS.xs, backgroundColor: colors[g.band] }} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: c.muted, fontSize: theme.base.text.xxs }}>{`${bandName(g.band)} · ${bytes(g.bytes)}`}</Text>
+          </View>
+          <View style={{ height: 160, gap: SPACE[1] }}>
+            {cells.map((cell, i) => <View key={`${cell.label}:${i}`} accessible accessibilityLabel={`${bandName(g.band)}: ${cell.label}, ${bytes(cell.bytes)}`}
+              style={{ flexGrow: Math.max(cell.bytes, 1), flexShrink: 1, flexBasis: 0, minHeight: 32, overflow: 'hidden', borderRadius: RADIUS.sm,
+                paddingHorizontal: SPACE[1.5], paddingVertical: SPACE[1],
+                backgroundColor: solid ? withAlpha(colors[g.band], Math.max(0.35, 1 - i * 0.18)) : withAlpha(c.text, Math.max(0.08, 0.22 - i * 0.04)) }}>
+              <Text numberOfLines={1} style={{ color: solid ? INK.onAccent : c.text, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold }}>{cell.label}</Text>
+              <Text numberOfLines={1} style={{ color: solid ? INK.onAccent : c.muted, fontSize: theme.base.text.xxxs }}>{bytes(cell.bytes)}</Text>
+            </View>)}
+          </View>
+        </View>;
+      })}
+    </View>
+  </Block>;
+});
+
+const SessionLine = memo(function SessionLine({ s, onOpen }: { s: StatusSessionUse; onOpen: (name: string) => void }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const colors = useBandColors();
+  const hot = isHot(s);
+  const state = stateText(s);
+  const dot = s.asleep ? c.borderStrong : s.state === 'working' ? theme.tokens.status.success : s.state === 'awaiting_input' ? theme.tokens.status.warning : c.faint;
+  const kind = `${providerName(s.provider as Provider)} · ${s.headless ? m.status_kind_headless() : m.status_table_terminal()}`;
+  const age = since(s.created_at);
+  const cpu = pct(s.cpu_pct);
+  const memory = bytes(s.rss_bytes);
+  return <Pressable accessibilityRole="button" accessibilityLabel={m.status_table_row({ name: s.name, kind, state, cpu, memory, age })}
+    onPress={() => { haptic.selection(); onOpen(s.name); }}
+    style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingVertical: SPACE[2], paddingHorizontal: SPACE[2],
+      borderRadius: RADIUS.sm, borderLeftWidth: 3, borderLeftColor: hot ? theme.tokens.status.warning : 'transparent', backgroundColor: pressed ? c.hover : 'transparent' })}>
+    <View style={{ flex: 1, minWidth: 0, gap: SPACE[0.5] }}>
+      <Text numberOfLines={1} style={{ color: c.text, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold }}>{s.name}</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5] }}>
+        <View style={{ width: 7, height: 7, borderRadius: RADIUS.full, backgroundColor: dot }} />
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.muted, fontSize: theme.base.text.xxs }}>{`${state} · ${kind} · ${m.status_table_open_for({ time: age })}`}</Text>
+      </View>
+    </View>
+    <MiniSpark values={s.cpu_series} color={hot ? theme.tokens.status.warning : colors.agents} width={56} height={22} />
+    <View style={{ alignItems: 'flex-end', minWidth: 64 }}>
+      <Text style={{ color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>{cpu}</Text>
+      <Text style={{ color: c.faint, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{memory}</Text>
+    </View>
+  </Pressable>;
+});
+
+/** As sessões uma a uma: ordenar por CPU, memória ou tempo aberto e filtrar por tipo; o toque abre a conversa. */
+export const SessionTableCard = memo(function SessionTableCard({ sessions, serverId, flash, onLayout }: { sessions: StatusSessionsBlock; serverId?: string } & Place) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const router = useRouter();
+  const [filter, setFilter] = useState<SessionFilter>('all');
+  const [sort, setSort] = useState<SessionSort>('cpu');
+  const items = sessions.items ?? [];
+  const rows = sessionRows(items, sort, filter);
+  const open = useCallback((name: string) => {
+    if (serverId) router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}` as never);
+  }, [router, serverId]);
+  const memory = bytes(items.reduce((sum, s) => sum + (s.rss_bytes ?? 0), 0));
+  const hint = items.length === 0 ? m.status_sessions_none_hint() : items.length === 1 ? m.status_sessions_hint_one({ memory }) : m.status_sessions_hint({ count: String(items.length), memory });
+  const dead = sessions.dead;
+  return <Block title={m.status_sessions_title()} hint={hint} flash={flash} onLayout={onLayout}>
+    {dead.length || sessions.queued ? <Chips>
+      {dead.length ? <Chip tone="bad" text={dead.length === 1 ? m.status_sessions_dead_one({ name: dead[0].name })
+        : m.status_sessions_dead({ count: String(dead.length), names: dead.map((d) => d.name).join(', ') })} /> : null}
+      {sessions.queued ? <Chip text={sessions.oldest_queued_secs !== undefined
+        ? m.status_sessions_queued_for({ count: String(sessions.queued), time: duration(sessions.oldest_queued_secs * 1000) })
+        : m.status_sessions_queued({ count: String(sessions.queued) })} /> : null}
+    </Chips> : null}
+    {items.length === 0 ? <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{m.status_sessions_none()}</Text> : <>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[2] }}>
+        <Segmented label={m.status_table_filter()} value={filter} onChange={(k) => setFilter(k as SessionFilter)}
+          options={[{ key: 'all', label: m.status_table_all() }, { key: 'terminal', label: m.status_table_with_terminal() }, { key: 'headless', label: m.status_table_without_terminal() }]} />
+        <Segmented label={m.status_table_sort()} value={sort} onChange={(k) => setSort(k as SessionSort)}
+          options={[{ key: 'cpu', label: m.status_server_cpu() }, { key: 'memory', label: m.status_server_memory() }, { key: 'age', label: m.status_table_sort_age() }]} />
+      </View>
+      {rows.length ? <View>{rows.map((s) => <SessionLine key={s.name} s={s} onOpen={open} />)}</View>
+        : <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{m.status_table_empty()}</Text>}
+    </>}
   </Block>;
 });
