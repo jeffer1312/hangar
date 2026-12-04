@@ -122,10 +122,11 @@ fn server_line_keeps_the_fields_that_explain_the_failure() {
     assert!(out.ends_with(" WARN lista falhou code=mux_refused attempt=2"), "{out}");
 
     // O espaço livre do tmpfs do usuário acompanha a recusa do escopo, lida ou não.
+    let code = hangar_terminal_launch::SCOPE_UNIT_MISSING;
     for free in ["0", "nao_lido"] {
-        let line = format!(r#"{ts}  WARN escopo do systemd recusado code="systemd_scope_unit_missing" runtime_dir_livre_mb={free}"#);
+        let line = format!(r#"{ts}  WARN escopo do systemd recusado code="{code}" runtime_dir_livre_mb={free}"#);
         let out = collect::reduce_server_line(&line, since, &s).unwrap();
-        assert!(out.ends_with(&format!(" code=systemd_scope_unit_missing runtime_dir_livre_mb={free}")), "{out}");
+        assert!(out.ends_with(&format!(" code={code} runtime_dir_livre_mb={free}")), "{out}");
     }
 }
 
