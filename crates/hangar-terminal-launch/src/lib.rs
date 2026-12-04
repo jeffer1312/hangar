@@ -17,7 +17,7 @@ use futures_util::future::BoxFuture;
 use hangar_session_open_policy::AgentProvider;
 
 pub use hangar_core::terminal_process::SERVER_SECRETS;
-pub use scope::{SCOPE_RETRY, SCOPE_UNIT_MISSING, scope_unit_missing, scope_wait};
+pub use scope::{SCOPE_RETRY, SCOPE_UNIT_MISSING, free_mib, runtime_dir_free, scope_unit_missing, scope_wait};
 
 /// Variável do Code Mode experimental do Claude Code: valor `1` liga.
 pub const CODE_MODE_ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
