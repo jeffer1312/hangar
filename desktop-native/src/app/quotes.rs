@@ -574,9 +574,10 @@ impl Hangar {
         message.pieces.iter().map(|(n, piece)| match piece {
             Piece::Text(markdown) => {
                 let key = format!("{id}#u{n}");
-                let view = self.text_view(&key, id, markdown.clone(), cx);
+                let extensions = citation_extensions(&key, cx.weak_entity());
+                let view = self.text_view_with_extensions(&key, id, markdown.clone(), extensions.clone(), cx);
                 collapse(chat_text(&view, cx).on_link_click(open_web_link)
-                    .markdown_extensions(citation_extensions(&key, cx.weak_entity())), clamp, false).into_any_element()
+                    .markdown_extensions(extensions), clamp, false).into_any_element()
             }
             Piece::Quote(quote, markdown) => self.render_quote(id, *n, quote, markdown, clamp, cx),
             Piece::Element(element) => self.render_element(id, *n, element, cx),
@@ -586,7 +587,8 @@ impl Hangar {
 
     fn render_quote(&mut self, id: &str, n: usize, quote: &Quote, markdown: &str, clamp: bool, cx: &mut Context<Self>) -> AnyElement {
         let key = format!("{id}#q{n}");
-        let view = self.text_view(&key, id, markdown.to_owned(), cx);
+        let extensions = citation_extensions(&key, cx.weak_entity());
+        let view = self.text_view_with_extensions(&key, id, markdown.to_owned(), extensions.clone(), cx);
         let comment = quote.comment.trim().to_owned();
         let has_source = !quote.source.is_empty();
         let (go, back) = (quote.clone(), quote.clone());
@@ -597,7 +599,7 @@ impl Hangar {
         let body = div().id(SharedString::from(format!("{key}-body"))).pl(px(10.)).border_l_2().border_color(theme::accent())
             .when(has_source, |el| el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.go_to_quote(back.clone(), cx))))
             .child(collapse(chat_text(&view, cx).on_link_click(open_web_link)
-                .markdown_extensions(citation_extensions(&key, cx.weak_entity())), clamp, false).text_color(theme::muted()));
+                .markdown_extensions(extensions), clamp, false).text_color(theme::muted()));
         div().flex().flex_col().gap(px(4.)).child(head).child(body)
             .when(!comment.is_empty(), |el| el.child(div().pt(px(2.)).whitespace_normal().child(comment)))
             .into_any_element()

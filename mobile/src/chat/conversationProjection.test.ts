@@ -67,7 +67,7 @@ it('reativar tarefas recompõe a lista e oculta as chamadas sem novos eventos', 
   expect(before.tasks).toEqual([]);
 });
 
-it('TodoWrite com passos abertos fica embaixo acima do bloco final de ações e assenta quando tudo conclui', () => {
+it('TodoWrite com passos abertos fica no fim abaixo de ações e páginas e assenta quando tudo conclui', () => {
   const todo = (id: string, todos: { content: string; status: string }[]) => tool(id, 'TodoWrite', { todos });
   const events = [
     message('m1'),
@@ -79,7 +79,7 @@ it('TodoWrite com passos abertos fica embaixo acima do bloco final de ações e 
     tool('b3', 'Bash'), result('b3'),
   ];
   const open = projectConversation(null, input(events, { tasksEnabled: true, everyRun: true }));
-  expect(open.data.map((row) => row.type)).toEqual(['event', 'fold', 'event', 'tasks', 'fold']);
+  expect(open.data.map((row) => row.type)).toEqual(['event', 'fold', 'event', 'fold', 'tasks']);
 
   const done = projectConversation(open, input([
     ...events,
@@ -89,7 +89,7 @@ it('TodoWrite com passos abertos fica embaixo acima do bloco final de ações e 
   ], { tasksEnabled: true, everyRun: true }));
   expect(done.data.map((row) => row.type)).toEqual(['event', 'fold', 'event', 'fold', 'tasks', 'event']);
 
-  // Página publicada no fim da conversa também fica abaixo da lista de tarefas em aberto.
+  // Página publicada no fim da conversa também aparece acima da lista de tarefas em aberto.
   const withPage = projectConversation(null, input([
     message('m1'),
     todo('td1', [{ content: 'Passo 1', status: 'in_progress' }]),
@@ -97,7 +97,7 @@ it('TodoWrite com passos abertos fica embaixo acima do bloco final de ações e 
     tool('html', 'mcp__hangar__html_render'),
     pageResult('html'),
   ], { tasksEnabled: true, pagesEnabled: true }));
-  expect(withPage.data.map((row) => row.type)).toEqual(['event', 'tasks', 'page']);
+  expect(withPage.data.map((row) => row.type)).toEqual(['event', 'page', 'tasks']);
 });
 
 it('resultado tardio atualiza todas as ocorrências da mesma chamada sem tocar vizinhas', () => {

@@ -1570,7 +1570,47 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
      pub(super) link_tooltip: Option<std::sync::Arc<super::text_view::LinkTooltipFn>>,
      pub(super) hovered_link_tooltip: Option<(SharedString, gpui::AnyView)>,
-@@ -236,6 +241,7 @@
+@@ -179,16 +184,36 @@
+ impl TextViewState {
+     /// Create a Markdown TextViewState.
+     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
+-        Self::new(TextViewFormat::Markdown, text, cx)
++        Self::new_with_extensions(TextViewFormat::Markdown, text, Arc::default(), cx)
++    }
++
++    /// Create a Markdown TextViewState with initial extensions so the first parse already
++    /// uses them instead of reparsing on first paint.
++    pub fn markdown_with_extensions(
++        text: &str,
++        markdown_extensions: MarkdownExtensions,
++        cx: &mut Context<Self>,
++    ) -> Self {
++        Self::new_with_extensions(
++            TextViewFormat::Markdown,
++            text,
++            Arc::new(markdown_extensions),
++            cx,
++        )
+     }
+ 
+     /// Create a HTML TextViewState.
+     pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
+-        Self::new(TextViewFormat::Html, text, cx)
++        Self::new_with_extensions(TextViewFormat::Html, text, Arc::default(), cx)
+     }
+ 
+     /// Create a new TextViewState.
+-    fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
++    fn new_with_extensions(
++        format: TextViewFormat,
++        text: &str,
++        markdown_extensions: Arc<MarkdownExtensions>,
++        cx: &mut Context<Self>,
++    ) -> Self {
+         let focus_handle = cx.focus_handle();
+         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
+ 
+@@ -236,6 +261,7 @@
              // as zero height until scrolled into view, which makes the
              // scrollbar jitter as more blocks get measured during scrolling.
              list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)).measure_all(),
@@ -1578,15 +1618,17 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              text_view_style: Arc::default(),
              code_block_actions: None,
              code_block_highlighter: None,
-@@ -246,6 +252,7 @@
+@@ -246,7 +272,8 @@
              link_tooltip_target: None,
              task_toggle_handler: None,
              image_source: None,
+-            markdown_extensions: Arc::default(),
 +            image_source_mapper: None,
-             markdown_extensions: Arc::default(),
++            markdown_extensions,
              is_selecting: false,
              preserve_inline_selection: false,
-@@ -506,6 +513,7 @@
+             auto_scroll: AutoScroll::default(),
+@@ -506,6 +533,7 @@
      /// while keeping their old sizes as hints, so the scrollbar does not
      /// collapse in the frame before the next layout measures the real heights.
      fn invalidate_measured_heights(&self) {
@@ -1594,7 +1636,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let count = self.list_state.item_count();
          if count > 0 {
              self.list_state.remeasure_items(0..count);
-@@ -1135,6 +1143,11 @@
+@@ -1135,6 +1163,11 @@
              }));
          }
          let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
@@ -1606,7 +1648,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          // Built every frame, so everything in it is shared, not copied.
          let node_cx = NodeContext {
              offset: self.parsed_content.node_cx.offset,
-@@ -1146,6 +1159,7 @@
+@@ -1146,6 +1179,7 @@
              link_click_handler: self.link_click_handler.clone(),
              task_toggle_handler: self.task_toggle_handler.clone(),
              image_source: self.image_source.clone(),
@@ -1614,7 +1656,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              markdown_extensions: self.markdown_extensions.clone(),
              stream_fade,
              range_highlights: self.range_highlights.clone(),
-@@ -1166,6 +1180,9 @@
+@@ -1166,6 +1200,9 @@
                      } else {
                          None
                      },
@@ -1624,7 +1666,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      &node_cx,
                      window,
                      cx,
-@@ -1402,6 +1419,14 @@
+@@ -1402,6 +1439,14 @@
          content.document = new_document;
      }
  

@@ -184,16 +184,36 @@ pub struct TextViewState {
 impl TextViewState {
     /// Create a Markdown TextViewState.
     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Markdown, text, cx)
+        Self::new_with_extensions(TextViewFormat::Markdown, text, Arc::default(), cx)
+    }
+
+    /// Create a Markdown TextViewState with initial extensions so the first parse already
+    /// uses them instead of reparsing on first paint.
+    pub fn markdown_with_extensions(
+        text: &str,
+        markdown_extensions: MarkdownExtensions,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_extensions(
+            TextViewFormat::Markdown,
+            text,
+            Arc::new(markdown_extensions),
+            cx,
+        )
     }
 
     /// Create a HTML TextViewState.
     pub fn html(text: &str, cx: &mut Context<Self>) -> Self {
-        Self::new(TextViewFormat::Html, text, cx)
+        Self::new_with_extensions(TextViewFormat::Html, text, Arc::default(), cx)
     }
 
     /// Create a new TextViewState.
-    fn new(format: TextViewFormat, text: &str, cx: &mut Context<Self>) -> Self {
+    fn new_with_extensions(
+        format: TextViewFormat,
+        text: &str,
+        markdown_extensions: Arc<MarkdownExtensions>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
 
@@ -253,7 +273,7 @@ impl TextViewState {
             task_toggle_handler: None,
             image_source: None,
             image_source_mapper: None,
-            markdown_extensions: Arc::default(),
+            markdown_extensions,
             is_selecting: false,
             preserve_inline_selection: false,
             auto_scroll: AutoScroll::default(),

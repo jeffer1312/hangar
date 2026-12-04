@@ -316,8 +316,8 @@ fn main() {
             titlebar: Some(TitlebarOptions { title: Some("Hangar".into()), appears_transparent: cfg!(target_os = "windows"), ..Default::default() }),
             // A raiz pinta o fundo escolhido; o Vidro troca para Blurred no Windows e no macOS (`refresh_backdrop`).
             window_background: WindowBackgroundAppearance::Transparent,
-            // Resposta chegando com o foco no outro monitor anda no ritmo da tela, não a 30 quadros.
-            inactive_frame_interval: None,
+            // Fora de foco limita a 30 fps: mantém streaming suave no outro monitor sem queimar 60–144 fps ocioso.
+            inactive_frame_interval: Some(std::time::Duration::from_millis(33)),
             ..Default::default()
         }, |window, cx| {
             ui_map::install(window);
