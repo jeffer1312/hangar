@@ -9,7 +9,7 @@ import sys
 
 QUERY = """
 query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
- closingIssuesReferences(first:20){nodes{number projectItems(first:20){nodes{id
+ closingIssuesReferences(first:100){pageInfo{hasNextPage} nodes{number projectItems(first:100){pageInfo{hasNextPage} nodes{id
   project{id title field(name:"Status"){... on ProjectV2SingleSelectField{id options{id name}}}}
   fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{name}}}}}}}}}
 """
@@ -34,7 +34,11 @@ def main():
     data = json.loads(gh("api", "graphql", "-f", f"query={QUERY}", "-f", f"o={owner}", "-f", f"r={name}", "-F", f"n={pr}"))
     if data.get("errors"):
         sys.exit(f"gh api graphql: {data['errors']}")
-    issues = data["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]
+    closing = data["data"]["repository"]["pullRequest"]["closingIssuesReferences"]
+    issues = closing["nodes"]
+    # ponytail: uma página de 100; passou disso, falha visível em vez de paginar
+    if closing["pageInfo"]["hasNextPage"] or any(i["projectItems"]["pageInfo"]["hasNextPage"] for i in issues):
+        sys.exit(f"PR #{pr}: mais de 100 issues ou cartões; mova o resto à mão")
     if not issues:
         print(f"PR #{pr} não fecha issue: nenhum cartão a mover")
     for issue in issues:
