@@ -270,7 +270,7 @@ async function pull($: EngineInterface, ponte: Bridge, discovered = false) {
         if (!session_id || await $.session.id() === session_id) await $.prompt.submit({ text });
       }
     } else {
-      // 403 é token de outra vida da sessão: insistir de 10 ms bateria no backend para sempre. A sessão reabrindo
+      // 403 é token de outra vida da sessão: insistir em `REARM_MS` bateria no backend para sempre. A sessão reabrindo
       // volta em segundos, porque a ponte é a prova da conversa sem o registro nativo.
       espera = r.status === 409 ? wait409(r.text) : BACKOFF_MS;
       // Chave do `whoami` recusada: o backend trocou (reinício, Python → Rust) e ela morreu com ele. Insistir nela

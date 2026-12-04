@@ -423,6 +423,45 @@ async fn terminal_input_prompt_without_keys_returns_fallback_without_touching_co
  assert!(io.writes().is_empty());
  assert!(!io.calls.lock().unwrap().iter().any(|r|r.args.iter().any(|a|a=="capture-pane")));
 }
+#[tokio::test(start_paused = true)]
+async fn terminal_input_plugin_user_never_accepts_owner_prompt_before_handoff() {
+ // Enquanto `publication_dispatched_at` for `None` (antes do handoff efetivo ao `/pull`),
+ // `prompt_started` do próprio dono não pode aceitar a publicação da fila.
+ struct PreHandoffOwnerPrompt { inner: Services, release: Arc<tokio::sync::Notify>, checks: Mutex<usize> }
+ impl TerminalServices for PreHandoffOwnerPrompt {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn publish<'a>(&'a self, _: &'a TerminalBinding, _: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+   let release = self.release.clone();
+   Box::pin(async move { release.notified().await; Ok(PluginReply::Unavailable) })
+  }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+  fn publication_dispatched_at<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, Option<f64>> {
+   *self.checks.lock().unwrap() += 1;
+   Box::pin(async { Ok(None) })
+  }
+  fn prompt_started<'a>(&'a self, _: f64, _: &'a str) -> ServiceFuture<'a, bool> { Box::pin(async { Ok(true) }) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let release=Arc::new(tokio::sync::Notify::new());
+ let services=Arc::new(PreHandoffOwnerPrompt { inner: Services::new(), release: release.clone(), checks: Mutex::new(0) });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ let initial=services.inner.facts.lock().unwrap().clone();
+ let drv=driver(io.clone(),services.clone());
+ let mut fut=Box::pin(drv.prompt_without_keys("mesmo texto","op-pre-handoff",initial));
+ let (outcome, _) = tokio::join!(
+  &mut fut,
+  async {
+   tokio::task::yield_now().await;
+   tokio::time::advance(Duration::from_millis(30)).await;
+   tokio::task::yield_now().await;
+   release.notify_one();
+  }
+ );
+ assert!(*services.checks.lock().unwrap() >= 1, "os tiques de prova conferiram o handoff");
+ assert!(matches!(outcome,NoKeysOutcome::Fallback { allow_plugin: false }),"não aceita antes do handoff");
+ assert!(io.writes().is_empty());
+}
 #[test]
 fn terminal_input_review_matches_per_question_not_cross_question_substrings() {
  let a=vec![option_answer(0,"first"),option_answer(1,"second")];

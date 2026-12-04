@@ -81,6 +81,10 @@ pub trait TerminalServices: Send + Sync {
     fn prompt_started<'a>(&'a self, _since: f64, _text: &'a str) -> ServiceFuture<'a, bool> { Box::pin(async { Ok(false) }) }
     /// Tira a publicação do plugin já provada pelo transcript, sem esperar o aviso dele.
     fn abandon_publication<'a>(&'a self, _publication_id: &'a str) -> ServiceFuture<'a, ()> { Box::pin(async { Ok(()) }) }
+    /// Aguarda o `/pull` estar pronto antes de capturar marcos e gravar escrita no diário.
+    fn wait_plugin_ready<'a>(&'a self, _mode: PluginMode) -> ServiceFuture<'a, bool> { Box::pin(async { Ok(true) }) }
+    /// Instante (epoch s) do handoff efetivo desta publicação ao `/pull`; `None` antes do handoff ou após saída.
+    fn publication_dispatched_at<'a>(&'a self, _publication_id: &'a str) -> ServiceFuture<'a, Option<f64>> { Box::pin(async { Ok(Some(0.0)) }) }
 }
 
 /// `<config_dir>/.hangar-prompt/<conversa>.json` do `state_hook`: o SHA-1 do texto aparado cujos hooks
@@ -1159,13 +1163,20 @@ impl TerminalDriver {
     }
     /// Entrega direta pelo plugin em modo `User` (sem tocar no composer nem apertar tecla).
     async fn publish_user(&self, text: &str, id: &str) -> PluginUserOutcome {
+        // Espera o rearm do `/pull` ANTES de capturar `mark`/`since` ou gravar `writing()`:
+        // um envio manual do dono durante o rearm fica anterior ao marco e nunca vira falso positivo.
+        match self.services.wait_plugin_ready(PluginMode::User).await {
+            Ok(true) => {}
+            Ok(false) => return PluginUserOutcome::Fallback,
+            Err(e) => return PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Identity, e.0)),
+        }
         if self.services.writing().await.is_err() {
             return PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Plugin, "write_journal"));
         }
         let request = PluginRequest { id: id.into(), text: text.into(), mode: PluginMode::User };
         // Modo `user`: o aviso do plugin só sai depois dos hooks da conta. Vale o que vier antes,
         // ele ou o `enqueue` no transcript, como no Python.
-        let mark = self.services.transcript_mark().await.ok().flatten();
+        let mut mark = self.services.transcript_mark().await.ok().flatten();
         let since = crate::state::monitor::wall_now();
         let publish = self.services.publish(&self.binding, request);
         tokio::pin!(publish);
@@ -1173,8 +1184,14 @@ impl TerminalDriver {
             tokio::select! {
                 reply = &mut publish => break reply,
                 _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                    // Só aceita prova antecipada depois do handoff efetivo desta publicação ao `/pull`.
+                    let Some(dispatched_at) = self.services.publication_dispatched_at(id).await.ok().flatten() else {
+                        mark = self.services.transcript_mark().await.ok().flatten();
+                        continue;
+                    };
+                    let proof_since = dispatched_at.max(since);
                     let code = if let Some(mark) = mark && self.services.transcript_enqueued(mark, text).await.unwrap_or(false) { "plugin_enqueued" }
-                        else if self.services.prompt_started(since, text).await.unwrap_or(false) { "prompt_started" }
+                        else if self.services.prompt_started(proof_since, text).await.unwrap_or(false) { "prompt_started" }
                         else { continue };
                     drop(publish);
                     // Falhar aqui deixa a publicação no lugar: a próxima entrega sai incerta até o prazo dela.

@@ -213,6 +213,12 @@ impl TerminalServices for Services {
     fn abandon_publication<'a>(&'a self,publication_id:&'a str)->ServiceFuture<'a,()> {Box::pin(async move {
         self.local.abandon_publication(&self.target,publication_id)
     })}
+    fn wait_plugin_ready<'a>(&'a self,mode:input::PluginMode)->ServiceFuture<'a,bool> {Box::pin(async move {
+        self.local.wait_plugin_ready(&self.target,&self.target.binding,&mode).await
+    })}
+    fn publication_dispatched_at<'a>(&'a self,publication_id:&'a str)->ServiceFuture<'a,Option<f64>> {Box::pin(async move {
+        self.local.publication_dispatched_at(&self.target,publication_id)
+    })}
     fn transcript_mark<'a>(&'a self)->ServiceFuture<'a,Option<u64>> {Box::pin(async move {
         let path=self.target.transcript.clone();
         tokio::task::spawn_blocking(move||std::fs::metadata(path).ok().map(|m|m.len())).await.map_err(|_|ServiceError("terminal_transcript_unavailable"))

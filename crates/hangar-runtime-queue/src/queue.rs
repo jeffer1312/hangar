@@ -58,11 +58,23 @@ impl Operation {
         Self { id:id.into(), payload, entry_id, status:Status::Prepared,
             result:Value::Null, dispatch_cursor:Value::Null, wire_attempts:BTreeMap::new(), seq:0, terminal_finalized:false, entry_materialized:false }
     }
-    fn slim(&mut self) {
-        self.result = slim(&self.result);
-        for attempt in self.wire_attempts.values_mut() {
-            if attempt.get("result").is_some() { attempt["result"] = slim(&attempt["result"]); }
+    fn slim(&mut self) -> bool {
+        let mut changed = false;
+        let slimmed = slim(&self.result);
+        if slimmed != self.result {
+            self.result = slimmed;
+            changed = true;
         }
+        for attempt in self.wire_attempts.values_mut() {
+            if let Some(result) = attempt.get("result") {
+                let slimmed = slim(result);
+                if slimmed != *result {
+                    attempt["result"] = slimmed;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
     fn group<'a>(&'a self, key: &'a str) -> &'a str { self.payload["logical_id"].as_str().unwrap_or(key) }
     /// A ocorrência ainda pode confirmar esta operação? Na dúvida, sim.
@@ -327,7 +339,7 @@ impl State {
         self.operations.retain(|key, _| keep.contains(key));
         let generation = self.generation;
         for (_, op) in self.operations.iter_mut().filter(|(key, _)| !key.starts_with(CALL_PREFIX)) {
-            if matches!(op.status, Status::Accepted | Status::Rejected | Status::Confirmed) { op.slim(); }
+            if matches!(op.status, Status::Accepted | Status::Rejected | Status::Confirmed) { shrunk |= op.slim(); }
             shrunk |= prune_wire_attempts(op, generation);
         }
         // A intenção e o histórico de tentativas já moram na operação; quem repete a chamada só lê
@@ -2228,5 +2240,41 @@ mod panel_tests {
         assert!(receipt.result["wire_attempts"].as_object().is_some_and(serde_json::Map::is_empty));
         let disk_after = std::fs::read(&state_path).unwrap();
         assert!(disk_after.len() < raw_bytes.len() / 2, "state.json encolhe já no Store::open");
+    }
+
+    #[test]
+    fn open_rewrites_v2_when_only_accepted_result_is_bloated() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("state.json");
+        let projection_dir = dir.path().join("filas");
+        let raw = json!({
+            "version": 2,
+            "owner_key": "k",
+            "generation": 1,
+            "name": "s",
+            "rows": [],
+            "operations": {
+                "op1": {
+                    "id": "op1",
+                    "payload": {"kind": "input"},
+                    "entry_id": null,
+                    "status": "accepted",
+                    "result": {"disposition": "accepted", "payload": {"huge": "Y".repeat(10_000)}},
+                    "dispatch_cursor": null,
+                    "wire_attempts": {},
+                    "seq": 5
+                }
+            },
+            "used_occurrences": {},
+            "runtime_state": {},
+            "next_seq": 6
+        });
+        let raw_bytes = serde_json::to_vec(&raw).unwrap();
+        std::fs::write(&state_path, &raw_bytes).unwrap();
+        let _opened = Store::open(&state_path, &projection_dir, State::new("k", 1, "s", vec![])).unwrap();
+        let disk_after = std::fs::read(&state_path).unwrap();
+        assert!(disk_after.len() < raw_bytes.len() / 2, "op.slim() dispara regravação no Store::open");
+        let (_, migrated_again) = State::load(&disk_after).unwrap();
+        assert!(!migrated_again, "segunda abertura do arquivo já enxuto não regrava");
     }
 }

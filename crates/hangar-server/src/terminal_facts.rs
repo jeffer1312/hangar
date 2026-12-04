@@ -239,6 +239,18 @@ impl LocalTerminalFacts {
     pub fn abandon_publication(&self, target: &TerminalTarget, publication_id: &str) -> Result<(), ServiceError> {
         match &self.plugin { Some(store) => store.abandon(&Self::binding(target), publication_id), None => Ok(()) }
     }
+    pub async fn wait_plugin_ready(&self, target: &TerminalTarget, binding: &TerminalBinding, mode: &input::PluginMode) -> Result<bool, ServiceError> {
+        self.check(target, binding).await?;
+        if !plugin_current(&self.plugin_facts(target)?, target.metadata.cut(target.created)) { return Ok(false); }
+        let Some(store) = self.plugin.as_ref() else { return Ok(false); };
+        store.wait_for_waiter(&Self::binding(target), mode).await
+    }
+    pub fn publication_dispatched_at(&self, target: &TerminalTarget, publication_id: &str) -> Result<Option<f64>, ServiceError> {
+        match &self.plugin {
+            Some(store) => store.publication_dispatched_at(&Self::binding(target), publication_id),
+            None => Ok(None),
+        }
+    }
     pub async fn publish(&self, target: &TerminalTarget, binding: &TerminalBinding, request: PluginRequest) -> Result<PluginReply, ServiceError> {
         self.check(target, binding).await?;
         if !plugin_current(&self.plugin_facts(target)?, target.metadata.cut(target.created)) { return Ok(PluginReply::NotWritten); }
