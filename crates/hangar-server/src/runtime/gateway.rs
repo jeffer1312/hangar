@@ -279,11 +279,7 @@ fn session_of_life(list:&str,name:&str,created:u64) -> bool {
 
 /// Fila com mensagem ainda não entregue. Ilegível conta como pendente: abrir é o que mostra a recusa dela.
 pub(super) fn pending(state_path:&std::path::Path) -> bool {
-    match super::queue::read_replaced(state_path) {
-        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>false,
-        Err(_)=>true,
-        Ok(raw)=>serde_json::from_slice::<Value>(&raw).map_or(true,|state|state["rows"].as_array().is_some_and(|rows|rows.iter().any(|row|row["delivered"]!=true))),
-    }
+    super::queue::has_pending_rows(state_path).unwrap_or(true)
 }
 
 /// O cano gravado é desta vida (ou já saiu): só esse o Rust pode matar.
@@ -411,10 +407,13 @@ pub(super) fn sidecar_service(provider:&str,dir:&std::path::Path,name:&str,key:&
         (false,false)=>super::codex_sidecar::patch_headless(dir,name,key,payload,view),
     }
 }
-/// `runtime_state.view` do arquivo da fila, lido como o `session.patch_meta` do Python lia.
+/// `runtime_state.view` do estado da fila, lido como o `session.patch_meta` do Python lia.
 fn saved_view(state_path:&std::path::Path) -> Result<Value,RuntimeError> {
+    if let Ok(Some(state)) = super::queue::load_state(state_path) {
+        return Ok(match &state.runtime_state["view"] { Value::Null=>json!({}), view=>view.clone() });
+    }
     let state:Value = super::queue::read_replaced(state_path).ok().and_then(|raw|serde_json::from_slice(&raw).ok()).ok_or_else(||failure("queue_state_read"))?;
-    Ok(match &state["runtime_state"]["view"] { Value::Null=>json!({}),view=>view.clone() })
+    Ok(match &state["runtime_state"]["view"] { Value::Null=>json!({}), view=>view.clone() })
 }
 async fn clear_cano(target:&RuntimeTarget,sidecar_dir:&std::path::Path,pid:u32) {
     if let Err(error) = launch_sidecar(target,sidecar_dir,"session.clear_cano",json!({"pid":pid})).await {
@@ -809,14 +808,16 @@ impl RuntimeRegistry {
         let key = key.to_owned();
         tokio::task::spawn_blocking(move || -> Result<usize,RuntimeError> {
             let (state_path,lease_path) = super::codex_terminal::queue_files(&queue_dir,&key);
-            if !state_path.exists() { return Ok(0); }
+            if !super::queue::try_state_exists(&state_path).map_err(|_|failure("queue_io"))? { return Ok(0); }
             let _lease = acquire_lease_within(&lease_path,Duration::from_secs(3)).map_err(|_|RuntimeError::new("runtime_lease","a fila da sessão já tem dono"))?;
             let mut store = open_observed_store(&state_path,&queue_dir,QueueState::new(&key,1,"",Vec::new())).map_err(|_|failure("queue_io"))?;
             let generation = store.state().generation;
             let rows:Vec<Value> = store.state().rows.iter()
                 .filter(|row|super::queue::row_waits(row) && row["ts"].as_f64().is_some_and(|ts|ts >= since)).cloned().collect();
             let clock = || ClockSample { monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64()) };
-            restamp_rows(&mut store,rows,carried,&mut |store:&mut Store,call:&str,action:Action|store.exec(generation,call,clock(),action))
+            let count = restamp_rows(&mut store,rows,carried,&mut |store:&mut Store,call:&str,action:Action|store.exec(generation,call,clock(),action))?;
+            store.flush().map_err(|_|failure("queue_io"))?;
+            Ok(count)
         }).await.map_err(|_|failure("queue_job"))?
     }
 
@@ -1332,14 +1333,9 @@ impl RuntimeRegistry {
         // toda); quem decide entre as duas é a barreira do `open_attempt`, que acha a sessão já aberta.
         let generation = {
             let state_path = state_path.clone();
-            let read = tokio::task::spawn_blocking(move || match super::queue::read_replaced(&state_path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(1),
-                Err(error) => Err(error),
-                Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().and_then(|state|state["generation"].as_u64())
-                    .ok_or_else(||std::io::Error::from(std::io::ErrorKind::InvalidData)),
-            }).await;
+            let read = tokio::task::spawn_blocking(move || super::queue::state_generation(&state_path)).await;
             match read {
-                Ok(Ok(generation))=>generation,
+                Ok(Ok(generation))=>generation.unwrap_or(1),
                 failed=>{
                     let error = match failed { Ok(Err(error))=>RuntimeError::new("queue_io",&format!("fila da sessão inacessível: {:?}",error.kind())),_=>failure("queue_job") };
                     super::actor::mark_live_error(&self.live_sender(name),&error.code,&error.message);
@@ -2449,6 +2445,7 @@ impl RuntimeRegistry {
                     let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
                     store.exec(generation,&format!("close-clear:{key}:{generation}"),clock,Action::Clear)?;
                     store.exec(generation,&format!("close-record:{key}:{generation}"),clock,Action::AdvanceLifecycle {generation,state:json!({"terminal_lifecycle":{"closed":true,"conversation":closed.binding.conversation},"view":{"alive":false,"conversation":closed.binding.conversation}})})?;
+                    store.flush()?;
                     Ok(Some(store))
                 })();
                 // Recusa da própria fila (outro dono, outra geração) não é falha de disco: não se libera a entrada.
@@ -3175,6 +3172,7 @@ impl RuntimeRegistry {
             let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
             if gone {store.exec(generation,&format!("dead-clear:{key}:{generation}",key=target.key),clock,Action::Clear).map_err(|_|failure("queue_io"))?;}
             store.exec(generation,&format!("dead-state:{key}:{generation}",key=target.key),clock,Action::AdvanceLifecycle {generation,state:json!({"terminal_lifecycle":{"closed":true,"conversation":target.binding.conversation}})}).map_err(|_|failure("queue_io"))?;
+            store.flush().map_err(|_|failure("queue_io"))?;
             Ok::<_,RuntimeError>(())
         }).await.map_err(|_|failure("lifecycle_worker"))??;
         Ok(Dead::Ok)
@@ -3716,7 +3714,7 @@ pub(crate) fn inject_inline_into_queue_file(
         return Ok(false);
     };
     let (state_path, lease_path) = super::codex_terminal::queue_files(queue_dir, key);
-    if !state_path.exists() {
+    if !super::queue::try_state_exists(&state_path).map_err(|_| failure("queue_io"))? {
         return Ok(false);
     }
     let _lease = acquire_lease_within(&lease_path, Duration::from_secs(3))
@@ -4915,7 +4913,7 @@ pub(crate) mod tests {
         first.0.wait().unwrap();
         assert!(!process::probe_alive(first.0.id()),"o processo da sessão morreu");
         assert_eq!(std::fs::read(dir.join("cl.json")).unwrap(),before,"o arquivo da sessão fica igual");
-        assert!(state_path.exists(),"a fila fica");
+        assert!(super::super::queue::state_exists(&state_path),"a fila fica");
         assert!(registry.runtime_lost("cl").await.is_none(),"estacionada não é sessão perdida");
         assert_eq!(crate::state::parked::parked_state_at("cl",home.path()).map(|state|state.state),Some("idle".into()),"a lista mostra a parada");
         let diary=home.path().join(".hangar/logs/diario/servidor-rust");

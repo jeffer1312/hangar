@@ -41,24 +41,33 @@ pub(super) fn session_key(output: &str) -> Option<String> {
 /// A chave que o Python deu a esta vida do pane (o `_binding` gravado na fila), para a fila dela não
 /// ficar órfã na primeira adoção pelo Rust.
 fn legacy_key(queue_dir: &Path, name: &str, pane: &str, created: u64) -> Option<String> {
-    std::fs::read_dir(queue_dir.join("runtime")).ok()?.flatten().find_map(|entry| {
+    let matches_binding = |runtime_state: &Value| {
+        let binding = &runtime_state["_binding"];
+        let terminal = &binding["meta"]["terminal"];
+        (binding["name"] == name && binding["headless"] == false && terminal["pane"] == pane && terminal["created"] == created)
+            .then(|| binding["key"].as_str().filter(|k| super::codex_terminal::valid_key(k)).map(str::to_owned))
+            .flatten()
+    };
+    let runtime_dir = queue_dir.join("runtime");
+    if let Ok(states) = super::queue::list_runtime_states(&runtime_dir)
+        && let Some(key) = states.into_iter().find_map(|(_, state)| matches_binding(&state.runtime_state))
+    {
+        return Some(key);
+    }
+    std::fs::read_dir(&runtime_dir).ok()?.flatten().find_map(|entry| {
         let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "json") { return None; }
         let state: Value = serde_json::from_slice(&super::queue::read_replaced(&path).ok()?).ok()?;
-        let binding = &state["runtime_state"]["_binding"];
-        let terminal = &binding["meta"]["terminal"];
-        (binding["name"] == name && binding["headless"] == false && terminal["pane"] == pane && terminal["created"] == created)
-            .then(|| binding["key"].as_str().filter(|k| super::codex_terminal::valid_key(k)).map(str::to_owned)).flatten()
+        matches_binding(&state["runtime_state"])
     })
 }
 
 /// Geração gravada na fila da chave; sem fila, a primeira.
 fn generation(state_path: &Path) -> Result<u64, RuntimeError> {
-    match super::queue::read_replaced(state_path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(1),
+    match super::queue::state_generation(state_path) {
+        Ok(None) => Ok(1),
+        Ok(Some(generation)) => Ok(generation),
         Err(error) => Err(refused("queue_io", &format!("fila da sessão inacessível: {:?}", error.kind()))),
-        Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().and_then(|state| state["generation"].as_u64())
-            .ok_or_else(|| refused("queue_io", "fila da sessão ilegível")),
     }
 }
 
@@ -253,7 +262,7 @@ impl Watcher {
             let target = pane.target().unwrap_or_else(|| format!("={name}:"));
             let (queue, owned, created) = (self.cfg.queue_dir.clone(), name.clone(), pane.session_created.unwrap_or(0));
             let durable = match session_key(&shown) {
-                Some(key) => { let path = super::codex_terminal::queue_files(&queue, &key).0; tokio::task::spawn_blocking(move || path.exists()).await.unwrap_or(false) }
+                Some(key) => { let path = super::codex_terminal::queue_files(&queue, &key).0; tokio::task::spawn_blocking(move || super::queue::state_exists(&path)).await.unwrap_or(false) }
                 None => tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &target, created).is_some()).await.unwrap_or(false),
             };
             if !durable { continue; }
@@ -383,12 +392,12 @@ mod tests {
         let text = "a folha \"Mais ações\" em C:\\x\\\\y; do 'Expo' (`mobile/`)\nsegunda linha";
         queue_first_message(dir.path(), "chave-1", "s1", text).unwrap();
         let (state, _) = super::super::codex_terminal::queue_files(dir.path(), "chave-1");
-        let saved: super::super::queue::State = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        let saved = super::super::queue::load_state(&state).unwrap().unwrap();
         assert_eq!((saved.name.as_str(), saved.rows.len()), ("s1", 1));
         let row = &saved.rows[0];
         assert_eq!((row["text"].as_str(), row["pre_transcript"].as_bool(), row["delivered"].as_bool()), (Some(text), Some(true), Some(false)));
         forget_first_message(dir.path(), "chave-1").unwrap();
-        assert!(!state.exists());
+        assert!(!super::super::queue::state_exists(&state));
     }
 
     #[test]

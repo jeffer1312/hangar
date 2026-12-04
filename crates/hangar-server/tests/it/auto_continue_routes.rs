@@ -177,7 +177,11 @@ async fn cancel_rewrites_the_waiting_note() {
     let queue = srv.home.join(format!(".claude/.hangar-queue/runtime/{KEY}.json"));
     let cancelled = || {
         let mut states = Vec::new();
-        if let Some(queue) = read(queue.clone()) { note_states(&queue, &mut states); }
+        if let Some(queue) = hangar_server::runtime::queue::load_state(&queue).ok().flatten()
+            .and_then(|state| serde_json::to_value(&state).ok())
+        {
+            note_states(&queue, &mut states);
+        }
         states.iter().any(|state| state == "cancelled")
     };
     // A nota de espera vira cancelada na fila da adormecida.
