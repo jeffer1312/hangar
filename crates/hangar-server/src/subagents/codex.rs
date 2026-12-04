@@ -92,6 +92,23 @@ fn header(path: &Path) -> std::io::Result<Option<Identity>> {
 
 pub(super) fn parent_thread_id(path: &Path) -> Option<String> { header(path).ok().flatten().map(|identity| identity.id) }
 
+/// A conversa principal; `Ok(None)` enquanto ela não nasceu: o Codex só cria o arquivo e grava o
+/// `session_meta` na primeira mensagem. Primeira linha inteira que não é o cabeçalho é arquivo estragado.
+pub(super) fn parent_thread(path: &Path) -> Result<Option<String>, &'static str> {
+    const UNREADABLE: &str = "codex_subagents_source_unavailable";
+    match header(path) {
+        Ok(Some(identity)) => Ok(Some(identity.id)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNREADABLE),
+        Ok(None) => {
+            let mut first = Vec::new();
+            let file = std::fs::File::open(path).map_err(|_| UNREADABLE)?;
+            BufReader::new(file.take(1024 * 1024)).read_until(b'\n', &mut first).map_err(|_| UNREADABLE)?;
+            if first.ends_with(b"\n") { Err(UNREADABLE) } else { Ok(None) }
+        }
+    }
+}
+
 fn sessions_root(path: &Path) -> Option<PathBuf> {
     let real = path.canonicalize().ok()?;
     let root = real.ancestors().find(|p| p.file_name().is_some_and(|n| n == "sessions"))?;
@@ -335,6 +352,19 @@ mod tests {
     }
 
     fn event(when: &str, kind: &str) -> Value { json!({"timestamp":when,"type":"event_msg","payload":{"type":kind}}) }
+
+    #[test]
+    fn a_conversation_not_born_yet_has_no_parent_and_a_broken_one_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sessions/2026/10/28");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, content: &str| { let path = dir.join(name); std::fs::write(&path, content).unwrap(); path };
+        assert_eq!(parent_thread(&dir.join("rollout-2026-10-28T09-00-00-ausente.jsonl")), Ok(None));
+        assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-vazio.jsonl", "")), Ok(None));
+        assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-meio.jsonl", r#"{"type":"session_me"#)), Ok(None));
+        assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-ruim.jsonl", "lixo\n")), Err("codex_subagents_source_unavailable"));
+        assert_eq!(parent_thread(&write(root.path(), "parent", None, &[])), Ok(Some("parent".into())));
+    }
 
     #[test]
     fn only_direct_children_in_the_same_account_are_listed_and_readable() {

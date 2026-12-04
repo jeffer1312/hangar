@@ -218,8 +218,12 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     }
     if provider == "codex" {
         blocked = Some(CODEX_MESSAGE_UNAVAILABLE);
-        let Some(parent) = codex::parent_thread_id(&jsonl) else {
-            return route_failed(st, headers, "rust.subagents_failed", &name, "codex_subagents_source_unavailable", "a conversa Codex não pôde ser lida");
+        let parent = match codex::parent_thread(&jsonl) {
+            Ok(Some(parent)) => parent,
+            // Sessão nova antes da primeira mensagem: ainda não há subagente nenhum.
+            Ok(None) if agent.is_none() => return reply(StatusCode::OK, json!([]), headers),
+            Ok(None) => return refusal(StatusCode::NOT_FOUND, "erro_subagente_inexistente", "subagent not found", headers),
+            Err(code) => return route_failed(st, headers, "rust.subagents_failed", &name, code, "a conversa Codex não pôde ser lida"),
         };
         if let Some(id) = &agent {
             let (path, id) = (jsonl.clone(), id.clone());
