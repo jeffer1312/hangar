@@ -487,11 +487,11 @@ fn font_script(family: &str, faces: &[(&[u8], &str, &str, &str)]) -> String {
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 static GEIST_FACES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| font_script(theme::SANS, &[
-    (include_bytes!("../../assets/fonts/Geist-Regular.ttf"), "ttf", "400", "normal"),
-    (include_bytes!("../../assets/fonts/Geist-Medium.ttf"), "ttf", "500", "normal"),
-    (include_bytes!("../../assets/fonts/Geist-SemiBold.ttf"), "ttf", "600", "normal"),
-    (include_bytes!("../../assets/fonts/Geist-Bold.ttf"), "ttf", "700", "normal"),
-    (include_bytes!("../../assets/fonts/Geist-Italic.ttf"), "ttf", "400", "italic")]));
+    (crate::embedded_fonts::GEIST_REGULAR, "ttf", "400", "normal"),
+    (crate::embedded_fonts::GEIST_MEDIUM, "ttf", "500", "normal"),
+    (crate::embedded_fonts::GEIST_SEMIBOLD, "ttf", "600", "normal"),
+    (crate::embedded_fonts::GEIST_BOLD, "ttf", "700", "normal"),
+    (crate::embedded_fonts::GEIST_ITALIC, "ttf", "400", "italic")]));
 
 /// A variável, num arquivo só e menor que os TTFs que o app desenha.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -501,7 +501,7 @@ static INTER_FACES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| fo
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 static CODE_MONO_FACES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| font_script(theme::CODE_MONO, &[
-    (include_bytes!("../../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf"), "ttf", "400", "normal")]));
+    (crate::embedded_fonts::JETBRAINS_MONO_REGULAR, "ttf", "400", "normal")]));
 
 /// Fonte embutida que a família pede; instalada o Chromium já acha pelo nome.
 #[cfg(any(target_os = "linux", target_os = "windows"))]

@@ -108,3 +108,9 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 | Ajuste | Onde | Por quê |
 |---|---|---|
 | Blocos fora da tela não são montados em documento sem rolagem própria | gpui-base `text/block_column.rs`, `text/document.rs`, `text/state.rs` | a linha da conversa guarda a mensagem inteira: cada quadro montava, posicionava e pintava até o que estava fora da tela |
+
+## Highlighters de código
+
+| Ajuste | Onde | Por quê |
+|---|---|---|
+| Chave canônica por linguagem e cache LRU (teto 8) no `HIGHLIGHTERS` | gpui-component `text/mod.rs` | aliases (`rs`/`rust`, `ts`/`typescript`, `sh`/`bash`) duplicavam parsers tree-sitter e o cache crescia sem limite |

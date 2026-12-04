@@ -92,20 +92,25 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
     head.starts_with(b"<") && find(b"<svg").is_some_and(|svg| html.is_none_or(|html| svg < html))
 }
 
+/// Banco de fontes Geist compartilhado entre a rasterização de SVGs e a gravação de anotações no visor.
+pub(crate) fn svg_fonts() -> Arc<resvg::usvg::fontdb::Database> {
+    static FONTS: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut fonts = resvg::usvg::fontdb::Database::new();
+        fonts.load_font_data(crate::embedded_fonts::GEIST_SEMIBOLD.to_vec());
+        fonts.load_font_data(crate::embedded_fonts::GEIST_BOLD.to_vec());
+        Arc::new(fonts)
+    }).clone()
+}
+
 /// SVG rasterizado aqui. `<image>` que aponta para arquivo do disco não é lido (o SVG pode vir de outra máquina e
 /// desenharia um arquivo desta), e o texto sai com a fonte do app, igual em toda máquina.
 fn svg(bytes: &[u8]) -> Option<DynamicImage> {
     use resvg::{tiny_skia, usvg};
-    static FONTS: std::sync::OnceLock<Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
     if !looks_like_svg(bytes) { return None; }
     let mut options = usvg::Options::default();
     options.image_href_resolver.resolve_string = Box::new(|_: &str, _: &usvg::Options| -> Option<usvg::ImageKind> { None });
-    options.fontdb = FONTS.get_or_init(|| {
-        let mut fonts = usvg::fontdb::Database::new();
-        fonts.load_font_data(include_bytes!("../assets/fonts/Geist-SemiBold.ttf").to_vec());
-        fonts.load_font_data(include_bytes!("../assets/fonts/Geist-Bold.ttf").to_vec());
-        Arc::new(fonts)
-    }).clone();
+    options.fontdb = svg_fonts();
     let tree = usvg::Tree::from_data(bytes, &options).ok()?;
     let size = tree.size();
     let long = size.width().max(size.height());

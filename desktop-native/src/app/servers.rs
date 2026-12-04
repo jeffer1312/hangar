@@ -145,7 +145,7 @@ async fn run_list(api: Api, key: String, generation: u64, tx: async_channel::Sen
 impl Hangar {
     /// Um SSE de lista por servidor ligado que não é o ativo. Refeito a cada conexão: o ativo muda de lugar com os outros.
     pub(super) fn start_remote_lists(&mut self, cx: &mut Context<Self>) {
-        for task in self.remote_tasks.drain(..) { task.abort(); }
+        for (_, task) in self.remote_tasks.drain(..) { task.abort(); }
         self.remote_gen += 1;
         let active = self.server.as_deref().map(norm).unwrap_or_default();
         let wanted: Vec<ServerEntry> = self.servers.iter().filter(|s| !s.disabled && norm(&s.address) != active).cloned().collect();
@@ -179,7 +179,12 @@ impl Hangar {
             };
             list.api = Some(api.clone());
             list.scope = Some(scope);
-            self.remote_tasks.push(self.runtime.spawn(run_list(api, key, self.remote_gen, self.tx.clone())));
+            let loopback = api.is_loopback();
+            if self.window_tray.hidden && !loopback {
+                self.window_tray.remote_paused = true;
+                continue;
+            }
+            self.remote_tasks.push((loopback, self.runtime.spawn(run_list(api, key, self.remote_gen, self.tx.clone()))));
         }
         // Máquina nova ou reconectada já conta como "No PC" sem esperar o próximo sinal.
         self.presence_beat();
@@ -278,8 +283,9 @@ impl Hangar {
             }
         }
         if !changed { return (false, gone); }
-        self.redraw(panes::Area::Nav, cx);
-        cx.notify();
+        if !self.window_tray.hidden {
+            self.notify_areas(panes::AreaSet::NAV, cx);
+        }
         (true, gone)
     }
 

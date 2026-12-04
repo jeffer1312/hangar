@@ -7,7 +7,79 @@ use super::Hangar;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Area { Nav, Conversation, Bottom, Side, Top, Dictation }
 
-pub(super) struct Pane { hangar: WeakEntity<Hangar>, area: Area, _observe: Option<Subscription> }
+const ALL_AREAS: [Area; 6] = [Area::Nav, Area::Conversation, Area::Bottom, Area::Side, Area::Top, Area::Dictation];
+
+/// Conjunto de áreas a invalidar numa notificação roteada.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AreaSet(u8);
+
+impl AreaSet {
+    pub(super) const NONE: Self = Self(0);
+    pub(super) const NAV: Self = Self(1 << 0);
+    pub(super) const CONVERSATION: Self = Self(1 << 1);
+    pub(super) const BOTTOM: Self = Self(1 << 2);
+    pub(super) const SIDE: Self = Self(1 << 3);
+    pub(super) const TOP: Self = Self(1 << 4);
+    pub(super) const DICTATION: Self = Self(1 << 5);
+    pub(super) const ALL: Self = Self(0b0011_1111);
+
+    pub(super) const fn from_area(area: Area) -> Self {
+        match area {
+            Area::Nav => Self::NAV,
+            Area::Conversation => Self::CONVERSATION,
+            Area::Bottom => Self::BOTTOM,
+            Area::Side => Self::SIDE,
+            Area::Top => Self::TOP,
+            Area::Dictation => Self::DICTATION,
+        }
+    }
+
+    pub(super) const fn contains(self, area: Area) -> bool {
+        (self.0 & Self::from_area(area).0) != 0
+    }
+
+    pub(super) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl std::ops::BitOr for AreaSet {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self::Output { self.union(rhs) }
+}
+
+impl std::ops::BitOrAssign for AreaSet {
+    fn bitor_assign(&mut self, rhs: Self) { self.0 |= rhs.0; }
+}
+
+/// Roteamento do próximo `cx.notify()` do `Hangar`: permite invalidar só as áreas afetadas sem perder o fallback global
+/// de `cx.notify()` direto (mudança de tema, idioma, sessão, configurações).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NotifyRoute {
+    #[default]
+    DefaultAll,
+    Scoped(AreaSet),
+    ForcedAll,
+}
+
+impl NotifyRoute {
+    fn scope(self, areas: AreaSet) -> Self {
+        match self {
+            Self::DefaultAll => Self::Scoped(areas),
+            Self::Scoped(prev) => Self::Scoped(prev | areas),
+            Self::ForcedAll => Self::ForcedAll,
+        }
+    }
+
+    fn resolve(self) -> AreaSet {
+        match self {
+            Self::DefaultAll | Self::ForcedAll => AreaSet::ALL,
+            Self::Scoped(areas) => areas,
+        }
+    }
+}
+
+pub(super) struct Pane { hangar: WeakEntity<Hangar>, area: Area }
 
 pub(super) struct Panes {
     pub nav: Entity<Pane>,
@@ -16,6 +88,8 @@ pub(super) struct Panes {
     pub side: Entity<Pane>,
     pub top: Entity<Pane>,
     pub dictation: Entity<Pane>,
+    route: Rc<Cell<NotifyRoute>>,
+    _router: Subscription,
     /// O `beside` da barra do app no último desenho: vem de medidas da raiz que mudam sem aviso (painel deslizando).
     pub top_beside: Cell<Option<f32>>,
     /// Altura medida da faixa de baixo: a view guardada precisa de altura definida, e o compositor cresce com o texto.
@@ -45,15 +119,26 @@ pub(super) type MarkPlaces = Rc<RefCell<Vec<MarkPlace>>>;
 impl Panes {
     pub fn new(cx: &mut Context<Hangar>) -> Self {
         let hangar = cx.entity();
-        let mut pane = |area: Area| cx.new(|cx| Pane {
-            hangar: hangar.downgrade(), area,
-            // A view guardada não enxerga o `notify` do `Hangar`, que é ancestral dela: sem isto, o que mudou nele não
-            // chegaria à área.
-            _observe: Some(cx.observe(&hangar, |_, _, cx| cx.notify())),
+        let mut pane = |area: Area| cx.new(|_| Pane { hangar: hangar.downgrade(), area });
+        let (nav, conversation, bottom, side, top, dictation) = (
+            pane(Area::Nav), pane(Area::Conversation), pane(Area::Bottom),
+            pane(Area::Side), pane(Area::Top), pane(Area::Dictation),
+        );
+        let ids = [nav.entity_id(), conversation.entity_id(), bottom.entity_id(), side.entity_id(), top.entity_id(), dictation.entity_id()];
+        let route = Rc::new(Cell::new(NotifyRoute::DefaultAll));
+        let route_cb = route.clone();
+        // Um único roteador por janela no lugar de 6 `cx.observe(&hangar)` independentes: notificações roteadas por
+        // `notify_areas`/`notify_root` acordam só as áreas realmente afetadas, preservando a geração das demais para o `tour/`.
+        let _router = cx.observe(&hangar, move |_, _, cx| {
+            let targets = route_cb.replace(NotifyRoute::DefaultAll).resolve();
+            for (area, id) in ALL_AREAS.into_iter().zip(ids) {
+                if targets.contains(area) {
+                    App::notify(cx, id);
+                }
+            }
         });
         Self {
-            nav: pane(Area::Nav), conversation: pane(Area::Conversation), bottom: pane(Area::Bottom), side: pane(Area::Side),
-            top: pane(Area::Top), dictation: pane(Area::Dictation), top_beside: Cell::new(None),
+            nav, conversation, bottom, side, top, dictation, route, _router, top_beside: Cell::new(None),
             bottom_height: Rc::new(Cell::new(120.)), column_height: Rc::new(Cell::new(0.)), vault_height: Rc::new(Cell::new(0.)),
             docked_term: Cell::new(0.), marks: Rc::default(),
         }
@@ -151,6 +236,23 @@ impl Hangar {
     pub(super) fn redraw(&self, area: Area, cx: &mut Context<Self>) {
         // Notificar pelo id, sem `update`: chamado de dentro do desenho da própria área, o `update` dela entra em pânico.
         App::notify(cx, self.pane(area).entity_id());
+    }
+
+    /// Redesenha a raiz e apenas as áreas em `areas`, mantendo as demais em cache (e preservando suas âncoras do `tour/`).
+    pub(super) fn notify_areas(&self, areas: AreaSet, cx: &mut Context<Self>) {
+        self.panes.route.set(self.panes.route.get().scope(areas));
+        cx.notify();
+    }
+
+    /// Redesenha apenas a raiz (`Hangar`: cabeçalho, popups, diálogos, terminal, tour), mantendo as 6 áreas em cache.
+    pub(super) fn notify_root(&self, cx: &mut Context<Self>) {
+        self.notify_areas(AreaSet::NONE, cx);
+    }
+
+    /// Invalidação global explícita: garante que um `notify_areas` posterior no mesmo ciclo não rebaixe o broadcast.
+    pub(super) fn notify_all(&self, cx: &mut Context<Self>) {
+        self.panes.route.set(NotifyRoute::ForcedAll);
+        cx.notify();
     }
 
     /// A faixa de baixo ancorada no pé da caixa: crescendo, ela sobe por cima da conversa no mesmo quadro, e a medida
@@ -321,5 +423,33 @@ impl Element for FloatingMark {
         for (child, clip) in state {
             window.with_content_mask(Some(ContentMask { bounds: *clip }), |window| child.paint(window, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Area, AreaSet, NotifyRoute};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn scoped_notifications_accumulate_without_waking_unrelated_areas() {
+        let route = NotifyRoute::DefaultAll
+            .scope(AreaSet::NAV)
+            .scope(AreaSet::SIDE);
+        let targets = route.resolve();
+        assert!(targets.contains(Area::Nav));
+        assert!(targets.contains(Area::Side));
+        assert!(!targets.contains(Area::Conversation));
+        assert!(!targets.contains(Area::Bottom));
+        assert!(!targets.contains(Area::Top));
+        assert!(!targets.contains(Area::Dictation));
+    }
+
+    #[test]
+    fn forced_all_is_never_downgraded_by_subsequent_scoped_notify() {
+        let route = NotifyRoute::ForcedAll.scope(AreaSet::NAV);
+        assert_eq!(route.resolve(), AreaSet::ALL);
+        assert_eq!(NotifyRoute::DefaultAll.resolve(), AreaSet::ALL);
+        assert_eq!(NotifyRoute::DefaultAll.scope(AreaSet::NONE).resolve(), AreaSet::NONE);
     }
 }

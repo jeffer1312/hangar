@@ -867,8 +867,7 @@ impl Hangar {
 
     fn cancel_dictation_countdown(&mut self, cx: &mut Context<Self>) {
         if self.dictation.countdown.take().is_some() {
-            self.redraw(panes::Area::Bottom, cx);
-            cx.notify();
+            self.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx);
         }
     }
 
@@ -1038,12 +1037,12 @@ impl Hangar {
                         if !matches!(keep, Ok(true)) { break; }
                     }
                     // A pílula mora na raiz: quem encerrou a gravação pode ter redesenhado só a própria área.
-                    let _ = this.update_in(cx, |_, _, cx| cx.notify());
+                    let _ = this.update_in(cx, |this, _, cx| this.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx));
                 }).detach();
             }
             Err(error) => window.push_notification(Notification::error(Self::dictation_failure(&error)), cx),
         }
-        cx.notify();
+        self.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx);
     }
 
     pub(super) fn transcribe_file(&mut self, key: &SessionKey, filename: String, bytes: Vec<u8>, cx: &mut Context<Self>) -> Result<(), String> {
@@ -1187,8 +1186,7 @@ impl Hangar {
                     if this.dictation.seq != seq || this.dictation.countdown != Some(deadline)
                         || this.dictation.owner.is_none() || this.dictation.owner != this.dictation_owner(cx) { return false; }
                     if Instant::now() < deadline {
-                        this.redraw(panes::Area::Bottom, cx);
-                        cx.notify();
+                        this.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx);
                         return true;
                     }
                     this.dictation.countdown = None;
@@ -1206,15 +1204,13 @@ impl Hangar {
                             this.dictation.error = Some(tr("dictation_auto_send_failed"));
                         }
                     }
-                    this.redraw(panes::Area::Bottom, cx);
-                    cx.notify();
+                    this.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx);
                     false
                 });
                 if !matches!(keep, Ok(true)) { break; }
             }
         }).detach();
-        self.redraw(panes::Area::Bottom, cx);
-        cx.notify();
+        self.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx);
     }
 
     fn revise_dictation(&mut self, style: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {

@@ -347,6 +347,9 @@ pub(super) struct Sidebar {
     pub(super) tab_follow: std::cell::Cell<u64>,
     /// A linha desenhada agora está trocando de seção: o avatar dela fica parado (`nav_avatar`).
     pub(super) still_avatar: std::cell::Cell<bool>,
+    /// Estado virtualizado da lista da barra lateral cheia (`gpui::list`) e as chaves do último quadro para `splice`.
+    pub(super) list: ListState,
+    pub(super) list_keys: RefCell<Vec<String>>,
     /// Desde quando cada sessão está no estado de agora (trabalhando ou esperando você), pela primeira vez que este app
     /// a viu nele: a lista não traz o início do turno.
     pub(super) state_since: std::cell::RefCell<HashMap<String, (String, Instant)>>,
@@ -355,10 +358,11 @@ pub(super) struct Sidebar {
 impl Sidebar {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Hangar>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("sidebar_filter")).clean_on_escape());
-        cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        cx.subscribe(&filter, |this, _, _: &InputEvent, cx| this.notify_areas(panes::AreaSet::NAV, cx)).detach();
         Self { filter, chip: None, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
             menu: None, menu_seq: 0, rename_seq: 0, chain: None, chain_seq: 0, focus_tab: None, remote_focus: HashMap::new(), collapse_gen: 0, button_menu: None, hover: None, last_sub: Default::default(), press_seq: 0,
-            long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), still_avatar: Default::default(), state_since: Default::default() }
+            long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), still_avatar: Default::default(),
+            list: ListState::new(0, ListAlignment::Top, px(160.)), list_keys: RefCell::new(Vec::new()), state_since: Default::default() }
     }
 
     /// Troca de servidor: o que é da conexão anterior sai; filtro e grupos recolhidos são deste computador e ficam.
@@ -793,7 +797,7 @@ impl Hangar {
 
     pub(super) fn toggle_chip(&mut self, id: String, cx: &mut Context<Self>) {
         self.sidebar.chip = if self.sidebar.chip.as_deref() == Some(id.as_str()) { None } else { Some(id) };
-        cx.notify();
+        self.notify_areas(panes::AreaSet::NAV, cx);
     }
 
     /// "Recolher todos" (`collapse`) ou "Abrir todos": só as `keys` de `collapse_all_keys`.
@@ -801,7 +805,7 @@ impl Hangar {
         set_all_collapsed(&mut self.sidebar.collapsed, &keys, collapse);
         self.sidebar.collapse_gen += 1;
         self.persist(collapsed_path(), self.sidebar.collapse_gen, &COLLAPSED_WRITTEN, self.sidebar.collapsed.clone(), "sidebar_collapse_not_saved");
-        cx.notify();
+        self.notify_areas(panes::AreaSet::NAV, cx);
     }
 
     pub(super) fn sidebar_layout(&self, cx: &App) -> Layout<'_> {
@@ -970,7 +974,7 @@ impl Hangar {
         if !self.sidebar.collapsed.remove(&key) { self.sidebar.collapsed.insert(key); }
         self.sidebar.collapse_gen += 1;
         self.persist(collapsed_path(), self.sidebar.collapse_gen, &COLLAPSED_WRITTEN, self.sidebar.collapsed.clone(), "sidebar_collapse_not_saved");
-        cx.notify();
+        self.notify_areas(panes::AreaSet::NAV, cx);
     }
 
     /// `Some` torna `lead` a principal do grupo `key`; `None` volta à escolha automática.
@@ -978,7 +982,7 @@ impl Hangar {
         match lead { Some(lead) => { self.sidebar.group_leads.insert(key, lead); } None => { self.sidebar.group_leads.remove(&key); } }
         self.sidebar.leads_gen += 1;
         self.persist(group_leads_path(), self.sidebar.leads_gen, &LEADS_WRITTEN, self.sidebar.group_leads.clone(), "sidebar_group_lead_not_saved");
-        cx.notify();
+        self.notify_areas(panes::AreaSet::NAV, cx);
     }
 
     /// Disco fora da thread da janela; a falha aparece (na próxima abertura a escolha voltaria sem explicação).
@@ -1917,9 +1921,9 @@ impl Hangar {
     /// Cabeçalho do grupo de projeto: ▾, rótulo, contagem e quantos aguardam; clicar recolhe. O `AccordionTrigger` anuncia
     /// aberto/fechado e entra no Tab com Enter e Espaço, como os disparadores das configurações.
     /// `count`: as sessões que a seção mostra, com os grupos juntados.
-    pub(super) fn render_group_header(&self, group: &Group, count: usize, awaiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let open = !self.sidebar.collapsed.contains(&group.key);
-        self.group_trigger(&group.key, &group.key, group.label.clone(), open, Some(count), awaiting, window, cx)
+    pub(super) fn render_group_header(&self, key: &str, label: String, count: usize, awaiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let open = !self.sidebar.collapsed.contains(key);
+        self.group_trigger(key, key, label, open, Some(count), awaiting, window, cx)
     }
 
     /// "Ocultas (N)": o mesmo cabeçalho, aberto quando a chave está no arquivo. `place` separa o id de foco

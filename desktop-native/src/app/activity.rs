@@ -1568,13 +1568,15 @@ impl Hangar {
         }));
     }
 
+    pub(super) fn stop_subagent_timer(&mut self) { self.act.count_timer = None; }
+
     fn should_count_subagents(&self) -> bool {
-        self.provider().0 != "codex" && self.chat.state.state == "working"
+        !self.window_tray.hidden && self.provider().0 != "codex" && self.chat.state.state == "working"
     }
 
     /// Um pedido por vez: com um em voo, a batida seguinte não pede outro.
     fn count_subagents(&mut self) {
-        if self.act.count_busy { return; }
+        if self.window_tray.hidden || self.act.count_busy { return; }
         let (Some(link), Some(key)) = (self.activity_link(), self.selected_key()) else { return };
         self.act.count_busy = true;
         let seq = self.act.count_seq;
@@ -1612,9 +1614,9 @@ impl Hangar {
                 self.act.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx));
                 for tab in &self.act.tabs { tab.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx)); }
                 if let Some(request) = self.act.pending_tab.take() { self.resolve_agent_tab(request, cx); }
-                if first || changed { self.sync_rows(cx); self.sync_activity(cx); cx.notify(); }
+                if first || changed { self.sync_rows(cx); self.sync_activity(cx); self.notify_areas(panes::AreaSet::CONVERSATION | panes::AreaSet::SIDE, cx); }
                 // Só a presença da aba e do botão depende da conta: o número dela não aparece.
-                if self.has_activity() != before { self.sync_activity(cx); cx.notify(); }
+                if self.has_activity() != before { self.sync_activity(cx); self.notify_areas(panes::AreaSet::SIDE, cx); }
                 if std::mem::take(&mut self.act.count_again) { self.count_subagents(); }
             }
             ActivityReply::List(seq, result) => self.act.view.update(cx, |view, cx| view.receive(seq, result, cx)),

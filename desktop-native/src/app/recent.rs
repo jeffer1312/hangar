@@ -359,61 +359,81 @@ impl Hangar {
             self.load_view_draft(window, cx);
         }
     }
+}
 
-    /// A seção "Recentes" da barra no modo Conversas, depois das sessões vivas. Vazia, não aparece.
-    pub(super) fn render_recents(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+/// Item leve da seção "Recentes" para a lista virtualizada da barra lateral (sem montar `AnyElement` fora da tela).
+pub(super) enum RecentItem {
+    Header,
+    Loading,
+    Error(String),
+    Entry(ArchiveEntry),
+}
+
+impl Hangar {
+    /// Descritores leves da seção "Recentes" no modo Conversas; vazia, devolve vetor vazio.
+    pub(super) fn recent_items(&self) -> Vec<RecentItem> {
         if !self.recents_shown() { return Vec::new(); }
-        let header = || div().flex().items_center().justify_between().px(px(8.)).pt(px(12.)).pb(px(6.))
-            .child(chrome::section_label(web("conversas_recentes"))).into_any_element();
         let list = &self.recents.list;
-        let entries = match &list.value {
-            None if list.loading => return vec![header(), div().id("recents-loading").role(Role::Status).aria_label(tr("loading"))
+        match &list.value {
+            None if list.loading => vec![RecentItem::Header, RecentItem::Loading],
+            None => Vec::new(),
+            Some(Err(error)) => vec![RecentItem::Header, RecentItem::Error(error.clone())],
+            Some(Ok(entries)) if entries.is_empty() => Vec::new(),
+            Some(Ok(entries)) => std::iter::once(RecentItem::Header)
+                .chain(entries.iter().cloned().map(RecentItem::Entry))
+                .collect(),
+        }
+    }
+
+    pub(super) fn render_recent_item(&self, item: &RecentItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match item {
+            RecentItem::Header => div().flex().items_center().justify_between().px(px(8.)).pt(px(12.)).pb(px(6.))
+                .child(chrome::section_label(web("conversas_recentes"))).into_any_element(),
+            RecentItem::Loading => div().id("recents-loading").role(Role::Status).aria_label(tr("loading"))
                 .flex().flex_col().gap(px(2.)).children((0..3).map(|row| div().h(px(29.)).px(px(8.)).flex().items_center()
                     .child(chrome::Skeleton::new(("recents-skeleton", row)).row(row).w(relative(0.7)).h(px(12.)).rounded(px(4.)))))
-                .into_any_element()],
-            None => return Vec::new(),
-            Some(Err(error)) => return vec![header(), div().px(px(8.)).py(px(4.)).flex().flex_col().items_start().gap(px(6.))
+                .into_any_element(),
+            RecentItem::Error(error) => div().px(px(8.)).py(px(4.)).flex().flex_col().items_start().gap(px(6.))
                 .child(div().id("recents-error").role(Role::Alert).text_xs().text_color(theme::warning()).whitespace_normal().child(error.clone()))
-                .child(Button::new("recents-retry").outline().xsmall().label(tr("retry")).disabled(list.loading)
-                    .on_click(cx.listener(|this, _, _, cx| { this.load_recents(cx); cx.notify(); })))
-                .into_any_element()],
-            Some(Ok(entries)) if entries.is_empty() => return Vec::new(),
-            Some(Ok(entries)) => entries,
-        };
-        let (_, selection, hover, _) = theme::conversation_sidebar();
-        let mut rows = vec![header()];
-        for entry in entries {
-            let on = self.reopen.as_ref().is_some_and(|r| r.session_id == entry.session_id);
-            let focus = self.recents.focus.get(&entry.session_id);
-            let title = entry.heading();
-            let label = format!("{title} · {}", entry.meta());
-            let provider = if entry.provider.is_empty() { "claude" } else { entry.provider.as_str() };
-            let (click, key) = (entry.clone(), entry.clone());
-            rows.push(div().id(SharedString::from(format!("recent-row-{}", entry.session_id))).flex_shrink_0().h(px(29.))
-                .px(px(8.)).py(px(6.)).flex().items_center().gap(px(4.)).rounded(px(8.)).text_color(theme::text()).cursor_pointer()
-                .when_some(focus, |el, focus| el.track_focus(focus))
-                .when(focus.is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
-                .when(on, |el| el.bg(selection))
-                .when(!on, |el| el.hover(|el| el.bg(hover)))
-                .role(Role::Button).aria_selected(on).aria_label(label.clone())
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
-                // O balão no lugar do ponto de estado: conversa sem sessão viva não tem estado.
-                .child(div().size(px(13.)).flex_shrink_0().flex().items_center().justify_center()
-                    .child(chrome::small_icon(IconName::MessageCircle, 12., theme::muted())))
-                .child(badge(agent_name(provider).to_owned(), theme::muted()))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).child(title))
-                .child(div().flex_shrink_0().text_size(px(11.)).line_height(px(14.)).text_color(theme::muted())
-                    .child(super::side::ago(chrono::Local::now().timestamp() as f64 - entry.mtime)))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_closed(click.clone(), window, cx)))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    if !matches!(event.keystroke.key.as_str(), "enter" | "space") { return; }
-                    this.open_closed(key.clone(), window, cx);
-                    cx.stop_propagation();
-                }))
-                .into_any_element());
+                .child(Button::new("recents-retry").outline().xsmall().label(tr("retry")).disabled(self.recents.list.loading)
+                    .on_click(cx.listener(|this, _, _, cx| { this.load_recents(cx); this.notify_areas(panes::AreaSet::NAV, cx); })))
+                .into_any_element(),
+            RecentItem::Entry(entry) => {
+                let (_, selection, hover, _) = theme::conversation_sidebar();
+                let on = self.reopen.as_ref().is_some_and(|r| r.session_id == entry.session_id);
+                let focus = self.recents.focus.get(&entry.session_id);
+                let title = entry.heading();
+                let label = format!("{title} · {}", entry.meta());
+                let provider = if entry.provider.is_empty() { "claude" } else { entry.provider.as_str() };
+                let (click, key) = (entry.clone(), entry.clone());
+                div().id(SharedString::from(format!("recent-row-{}", entry.session_id))).flex_shrink_0().h(px(29.))
+                    .px(px(8.)).py(px(6.)).flex().items_center().gap(px(4.)).rounded(px(8.)).text_color(theme::text()).cursor_pointer()
+                    .when_some(focus, |el, focus| el.track_focus(focus))
+                    .when(focus.is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
+                    .when(on, |el| el.bg(selection))
+                    .when(!on, |el| el.hover(|el| el.bg(hover)))
+                    .role(Role::Button).aria_selected(on).aria_label(label.clone())
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
+                    // O balão no lugar do ponto de estado: conversa sem sessão viva não tem estado.
+                    .child(div().size(px(13.)).flex_shrink_0().flex().items_center().justify_center()
+                        .child(chrome::small_icon(IconName::MessageCircle, 12., theme::muted())))
+                    .child(badge(agent_name(provider).to_owned(), theme::muted()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).child(title))
+                    .child(div().flex_shrink_0().text_size(px(11.)).line_height(px(14.)).text_color(theme::muted())
+                        .child(super::side::ago(chrono::Local::now().timestamp() as f64 - entry.mtime)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_closed(click.clone(), window, cx)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if !matches!(event.keystroke.key.as_str(), "enter" | "space") { return; }
+                        this.open_closed(key.clone(), window, cx);
+                        cx.stop_propagation();
+                    }))
+                    .into_any_element()
+            }
         }
-        rows
     }
+}
+
+impl Hangar {
 
     /// A conversa fechada aberta: o histórico somente leitura e o compositor normal embaixo.
     pub(super) fn render_reopen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -317,11 +317,11 @@ impl Hangar {
         let dismiss = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             this.close_popups();
             cx.stop_propagation();
-            cx.notify();
+            this.notify_root(cx);
         });
         let close = cx.listener(|this, _: &(), _, cx| {
             this.close_popups();
-            cx.notify();
+            this.notify_root(cx);
         });
         Some(layer(trigger, placement, align, surface, visible, leaving, card, dismiss, close))
     }
