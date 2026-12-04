@@ -14,6 +14,7 @@ vi.mock('react-native-mmkv', () => ({
 }));
 import { useServers } from './servers';
 import { useSessions, _resetSessionsForTests, markLeavingPair, setPairNotice, setMachineDiscovery } from './sessions';
+import { BOOT_SNAPSHOT_KEY, saveBootSnapshot } from './bootSnapshot';
 import { workReviewSummaries } from '../features/workReview/summaries';
 
 const avisos: string[] = [];
@@ -94,9 +95,9 @@ function fakeCreateEventSource(url: string, opts: { withCredentials: boolean; he
 
 beforeEach(() => {
   created = [];
+  memory.clear();
   _resetSessionsForTests();
   _resetRotasForTests();
-  memory.clear();
   definirArmazem(cooldownStorage);
   fetchMock = vi.fn(async () => response([]));
   vi.stubGlobal('fetch', fetchMock);
@@ -1905,6 +1906,165 @@ describe('pares de fora', () => {
     for (let i = 0; i < 4; i++) await settle();
     expect(useServers.getState().servers.find((s) => s.ephemeral)?.inviteEnded).toBe(true);
     expect(created.filter((e) => e.url.startsWith(CASA))).toHaveLength(0);
+    rel();
+  });
+});
+
+describe('warm resume especulativo e snapshot de boot', () => {
+  test('socket meio aberto no warm resume recupera pela segunda sonda com Connection: close sem piscar erro', async () => {
+    vi.useFakeTimers();
+    const initial = [{ name: 's1', state: 'idle' }];
+    fetchMock.mockResolvedValueOnce(response(initial));
+    const rel = useSessions.getState().retain();
+    await settle();
+    expect(useSessions.getState().rows.map((r) => r.name)).toEqual(['s1']);
+
+    useSessions.getState().setForeground(false);
+
+    const hung = deferred<Response>();
+    const fresh = deferred<Response>();
+    fetchMock.mockReturnValueOnce(hung.promise).mockReturnValueOnce(fresh.promise);
+
+    useSessions.getState().setForeground(true);
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(useSessions.getState().byServer[0].error).toBeNull();
+    expect(useSessions.getState().rows.map((r) => r.name)).toEqual(['s1']);
+
+    await vi.advanceTimersByTimeAsync(600);
+    await settle();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const secondInit = fetchMock.mock.calls[2][1] as RequestInit;
+    expect(secondInit.headers).toMatchObject({ Connection: 'close', 'Cache-Control': 'no-cache' });
+
+    fresh.resolve(response([{ name: 's1', state: 'idle' }, { name: 's2', state: 'working' }]));
+    await settle();
+
+    expect((fetchMock.mock.calls[1][1] as RequestInit).signal?.aborted).toBe(true);
+    expect(useSessions.getState().byServer[0].error).toBeNull();
+    expect(useSessions.getState().rows.map((r) => r.name).sort()).toEqual(['s1', 's2']);
+    rel();
+  });
+
+  test('hidrata snapshot MMKV no Frame 0 com loaded=false e substitui quando a lista ao vivo chega', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const server = { id: 'srv1', label: 'Casa', baseUrl: 'http://localhost:8765', token: 'tok' };
+    saveBootSnapshot(
+      prefs,
+      [server],
+      new Map([['srv1', { sessions: [{ name: 'cached-session', state: 'idle', last_activity: 50 }], error: null }]]),
+      1_700_000_000_000,
+    );
+    useServers.setState({ servers: [], activeId: null, ready: false });
+    _resetSessionsForTests({ reloadSnapshot: true });
+
+    expect(useSessions.getState().rows.map((r) => r.name)).toEqual(['cached-session']);
+    expect(useSessions.getState().byServer[0].loaded).toBe(false);
+    expect(useSessions.getState().loading).toBe(false);
+
+    const live = deferred<Response>();
+    fetchMock.mockReturnValueOnce(live.promise);
+    const rel = useSessions.getState().retain();
+    await settle();
+    // Ainda antes de SecureStore resolver: mantém o snapshot visível sem apagar para tela vazia.
+    expect(useSessions.getState().rows.map((r) => r.name)).toEqual(['cached-session']);
+
+    // SecureStore resolveu, mas rede ainda está em voo: snapshot continua visível com loaded=false.
+    useServers.setState({ servers: [server], activeId: server.id, ready: true });
+    await settle();
+    expect(useSessions.getState().rows.map((r) => r.name)).toEqual(['cached-session']);
+    expect(useSessions.getState().byServer[0].loaded).toBe(false);
+
+    // Resposta ao vivo chegou: substitui snapshot, marca loaded=true e atualiza o MMKV na pausa.
+    live.resolve(response([{ name: 'live-session', state: 'working', last_activity: 100 }]));
+    await settle();
+    expect(useSessions.getState().rows.map((r) => r.name)).toEqual(['live-session']);
+    expect(useSessions.getState().byServer[0].loaded).toBe(true);
+
+    useSessions.getState().setForeground(false);
+    expect(prefs.getString(BOOT_SNAPSHOT_KEY)).toContain('live-session');
+    rel();
+  });
+
+  test('limpa snapshot quando ready=true e não há servidores salvos', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const server = { id: 'srv1', label: 'Casa', baseUrl: 'http://10.0.0.1:8765', token: 'tok' };
+    saveBootSnapshot(
+      prefs,
+      [server],
+      new Map([['srv1', { sessions: [{ name: 'old', state: 'idle' }], error: null }]]),
+      1_700_000_000_000,
+    );
+    useServers.setState({ servers: [], activeId: null, ready: false });
+    _resetSessionsForTests({ reloadSnapshot: true });
+    expect(useSessions.getState().rows).toHaveLength(1);
+
+    const rel = useSessions.getState().retain();
+    useServers.setState({ servers: [], activeId: null, ready: true });
+    await settle();
+
+    expect(useSessions.getState().rows).toEqual([]);
+    expect(prefs.getString(BOOT_SNAPSHOT_KEY)).toBeUndefined();
+    rel();
+  });
+
+  test('401 ou remoção de servidor limpa imediatamente o snapshot dele no MMKV', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    fetchMock.mockResolvedValueOnce(response([{ name: 'secreta', state: 'idle', last_activity: 100 }]));
+    const rel = useSessions.getState().retain();
+    await settle();
+    useSessions.getState().setForeground(false);
+    expect(prefs.getString(BOOT_SNAPSHOT_KEY)).toContain('secreta');
+
+    // Servidor removido: snapshot precisa sumir na hora.
+    useServers.setState({ servers: [], activeId: null, ready: true });
+    await settle();
+    expect(prefs.getString(BOOT_SNAPSHOT_KEY)).toBeUndefined();
+
+    // 403 em servidor cadastrado: snapshot dele também é limpo na hora.
+    const s = { id: 'srv1', label: 'srv1', baseUrl: 'http://localhost:8765', token: 'tok' };
+    saveBootSnapshot(prefs, [s], new Map([['srv1', { sessions: [{ name: 'antiga', state: 'idle' }], error: null }]]), 1_700_000_000_000);
+    useServers.setState({ servers: [s], activeId: s.id, ready: true });
+    fetchMock.mockResolvedValueOnce(response({ detail: 'forbidden' }, 403));
+    useSessions.getState().setForeground(true);
+    await settle();
+    expect(prefs.getString(BOOT_SNAPSHOT_KEY)).toBeUndefined();
+    rel();
+  });
+
+  test('gravação parcial com 2 servidores preserva o snapshot do servidor que ainda não respondeu', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const s1 = { id: 'srv1', label: 'LAN', baseUrl: 'http://localhost:8765', token: 'tok1' };
+    const s2 = { id: 'srv2', label: 'Remota', baseUrl: 'http://localhost:8766', token: 'tok2' };
+    saveBootSnapshot(
+      prefs,
+      [s1, s2],
+      new Map([
+        ['srv1', { sessions: [{ name: 'lan-old', state: 'idle' }], error: null }],
+        ['srv2', { sessions: [{ name: 'remota-cache', state: 'idle' }], error: null }],
+      ]),
+      1_700_000_000_000,
+    );
+    useServers.setState({ servers: [s1, s2], activeId: s1.id, ready: true });
+    _resetSessionsForTests({ reloadSnapshot: true });
+
+    const slow = deferred<Response>();
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes(':8765/api/sessions')) return Promise.resolve(response([{ name: 'lan-live', state: 'working' }]));
+      return slow.promise;
+    });
+
+    const rel = useSessions.getState().retain();
+    await settle();
+    // Pausa antes de srv2 responder: flush do snapshot deve manter lan-live E remota-cache.
+    useSessions.getState().setForeground(false);
+    const saved = prefs.getString(BOOT_SNAPSHOT_KEY);
+    expect(saved).toContain('lan-live');
+    expect(saved).toContain('remota-cache');
     rel();
   });
 });

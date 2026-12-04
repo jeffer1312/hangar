@@ -10,6 +10,9 @@ import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/wo
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
 import * as m from '../paraglide/messages';
 import { appStartedAt } from '../net/appStart';
+import { prefs } from './prefs';
+import { clearBootSnapshot, loadBootSnapshot, saveBootSnapshot, type BootSnapshot } from './bootSnapshot';
+import { raceWarmProbe } from './warmResumeProbe';
 
 // Store vivo da lista de sessões — porte de frontend/src/lib/sessionsStore.svelte.ts
 // para zustand. Um EventSource por servidor, refcount compartilhado, agregação via
@@ -93,9 +96,14 @@ const PARKED_CHECK_MS = 300_000;
 const PARKED_CHECK_TIMEOUT_MS = 15_000;
 let parkedCheckTimer: ReturnType<typeof setTimeout> | undefined;
 const refused = new Map<string, number>();
+const warmResumePending = new Set<string>();
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let hidden = new Map<string, string | null>();
 let serversCache: Server[] = [];
+let bootSnapshot: BootSnapshot | null = loadBootSnapshot(prefs);
+let snapshotSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let snapshotDirty = false;
+const SNAPSHOT_SAVE_DEBOUNCE_MS = 1_500;
 let refs = 0;
 let foreground = true;
 let generation = 0;
@@ -164,7 +172,113 @@ function disconnect(id: string, abortPending = true) {
   esquecerRota(id);
 }
 
+function mergedSnapshotSlots(): Map<string, Slot> {
+  const merged = new Map<string, Slot>();
+  for (const s of serversCache) {
+    if (refused.has(s.id)) continue;
+    const live = slots.get(s.id);
+    if (live?.sessions != null) {
+      merged.set(s.id, live);
+      continue;
+    }
+    const pending = bootSnapshot?.byServer[s.id];
+    if (!live && pending?.length) {
+      merged.set(s.id, { sessions: pending, error: null });
+    }
+  }
+  return merged;
+}
+
+function persistSnapshotNow() {
+  if (snapshotSaveTimer !== undefined) {
+    clearTimeout(snapshotSaveTimer);
+    snapshotSaveTimer = undefined;
+  }
+  snapshotDirty = false;
+  saveBootSnapshot(prefs, serversCache, mergedSnapshotSlots());
+}
+
+function flushSnapshotSave() {
+  if (snapshotSaveTimer !== undefined) {
+    clearTimeout(snapshotSaveTimer);
+    snapshotSaveTimer = undefined;
+  }
+  if (!snapshotDirty) return;
+  snapshotDirty = false;
+  saveBootSnapshot(prefs, serversCache, mergedSnapshotSlots());
+}
+
+function scheduleSnapshotSave() {
+  snapshotDirty = true;
+  if (snapshotSaveTimer !== undefined) return;
+  snapshotSaveTimer = setTimeout(() => {
+    snapshotSaveTimer = undefined;
+    if (!snapshotDirty) return;
+    snapshotDirty = false;
+    saveBootSnapshot(prefs, serversCache, mergedSnapshotSlots());
+  }, SNAPSHOT_SAVE_DEBOUNCE_MS);
+}
+
+function dropServerFromSnapshot(id: string) {
+  if (bootSnapshot) {
+    delete bootSnapshot.byServer[id];
+    if (Object.keys(bootSnapshot.byServer).length === 0) bootSnapshot = null;
+  }
+  persistSnapshotNow();
+}
+
+function snapshotOverlay(ready: boolean): { servers: Server[]; slots: Map<string, Slot>; fromSnapshot: Set<string> } | null {
+  if (!bootSnapshot) return null;
+  if (!ready && serversCache.length === 0) {
+    const servers: Server[] = bootSnapshot.servers.map((s) => ({ ...s, token: '' }));
+    const overlaySlots = new Map<string, Slot>();
+    const fromSnapshot = new Set<string>();
+    for (const s of servers) {
+      const list = bootSnapshot.byServer[s.id];
+      if (!list?.length) continue;
+      overlaySlots.set(s.id, { sessions: list, error: null });
+      fromSnapshot.add(s.id);
+    }
+    return fromSnapshot.size > 0 ? { servers, slots: overlaySlots, fromSnapshot } : null;
+  }
+  if (ready && serversCache.length === 0) {
+    bootSnapshot = null;
+    clearBootSnapshot(prefs);
+    return null;
+  }
+  const fromSnapshot = new Set<string>();
+  const overlaySlots = new Map<string, Slot>(slots);
+  for (const id of Object.keys(bootSnapshot.byServer)) {
+    if (!serversCache.some((s) => s.id === id) || slots.has(id)) {
+      delete bootSnapshot.byServer[id];
+      continue;
+    }
+    const list = bootSnapshot.byServer[id];
+    if (list?.length) {
+      overlaySlots.set(id, { sessions: list, error: null });
+      fromSnapshot.add(id);
+    }
+  }
+  if (fromSnapshot.size === 0) {
+    bootSnapshot = null;
+    return null;
+  }
+  return { servers: serversCache, slots: overlaySlots, fromSnapshot };
+}
+
+function initialBootState(): Pick<SessionsState, 'rows' | 'byServer' | 'byServerRecord' | 'loading'> {
+  if (!bootSnapshot) return { rows: [], byServer: [], byServerRecord: {}, loading: false };
+  const overlay = snapshotOverlay(false);
+  if (!overlay) return { rows: [], byServer: [], byServerRecord: {}, loading: false };
+  const agg = aggregateSessions(overlay.servers, overlay.slots, hidden);
+  const byServer = agg.byServer.map((b) => ({ ...b, loaded: false }));
+  const byServerRecord: Record<string, AggSession[]> = {};
+  for (const b of byServer) byServerRecord[b.server.id] = b.sessions;
+  return { rows: agg.rows, byServer, byServerRecord, loading: false };
+}
+
 function pause() {
+  flushSnapshotSave();
   generation++;
   clearTimeout(parkedCheckTimer);
   parkedCheckTimer = undefined;
@@ -293,7 +407,17 @@ function stabilizeRows(agg: { rows: AggSession[]; byServer: ServerBucket[] }) {
 
 function recompute(set: (p: Partial<SessionsState>) => void) {
   hidden = sweepHidden(hidden, slots);
-  const agg = aggregateSessions(serversCache, slots, hidden);
+  const overlay = snapshotOverlay(useServers.getState().ready);
+  const rawAgg = overlay
+    ? aggregateSessions(overlay.servers, overlay.slots, hidden)
+    : aggregateSessions(serversCache, slots, hidden);
+  const agg = overlay
+    ? {
+        ...rawAgg,
+        byServer: rawAgg.byServer.map((b) => (overlay.fromSnapshot.has(b.server.id) ? { ...b, loaded: false } : b)),
+        loading: rawAgg.rows.length > 0 ? false : rawAgg.loading,
+      }
+    : rawAgg;
   aggCache = { ...stabilizeRows(placeExternalRows(agg)), loading: agg.loading };
   const answered = new Set<string>();
   const known = new Set<string>();
@@ -315,6 +439,7 @@ function recompute(set: (p: Partial<SessionsState>) => void) {
     }
   }
   trackSessionSummaries(trackedRows ?? aggCache.rows, answered, known);
+  if (answered.size > 0) scheduleSnapshotSave();
   const byServerRecord: Record<string, AggSession[]> = {};
   for (const b of aggCache.byServer) byServerRecord[b.server.id] = b.sessions;
   const tags: Record<string, TagsEvent> = {};
@@ -496,13 +621,17 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (useServers.getState().servers.some((server) => server.id === s.id && server.token === s.token)) {
         refused.set(s.id, status);
         slots.set(s.id, { sessions: null, error: refusedError(status) });
+        dropServerFromSnapshot(s.id);
         recompute(set);
+      } else {
+        dropServerFromSnapshot(s.id);
       }
       return true;
     }
     if (status === 403) {
       refused.set(s.id, status);
       slots.set(s.id, { sessions: null, error: refusedError(status) });
+      dropServerFromSnapshot(s.id);
       recompute(set);
       return true;
     }
@@ -536,9 +665,26 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     if (!isCurrent(attempt)) return;
     let httpResponse = false;
     const inicio = Date.now();
+    const warmRace = warmResumePending.delete(s.id);
     try {
-      const response = await probeServerResponse(s, '/api/sessions', { signal: comTeto(attempt.abort.signal, 4000) });
+      const probeSignal = comTeto(attempt.abort.signal, 4000);
+      type ProbeOutcome = { response: Response; sessions?: SessionInfo[] };
+      // Lê o corpo JSON ainda sob o teto da sonda/corrida: no Android/iOS, cabeçalho recebido com
+      // corpo travado não dispara timeout nativo e deixaria `connecting` preso indefinidamente.
+      const readProbe = async (signal: AbortSignal, headers?: Record<string, string>): Promise<ProbeOutcome> => {
+        const response = await probeServerResponse(s, '/api/sessions', headers ? { signal, headers } : { signal });
+        if (!response.ok) return { response };
+        const sessions = await response.json() as SessionInfo[];
+        return { response, sessions };
+      };
+      const outcome = warmRace
+        ? await raceWarmProbe({
+            signal: probeSignal,
+            run: ({ signal, headers }) => readProbe(signal, headers),
+          })
+        : await readProbe(probeSignal);
       if (!isCurrent(attempt)) return;
+      const { response } = outcome;
       httpResponse = true;
       answered();
       if (rejected(response.status)) return;
@@ -546,8 +692,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         httpFailed(response.status === 429 ? response.headers?.get('Retry-After') : null);
         throw new Error(String(response.status));
       }
-      const sessions = await response.json() as SessionInfo[];
-      if (!isCurrent(attempt)) return;
+      const sessions = outcome.sessions;
       if (!Array.isArray(sessions)) throw new Error('invalid_sessions');
       endOutage(s.id);
       slots.set(s.id, patchSlot(slots, s.id, { sessions: reuseUnchanged(slots.get(s.id)?.sessions, sessions), error: null, keyring: undefined }));
@@ -748,8 +893,10 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       refused.delete(s.id);
     }
   }
+  let droppedServer = false;
   for (const s of previous) {
     if (!hasServer(s)) {
+      droppedServer = true;
       disconnect(s.id);
       esquecerServidor(s.id);
       failures.delete(s.id);
@@ -758,7 +905,9 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       httpRetryAt.delete(s.id);
       lastFailureHttp.delete(s.id);
       refused.delete(s.id);
+      warmResumePending.delete(s.id);
       slots.delete(s.id);
+      if (bootSnapshot) delete bootSnapshot.byServer[s.id];
       // Mesmo id com outro token ou endereço: o pedido antigo não é desta conexão.
       vaultRaw.delete(s.id);
       integrationApprovalsRaw.delete(s.id);
@@ -771,6 +920,10 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       disconnect(s.id);
       slots.delete(s.id);
     }
+  }
+  if (droppedServer) {
+    if (bootSnapshot && Object.keys(bootSnapshot.byServer).length === 0) bootSnapshot = null;
+    persistSnapshotNow();
   }
   if (activeId !== state.activeId) {
     activeId = state.activeId;
@@ -821,6 +974,7 @@ function stop(set: (p: Partial<SessionsState>) => void) {
   unsubRecovered?.();
   unsubRecovered = null;
   pause();
+  bootSnapshot = null;
   slots.clear();
   vaultRaw.clear();
   integrationApprovalsRaw.clear();
@@ -835,16 +989,18 @@ function stop(set: (p: Partial<SessionsState>) => void) {
   recompute(set);
 }
 
-export const useSessions = create<SessionsState>((set, get) => ({
-  rows: [],
-  byServer: [],
-  byServerRecord: {},
+export const useSessions = create<SessionsState>((set, get) => {
+  const initial = initialBootState();
+  return {
+  rows: initial.rows,
+  byServer: initial.byServer,
+  byServerRecord: initial.byServerRecord,
   vault: {},
   integrationApprovals: {},
   whatsappOutbox: {},
   tags: {},
   noticeIgnores: {},
-  loading: false,
+  loading: initial.loading,
   servers: [],
   retain() {
     if (++refs === 1) start(get, set);
@@ -886,6 +1042,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
           retentarAgora(s.id);
           retryAt.delete(s.id);
         }
+        if (listAnswering(s.id)) warmResumePending.add(s.id);
       }
       connect(serversCache, get, set);
       scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
@@ -903,7 +1060,8 @@ export const useSessions = create<SessionsState>((set, get) => ({
     hidden.delete(`${serverId}::${name}`);
     recompute(set);
   },
-}));
+  };
+});
 
 /** Guarda a lista de avisos ignorados de um servidor; a mesma lista não troca o objeto. */
 export function setNoticeIgnores(serverId: string, keys: string[]) {
@@ -913,7 +1071,12 @@ export function setNoticeIgnores(serverId: string, keys: string[]) {
 }
 
 // expõe reset apenas para testes (isso não vai para produção)
-export function _resetSessionsForTests() {
+export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
+  if (snapshotSaveTimer !== undefined) {
+    clearTimeout(snapshotSaveTimer);
+    snapshotSaveTimer = undefined;
+  }
+  snapshotDirty = false;
   pause();
   connecting.clear();
   foreground = true;
@@ -924,6 +1087,7 @@ export function _resetSessionsForTests() {
   httpRetryAt.clear();
   lastFailureHttp.clear();
   refused.clear();
+  warmResumePending.clear();
   streams.clear();
   slots.clear();
   vaultRaw.clear();
@@ -934,6 +1098,12 @@ export function _resetSessionsForTests() {
   clearKeptRowSummaries();
   hidden = new Map<string, string | null>();
   serversCache = [];
+  if (options?.reloadSnapshot) {
+    bootSnapshot = loadBootSnapshot(prefs);
+  } else {
+    bootSnapshot = null;
+    clearBootSnapshot(prefs);
+  }
   aggCache = { rows: [], byServer: [], loading: false };
   stableRows = new Map();
   pairSync.reset();
@@ -951,5 +1121,6 @@ export function _resetSessionsForTests() {
   _limparEsfriamentoParaTestes();
   definirArmazem(null);
   configureCooldown();
-  useSessions.setState({ rows: [], byServer: [], byServerRecord: {}, vault: {}, integrationApprovals: {}, whatsappOutbox: {}, tags: {}, noticeIgnores: {}, loading: false, servers: [] });
+  const initial = initialBootState();
+  useSessions.setState({ rows: initial.rows, byServer: initial.byServer, byServerRecord: initial.byServerRecord, vault: {}, integrationApprovals: {}, whatsappOutbox: {}, tags: {}, noticeIgnores: {}, loading: initial.loading, servers: [] });
 }

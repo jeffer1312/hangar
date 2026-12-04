@@ -17,6 +17,7 @@ import { TABLET_MIN_SIDE } from '../features/tablet/layout';
 import { settingsValues } from './settingsSnapshot';
 import { updateDeviceId } from '../features/updates/pending';
 import { createEventSource } from './sse';
+import { installHttpFetch } from './httpFetch';
 import { installDemoFetch, isDemoUrl, openDemoEventSource } from './demo';
 import { iniciarDiag } from './diag';
 import { deviceIdentity, deviceReady, loadDeviceId } from './deviceIdentity';
@@ -64,6 +65,7 @@ export function configureCore() {
   setPairNotice((text) => toast.aviso(text));
   configureLocale({ getLocale: locale });
   overwriteGetLocale(locale);
+  installHttpFetch();
   installDemoFetch();
   iniciarDiag(() => {
     const a = useAparencia.getState();

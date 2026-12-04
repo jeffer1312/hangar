@@ -244,12 +244,22 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   // O Composer remonta por rota (key): a origem da montagem é o destino de toda gravação dele.
   const origin = useRef({ serverId, name }).current;
-  const transcript = useSessions((s) => (s.byServerRecord?.[origin.serverId]?.find((x) => x.name === origin.name)?.jsonl
-    ?? s.rows.find((x) => x.serverId === origin.serverId && x.name === origin.name)?.jsonl) || null);
+  // Snapshot de boot mantém `loaded: false` no bucket: ignoramos `jsonl`/`lifecycle_id` até a lista
+  // ao vivo confirmar a identidade atual, evitando falsos resets de rascunho/anexo na abertura fria.
+  const transcript = useSessions((s) => {
+    const bucket = s.byServer?.find((b) => b.server.id === origin.serverId);
+    if (bucket && !bucket.loaded) return null;
+    return (s.byServerRecord?.[origin.serverId]?.find((x) => x.name === origin.name)?.jsonl
+      ?? s.rows.find((x) => x.serverId === origin.serverId && x.name === origin.name)?.jsonl) || null;
+  });
   const transcriptRef = useRef(transcript);
   // A vida separa sessões de mesmo nome que não têm transcript (Antigravity) ou ainda não o têm.
-  const life = useSessions((s) => (s.byServerRecord?.[origin.serverId]?.find((x) => x.name === origin.name)?.lifecycle_id
-    ?? s.rows.find((x) => x.serverId === origin.serverId && x.name === origin.name)?.lifecycle_id) || null);
+  const life = useSessions((s) => {
+    const bucket = s.byServer?.find((b) => b.server.id === origin.serverId);
+    if (bucket && !bucket.loaded) return null;
+    return (s.byServerRecord?.[origin.serverId]?.find((x) => x.name === origin.name)?.lifecycle_id
+      ?? s.rows.find((x) => x.serverId === origin.serverId && x.name === origin.name)?.lifecycle_id) || null;
+  });
   const lifeRef = useRef(life);
   const [boot] = useState(() => loadDraft(origin.serverId, origin.name, transcript, life));
   const draftRef = useRef<ConversationDraft | null>(boot.draft);
