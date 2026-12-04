@@ -481,7 +481,7 @@ async fn terminal_input_plugin_user_transcript_proof_ignores_entry_written_betwe
   }
   fn transcript_enqueued_after<'a>(&'a self, _mark: u64, since: f64, _text: &'a str) -> ServiceFuture<'a, bool> {
    self.seen_since.lock().unwrap().push(since);
-   let ok = self.owner_entry_ts >= since;
+   let ok = self.owner_entry_ts > (since * 1000.0).floor() / 1000.0;
    Box::pin(async move { Ok(ok) })
   }
  }
