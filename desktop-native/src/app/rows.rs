@@ -462,14 +462,6 @@ impl Hangar {
         self.render_tasks_card(row, None, None, false, tasks, window, cx)
     }
 
-    /// Lista de tarefas publicada por um mod via contrato genérico `hangar:tasks:v1:`, usando o mesmo cartão nativo.
-    pub(super) fn render_plugin_tasks(&mut self, list: &crate::plugin_ui::PluginTaskList, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let row = format!("{PLUGIN_TASKS}{}", list.id);
-        let title = (!list.title.is_empty()).then_some(list.title.as_str());
-        let note = list.note.as_deref().map(|n| (n, list.is_alert()));
-        self.render_tasks_card(&row, title, note, list.is_error(), &list.tasks, window, cx)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn render_tasks_card(&mut self, row: &str, title: Option<&str>, note: Option<(&str, bool)>, status_error: bool,
         tasks: &[Task], window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -504,7 +496,18 @@ impl Hangar {
                 .tooltip(tr(if minimized { "tasks_expand" } else { "tasks_minimize" }))
                 .accessibility_label(tr(if minimized { "tasks_expand" } else { "tasks_minimize" }))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_min.clone(), cx))));
-        let steps: Vec<AnyElement> = if minimized { Vec::new() } else { tasks.iter().map(|task| {
+        let body = (!minimized && !tasks.is_empty()).then(|| self.render_task_steps_grid(row, tasks, window, cx));
+        // Ocupa toda a largura da coluna da conversa como uma mensagem normal, dividindo os passos em colunas.
+        div().w_full().my(px(6.)).flex().flex_col().gap(px(6.)).px(px(12.)).py(px(10.)).rounded(px(12.))
+            .border_1().border_color(theme::border()).bg(theme::boxed())
+            .child(header)
+            .children(body)
+            .into_any_element()
+    }
+
+    /// Grid responsivo de passos de uma lista de tarefas, reutilizado no cartão da conversa e na gaveta do rodapé.
+    pub(super) fn render_task_steps_grid(&mut self, row: &str, tasks: &[Task], window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let steps: Vec<AnyElement> = tasks.iter().map(|task| {
             // Identidade pela chave da tarefa, nunca pela posição: uma tarefa que sai não passa o estado aberto para a vizinha.
             // Prefixo `step:` evita colisão com `{row}#min` caso um mod use `"id": "min"`.
             let key = format!("{row}#step:{}", task.key);
@@ -550,10 +553,10 @@ impl Hangar {
                 .when(open && has_description, |el| el.child(div().pl(px(28.)).pr(px(6.)).pb(px(4.)).text_size(px(12.5))
                     .text_color(theme::muted()).whitespace_normal().child(task.description.clone())))
                 .into_any_element()
-        }).collect() };
+        }).collect();
         let cols = task_columns(self.task_list_width(window), steps.len());
-        let body = if cols <= 1 {
-            div().w_full().flex().flex_col().gap(px(2.)).children(steps)
+        if cols <= 1 {
+            div().w_full().flex().flex_col().gap(px(2.)).children(steps).into_any_element()
         } else {
             let mut iter = steps.into_iter();
             let mut rows = Vec::new();
@@ -567,14 +570,8 @@ impl Hangar {
                         .children((0..pad).map(|_| div().flex_1().min_w_0())),
                 );
             }
-            div().w_full().flex().flex_col().gap(px(2.)).children(rows)
-        };
-        // Ocupa toda a largura da coluna da conversa como uma mensagem normal, dividindo os passos em colunas.
-        div().w_full().my(px(6.)).flex().flex_col().gap(px(6.)).px(px(12.)).py(px(10.)).rounded(px(12.))
-            .border_1().border_color(theme::border()).bg(theme::boxed())
-            .child(header)
-            .when(!minimized && !tasks.is_empty(), |el| el.child(body))
-            .into_any_element()
+            div().w_full().flex().flex_col().gap(px(2.)).children(rows).into_any_element()
+        }
     }
 
     /// Resposta com tabela numérica: o texto em trechos e, em cada tabela, o botão Gráfico/Tabela e, com o

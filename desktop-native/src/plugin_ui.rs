@@ -695,10 +695,16 @@ fn frame() -> Div {
 }
 
 pub fn band(tree: &Value, view: &View, max_height: f32, promote_tasks: bool) -> Option<AnyElement> {
+    let inner = band_content(tree, view, promote_tasks)?;
+    Some(frame().id("plg-band").w_full().mb(px(4.)).min_h_0().flex_shrink(1.).max_h(px(max_height)).overflow_x_hidden().overflow_y_scroll()
+        .child(inner).into_any_element())
+}
+
+/// Conteúdo interno da faixa `above-prompt` sem a moldura externa, para embutir na barra única do rodapé.
+pub fn band_content(tree: &Value, view: &View, promote_tasks: bool) -> Option<AnyElement> {
     let cleaned = visible_band(tree, promote_tasks)?;
     let c = Ctx { site: BAND_SITE, view, place: view.columns, links: Default::default() };
-    Some(frame().id("plg-band").w_full().mb(px(4.)).min_h_0().flex_shrink(1.).max_h(px(max_height)).overflow_x_hidden().overflow_y_scroll()
-        .child(node(&cleaned, &c, &Spot::root())).into_any_element())
+    Some(node(&cleaned, &c, &Spot::root()))
 }
 
 /// Minimizar é uma preferência visual do app; o painel continua aberto no mod.
