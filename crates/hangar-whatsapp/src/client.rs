@@ -47,11 +47,21 @@ pub struct Client {
 impl Client {
     pub fn new(data: PathBuf) -> Self {
         // Sem seguir redirecionamento: quem ocupar a porta velha não desvia o pedido assinado para outro lugar.
-        let http = hangar_core::net::http_client().timeout(TIMEOUT).no_proxy()
-            .redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string());
-        if let Err(error) = &http {
-            tracing::error!(%error, "whatsapp: o cliente HTTP do serviço não montou; os pedidos ao serviço vão falhar");
-        }
+        static HTTP: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+        let http = HTTP
+            .get_or_init(|| {
+                let built = hangar_core::net::http_client()
+                    .timeout(TIMEOUT)
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|e| e.to_string());
+                if let Err(error) = &built {
+                    tracing::error!(%error, "whatsapp: o cliente HTTP do serviço não montou; os pedidos ao serviço vão falhar");
+                }
+                built
+            })
+            .clone();
         Self { data, http }
     }
 

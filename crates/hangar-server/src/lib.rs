@@ -269,6 +269,16 @@ pub async fn serve_until_with_guest(
         let (readiness, transcription) = (state.startup.clone(), transcription.clone());
         async move { readiness.wait().await; if let Some(home) = std::env::home_dir() { transcription.recover_on_startup(&home).await; } }
     }));
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    let _allocator_trim = AbortOnDrop(tokio::spawn(async {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            let _ = tokio::task::spawn_blocking(trim_allocator).await;
+        }
+    }));
     if let Some(instance) = config::Config::runtime_instance().map_err(std::io::Error::other)? {
         let private = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = private.local_addr()?.port();
@@ -412,9 +422,9 @@ fn panic_line(loc: Option<&std::panic::Location<'_>>, thread: Option<&str>) -> S
     format!("pânico em {at} (thread {})", thread.unwrap_or("?"))
 }
 
-/// Fixa o limite de devolução de memória e o número máximo de arenas do glibc. Sem isso, o limite
-/// cresce sozinho depois de cada bloco grande liberado e dezenas de threads criam arenas próprias
-/// que retêm memória das leituras paralelas do índice de custos e das requisições.
+/// Fixa os limites de devolução, `mmap` direto e arenas do glibc. Sem fixar `M_MMAP_THRESHOLD`, o
+/// glibc sobe esse limite dinamicamente até 32 MiB após picos de alocação, puxando buffers grandes
+/// temporários para dentro das arenas onde qualquer objeto pequeno retido impede o trim.
 /// Em plataformas sem glibc, não faz nada.
 ///
 /// # Segurança
@@ -427,12 +437,26 @@ pub unsafe fn tune_allocator() {
     {
         unsafe extern "C" { fn mallopt(param: i32, value: i32) -> i32; }
         const M_TRIM_THRESHOLD: i32 = -1;
+        const M_MMAP_THRESHOLD: i32 = -3;
         const M_ARENA_MAX: i32 = -8;
         // A pré-condição do chamador impede alocações concorrentes durante a configuração do glibc.
         unsafe {
             mallopt(M_TRIM_THRESHOLD, 128 * 1024);
-            mallopt(M_ARENA_MAX, 4);
+            mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+            mallopt(M_ARENA_MAX, 2);
         }
+    }
+}
+
+/// Devolve ao kernel páginas livres retidas no meio das arenas do glibc. `M_TRIM_THRESHOLD` só
+/// encolhe o topo de cada arena; `malloc_trim(0)` varre todas as arenas e descarta páginas livres
+/// abaixo de objetos de longa duração. Em plataformas sem glibc, não faz nada.
+pub fn trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" { fn malloc_trim(pad: usize) -> i32; }
+        // `malloc_trim` é seguro com múltiplas threads no glibc (trava cada arena internamente).
+        unsafe { malloc_trim(0); }
     }
 }
 

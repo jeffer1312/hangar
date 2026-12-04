@@ -639,15 +639,20 @@ pub fn opencode(html: &str, now: f64) -> Vec<Value> {
 /// Cliente das fontes: proxy do ambiente, sem seguir redirecionamento (a chave nunca vai a outro
 /// endereço) e conexão com prazo curto, para recusa não ocupar o prazo inteiro.
 pub fn client() -> Result<reqwest::Client, crate::accounts::catalog::AccountError> {
-    crate::http_client()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .connect_timeout(std::time::Duration::from_secs(3))
-        .build()
-        .map_err(|error| {
-            tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das fontes de cota não montou");
-            crate::accounts::catalog::AccountError::io()
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            crate::http_client()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(10))
+                .connect_timeout(std::time::Duration::from_secs(3))
+                .build()
+                .map_err(|error| {
+                    tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das fontes de cota não montou");
+                })
         })
+        .clone()
+        .map_err(|()| crate::accounts::catalog::AccountError::io())
 }
 
 /// Teto do corpo lido: `base_url` é editável e uma resposta sem fim viraria memória.
@@ -897,11 +902,20 @@ async fn renew_kimi(env: &AccountEnvironment) -> Result<(), KimiRenewalError> {
             .and_then(|port| port.parse::<u16>().ok())
             .filter(|port| *port != 0).ok_or(Unavailable)?;
         let token = ready["token"].as_str().filter(|token| !token.is_empty()).ok_or(Unavailable)?;
-        let client = reqwest::Client::builder().no_proxy()
-            .redirect(reqwest::redirect::Policy::none()).build().map_err(|_| Unavailable)?;
+        static LOOPBACK: std::sync::OnceLock<Result<reqwest::Client, ()>> = std::sync::OnceLock::new();
+        let client = LOOPBACK
+            .get_or_init(|| {
+                crate::http_client()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .map_err(|_| ())
+            })
+            .as_ref()
+            .map_err(|()| Unavailable)?;
         let url = format!("http://127.0.0.1:{port}/api/v1/oauth/usage");
         let headers = [("authorization", format!("Bearer {token}"))];
-        match get(&client, &url, &headers).await {
+        match get(client, &url, &headers).await {
             Fetch::Body(_, body) => {
                 let body = parse_json(&body).ok_or(Unavailable)?;
                 let usage = &body["data"];

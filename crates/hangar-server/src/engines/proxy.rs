@@ -310,7 +310,11 @@ async fn name_accounts(accounts: &AccountService) -> Result<(), String> {
     if pending.is_empty() { return Ok(()); }
     if rejected(&key) { return Err("CLIProxyAPI recusou a senha de gerenciamento".into()); }
     let mut taken = credentials(&accounts.env)?.iter().filter_map(|(_,v)| v["prefix"].as_str().map(str::to_owned)).collect();
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| crate::http_client().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)?;
     let mut errors = Vec::new(); let mut named = 0;
     for (entry, path) in &pending {
         let Some(prefix) = prefix_from_email(entry["email"].as_str().unwrap_or(""), &taken) else { errors.push(format!("{}: sem e-mail que sirva de nome",entry["label"].as_str().unwrap_or(""))); continue };
