@@ -221,6 +221,21 @@ describe('getStatus e openStatusStream', () => {
     expect(snap.server).toBeUndefined();
   });
 
+  it('a versão leve pede ?light=1 no retrato e no stream', async () => {
+    let create = setup(null);
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(MINIMAL)));
+    await getStatus(target, { light: true });
+    expect(fetch.mock.calls[0][0]).toBe('https://b.test/api/status?light=1');
+    openStatusStream(target, 'diag-x', { light: true });
+    const parsed = new URL(create.mock.calls[0][0]);
+    expect(parsed.searchParams.get('light')).toBe('1');
+    expect(parsed.searchParams.get('token')).toBe('token-b');
+
+    create = setup('https://b.test');
+    openStatusStream(target, '', { light: true });
+    expect(create.mock.calls[0][0]).toBe('https://b.test/api/status/events?light=1');
+  });
+
   it('fora da origem, o stream leva token e diag_req; na mesma origem, vai com cookie', () => {
     let create = setup('https://app.test');
     openStatusStream(target, 'diag-x');

@@ -284,13 +284,16 @@ pub struct HostBlock {
     pub cpu_pct: Option<f64>,
 }
 
-/// As três faixas. CPU das faixas em porcentagem da máquina (0–100); a das partes, de um núcleo.
+/// As três faixas. CPU das faixas em porcentagem da máquina (0–100); a das partes, de um núcleo. CPU e
+/// pontos de série saem com uma casa decimal. Na versão leve (`?light=1`, quem não mostra a tela),
+/// `cpu_history` e o `cpu_series` de cada parte vêm vazios; o das sessões fica.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PcBlock {
     pub hangar: Share,
     pub agents: Share,
     pub rest: Share,
-    /// Chave `server`, `app`, `cano` ou `tmux`; parte sem fonte não sai.
+    /// Chave `server`, `app`, `cano`, `tmux` ou `helpers` (o que o Hangar abriu fora das sessões: o
+    /// Chromium ou WebView2 do app, o que o servidor e as reservas lançaram); parte sem fonte não sai.
     #[serde(default)]
     pub hangar_parts: Vec<Part>,
     /// Até 3 programas de fora do Hangar, somados por nome de executável.

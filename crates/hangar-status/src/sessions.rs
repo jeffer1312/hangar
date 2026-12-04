@@ -148,7 +148,8 @@ pub struct Counted {
 /// ancestral mais próximo (o MCP do Claude conta no Claude); processo sem grupo nenhum na linha (o shell
 /// do pane) conta no provedor e fica fora de `by_process`. `count` é sessões no provedor e processos
 /// no grupo; linha `dead` fica de fora. Por sessão vale a mesma regra: o pid alcançado por duas conta
-/// na primeira, e a adormecida sai sem consumo (pid de sidecar velho pode ser de outro processo).
+/// na primeira. A adormecida não percorre a árvore e sai sem consumo: o pid do sidecar velho pode ser de
+/// outro processo.
 pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server: Option<u32>, children: &Children,
     procs: &dyn ProcessReading) -> Counted {
     let mut seen = HashSet::new();
@@ -164,8 +165,8 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
         let provider = providers.entry(row.provider.as_str()).or_default();
         provider.count += 1;
         let mut own = Acc::default();
-        let mut stack: Vec<(u32, Option<ProcessGroup>)> =
-            pids.get(&row.name).into_iter().flatten().map(|root| (root.pid, root.group)).collect();
+        let roots = if row.asleep { None } else { pids.get(&row.name) };
+        let mut stack: Vec<(u32, Option<ProcessGroup>)> = roots.into_iter().flatten().map(|root| (root.pid, root.group)).collect();
         while let Some((pid, inherited)) = stack.pop() {
             if !seen.insert(pid) { continue; }
             // Sumiu entre o mapa e a leitura: os filhos dele foram herdados por outro processo.
@@ -182,9 +183,8 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
                 if let Ok(child) = u32::try_from(*child) { stack.push((child, group)); }
             }
         }
-        let (rss_bytes, cpu_pct) = if row.asleep { (None, None) } else { (own.rss, own.cpu) };
         items.push(SessionUse { name: row.name.clone(), provider: row.provider.clone(), headless: row.headless, asleep: row.asleep,
-            state: row.state.clone(), rss_bytes, cpu_pct, created_at: None, cpu_series: Vec::new() });
+            state: row.state.clone(), rss_bytes: own.rss, cpu_pct: own.cpu, created_at: None, cpu_series: Vec::new() });
     }
     let rank = |key: &str| PROVIDERS.iter().position(|p| *p == key).unwrap_or(PROVIDERS.len());
     let mut by_provider: Vec<(&str, Acc)> = providers.into_iter().collect();
@@ -331,6 +331,21 @@ mod tests {
         let per: Vec<(&str, Option<u64>, Option<f64>, bool, bool)> =
             items.iter().map(|i| (i.name.as_str(), i.rss_bytes, i.cpu_pct, i.headless, i.asleep)).collect();
         assert_eq!(per, [("a", Some(104), Some(3.0), false, false), ("b", Some(6), Some(0.5), false, false), ("dorme", None, None, true, true)]);
+    }
+
+    #[test]
+    fn a_sleeping_session_does_not_walk_its_tree() {
+        let procs = Fake::new(&[(30, "bash", 4, 1.0), (31, "claude", 300, 2.0)]);
+        let children: Children = HashMap::from([(30, vec![31])]);
+        let mut sleeping = row("dorme", "claude");
+        sleeping.asleep = true;
+        let pids = roots(vec![("dorme", vec![Root { pid: 30, group: Some(ProcessGroup::Claude) }])]);
+        let Counted { by_provider, by_process, items, seen } = usage(&[sleeping], &pids, None, &children, &procs);
+        assert!(seen.is_empty(), "o pid velho fica livre para o resto do PC");
+        let claude = find(&by_provider, "claude");
+        assert_eq!((claude.count, claude.rss_bytes, claude.cpu_pct), (1, None, None), "conta como sessão, sem consumo");
+        assert!(by_process.is_empty());
+        assert_eq!((items[0].rss_bytes, items[0].cpu_pct), (None, None));
     }
 
     #[test]

@@ -157,7 +157,10 @@ export interface StatusHostBlock {
 /** Uma faixa; CPU em porcentagem da máquina. */
 export interface StatusShare { rss_bytes: number; cpu_pct?: number }
 
-/** Parte do Hangar (`server`, `app`, `cano`, `tmux`); CPU em porcentagem de um núcleo. */
+/**
+ * Parte do Hangar (`server`, `app`, `cano`, `tmux`, `helpers`: o que o Hangar abriu fora das sessões);
+ * CPU em porcentagem de um núcleo. Na versão leve, `cpu_series` vem vazia.
+ */
 export interface StatusPart {
   key: string;
   count: number;
@@ -178,7 +181,7 @@ export interface StatusPcBlock {
   hangar_parts: StatusPart[];
   /** Até 3 programas de fora do Hangar, somados por executável. */
   rest_top: StatusNamedUse[];
-  /** Até 240 pontos (1 h), mais antigo primeiro. */
+  /** Até 240 pontos (1 h), mais antigo primeiro; vazia na versão leve. */
   cpu_history: StatusBandPoint[];
 }
 
@@ -246,8 +249,14 @@ export function healthOf(snapshot: StatusSnapshot): StatusHealth {
 /** Nome do evento do SSE que carrega cada retrato. */
 export const STATUS_EVENT = 'status';
 
-export function getStatus(s: Server): Promise<StatusSnapshot> {
-  return apiFetchForServer<StatusSnapshot>(s, '/api/status');
+/**
+ * `light`: retrato sem `pc.cpu_history` nem a série de cada parte do Hangar (as das sessões ficam). O
+ * cliente pede leve com a tela de Status fechada e completo com ela aberta.
+ */
+export interface StatusRequestOptions { light?: boolean }
+
+export function getStatus(s: Server, opts: StatusRequestOptions = {}): Promise<StatusSnapshot> {
+  return apiFetchForServer<StatusSnapshot>(s, opts.light ? '/api/status?light=1' : '/api/status');
 }
 
 /** Dado de um evento `status`; `null` quando não é um retrato (JSON torto ou sem os campos da raiz). */
@@ -275,7 +284,7 @@ export function _resetStatusEventRejectsForTests(): void { rejectedStatusEvents.
 
 // Mesma convenção de `openSessionsStream`: ?token só fora da origem (EventSource não manda
 // cabeçalho e cross-origin não leva cookie), cookie na mesma origem.
-export function openStatusStream(s: Server, req = novoReq()): EventSourceLike {
+export function openStatusStream(s: Server, req = novoReq(), opts: StatusRequestOptions = {}): EventSourceLike {
   const o = apiEnv().origin;
   const base = baseOf(s);
   ensureConfirmedRoute(base);
@@ -283,6 +292,7 @@ export function openStatusStream(s: Server, req = novoReq()): EventSourceLike {
   const params = new URLSearchParams();
   if (!isSameOrigin) params.set('token', s.token);
   if (req) params.set('diag_req', req);
+  if (opts.light) params.set('light', '1');
   const qs = params.toString();
   return apiEnv().createEventSource(`${base}/api/status/events${qs ? `?${qs}` : ''}`, { withCredentials: isSameOrigin });
 }

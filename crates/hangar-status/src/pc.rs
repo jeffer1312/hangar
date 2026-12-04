@@ -5,11 +5,23 @@ use std::collections::{HashMap, HashSet};
 
 use hangar_api::status::{AppReport, HostBlock, NamedUse, Part, PcBlock, ServerBlock, Share, Usage};
 
+use crate::sessions::{Children, ProcessReading};
+
 /// Programas de fora mostrados.
 pub const REST_TOP: usize = 3;
 
-/// O app não manda pid: os executáveis do Hangar saem dos programas de fora pelo nome.
-const HANGAR_EXECUTABLES: [&str; 4] = ["hangar-native", "hangar-cano", "hangar-server", "hangar-launcher"];
+/// O app não manda pid: os executáveis do Hangar saem dos programas de fora pelo nome. `hangar` é o app
+/// no Windows (`Hangar.exe`) e no macOS.
+const HANGAR_EXECUTABLES: [&str; 5] = ["hangar-native", "hangar", "hangar-cano", "hangar-server", "hangar-launcher"];
+/// O app nativo: a memória dele já vem na parte `app`.
+const APP_EXECUTABLES: [&str; 2] = ["hangar-native", "hangar"];
+
+/// O processo é do Hangar pelo nome. `Some(false)`: o app nativo, que já tem parte própria.
+pub fn hangar_process(name: &str) -> Option<bool> {
+    let base = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
+    let is = |list: &[&str]| list.iter().any(|own| base.eq_ignore_ascii_case(own));
+    is(&HANGAR_EXECUTABLES).then(|| !is(&APP_EXECUTABLES))
+}
 
 /// Soma das CPUs conhecidas; `None` só quando há parcelas e nenhuma tem leitura.
 fn cpu_sum(values: impl IntoIterator<Item = Option<f64>>) -> Option<f64> {
@@ -27,9 +39,10 @@ fn part(key: &str, count: u32, rss_bytes: Option<u64>, cpu_pct: Option<f64>) -> 
 }
 
 /// As faixas sobre o retrato. `app` é o app nativo desta máquina; sem ele (ou sem o servidor, antes da
-/// primeira amostra) a parte não sai e o Hangar soma as outras. CPU das partes em porcentagem de um
-/// núcleo; a das faixas, da máquina. `rest_top` e as séries ficam vazios: quem chama completa.
-pub fn bands(host: &HostBlock, server: Option<&ServerBlock>, app: Option<&AppReport>, by_provider: &[Usage], by_process: &[Usage]) -> PcBlock {
+/// primeira amostra, ou sem `helpers`) a parte não sai e o Hangar soma as outras. CPU das partes em
+/// porcentagem de um núcleo; a das faixas, da máquina. `rest_top` e as séries ficam vazios: quem chama completa.
+pub fn bands(host: &HostBlock, server: Option<&ServerBlock>, app: Option<&AppReport>, helpers: Option<&Part>, by_provider: &[Usage],
+    by_process: &[Usage]) -> PcBlock {
     let group = |key: &str| by_process.iter().find(|u| u.key == key);
     let mut hangar_parts = Vec::new();
     if let Some(server) = server { hangar_parts.push(part("server", 1, Some(server.rss_bytes), server.cpu_pct)); }
@@ -37,6 +50,7 @@ pub fn bands(host: &HostBlock, server: Option<&ServerBlock>, app: Option<&AppRep
     for key in ["cano", "tmux"] {
         if let Some(u) = group(key) { hangar_parts.push(part(key, u.count, u.rss_bytes, u.cpu_pct)); }
     }
+    hangar_parts.extend(helpers.cloned());
     let machine = |core_pct: Option<f64>| core_pct.filter(|_| host.cpus > 0).map(|pct| (pct / f64::from(host.cpus)).max(0.0));
 
     let hangar_rss: u64 = hangar_parts.iter().filter_map(|p| p.rss_bytes).sum();
@@ -60,15 +74,37 @@ pub fn bands(host: &HostBlock, server: Option<&ServerBlock>, app: Option<&AppRep
     }
 }
 
+/// Parte `helpers`: o que o Hangar abriu fora das sessões (o Chromium do app, o WebView2, o que o servidor
+/// e as reservas pré-aquecidas lançaram). `roots` = (pid, conta o próprio processo): a raiz que não conta
+/// (servidor e app, que já têm parte) só empresta os filhos. Pid em `taken` (as sessões) fica de fora, e
+/// os visitados entram nele: o resto do PC não os vê de novo. Sem processo, a parte não sai.
+pub fn helpers(roots: &[(u32, bool)], children: &Children, taken: &mut HashSet<u32>, procs: &dyn ProcessReading) -> Option<Part> {
+    let kids = |pid: u32| children.get(&i64::from(pid)).into_iter().flatten().filter_map(|child| u32::try_from(*child).ok());
+    let mut stack = Vec::new();
+    // As que não contam entram em `taken` antes da descida: o servidor filho do lançador não conta duas vezes.
+    for &(pid, own) in roots {
+        if own { stack.push(pid); } else if taken.insert(pid) { stack.extend(kids(pid)); }
+    }
+    let (mut count, mut rss, mut cpu) = (0u32, 0u64, None::<f64>);
+    while let Some(pid) = stack.pop() {
+        if !taken.insert(pid) { continue; }
+        let Some(stat) = procs.read(pid) else { continue };
+        count += 1;
+        rss += stat.rss_bytes;
+        if let Some(value) = stat.cpu_pct { cpu = Some(cpu.unwrap_or(0.0) + value); }
+        stack.extend(kids(pid));
+    }
+    (count > 0).then(|| part("helpers", count, Some(rss), cpu))
+}
+
 /// Os programas de fora que mais gastam memória, somados por nome de executável (o Chrome com vários
-/// processos vira um item). Fora: os pids que as sessões alcançaram (`seen`), o do servidor e os
+/// processos vira um item). Fora: os pids do Hangar (`taken`: sessões e ajudantes), o do servidor e os
 /// executáveis do Hangar. `procs` = (pid, nome, RSS).
-pub fn rest_top<'a>(procs: impl IntoIterator<Item = (u32, &'a str, u64)>, seen: &HashSet<u32>, server_pid: u32) -> Vec<NamedUse> {
+pub fn rest_top<'a>(procs: impl IntoIterator<Item = (u32, &'a str, u64)>, taken: &HashSet<u32>, server_pid: u32) -> Vec<NamedUse> {
     let mut by_name: HashMap<&str, u64> = HashMap::new();
     for (pid, name, rss) in procs {
-        if rss == 0 || pid == server_pid || seen.contains(&pid) { continue; }
+        if rss == 0 || pid == server_pid || taken.contains(&pid) || hangar_process(name).is_some() { continue; }
         let base = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
-        if HANGAR_EXECUTABLES.iter().any(|own| base.eq_ignore_ascii_case(own)) { continue; }
         *by_name.entry(base).or_default() += rss;
     }
     let mut top: Vec<NamedUse> = by_name.into_iter().map(|(name, rss_bytes)| NamedUse { name: name.to_owned(), rss_bytes }).collect();
@@ -81,6 +117,7 @@ pub fn rest_top<'a>(procs: impl IntoIterator<Item = (u32, &'a str, u64)>, seen: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sessions::ProcStat;
     use hangar_api::status::{DirSize, DiskUse};
 
     fn host(total: u64, available: u64, cpu_pct: Option<f64>) -> HostBlock {
@@ -108,7 +145,7 @@ mod tests {
 
     #[test]
     fn three_bands_with_cpu_over_the_cores_and_the_cano_out_of_agents() {
-        let pc = bands(&host(16_000, 6_000, Some(50.0)), Some(&server()), Some(&app()), &providers(), &processes());
+        let pc = bands(&host(16_000, 6_000, Some(50.0)), Some(&server()), Some(&app()), None, &providers(), &processes());
         assert_eq!(pc.hangar, Share { rss_bytes: 400 + 300 + 100 + 50, cpu_pct: Some(2.0) }, "(4 + 2 + 1 + 1) / 4 núcleos");
         assert_eq!(pc.agents, Share { rss_bytes: 4000 - 100, cpu_pct: Some(14.75) }, "(60 - 1) / 4: o cano é do Hangar");
         assert_eq!(pc.rest, Share { rss_bytes: 10_000 - 850 - 3900, cpu_pct: Some(33.25) });
@@ -119,17 +156,17 @@ mod tests {
 
     #[test]
     fn rest_never_goes_below_zero() {
-        let pc = bands(&host(16_000, 15_000, Some(5.0)), Some(&server()), Some(&app()), &providers(), &processes());
+        let pc = bands(&host(16_000, 15_000, Some(5.0)), Some(&server()), Some(&app()), None, &providers(), &processes());
         assert_eq!(pc.rest, Share { rss_bytes: 0, cpu_pct: Some(0.0) });
     }
 
     #[test]
     fn without_the_app_its_part_is_absent_and_hangar_sums_the_rest() {
-        let pc = bands(&host(16_000, 6_000, None), Some(&server()), None, &providers(), &processes());
+        let pc = bands(&host(16_000, 6_000, None), Some(&server()), None, None, &providers(), &processes());
         assert_eq!(pc.hangar_parts.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["server", "cano", "tmux"]);
         assert_eq!(pc.hangar, Share { rss_bytes: 400 + 100 + 50, cpu_pct: Some(1.5) });
         assert_eq!(pc.rest.cpu_pct, None, "sem a CPU da máquina, o resto não se mede");
-        let empty = bands(&host(16_000, 6_000, Some(10.0)), None, None, &[], &[]);
+        let empty = bands(&host(16_000, 6_000, Some(10.0)), None, None, None, &[], &[]);
         assert_eq!((empty.hangar, empty.agents), (Share { rss_bytes: 0, cpu_pct: Some(0.0) }, Share { rss_bytes: 0, cpu_pct: Some(0.0) }),
             "sem sessão, agentes em zero conhecido");
     }
@@ -143,7 +180,46 @@ mod tests {
         let top = rest_top(procs, &seen, 40);
         let got: Vec<(&str, u64)> = top.iter().map(|u| (u.name.as_str(), u.rss_bytes)).collect();
         assert_eq!(got, [("chrome", 1000), ("code", 700), ("slack", 600)], "app, cano fora de sessão, servidor e agente da sessão não entram");
-        assert_eq!(rest_top([(1, "Chrome.exe", 5), (2, "HANGAR-NATIVE.EXE", 9)], &HashSet::new(), 0),
-            vec![NamedUse { name: "Chrome".into(), rss_bytes: 5 }]);
+        assert_eq!(rest_top([(1, "Chrome.exe", 5), (2, "HANGAR-NATIVE.EXE", 9), (3, "Hangar.exe", 7), (4, "hangar", 8)], &HashSet::new(), 0),
+            vec![NamedUse { name: "Chrome".into(), rss_bytes: 5 }], "o app no Windows e no macOS também é do Hangar");
+    }
+
+    struct Fake(HashMap<u32, ProcStat>);
+
+    impl ProcessReading for Fake {
+        fn read(&self, pid: u32) -> Option<ProcStat> { self.0.get(&pid).cloned() }
+    }
+
+    fn fake(items: &[(u32, &str, u64, f64)]) -> Fake {
+        Fake(items.iter().map(|(pid, name, rss, cpu)| (*pid, ProcStat { name: (*name).into(), rss_bytes: *rss, cpu_pct: Some(*cpu) })).collect())
+    }
+
+    #[test]
+    fn helpers_are_what_the_hangar_opened_outside_the_sessions() {
+        // lançador(60) → servidor(7) → whisper(70) → filho(72), e 71 que sumiu; servidor → cano de sessão(100) → claude(101);
+        // app(80) → chromium(81) → renderer(82); cano da reserva(90) → claude(91).
+        let procs = fake(&[(60, "hangar-launcher", 5, 0.0), (7, "hangar-server", 400, 4.0), (70, "whisper", 50, 1.0), (72, "sh", 10, 0.5),
+            (80, "hangar-native", 300, 2.0), (81, "chromium", 200, 2.0), (82, "chromium", 100, 1.0), (90, "hangar-cano", 20, 0.0),
+            (91, "claude", 150, 3.0), (100, "hangar-cano", 30, 0.0), (101, "claude", 900, 9.0)]);
+        let children: Children = HashMap::from([(60, vec![7]), (7, vec![70, 71, 100]), (70, vec![72]), (100, vec![101]), (80, vec![81]),
+            (81, vec![82]), (90, vec![91])]);
+        let roots = [(60, true), (7, false), (7, true), (80, false), (90, true), (100, true)];
+        let mut taken = HashSet::from([100, 101]);
+        let part = helpers(&roots, &children, &mut taken, &procs).expect("ajudantes");
+        assert_eq!((part.key.as_str(), part.count, part.rss_bytes, part.cpu_pct), ("helpers", 7, Some(5 + 50 + 10 + 200 + 100 + 20 + 150), Some(7.5)),
+            "lançador, whisper e filho, chromium e renderer, cano da reserva e o claude dele; servidor, app e sessão fora");
+        for pid in [7, 80, 60, 70, 72, 81, 82, 90, 91] { assert!(taken.contains(&pid), "{pid} sai do resto do PC"); }
+
+        let mut alone = HashSet::new();
+        assert_eq!(helpers(&[(7, false)], &HashMap::new(), &mut alone, &procs), None, "sem processo, a parte não sai");
+    }
+
+    #[test]
+    fn helpers_count_in_the_hangar_band() {
+        let extra = Part { key: "helpers".into(), count: 3, rss_bytes: Some(200), cpu_pct: Some(4.0), cpu_series: vec![] };
+        let pc = bands(&host(16_000, 6_000, Some(50.0)), Some(&server()), Some(&app()), Some(&extra), &providers(), &processes());
+        assert_eq!(pc.hangar, Share { rss_bytes: 400 + 300 + 100 + 50 + 200, cpu_pct: Some(3.0) }, "(4 + 2 + 1 + 1 + 4) / 4 núcleos");
+        assert_eq!(pc.rest, Share { rss_bytes: 10_000 - 1050 - 3900, cpu_pct: Some(32.25) }, "o resto não conta os ajudantes");
+        assert_eq!(pc.hangar_parts.last().map(|p| p.key.as_str()), Some("helpers"));
     }
 }

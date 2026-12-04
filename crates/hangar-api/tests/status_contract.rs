@@ -19,6 +19,18 @@ fn fixture_round_trips_without_losing_fields() {
     assert!(snapshot.sessions.as_ref().is_some_and(|sessions| sessions.items.is_some()));
 }
 
+/// As partes do Hangar, com a dos ajudantes, somam a faixa Hangar; as três faixas somam a memória usada.
+#[test]
+fn hangar_parts_with_helpers_sum_the_hangar_band() {
+    let snapshot: StatusSnapshot = serde_json::from_value(fixture()).unwrap();
+    let pc = snapshot.pc.unwrap();
+    let keys: Vec<&str> = pc.hangar_parts.iter().map(|p| p.key.as_str()).collect();
+    assert_eq!(keys, ["server", "app", "cano", "tmux", "helpers"]);
+    assert_eq!(pc.hangar_parts.iter().filter_map(|p| p.rss_bytes).sum::<u64>(), pc.hangar.rss_bytes);
+    let host = snapshot.host.unwrap();
+    assert_eq!(pc.hangar.rss_bytes + pc.agents.rss_bytes + pc.rest.rss_bytes, host.mem_total - host.mem_available);
+}
+
 /// Servidor de antes das sessões uma a uma: sem `items`, a lista fica ausente e não volta vazia.
 #[test]
 fn sessions_without_items_read_as_absent() {

@@ -921,16 +921,16 @@
   },
   "pc": {
     "hangar": {
-      "rss_bytes": 908066816,
-      "cpu_pct": 0.76
+      "rss_bytes": 1012924416,
+      "cpu_pct": 0.9
     },
     "agents": {
       "rss_bytes": 3407872000,
-      "cpu_pct": 0.83
+      "cpu_pct": 0.8
     },
     "rest": {
-      "rss_bytes": 18447387853,
-      "cpu_pct": 21.81
+      "rss_bytes": 18342530253,
+      "cpu_pct": 21.7
     },
     "hangar_parts": [
       {
@@ -972,6 +972,16 @@
           0.1,
           0.1
         ]
+      },
+      {
+        "key": "helpers",
+        "count": 3,
+        "rss_bytes": 104857600,
+        "cpu_pct": 0.7,
+        "cpu_series": [
+          0.6,
+          0.7
+        ]
       }
     ],
     "rest_top": [
@@ -991,15 +1001,15 @@
     "cpu_history": [
       {
         "ts": "2026-11-17T14:22:35Z",
-        "hangar": 0.71,
+        "hangar": 0.8,
         "agents": 1.2,
         "rest": 18.4
       },
       {
         "ts": "2026-11-17T14:22:50Z",
-        "hangar": 0.76,
-        "agents": 0.83,
-        "rest": 21.81
+        "hangar": 0.9,
+        "agents": 0.8,
+        "rest": 21.7
       }
     ]
   },
