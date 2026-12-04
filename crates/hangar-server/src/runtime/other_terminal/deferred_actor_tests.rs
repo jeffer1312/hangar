@@ -443,6 +443,14 @@ const AGY_FEEDBACK_PANE: &str = concat!(
     "  3. Bad\n",
     "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
 );
+const AGY_INLINE_FEEDBACK_PANE: &str = concat!(
+    "  Encerrando o turno para aguardar os avisos.\n",
+    "\n",
+    "How's the CLI experience so far? Help us improve:\n",
+    "[1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+    "\n",
+    "? for shortcuts\n",
+);
 const AGY_IDLE_PANE: &str = concat!(
     "────────────────────────────────────────────────────────────\n",
     "> \n",
@@ -457,9 +465,12 @@ struct AgyFeedbackIo {
 }
 impl AgyFeedbackIo {
     fn new(dismiss_on_escape: bool) -> Self {
+        Self::with_pane(AGY_FEEDBACK_PANE, dismiss_on_escape)
+    }
+    fn with_pane(pane: &str, dismiss_on_escape: bool) -> Self {
         Self {
             dismiss_on_escape,
-            state: std::sync::Mutex::new(AGY_FEEDBACK_PANE.into()),
+            state: std::sync::Mutex::new(pane.into()),
             keys: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -666,5 +677,117 @@ async fn agy_feedback_survey_does_not_send_escape_while_queue_held() {
     assert_eq!(reply.disposition, Disposition::Deferred);
     assert_eq!(reply.payload["code"], "queue_held");
     assert!(io.keys().is_empty(), "queue_held não pode enviar Escape nem digitar");
+    handle.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn agy_inline_feedback_survey_is_auto_dismissed_and_unblocks_sending() {
+    let root = tempfile::tempdir().unwrap();
+    let mut target = tests::target();
+    target.provider = hangar_transcript::Provider::Antigravity;
+    target.transcript = root.path().join("transcript_full.jsonl");
+    std::fs::write(&target.transcript, b"").unwrap();
+    target.state_path = root.path().join("state.json");
+    target.lease_path = root.path().join("state.lock");
+    target.projection_dir = root.path().join("queue");
+    let store = super::super::queue::Store::open(
+        &target.state_path,
+        &target.projection_dir,
+        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
+    )
+    .unwrap();
+    let queue = QueueActor::start(
+        store,
+        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
+    );
+    let io = Arc::new(AgyFeedbackIo::with_pane(AGY_INLINE_FEEDBACK_PANE, true));
+    let mut options = OtherOptions::new(
+        crate::terminal_control::TerminalPool::new(),
+        crate::provider_models::inbox::Store::new(),
+        Arc::new(crate::list::procs::SystemProcs::default()),
+        Arc::new(crate::interactions::InteractionStore::default()),
+    );
+    options.io_override = Some(io.clone());
+    options.tick = Duration::from_secs(3600);
+    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
+    let mut frames = handle.last_frame();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while frames.borrow().is_none() {
+            frames.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!(snap["view"]["public_state"]["state"], "idle");
+    assert_eq!(io.keys(), vec!["Escape"]);
+
+    let reply = handle
+        .control("op-inline-msg".into(), "input".into(), json!({"text": "recado"}))
+        .await
+        .unwrap();
+    assert_eq!(reply.disposition, Disposition::Accepted, "{reply:?}");
+    assert_eq!(io.keys(), vec!["Escape", "recado", "Enter"]);
+    handle.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn agy_inline_feedback_survey_blocks_typing_when_dismiss_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let mut target = tests::target();
+    target.provider = hangar_transcript::Provider::Antigravity;
+    target.transcript = root.path().join("transcript_full.jsonl");
+    std::fs::write(&target.transcript, b"").unwrap();
+    target.state_path = root.path().join("state.json");
+    target.lease_path = root.path().join("state.lock");
+    target.projection_dir = root.path().join("queue");
+    let store = super::super::queue::Store::open(
+        &target.state_path,
+        &target.projection_dir,
+        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
+    )
+    .unwrap();
+    let queue = QueueActor::start(
+        store,
+        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
+    );
+    // Mesmo com régua no histórico acima, a pesquisa inline bloqueia digitação se Escape falhar.
+    let pane_with_rule_above = format!(
+        "────────────────────────────────────────────────────────────\n{AGY_INLINE_FEEDBACK_PANE}"
+    );
+    let io = Arc::new(AgyFeedbackIo::with_pane(&pane_with_rule_above, false));
+    let mut options = OtherOptions::new(
+        crate::terminal_control::TerminalPool::new(),
+        crate::provider_models::inbox::Store::new(),
+        Arc::new(crate::list::procs::SystemProcs::default()),
+        Arc::new(crate::interactions::InteractionStore::default()),
+    );
+    options.io_override = Some(io.clone());
+    options.tick = Duration::from_secs(3600);
+    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
+    let mut frames = handle.last_frame();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while frames.borrow().is_none() {
+            frames.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!(snap["view"]["public_state"]["state"], "awaiting_input");
+    assert_eq!(
+        snap["view"]["public_state"]["options"],
+        json!(["Good", "Fine", "Bad", "Skip"])
+    );
+    assert_eq!(io.keys(), vec!["Escape"]);
+
+    let reply = handle
+        .control("op-inline-blocked".into(), "input".into(), json!({"text": "1 recado"}))
+        .await
+        .unwrap();
+    assert_eq!(reply.disposition, Disposition::Deferred);
+    assert_eq!(io.keys(), vec!["Escape", "Escape"]);
     handle.stop().await.unwrap();
 }
