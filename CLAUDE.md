@@ -608,9 +608,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `origin/main`, roda `simplify` e depois `code-review high` no diff, confere as regras deste arquivo e
   de `docs/decisoes/` que o diff toca e corrige o que achar. PR que muda uma regra muda o texto dela no
   mesmo PR e a lista em `## Regras alteradas` na descrição, com o motivo; a descrição traz
-  `## Revisão local` com o commit em que a revisão rodou. No PR, o app CodeRabbit revisa sozinho
-  (`.coderabbit.yaml`) e o autor trata as conversas dele até ficarem resolvidas; PR aberto antes da
-  instalação só com o comentário `@coderabbitai review`. Quem mescla não muda o código do autor: achado
+  `## Revisão local` com o commit em que a revisão rodou (o hook do `gh pr create` recusa o PR sem
+  ela). No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
+  até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. Quem mescla não muda o código do autor: achado
   vira comentário no PR, e ele só mescla a `origin/main` na branch quando ela andou. A CLI local do
   CodeRabbit continua fora deste repositório. [Motivo](docs/decisoes/plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).
 - **MCP `hangar` (`/mcp`) é do Rust (`crates/hangar-server/src/mcp/`); identidade do chamador vai no

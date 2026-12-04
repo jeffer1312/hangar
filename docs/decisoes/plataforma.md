@@ -6810,7 +6810,9 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Regra.** A revisão local é do autor e roda antes do `gh pr create`: mesclar a `origin/main`, `simplify`,
   `code-review high` no diff e conferência das regras do `CLAUDE.md` e de `docs/decisoes/` que o diff toca.
   Regra alterada muda no próprio PR e aparece em `## Regras alteradas` na descrição; `## Revisão local` diz o
-  commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) lembra esses passos.
+  commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) recusa o PR cuja
+  descrição (`--body`, heredoc ou `--body-file`) não tem `## Revisão local`, e a recusa repete os passos. Só
+  lembrar não bastava: o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
 - **Quem mescla não muda código.** A rodada do dono só confere, mescla a `origin/main` quando ela andou e mescla
   o PR. Achado vira comentário no PR para o autor; mudança de regra listada em `## Regras alteradas` é a única
   coisa que sobe ao dono.

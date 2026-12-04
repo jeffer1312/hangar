@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Hook (PreToolUse, Bash) — antes de `gh pr create`, lembra a revisão local do autor e a novidade quando
-// o PR muda tela do app ou traz commit feat sem arquivo em docs/novidades/. Não bloqueia: quem barra é o portão.
+// Hook (PreToolUse, Bash) — antes de `gh pr create`: recusa o PR cuja descrição não tem "## Revisão local" e
+// lembra a novidade quando o PR muda tela do app ou traz commit feat sem arquivo em docs/novidades/ (a novidade
+// não bloqueia: quem barra é o portão).
 // O check é scripts/check-novidade.sh, o mesmo que o CI roda.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -48,24 +49,41 @@ if (!achado) process.exit(0);
 const comando = achado[2].replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, m => (/^['"][^\s'"]+['"]$/.test(m) ? m.slice(1, -1) : '""'));
 if (/(?:^|\s)(?:-h|--help|--dry-run)\b/.test(comando)) process.exit(0);
 
-const revisao =
-  '[revisão] O PR nasce pronto para mesclar (CLAUDE.md, "Revisão de código"). Antes de abrir: mescle a ' +
-  'origin/main, rode a skill simplify e depois code-review high no diff, confira as regras do CLAUDE.md e de ' +
-  'docs/decisoes/ que o diff toca e corrija o que achar. Regra alterada muda no mesmo PR e vai em ' +
-  '"## Regras alteradas" na descrição, com o motivo; a descrição traz "## Revisão local" com o commit em que rodou.';
-function avisar(novidade) {
+
+const opcao = (curta, longa) => comando.match(new RegExp(`(?:^|\\s)(?:${curta}|${longa})[ =]+(\\S+)`))?.[1];
+
+// A descrição pode vir inline (`--body`, heredoc) ou de arquivo (`--body-file`); `-` (stdin) só é visto se o texto
+// estiver na própria linha de comando.
+let corpo = dados?.tool_input?.command ?? '';
+const arquivoCorpo = opcao('-F', '--body-file');
+if (arquivoCorpo && arquivoCorpo !== '-') {
+  try { corpo += '\n' + readFileSync(resolve(pasta, arquivoCorpo), 'utf8'); } catch {}
+}
+if (!/^\s*##\s+Revisão local\b/m.test(corpo)) {
   console.log(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
-      additionalContext: novidade ? `${revisao}\n${novidade}` : revisao,
+      permissionDecision: 'deny',
+      permissionDecisionReason:
+        '[revisão] PR recusado: a descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
+        'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
+        'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
+        'que achar. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
+        'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo.',
     },
   }));
   process.exit(0);
 }
 
+function avisar(novidade) {
+  if (novidade) {
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: novidade } }));
+  }
+  process.exit(0);
+}
+
 const git = (cwd, ...args) =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-const opcao = (curta, longa) => comando.match(new RegExp(`(?:^|\\s)(?:${curta}|${longa})[ =]+(\\S+)`))?.[1];
 
 let raiz, ponta, origem;
 try {
