@@ -819,7 +819,10 @@ impl OtherHandle {
                         }
                         let confirm_frame = round_ok.then_some(frame.as_deref()).flatten();
                         let _=confirm(&target,&queue,&receipt,&snapshots,confirm_frame).await;
-                        let pending_queue = queue.snapshot().await.is_ok_and(|s| s.rows.iter().any(|r| r["confirmed"] != true && r["desistiu"] != true));
+                        // Fila retida ou tela presa numa pergunta não entrega nada: aí a cadência fica a de sempre.
+                        let pending_queue = !queue_held()
+                            && !frame.as_deref().is_some_and(|frame| drive::blocked(&target, frame))
+                            && queue.snapshot().await.is_ok_and(|s| s.rows.iter().any(|r| r["confirmed"] != true && r["desistiu"] != true));
                         let working = live.borrow().as_ref().is_some_and(|state| state.public_state["state"] == "working");
                         let cadence = if interested {
                             Duration::from_millis(if working || pending_queue { 150 } else { 750 })

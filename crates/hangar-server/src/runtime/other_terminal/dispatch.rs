@@ -190,15 +190,21 @@ pub(super) async fn drain(
         },
         payload,
     };
-    let reply_value = serde_json::to_value(reply).map_err(|_| failed("runtime_reply"))?;
-    let finish_action = (
-        format!("physical:{id}:finish:{}", state.next_seq),
-        Action::Finish {
-            id: op,
-            status: outcome,
-            result: reply_value,
-        },
-    );
+    queue
+        .exec(
+            target.generation,
+            &format!("physical:{id}:finish:{}", state.next_seq),
+            clock(),
+            Action::Finish {
+                id: op,
+                status: outcome,
+                result: serde_json::to_value(reply).map_err(|_| failed("runtime_reply"))?,
+            },
+        )
+        .await
+        .map_err(|_| failed("queue_io"))?;
+    // O `Finish` adiado já devolve a linha à fila, ou a desiste na última tentativa: lida depois dele,
+    // a desistida não volta a `delivered: false` e a devolvida não ganha outra gravação.
     if outcome == Status::Deferred
         && queue
             .snapshot()
@@ -206,29 +212,19 @@ pub(super) async fn drain(
             .map_err(|_| failed("queue_io"))?
             .rows
             .iter()
-            .any(|row| row["id"] == id && row["desistiu"] != true)
+            .any(|row| row["id"] == id && row["desistiu"] != true && row["delivered"] != false)
     {
         queue
-            .exec_batch(
+            .exec(
                 target.generation,
+                &format!("physical:{id}:waiting:{}", state.next_seq),
                 clock(),
-                vec![
-                    finish_action,
-                    (
-                        format!("physical:{id}:waiting:{}", state.next_seq),
-                        Action::SetDelivered {
-                            entry_id: id,
-                            value: false,
-                            steered: false,
-                        },
-                    ),
-                ],
+                Action::SetDelivered {
+                    entry_id: id,
+                    value: false,
+                    steered: false,
+                },
             )
-            .await
-            .map_err(|_| failed("queue_io"))?;
-    } else {
-        queue
-            .exec(target.generation, &finish_action.0, clock(), finish_action.1)
             .await
             .map_err(|_| failed("queue_io"))?;
     }
