@@ -954,6 +954,8 @@ pub struct Hangar {
     /// Arquivos citados na conversa conferidos no servidor: os que não abrem ficam sem chip.
     cites: CiteCheck,
     render_tick: u64,
+    /// `render_tick` no começo do desenho da conversa: o `rich` tocado depois dele está neste quadro.
+    rich_frame: u64,
     preview_drop_epoch: u64,
     preview_drop_scheduled: bool,
     visible_preview: Preview,
@@ -1453,7 +1455,7 @@ impl Hangar {
             hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
-            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
+            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
             preview_last_tick: None, preview_carry: 0., preview_deadline: None,
@@ -1978,6 +1980,8 @@ impl Hangar {
         self.list_state.reset(0);
         self.follow_reset();
         let key = self.session_server().and_then(|server| SessionKey::for_open_chat(&server, &session));
+        // Libera miniaturas e imagens em tela cheia das sessões anteriores, mantendo a sessão atual fluida.
+        self.prune_session_media(key.as_ref(), window, cx);
         let draft = key.as_ref().and_then(|key| self.drafts.get(key).cloned()).unwrap_or_default();
         self.expanded = key.as_ref().and_then(|key| self.kept_expanded.get(key).cloned()).unwrap_or_default();
         self.composer.update(cx, |input, cx| input.set_value(draft, window, cx));
@@ -2094,11 +2098,11 @@ impl Hangar {
         self.reset_details();
         self.cancel_preview_drop();
         self.clear_visible_preview();
-        // Sem sessão aberta, nada da conversa anterior fica de pé: textos preparados, páginas e o Chromium delas.
+        // Sem sessão aberta, nada da conversa anterior fica de pé: textos preparados, páginas, mídias e o Chromium delas.
         self.rich.clear();
         self.pages.clear(cx);
+        self.prune_session_media(None, window, cx);
         self.sync_rows(cx);
-        self.pages.warm(false, window, cx);
         self.error = None;
         self.loading = false;
         self.chat_online = false;
@@ -2372,7 +2376,7 @@ impl Hangar {
                     }
                     self.remote_changed(&key, window, cx);
                     // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção.
-                    self.forget_closed(&key, &gone);
+                    self.forget_closed(&key, &gone, cx);
                     if live { self.live_changed(&key, window, cx); }
                     if let Some(locked) = keyring && self.set_keyring(&key, locked, window, cx) {
                         self.redraw(panes::Area::Nav, cx);
@@ -2616,8 +2620,6 @@ impl Hangar {
                                 self.clear_visible_preview();
                             }
                         }
-                        let has_pages = self.chat.events.iter().any(|event| conversation::is_page_call(event.tool_name.as_deref()));
-                        self.pages.warm(has_pages, window, cx);
                         let first = !self.history_installed;
                         // A janela inteira que veio por baixo da primeira página.
                         keep_end = !first && limit == HISTORY_PAGE;
@@ -2690,6 +2692,14 @@ impl Hangar {
                         files
                     }).map_err(|error| Self::failure(&error)));
                 }
+            }
+            // Chegou com a janela na bandeja, que já soltou as miniaturas: esta também sai, e a volta busca de novo.
+            Payload::Media(key, source, _, result) if self.window_tray.hidden => {
+                if let Ok(Some((image, frames))) = result {
+                    cx.drop_image(image, Some(window));
+                    for frame in frames { cx.drop_image(frame, Some(window)); }
+                }
+                if let Some(image) = self.media.remove(&(key, source)) { cx.drop_image(image, Some(window)); }
             }
             Payload::Media(key, source, width, result) => {
                 // Revelação que ninguém desenhou até o fim (a conversa saiu da tela) é solta aqui. Sem desenho, espera o
@@ -2981,7 +2991,7 @@ impl Hangar {
         }
         // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção; a que troca de conta segue nela.
         let server = self.active_key();
-        self.forget_closed(&server, &gone);
+        self.forget_closed(&server, &gone, cx);
         self.forget_closed_questions(&server, &gone);
         self.sidebar_sessions_changed(window, cx);
         self.tour_planner.list_read();
@@ -3056,6 +3066,9 @@ impl Hangar {
                     self.reset_details();
                     self.cancel_preview_drop();
                     self.clear_visible_preview();
+                    self.rich.clear();
+                    self.pages.clear(cx);
+                    self.prune_session_media(None, window, cx);
                     self.loading = false;
                     self.chat_online = false;
                     if !target.is_some_and(|t| self.lost_while_renaming(&t)) { self.error = Some(tr("session_gone")); }
@@ -3278,7 +3291,6 @@ impl Hangar {
             }
             ChatUpdate::Page(page, ts) => {
                 self.chat.add_pending_page(page, ts);
-                self.pages.warm(true, window, cx);
             }
             ChatUpdate::Question(ask) => if self.chat.update_ask(ask) {
                 self.ask_form = AskForm::default();
@@ -4993,7 +5005,24 @@ impl Hangar {
         }
     }
 
+    /// Retém em `media`, `media_reveal` e `full_images` só o que pertence à sessão `keep` (`None` limpa tudo).
+    pub(super) fn prune_session_media(&mut self, keep: Option<&SessionKey>, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = |owner: &SessionKey| keep.is_some_and(|key| owner == key);
+        for image in self.media.retain(|(owner, _)| kept(owner)) { cx.drop_image(image, Some(window)); }
+        let full_evicted = self.full_images.borrow_mut().retain(|(owner, _)| kept(owner));
+        for image in full_evicted { cx.drop_image(image, Some(window)); }
+        let mut reveal_drop = Vec::new();
+        self.media_reveal.retain(|(owner, _), (_, _, frames)| {
+            if kept(owner) { return true; }
+            reveal_drop.extend(frames.drain(..));
+            false
+        });
+        for frame in reveal_drop { cx.drop_image(frame, Some(window)); }
+    }
+
     fn text_view(&mut self, key: &str, row: &str, source: String, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        /// Teto de `TextViewState` simultâneos (cada um mantém tasks async e canais): cobre a janela visível com folga.
+        const RICH_MAX: usize = 48;
         self.render_tick += 1;
         if let Some(rich) = self.rich.get_mut(key) {
             rich.touched = self.render_tick;
@@ -5003,8 +5032,12 @@ impl Hangar {
             }
             return rich.view.clone();
         }
-        if self.rich.len() >= 240 {
-            if let Some(old) = self.rich.iter().min_by_key(|(_, v)| v.touched).map(|(id, _)| id.clone()) { self.rich.remove(&old); }
+        // Só sai quem não foi pedido neste desenho: expulsar um que o mesmo quadro ainda pede refaria o markdown a cada quadro.
+        if self.rich.len() >= RICH_MAX {
+            let frame = self.rich_frame;
+            if let Some(old) = self.rich.iter().filter(|(_, v)| v.touched <= frame).min_by_key(|(_, v)| v.touched).map(|(id, _)| id.clone()) {
+                self.rich.remove(&old);
+            }
         }
         let view = cx.new(|cx| TextViewState::markdown(&source, cx));
         api::open_trace(|| format!("markdown start {row} {} bytes", source.len()));
@@ -8839,6 +8872,7 @@ impl Hangar {
     fn render_conversation_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // A miniatura só conta como vista quando a conversa é desenhada: guardada entre quadros, ela segue na tela.
         self.media.next_frame();
+        self.rich_frame = self.render_tick;
         api::open_trace(|| format!("conversation render rows={} loading={}", self.row_ids.len(), self.loading));
         if api::open_trace_on() { window.on_next_frame(|_, _| api::open_trace(|| "next frame".into())); }
         self.chat_open_rendered(window);

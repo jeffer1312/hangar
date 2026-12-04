@@ -27,8 +27,9 @@ const UNREADABLE: &str = "description_index_unreadable";
 const BODY_LIMIT: usize = 16 * 1024;
 
 /// As descrições por casa e por chave: a lista não relê os registros a cada rodada. Lidas uma vez, na
-/// primeira consulta da casa que deu certo; a rota mantém o índice.
-static DESCRIPTIONS: LazyLock<Mutex<HashMap<PathBuf, HashMap<String, String>>>> = LazyLock::new(Mutex::default);
+/// primeira consulta da casa que deu certo; a rota mantém o índice. Guardado em `Arc` para a lista ler
+/// a cada 1,5 s sem clonar o mapa inteiro.
+static DESCRIPTIONS: LazyLock<Mutex<HashMap<PathBuf, Arc<HashMap<String, String>>>>> = LazyLock::new(Mutex::default);
 const MARK: &[u8] = b"\"description\"";
 
 /// Leitura que falhou não fica guardada: a consulta seguinte lê de novo.
@@ -36,9 +37,33 @@ fn with_index<R>(home: &Path, change: impl FnOnce(&mut HashMap<String, String>) 
     let mut all = DESCRIPTIONS.lock().unwrap_or_else(PoisonError::into_inner);
     let index = match all.entry(home.to_owned()) {
         std::collections::hash_map::Entry::Occupied(found) => found.into_mut(),
-        std::collections::hash_map::Entry::Vacant(slot) => slot.insert(scan(&record::dir(home))?),
+        std::collections::hash_map::Entry::Vacant(slot) => slot.insert(Arc::new(scan(&record::dir(home))?)),
     };
-    Ok(change(index))
+    Ok(change(Arc::make_mut(index)))
+}
+
+/// Remove a descrição da sessão encerrada do índice em memória, se a casa já tiver sido carregada.
+pub fn forget(home: &Path, key: &str) {
+    let mut all = DESCRIPTIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(index) = all.get_mut(home) && index.contains_key(key) {
+        Arc::make_mut(index).remove(key);
+    }
+}
+
+/// Leitura compartilhada do índice: no caminho quente só clona o `Arc`, sem `spawn_blocking` nem cópia do mapa.
+async fn snapshot(home: &Path) -> io::Result<Arc<HashMap<String, String>>> {
+    if let Some(cached) = DESCRIPTIONS.lock().unwrap_or_else(PoisonError::into_inner).get(home).cloned() {
+        return Ok(cached);
+    }
+    let at = home.to_owned();
+    crate::groups::link_state::blocking(move || {
+        let mut all = DESCRIPTIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = match all.entry(at.clone()) {
+            std::collections::hash_map::Entry::Occupied(found) => found.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => slot.insert(Arc::new(scan(&record::dir(&at))?)),
+        };
+        Ok(Arc::clone(index))
+    }).await
 }
 
 /// Pasta ausente: nenhuma descrição. Registro estragado fica de fora com aviso: reler não o conserta.
@@ -79,8 +104,7 @@ async fn row_key(mux: &Mux, row: &SessionRow) -> Option<String> {
 /// quando alguma sessão tem descrição. Índice que não se lê deixa as linhas sem descrição e vai ao diário.
 pub async fn fill_rows(home: &Path, mux: &Mux, rows: &mut [SessionRow], diag: &DiagClient) {
     for row in rows.iter_mut() { row.description = None; }
-    let at = home.to_owned();
-    let index = match crate::groups::link_state::blocking(move || with_index(&at, |index| index.clone())).await {
+    let index = match snapshot(home).await {
         Ok(index) => index,
         Err(error) => {
             // A lista roda a cada 1,5 s: o log e o diário recebem uma por minuto.
@@ -222,5 +246,12 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.description.as_deref()).collect::<Vec<_>>(), [None, Some("Revisão do PR")]);
         assert_eq!(record::read(home.path(), &b).unwrap().unwrap().description.as_deref(), Some("Revisão do PR"));
         assert!(!store(home.path(), &"c".repeat(32), Some("x")).unwrap(), "sem registro não grava");
+        // Leitura quente compartilha o mesmo Arc e `forget` remove a entrada da sessão encerrada.
+        let s1 = snapshot(home.path()).await.unwrap();
+        let s2 = snapshot(home.path()).await.unwrap();
+        assert!(Arc::ptr_eq(&s1, &s2));
+        forget(home.path(), &b);
+        fill_rows(home.path(), &mux, &mut rows, &diag).await;
+        assert_eq!(rows.iter().map(|r| r.description.as_deref()).collect::<Vec<_>>(), [None, None]);
     }
 }

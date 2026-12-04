@@ -50,8 +50,6 @@ struct Surface {
     /// A textura foi recriada (primeiro quadro, outro tamanho): um desenho guardado ainda aponta para a antiga.
     replaced: AtomicBool,
     events: async_channel::Sender<Event>,
-    /// JPEG no painel, PNG nas páginas da conversa.
-    format: image::ImageFormat,
     /// Confirma um quadro ao Chromium. Ele só manda o próximo com poucos sem confirmação, então confirmar depois de
     /// desenhar faz a página produzir quadros no ritmo da tela, e nenhum quando a janela não desenha.
     ack: Acker,
@@ -68,6 +66,8 @@ struct Slot {
     /// Quadros trocados antes de decodificar, confirmados junto com o próximo desenho: confirmar na hora liberaria o
     /// Chromium a mandar outro, e ele seguiria a todo vapor com a tela parada.
     owed: Vec<Value>,
+    /// Página escondida: solta a capacidade dos buffers de decodificação na thread de quadros.
+    shrink: bool,
     closed: bool,
 }
 
@@ -106,9 +106,9 @@ mod trace {
 }
 
 impl Surface {
-    fn new(events: async_channel::Sender<Event>, format: image::ImageFormat, ack: Acker) -> Arc<Self> {
+    fn new(events: async_channel::Sender<Event>, ack: Acker) -> Arc<Self> {
         let surface = Arc::new(Surface {
-            shown: Mutex::new(None), slot: Mutex::default(), wake: Condvar::new(), replaced: AtomicBool::new(false), events, format, ack,
+            shown: Mutex::new(None), slot: Mutex::default(), wake: Condvar::new(), replaced: AtomicBool::new(false), events, ack,
         });
         let worker = surface.clone();
         if let Err(e) = std::thread::Builder::new().name("chromium-frames".into()).spawn(move || worker.decode_loop()) {
@@ -137,6 +137,12 @@ impl Surface {
                 let mut slot = lock(&self.slot);
                 loop {
                     if slot.closed { return; }
+                    if std::mem::take(&mut slot.shrink) {
+                        bytes.clear();
+                        bytes.shrink_to(0);
+                        pixels.clear();
+                        pixels.shrink_to(0);
+                    }
                     if let Some(next) = slot.next() { break next; }
                     slot = self.wake.wait(slot).unwrap_or_else(PoisonError::into_inner);
                 }
@@ -165,6 +171,19 @@ impl Surface {
         self.wake.notify_one();
     }
 
+    /// Página fora da tela: solta a textura na GPU, descarta quadro ainda na fila e encolhe os buffers da thread.
+    fn hide(&self) {
+        *lock(&self.shown) = None;
+        let (pending, drawn, owed) = {
+            let mut slot = lock(&self.slot);
+            slot.unseen = false;
+            slot.shrink = true;
+            (slot.data.take().map(|(_, id, _)| id), slot.drawn.take(), std::mem::take(&mut slot.owed))
+        };
+        for id in pending.into_iter().chain(drawn).chain(owed) { (self.ack)(id); }
+        self.wake.notify_one();
+    }
+
     fn close(&self) {
         lock(&self.slot).closed = true;
         self.wake.notify_one();
@@ -173,22 +192,7 @@ impl Surface {
     fn upload(&self, data: &str, page: Option<(f32, f32)>, bytes: &mut Vec<u8>, pixels: &mut Vec<u8>) -> Result<(), String> {
         bytes.clear();
         base64::engine::general_purpose::STANDARD.decode_vec(data, bytes).map_err(|e| e.to_string())?;
-        let (width, height) = if self.format == image::ImageFormat::Jpeg {
-            use zune_jpeg::{JpegDecoder, zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions}};
-            let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
-            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(&bytes[..]), options);
-            decoder.decode_headers().map_err(|e| e.to_string())?;
-            let size = decoder.output_buffer_size().ok_or("quadro JPEG sem tamanho")?;
-            pixels.resize(size, 0);
-            decoder.decode_into(pixels).map_err(|e| e.to_string())?;
-            let info = decoder.info().ok_or("quadro JPEG sem cabeçalho")?;
-            (u32::from(info.width), u32::from(info.height))
-        } else {
-            let rgba = image::load_from_memory_with_format(bytes, self.format).map_err(|e| e.to_string())?.into_rgba8();
-            let size = rgba.dimensions();
-            *pixels = rgba.into_raw();
-            size
-        };
+        let (width, height) = decode_png_into(bytes, pixels)?;
         let (device, queue) = gpui_wgpu::WgpuContext::shared_device().ok_or("a GPUI não expôs o device wgpu")?;
         let mut shown = lock(&self.shown);
         // Mesma textura enquanto o tamanho e o device não mudam: a fila do wgpu ordena a escrita depois do último desenho.
@@ -216,6 +220,42 @@ impl Surface {
         *shown = Some(Shown { texture, device, page });
         Ok(())
     }
+}
+
+/// Decodifica PNG direto para RGBA reaproveitando `pixels`, sem alocar um `Vec` de megabytes por quadro.
+fn decode_png_into(bytes: &[u8], pixels: &mut Vec<u8>) -> Result<(u32, u32), String> {
+    use image::{ColorType, ImageDecoder, codecs::png::PngDecoder};
+    let decoder = PngDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let (width, height) = decoder.dimensions();
+    let count = (width as usize).checked_mul(height as usize).ok_or("quadro PNG grande demais")?;
+    let rgba_len = count.checked_mul(4).ok_or("quadro PNG grande demais")?;
+    // O mesmo teto que o decodificador do `image` aplica sozinho, antes de alocar.
+    if rgba_len > 512 * 1024 * 1024 { return Err("quadro PNG grande demais".into()); }
+    match decoder.color_type() {
+        ColorType::Rgba8 => {
+            pixels.resize(rgba_len, 0);
+            decoder.read_image(pixels).map_err(|e| e.to_string())?;
+        }
+        ColorType::Rgb8 => {
+            let rgb_len = count.checked_mul(3).ok_or("quadro PNG grande demais")?;
+            pixels.resize(rgba_len, 0);
+            decoder.read_image(&mut pixels[..rgb_len]).map_err(|e| e.to_string())?;
+            // Expande RGB → RGBA de trás para frente no mesmo buffer, sem segunda alocação.
+            for i in (0..count).rev() {
+                let (src, dst) = (i * 3, i * 4);
+                pixels[dst + 3] = 255;
+                pixels[dst + 2] = pixels[src + 2];
+                pixels[dst + 1] = pixels[src + 1];
+                pixels[dst] = pixels[src];
+            }
+        }
+        _ => {
+            let rgba = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?.into_rgba8();
+            pixels.clear();
+            pixels.extend_from_slice(&rgba.into_raw());
+        }
+    }
+    Ok((width, height))
 }
 
 /// Início do erro de uma abertura cuja página em branco caiu antes de ficar pronta.
@@ -307,7 +347,7 @@ impl Engine {
     pub fn warm(_window: &Window, cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Panel) }
 
     /// Sobe o Chromium das páginas da conversa agora, sem esperar ele responder.
-    pub fn warm_pages(_window: &Window, cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Pages) }
+    pub fn warm_pages(cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Pages) }
 
     fn warm_kind(cx: &App, kind: Kind) -> Result<Warm, String> {
         Browser::shared_async(cx.foreground_executor(), cx.background_executor(), kind).map(|browser| Warm { _browser: browser })
@@ -433,7 +473,7 @@ impl Starter {
         // Ouvintes antes de qualquer espera: a interface segue rodando, e o que a página mandar enquanto nasce (a altura,
         // um pedido pausado) não pode chegar sem dono.
         let state = Rc::new(RefCell::new(model::PageState::default()));
-        let surface = Surface::new(events.clone(), image::ImageFormat::Png, browser.acker(session.id()));
+        let surface = Surface::new(events.clone(), browser.acker(session.id()));
         let sink = surface.clone();
         browser.sink(session.id(), Box::new(move |params| sink.frame(params)));
         let dead = Rc::new(Cell::new(false));
@@ -966,10 +1006,10 @@ impl Engine {
     /// A textura mudou desde a última pergunta: um desenho guardado ainda mostraria a antiga.
     pub fn texture_replaced(&self) -> bool { self.surface.replaced.swap(false, Ordering::SeqCst) }
 
-    /// Página fora da tela: sem screencast e sem a textura na GPU. O controlador cuida do tamanho dela para o `shot`.
+    /// Página fora da tela: sem screencast, sem a textura na GPU e com os buffers de decodificação encolhidos.
     pub fn hide(&self) {
         if self.visible.replace(false) { self.send("Page.stopScreencast", json!({})); }
-        *lock(&self.surface.shown) = None;
+        self.surface.hide();
     }
 
     /// Esta página vira a aba da frente da janela dela no Chromium. A aba que um link `_blank` abriu nasce na janela da
@@ -1078,6 +1118,28 @@ mod tests {
     // Sem `super::*`: o glob da gpui_kit traz um `test` próprio que sombreia o `#[test]` da std.
     use super::Slot;
     use serde_json::json;
+
+    #[test]
+    fn decode_png_reuses_buffer_for_rgba_and_rgb_frames() {
+        use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+        let mut rgba_png = Vec::new();
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 3, Rgba([10, 20, 30, 128])))
+            .write_to(&mut std::io::Cursor::new(&mut rgba_png), ImageFormat::Png).unwrap();
+        let mut rgb_png = Vec::new();
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(4, 3, Rgb([40, 50, 60])))
+            .write_to(&mut std::io::Cursor::new(&mut rgb_png), ImageFormat::Png).unwrap();
+
+        let mut pixels = Vec::with_capacity(64);
+        let ptr_before = pixels.as_ptr();
+        assert_eq!(super::decode_png_into(&rgba_png, &mut pixels).unwrap(), (4, 3));
+        assert_eq!(pixels.as_ptr(), ptr_before, "RGBA8 reaproveita a capacidade existente");
+        assert_eq!(&pixels[..4], &[10, 20, 30, 128]);
+
+        assert_eq!(super::decode_png_into(&rgb_png, &mut pixels).unwrap(), (4, 3));
+        assert_eq!(pixels.as_ptr(), ptr_before, "RGB8 expande in-place sem realocar");
+        assert_eq!(pixels.len(), 4 * 3 * 4);
+        assert!(pixels.chunks_exact(4).all(|p| p == [40, 50, 60, 255]));
+    }
 
     #[test]
     fn only_the_latest_frame_is_decoded_after_the_last_one_was_drawn() {
