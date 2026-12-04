@@ -88,6 +88,7 @@ struct LineCache {
     font_size_bits: u32,
     foreground: Option<Hsla>,
     background: Option<Hsla>,
+    muted: Option<Hsla>,
     colors: [Option<Rgb>; COUNT],
     cols: usize,
     prev_snapshot: Option<Rc<Snapshot>>,
@@ -102,6 +103,7 @@ impl Default for LineCache {
             font_size_bits: 0,
             foreground: None,
             background: None,
+            muted: None,
             colors: [None; COUNT],
             cols: 0,
             prev_snapshot: None,
@@ -538,12 +540,14 @@ impl Element for TerminalGrid {
         let cursor_col = self.snapshot.cursor.point.column.0;
         let block_cursor = (self.snapshot.cursor.shape == CursorShape::Block).then_some((cursor_row, cursor_col));
         let cols = self.snapshot.cols.max(1);
+        let muted = crate::theme::muted();
 
         let mut cache = self.line_cache.borrow_mut();
         let style_changed = cache.font.as_ref() != Some(&font)
             || cache.font_size_bits != font_size_bits
             || cache.foreground != Some(self.foreground)
             || cache.background != Some(self.background)
+            || cache.muted != Some(muted)
             || cache.colors != self.snapshot.colors
             || cache.cols != cols;
         if style_changed {
@@ -551,6 +555,7 @@ impl Element for TerminalGrid {
             cache.font_size_bits = font_size_bits;
             cache.foreground = Some(self.foreground);
             cache.background = Some(self.background);
+            cache.muted = Some(muted);
             cache.colors = self.snapshot.colors;
             cache.cols = cols;
             cache.prev_snapshot = None;

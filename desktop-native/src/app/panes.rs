@@ -128,7 +128,7 @@ impl Panes {
         let route = Rc::new(Cell::new(NotifyRoute::DefaultAll));
         let route_cb = route.clone();
         // Um único roteador por janela no lugar de 6 `cx.observe(&hangar)` independentes: notificações roteadas por
-        // `notify_areas`/`notify_root` acordam só as áreas realmente afetadas, preservando a geração das demais para o `tour/`.
+        // `notify_areas` acordam só as áreas realmente afetadas, preservando a geração das demais para o `tour/`.
         let _router = cx.observe(&hangar, move |_, _, cx| {
             let targets = route_cb.replace(NotifyRoute::DefaultAll).resolve();
             for (area, id) in ALL_AREAS.into_iter().zip(ids) {
@@ -242,11 +242,6 @@ impl Hangar {
     pub(super) fn notify_areas(&self, areas: AreaSet, cx: &mut Context<Self>) {
         self.panes.route.set(self.panes.route.get().scope(areas));
         cx.notify();
-    }
-
-    /// Redesenha apenas a raiz (`Hangar`: cabeçalho, popups, diálogos, terminal, tour), mantendo as 6 áreas em cache.
-    pub(super) fn notify_root(&self, cx: &mut Context<Self>) {
-        self.notify_areas(AreaSet::NONE, cx);
     }
 
     /// Invalidação global explícita: garante que um `notify_areas` posterior no mesmo ciclo não rebaixe o broadcast.

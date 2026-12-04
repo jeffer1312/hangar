@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use gpui_kit::base::{Align, Placement, Positioner};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::{Element, ElementId, GlobalElementId, InspectorElementId, LayoutId};
-use super::panes::Area;
+use super::panes::{Area, AreaSet};
 
 thread_local! {
     // ponytail: uma janela só; com várias, o id do gatilho precisaria levar a janela.
@@ -317,11 +317,11 @@ impl Hangar {
         let dismiss = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             this.close_popups();
             cx.stop_propagation();
-            this.notify_root(cx);
+            this.notify_areas(AreaSet::TOP | AreaSet::BOTTOM | AreaSet::NAV, cx);
         });
         let close = cx.listener(|this, _: &(), _, cx| {
             this.close_popups();
-            this.notify_root(cx);
+            this.notify_areas(AreaSet::TOP | AreaSet::BOTTOM | AreaSet::NAV, cx);
         });
         Some(layer(trigger, placement, align, surface, visible, leaving, card, dismiss, close))
     }

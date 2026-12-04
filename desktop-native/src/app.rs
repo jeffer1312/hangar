@@ -2411,6 +2411,7 @@ impl Hangar {
                     let (changed, gone) = self.receive_remote(generation, key.clone(), update, cx);
                     if self.window_tray.hidden {
                         if changed { self.window_tray.list_dirty = true; }
+                        if live { self.window_tray.live_dirty.insert(key.clone()); }
                         self.forget_closed(&key, &gone, cx);
                         if let Some(locked) = keyring { let _ = self.set_keyring(&key, locked, window, cx); }
                         if let Some(data) = vault { let _ = self.set_vault_requests(&key, data.as_ref(), window, cx); }
@@ -2600,12 +2601,15 @@ impl Hangar {
                     applied
                 } else if frame.event == "sessions" {
                     notify_areas = Some(panes::AreaSet::NAV);
-                    match serde_json::from_value(frame.data) {
+                    match serde_json::from_value::<Vec<SessionInfo>>(frame.data) {
                         Ok(sessions) => {
                             let changed = self.sessions != sessions;
                             if self.window_tray.hidden {
                                 if changed {
+                                    let gone = servers::left_list(&self.sessions, &sessions);
+                                    self.window_tray.closed_sessions.extend(gone);
                                     self.sessions = sessions;
+                                    self.migrate_opening_sessions();
                                     self.window_tray.list_dirty = true;
                                 }
                                 self.list_error = None;
@@ -2615,6 +2619,7 @@ impl Hangar {
                                 // Lista igual à que está na tela não redesenha a janela nem refaz sidebar/visibilidade/tour.
                                 visible = self.list_error.is_some() || changed;
                                 self.list_error = None;
+                                let selected_before = self.selected.clone();
                                 if changed {
                                     self.replace_sessions(sessions, window, cx);
                                 } else {
@@ -2624,6 +2629,10 @@ impl Hangar {
                                         self.follow_open(&list, window, cx);
                                     }
                                     if self.tour_planner.list_read() { self.tour_dirty = true; }
+                                }
+                                // Se a sessão aberta mudou (ex.: contadores Git do compositor), invalida BOTTOM também.
+                                if self.selected != selected_before {
+                                    notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::BOTTOM);
                                 }
                                 true
                             }
@@ -2699,7 +2708,12 @@ impl Hangar {
                     if list != self.live_terms {
                         self.live_terms = list;
                         let server = self.active_key();
-                        self.live_changed(&server, window, cx);
+                        if self.window_tray.hidden {
+                            self.window_tray.live_dirty.insert(server);
+                            visible = false;
+                        } else {
+                            self.live_changed(&server, window, cx);
+                        }
                     } else { visible = false; }
                     true
                 }
@@ -3110,6 +3124,34 @@ impl Hangar {
         self.stop_feedback.insert(key, note);
     }
 
+    /// Rascunho e anexos adicionados antes do histórico existir vão à chave do transcript também fora da seleção.
+    fn migrate_opening_sessions(&mut self) {
+        let Some(server) = self.server.clone() else { return };
+        for session in &self.sessions {
+            // Destino com texto ou anexos (mesma vida religada) fica como está, e o de antes não se perde.
+            if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session) {
+                let mut moved_uploads = false;
+                if !self.drafts.contains_key(&to)
+                    && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
+                if !self.attachments.contains_key(&to) {
+                    if let Some(list) = self.attachments.remove(&from) {
+                        self.attachments.insert(to.clone(), list);
+                        moved_uploads = true;
+                    }
+                    if !self.uploading.contains_key(&to)
+                        && let Some(batch) = self.uploading.remove(&from) {
+                        self.uploading.insert(to.clone(), batch);
+                        moved_uploads = true;
+                    }
+                }
+                // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
+                if moved_uploads || self.delivery.pending(&from) {
+                    self.delivery.rekey(&from, &to);
+                }
+            }
+        }
+    }
+
     fn replace_sessions(&mut self, sessions: Vec<SessionInfo>, window: &mut Window, cx: &mut Context<Self>) {
         self.mission_sessions_changed(&sessions,window,cx);
         let old = self.selected.clone();
@@ -3120,32 +3162,7 @@ impl Hangar {
         let gone = servers::left_list(&self.sessions, &sessions);
         let closed = !gone.is_empty();
         self.sessions = sessions;
-        // Rascunho e anexos adicionados antes do histórico existir vão à chave dele também fora da seleção: reaberta, a sessão os acha.
-        if let Some(server) = self.server.clone() {
-            for session in &self.sessions {
-                // Destino com texto ou anexos (mesma vida religada) fica como está, e o de antes não se perde.
-                if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session) {
-                    let mut moved_uploads = false;
-                    if !self.drafts.contains_key(&to)
-                        && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
-                    if !self.attachments.contains_key(&to) {
-                        if let Some(list) = self.attachments.remove(&from) {
-                            self.attachments.insert(to.clone(), list);
-                            moved_uploads = true;
-                        }
-                        if !self.uploading.contains_key(&to)
-                            && let Some(batch) = self.uploading.remove(&from) {
-                            self.uploading.insert(to.clone(), batch);
-                            moved_uploads = true;
-                        }
-                    }
-                    // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
-                    if moved_uploads || self.delivery.pending(&from) {
-                        self.delivery.rekey(&from, &to);
-                    }
-                }
-            }
-        }
+        self.migrate_opening_sessions();
         self.recents_sessions_changed(closed, cx);
         self.resolve_local_dirs(cx);
         // Cada aba guarda o próprio foco pela vida da sessão; aba de sessão que sumiu leva o dela junto.

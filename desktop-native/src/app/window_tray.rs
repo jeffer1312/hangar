@@ -18,6 +18,10 @@ pub(super) struct WindowTray {
     pub(super) session_paused: bool,
     /// Lista loopback mudou na bandeja sem atualizar a UI; reconcilia ao mostrar a janela.
     pub(super) list_dirty: bool,
+    /// Sessões da lista ativa encerradas enquanto a janela estava oculta; reconcilia `forget_closed` e recentes ao voltar.
+    pub(super) closed_sessions: Vec<String>,
+    /// Servidores cujo `live_terms` (`shortcut_terminals` ou queda) mudou na bandeja; reconcilia `live_changed` ao voltar.
+    pub(super) live_dirty: HashSet<String>,
     last_toggle: Option<Instant>,
 }
 
@@ -26,6 +30,7 @@ impl WindowTray {
         Self {
             events, icon: None, starting: false, error: None, hidden: false,
             list_paused: false, remote_paused: false, session_paused: false, list_dirty: false,
+            closed_sessions: Vec::new(), live_dirty: HashSet::new(),
             last_toggle: None,
         }
     }
@@ -35,6 +40,8 @@ impl WindowTray {
         self.remote_paused = false;
         self.session_paused = false;
         self.list_dirty = false;
+        self.closed_sessions.clear();
+        self.live_dirty.clear();
     }
 }
 
@@ -222,13 +229,23 @@ impl Hangar {
         }
         if std::mem::take(&mut self.window_tray.list_dirty) {
             let list = self.sessions.clone();
+            let gone = std::mem::take(&mut self.window_tray.closed_sessions);
+            self.recents_sessions_changed(!gone.is_empty(), cx);
             self.mission_sessions_changed(&list, window, cx);
             if self.selected.is_some() && self.open_api.is_none() {
                 self.follow_open(&list, window, cx);
             }
+            if !gone.is_empty() {
+                let server = self.active_key();
+                self.forget_closed(&server, &gone, cx);
+                self.forget_closed_questions(&server, &gone);
+            }
             self.sidebar_sessions_changed(window, cx);
             self.resolve_local_dirs(cx);
             self.tour_dirty = true;
+        }
+        for server in std::mem::take(&mut self.window_tray.live_dirty) {
+            self.live_changed(&server, window, cx);
         }
         if std::mem::take(&mut self.window_tray.session_paused)
             && self.session_task.is_none()
