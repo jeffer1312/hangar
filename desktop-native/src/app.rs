@@ -3072,9 +3072,10 @@ impl Hangar {
         let (from, to) = (SessionKey::for_open_chat(&server, old)?, SessionKey::for_open_chat(&server, new)?);
         if from == to { return None; }
         self.delivery.rekey(&from, &to);
-        if let Some(list) = self.attachments.remove(&from) { self.attachments.insert(to.clone(), list); }
+        // O destino pode já ter o lote que a lista moveu ao nascer o transcript: junta, sem perder nenhum.
+        if let Some(list) = self.attachments.remove(&from) { self.attachments.entry(to.clone()).or_default().extend(list); }
         self.rekey_context_refs(&from, &to);
-        if let Some(batch) = self.uploading.remove(&from) { self.uploading.insert(to.clone(), batch); }
+        if let Some(batch) = self.uploading.remove(&from) { self.uploading.entry(to.clone()).or_default().extend(batch); }
         if let Some((on, _)) = self.sidebar.grouping.send_to_group.as_mut().filter(|(on, _)| *on == from) { *on = to.clone(); }
         self.drafts.remove(&from);
         let draft = self.composer_draft(cx);
