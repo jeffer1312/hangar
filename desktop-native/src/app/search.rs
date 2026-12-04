@@ -880,6 +880,13 @@ impl Hangar {
         true
     }
 
+    pub(super) fn set_capsule_filter_in_search_preview(&mut self, row: String, filter: capsule_look::CapsuleFilter, cx: &mut Context<Self>) -> bool {
+        let owned = self.search.chat.as_ref().and_then(|c| c.slot.as_ref()).is_some_and(|slot| slot.owns(&row));
+        if self.in_tab_preview || !owned { return false; }
+        self.with_search_slot(cx, |this, cx| this.set_capsule_filter_here(row, filter, cx));
+        true
+    }
+
     /// A prévia acompanha a escolha: conversa nova monta o pacote e lê o histórico depois da espera; a mesma conversa só
     /// rola até a mensagem nova.
     fn search_sync_chat(&mut self, hit: Option<Hit>, window: &mut Window, cx: &mut Context<Self>) {

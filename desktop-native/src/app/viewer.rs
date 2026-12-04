@@ -25,8 +25,8 @@ const THUMB_W: f32 = 86.;
 const THUMB_H: f32 = 58.;
 /// Miniaturas de cada lado da aberta na faixa: cada uma é um pedido ao servidor da sessão.
 const STRIP_SIDE: usize = 8;
-/// Menor palco: a faixa de cima precisa caber contador, zoom, Riscar, Abrir, Salvar e Mostrar na conversa.
-const MIN_W: f32 = 760.;
+/// Menor palco: a faixa de cima precisa caber contador, zoom, Riscar, Copiar, Abrir, Salvar e Mostrar na conversa.
+const MIN_W: f32 = 820.;
 const MIN_H: f32 = 160.;
 /// Palco do vídeo sem quadro e sem o player do app.
 const VIDEO_W: f32 = MIN_W;
@@ -120,6 +120,15 @@ fn burn(bytes: &[u8], shown: (f32, f32), marks: &[Mark]) -> Option<Vec<u8>> {
     }
     let mut out = Vec::new();
     image::DynamicImage::ImageRgba8(image).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    Some(out)
+}
+
+/// Converte a imagem original (PNG, JPEG, WebP, GIF, BMP ou SVG) em PNG de pé (orientação EXIF aplicada) para a área
+/// de transferência: PNG é o formato universal aceito pelos outros aplicativos ao colar.
+fn clipboard_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = crate::media::oriented(bytes)?;
+    let mut out = Vec::new();
+    image.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
     Some(out)
 }
 
@@ -258,6 +267,11 @@ pub(super) struct Viewer {
     editing: Option<(usize, Entity<InputState>)>,
     /// Cópia riscada sendo gravada ou anexada.
     burning: bool,
+    /// Imagem sendo preparada para a área de transferência.
+    copying: bool,
+    /// Confirmação breve "Copiado" no botão do cabeçalho.
+    copied: bool,
+    copy_epoch: u64,
     problem: Option<String>,
 }
 
@@ -459,6 +473,10 @@ impl Viewer {
         self.marks.clear();
         self.drawing = None;
         self.editing = None;
+        self.burning = false;
+        self.copying = false;
+        self.copied = false;
+        self.copy_epoch = self.copy_epoch.wrapping_add(1);
         self.problem = None;
     }
 
@@ -575,6 +593,7 @@ impl Viewer {
         if self.marks.is_empty() || self.burning { return; }
         self.burning = true;
         self.problem = None;
+        let seq = self.seq;
         let (api, name, source, uploads, marks) = (self.api.clone(), self.key.name.clone(), self.item().source.clone(),
             self.uploads.clone(), self.marks.clone());
         let file = burned_name(&self.item().name);
@@ -585,6 +604,7 @@ impl Viewer {
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await.unwrap_or_else(|_| Err(tr("invalid_response")));
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.seq != seq { return; }
                 this.burning = false;
                 match result {
                     Ok(bytes) => done(this, bytes, file, window, cx),
@@ -594,6 +614,58 @@ impl Viewer {
             });
         }).detach();
         cx.notify();
+    }
+
+    /// Copia a imagem à vista para a área de transferência em PNG (com as marcações gravadas se houver traços).
+    fn copy_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.shown, Shown::Image(_)) || self.burning || self.copying { return; }
+        self.finish_note(cx);
+        if !self.marks.is_empty() {
+            self.burned(window, cx, |this, bytes, _, _, cx| this.write_image_clipboard(bytes, cx));
+            return;
+        }
+        self.copying = true;
+        self.problem = None;
+        let (seq, api, name, source, uploads) = (self.seq, self.api.clone(), self.key.name.clone(),
+            self.item().source.clone(), self.uploads.clone());
+        let job = self.runtime.spawn(async move {
+            let bytes = uploads.fetch(&api, &name, &source).await.map_err(|error| Hangar::fetch_failure(&error))?;
+            tokio::task::spawn_blocking(move || clipboard_png(&bytes)).await.ok().flatten().ok_or_else(|| tr("media_unreadable"))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await.unwrap_or_else(|_| Err(tr("invalid_response")));
+            let _ = this.update(cx, |this, cx| {
+                if this.seq != seq { return; }
+                this.copying = false;
+                match result {
+                    Ok(bytes) => this.write_image_clipboard(bytes, cx),
+                    Err(error) => {
+                        this.problem = Some(tr("viewer_copy_failed").replace("{reason}", &error));
+                        cx.notify();
+                    }
+                }
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn write_image_clipboard(&mut self, png: Vec<u8>, cx: &mut Context<Self>) {
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+        self.problem = None;
+        self.copy_epoch = self.copy_epoch.wrapping_add(1);
+        let epoch = self.copy_epoch;
+        self.copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copy_epoch == epoch {
+                    this.copied = false;
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
 
     /// A cópia riscada entra como anexo no campo da conversa aberta, como um print colado; o visor fecha.
@@ -752,6 +824,11 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if event.keystroke.modifiers.secondary(cx) && event.keystroke.key == "c" && matches!(self.shown, Shown::Image(_)) {
+            self.copy_image(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         match event.keystroke.key.as_str() {
             "left" => self.step(false, window, cx),
             "right" => self.step(true, window, cx),
@@ -818,6 +895,11 @@ impl Render for Viewer {
             .child(Button::new("viewer-pen").ghost().small().icon(IconName::Pencil).label(tr("viewer_pen")).selected(self.pen)
                 .disabled(!has_image).tooltip(tr("viewer_pen_tip"))
                 .on_click(cx.listener(|this, _, _, cx| { this.pen = !this.pen; this.drag = None; cx.notify(); })))
+            .child(Button::new("viewer-copy").ghost().small()
+                .icon(if self.copied { IconName::Check } else { IconName::Copy })
+                .label(if self.copied { tr("viewer_copied") } else { tr("copy") })
+                .tooltip(tr("viewer_copy_tip")).disabled(!has_image || self.burning).loading(self.copying)
+                .on_click(cx.listener(|this, _, window, cx| this.copy_image(window, cx))))
             .when(openable, |el| el.child(Button::new("viewer-open").ghost().small().icon(IconName::ExternalLink).label(tr("open"))
                 .disabled(downloading.is_some()).on_click(cx.listener(|this, _, _, cx| this.keep(true, cx)))))
             .map(|el| match downloading {
@@ -984,8 +1066,12 @@ impl Render for Viewer {
                 .child(edge("viewer-next", IconName::ChevronRight, tr("viewer_next"), true)));
 
         let strip = self.strip_shown().then(|| self.render_strip(stage_w, cx));
+        // Quando a barra de riscar está fechada, ainda mostramos um eventual erro (ex.: falha ao copiar).
+        let problem_banner = (!self.pen).then(|| self.problem.clone()).flatten().map(|problem| {
+            div().id("viewer-problem").min_w_0().truncate().role(Role::Alert).text_xs().text_color(theme::warning()).child(problem)
+        });
         div().id("viewer").track_focus(&self.focus).key_context("Viewer").on_key_down(cx.listener(Self::on_key))
-            .flex().flex_col().gap_3().child(header).children(tools).child(stage).children(strip)
+            .flex().flex_col().gap_3().child(header).children(tools).children(problem_banner).child(stage).children(strip)
     }
 }
 
@@ -1067,7 +1153,7 @@ impl Hangar {
                 _load: Task::ready(()), fetching: None,
                 focus: cx.focus_handle(), stage: None, limit: None, held: None, view: None, drag: None,
                 pen: false, pen_color: 0, pen_width: 1, tool: Tool::Rect, marks: Vec::new(), drawing: None, editing: None,
-                burning: false, problem: None,
+                burning: false, copying: false, copied: false, copy_epoch: 0, problem: None,
             }
         });
         viewer.update(cx, |viewer, cx| viewer.load(window, cx));
@@ -1169,5 +1255,21 @@ mod tests {
         // A imagem não muda com a libmpv.
         assert_eq!(page_for(Kind::Image, true, true, true), Page::Image);
         assert_eq!(page_for(Kind::Image, false, false, true), Page::Image);
+    }
+
+    #[test]
+    fn clipboard_png_converts_jpeg_and_svg_into_png() {
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(12, 8, image::Rgb([16, 128, 240])))
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+        let png = super::clipboard_png(&jpeg).expect("JPEG deve virar PNG");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded = image::load_from_memory(&png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (12, 8));
+
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="10"><rect width="16" height="10" fill="#ea580c"/></svg>"##;
+        let svg_png = super::clipboard_png(svg).expect("SVG deve rasterizar para PNG");
+        assert!(svg_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(super::clipboard_png(b"not an image").is_none());
     }
 }

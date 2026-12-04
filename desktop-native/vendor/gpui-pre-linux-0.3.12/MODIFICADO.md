@@ -25,3 +25,8 @@ TARGETS uma vez só e escolher dele o uri-list e o texto.
 
 Tecla física: `physical_digit(keycode)` (`src/linux/platform.rs`) mapeia os códigos xkb 10 a 19 da fileira de números
 para `KeyDownEvent::physical_digit`, no Wayland (tecla e repetição) e no X11. O commit do IME passa `None`.
+
+Copiar imagem: `write_to_clipboard` oferece e envia `ClipboardEntry::Image` pelo MIME real no Wayland
+(`src/linux/wayland/client.rs` e `clipboard.rs`, com `O_NONBLOCK` no pipe para não travar em imagens grandes) e pelo
+`set_image` no X11 (`src/linux/x11/client.rs` e `clipboard.rs`, usando o átomo do formato da imagem em vez de fixar
+PNG), alinhando o Linux ao que Windows e macOS já fazem.

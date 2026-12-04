@@ -167,8 +167,10 @@ impl Incremental {
         let mut run = Vec::new();
         let mut thinking = Vec::new();
         let mut tasks_at = None;
+        let merge = view.merge_thinking || view.thinking_capsule;
         let flush_run = |run: &mut Vec<Tool>, items: &mut Vec<(usize, Item)>| {
-            if run.len() >= GROUP_MIN || (view.merge_thinking || view.every_run_groups) && !run.is_empty() {
+            let has_thinking = view.thinking_capsule && super::has_visible_thinking(events, run);
+            if run.len() >= GROUP_MIN || (view.merge_thinking || view.every_run_groups || has_thinking) && !run.is_empty() {
                 let first = run[0].call;
                 items.push((first, Item::Group { id: format!("g-{}", events[first].id), tools: std::mem::take(run) }));
             } else { items.extend(run.drain(..).map(|tool| (tool.call, Item::Tool(tool)))); }
@@ -183,7 +185,12 @@ impl Incremental {
             match event.kind.as_str() {
                 "tool_result" if !self.orphans.contains(&i) => continue,
                 "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
-                "thinking" if view.merge_thinking => { run.push(Tool { call: i, result: None }); continue; }
+                "thinking" if merge => {
+                    if super::is_visible_thinking(event) || view.merge_thinking {
+                        run.push(Tool { call: i, result: None });
+                    }
+                    continue;
+                }
                 "thinking" => { flush_run(&mut run, &mut items); thinking.push(i); continue; }
                 "tool_use" if view.tasks && is_task_call(event.tool_name.as_deref()) => {
                     flush_thinking(&mut thinking, &mut items);

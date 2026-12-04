@@ -1,0 +1,738 @@
+//! Agrupamento plano de turno (estilo T3 Code): reúne pensamentos e chamadas intercaladas de um turno numa linha
+//! limpa sem cartão/borda, com cérebro animado enquanto trabalha ao vivo, prévia de 4 linhas fechada e rolagem com
+//! teto fixo quando aberta.
+use super::*;
+use crate::conversation::Family;
+use std::collections::HashSet;
+
+/// Teto da lista de passos fechados (equivalente ao `min(18rem, 50dvh)` + folga de 2 linhas do T3 Code).
+const LIST_BASE_MAX: f32 = 288. + 48.;
+/// Teto da lista quando algum passo interno (pensamento ou ferramenta) está aberto.
+const LIST_EXPANDED_MAX: f32 = 540.;
+/// Teto do texto completo de um pensamento aberto (equivalente ao `max-h-96` do T3 Code).
+const THOUGHT_MAX_H: f32 = 384.;
+/// Teto do pensamento em streaming dentro da timeline mista aberta.
+const LIVE_THOUGHT_MAX_H: f32 = 240.;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CapsuleFilter {
+    #[default]
+    All,
+    Actions,
+    Thoughts,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CapsuleSummary {
+    pub thoughts: usize,
+    pub actions: usize,
+    pub reads: usize,
+    pub searches: usize,
+    pub edits: usize,
+    pub commands: usize,
+    pub others: usize,
+    pub failed: usize,
+    pub duration: Option<Duration>,
+    pub first_ts: Option<f64>,
+}
+
+/// Conta pensamentos, famílias de ações, falhas e duração total de um turno agrupado.
+pub(super) fn summarize_capsule(
+    events: &[ChatEvent],
+    parts: &[Tool],
+    failed_call: impl Fn(usize) -> bool,
+) -> CapsuleSummary {
+    let (mut thoughts, mut actions, mut searches, mut edits, mut commands, mut others, mut failed) = (0, 0, 0, 0, 0, 0, 0);
+    let mut read_files: HashSet<String> = HashSet::new();
+    let mut pathless_reads = 0usize;
+    let mut first_ts: Option<f64> = None;
+    let mut last_ts: Option<f64> = None;
+    let mut track_ts = |ts: Option<f64>| {
+        if let Some(ts) = ts.filter(|t| t.is_finite() && *t > 0.) {
+            first_ts = Some(first_ts.map_or(ts, |cur| cur.min(ts)));
+            last_ts = Some(last_ts.map_or(ts, |cur| cur.max(ts)));
+        }
+    };
+
+    for tool in parts {
+        let ev = &events[tool.call];
+        track_ts(ev.ts);
+        if let Some(res) = tool.result { track_ts(events[res].ts); }
+        if ev.kind == "thinking" {
+            if ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                thoughts += 1;
+            }
+            continue;
+        }
+        if ev.tool_name.as_deref() == Some("ToolSearch") { continue; }
+        actions += 1;
+        let is_err = tool.result.is_some_and(|r| events[r].is_error == Some(true)) || failed_call(tool.call);
+        if is_err { failed += 1; }
+        match conversation::family(ev.tool_name.as_deref()) {
+            Family::Read => {
+                let target = conversation::summarize_input(ev.tool_name.as_deref(), ev.tool_input.as_ref());
+                if target.is_empty() { pathless_reads += 1; } else { read_files.insert(target); }
+            }
+            Family::Search => searches += 1,
+            Family::Edit | Family::Create => edits += 1,
+            Family::Run => commands += 1,
+            Family::Other => others += 1,
+        }
+    }
+
+    let reads = read_files.len() + pathless_reads;
+    let duration = first_ts.zip(last_ts).and_then(|(a, b)| {
+        let secs = (b - a).round();
+        (secs >= 1.).then(|| Duration::from_secs(secs as u64))
+    });
+    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, duration, first_ts }
+}
+
+/// Rótulos curtos das ações na linha de cabeçalho ("3 arquivos", "2 buscas", "4 comandos").
+pub(super) fn capsule_meta_items(s: &CapsuleSummary) -> Vec<String> {
+    let mut out = Vec::new();
+    if s.reads > 0 { out.push(rows::counted("capsule_files", s.reads)); }
+    if s.searches > 0 { out.push(rows::counted("capsule_searches", s.searches)); }
+    if s.edits > 0 { out.push(rows::counted("capsule_edits", s.edits)); }
+    if s.commands > 0 { out.push(rows::counted("capsule_commands", s.commands)); }
+    if s.others > 0 { out.push(rows::counted("capsule_actions", s.others)); }
+    out
+}
+
+/// Título principal: "Pensando…" ao vivo, "Pensou N×" concluído, ou o primeiro contador de ação.
+pub(super) fn capsule_headline(s: &CapsuleSummary, live: bool) -> String {
+    if live {
+        return tr(if s.thoughts > 0 { "capsule_thinking_live" } else { "capsule_working_live" });
+    }
+    if s.thoughts > 0 {
+        return rows::counted("capsule_thought_times", s.thoughts);
+    }
+    capsule_meta_items(s).into_iter().next().unwrap_or_else(|| tr("thinking"))
+}
+
+/// Extrai um título limpo da primeira linha de um bloco de pensamento (ex.: `**Heading**` ou `# Heading`) sem chamar LLM.
+/// Quando o texto é um parágrafo corrido único, devolve `(None, texto_limpo)`.
+pub(super) fn split_thought_headline(raw: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() { return (None, String::new()); }
+    let mut lines = trimmed.lines();
+    let first = lines.next().unwrap_or("").trim();
+    let rest: String = lines.collect::<Vec<_>>().join("\n").trim().to_owned();
+
+    let stripped_bold = first.strip_prefix("**").and_then(|s| s.strip_suffix("**"))
+        .map(str::trim).filter(|s| !s.is_empty());
+    let stripped_heading = first.trim_start_matches('#').trim();
+    let is_markdown_heading = first.starts_with('#') && !stripped_heading.is_empty();
+
+    if let Some(title) = stripped_bold {
+        return (Some(title.to_owned()), rest);
+    }
+    if is_markdown_heading {
+        return (Some(stripped_heading.to_owned()), rest);
+    }
+    if !rest.is_empty() && first.chars().count() <= 96 && !first.ends_with('.') {
+        let clean = first.trim_end_matches(':').trim();
+        if !clean.is_empty() {
+            return (Some(clean.to_owned()), rest);
+        }
+    }
+    (None, trimmed.to_owned())
+}
+
+/// Texto plano de prévia (para linha única truncada ou `line_clamp(4)`).
+fn flat_preview(text: &str) -> String {
+    text.split_whitespace().take(120).collect::<Vec<_>>().join(" ")
+}
+
+/// Deslocamento relativo do passo na timeline ("00:04", "01:12"), a partir do primeiro timestamp do bloco.
+pub(super) fn format_step_offset(start_ts: Option<f64>, ts: Option<f64>) -> Option<String> {
+    let (start, ts) = (start_ts?, ts?);
+    if !start.is_finite() || !ts.is_finite() || ts < start { return None; }
+    let secs = (ts - start).round() as u64;
+    Some(format!("{:02}:{:02}", secs / 60, secs % 60))
+}
+
+/// Junta todos os pensamentos não vazios do grupo (mais o texto ao vivo absorvido, se houver) para "Copiar raciocínio".
+pub(super) fn collect_reasoning_with_live(events: &[ChatEvent], parts: &[Tool], live: Option<&str>) -> String {
+    let mut chunks: Vec<&str> = parts.iter()
+        .map(|t| &events[t.call])
+        .filter(|e| e.kind == "thinking")
+        .filter_map(|e| e.text.as_deref())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if let Some(live) = live.map(str::trim).filter(|t| !t.is_empty()) {
+        chunks.push(live);
+    }
+    chunks.join("\n\n")
+}
+
+/// Junta todos os pensamentos não vazios do grupo para o botão "Copiar raciocínio".
+#[cfg(test)]
+pub(super) fn collect_reasoning_text(events: &[ChatEvent], parts: &[Tool]) -> String {
+    collect_reasoning_with_live(events, parts, None)
+}
+
+/// Se o bloco nasce aberto ou fechado, combinando a preferência `thinking_collapsed` com o clique da pessoa.
+pub(super) fn capsule_is_open(toggled: bool) -> bool {
+    (!appearance::get().thinking_collapsed) ^ toggled
+}
+
+/// Botão "Copiar raciocínio" com confirmação temporária "Copiado" por 1,5 s.
+#[derive(IntoElement)]
+struct CopyReasoningButton {
+    id: SharedString,
+    text: String,
+}
+
+impl RenderOnce for CopyReasoningButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let copied = window.use_keyed_state(self.id.clone(), cx, |_, _| (false, 0u64));
+        let done = copied.read(cx).0;
+        let payload = self.text;
+        Button::new(self.id)
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
+                .hover(theme::hover()).active(theme::hover()))
+            .h(px(24.)).px(px(8.)).rounded(px(6.))
+            .accessibility_label(tr("capsule_copy_reasoning"))
+            .child(div().flex().items_center().gap(px(5.)).text_size(px(11.8))
+                .text_color(if done { theme::accent_text() } else { theme::muted() })
+                .child(chrome::small_icon(if done { IconName::Check } else { IconName::Copy }, 13.,
+                    if done { theme::accent_text() } else { theme::muted() }))
+                .child(tr(if done { "capsule_copied" } else { "capsule_copy_reasoning" })))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(payload.clone()));
+                let epoch = copied.update(cx, |state, cx| {
+                    state.0 = true;
+                    state.1 = state.1.wrapping_add(1);
+                    cx.notify();
+                    state.1
+                });
+                let copied = copied.clone();
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(Duration::from_millis(1500)).await;
+                    let _ = copied.update(cx, |state, cx| {
+                        if state.1 == epoch { state.0 = false; cx.notify(); }
+                    });
+                }).detach();
+            })
+    }
+}
+
+/// Linha de ferramenta ou pensamento na timeline contínua (sem caixas aninhadas).
+fn timeline_step(last: bool, node: Div, content: Div) -> Div {
+    div().relative().flex().items_start().gap(px(10.))
+        .when(!last, |el| el.child(div().absolute().left(px(10.5)).top(px(24.)).bottom(px(-8.)).w(px(1.)).bg(theme::border_strong())))
+        .child(node)
+        .child(content)
+}
+
+fn thought_node() -> Div {
+    div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(theme::accent().alpha(0.15))
+        .flex().items_center().justify_center()
+        .child(chrome::small_icon(IconName::Brain, 13., theme::accent_text()))
+}
+
+fn tool_node(family: Family, failed: bool) -> Div {
+    let color = if failed { theme::danger() } else { theme::success() };
+    div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(color.alpha(0.14))
+        .flex().items_center().justify_center()
+        .child(chrome::small_icon(rows::family_icon(family), 12., color))
+}
+
+impl Hangar {
+    /// Atualiza o filtro interno de um bloco aberto (despachando para a prévia de busca/aba se for dela).
+    pub(super) fn set_capsule_filter(&mut self, row: String, filter: CapsuleFilter, cx: &mut Context<Self>) {
+        if self.set_capsule_filter_in_search_preview(row.clone(), filter, cx) { return; }
+        if self.set_capsule_filter_in_tab_preview(row.clone(), filter, cx) { return; }
+        self.set_capsule_filter_here(row, filter, cx);
+    }
+
+    pub(super) fn set_capsule_filter_here(&mut self, row: String, filter: CapsuleFilter, cx: &mut Context<Self>) {
+        if self.capsule_filters.get(&row).copied().unwrap_or_default() == filter { return; }
+        self.capsule_filters.insert(row.clone(), filter);
+        if let Some(ix) = self.row_of(&row) { self.list_state.remeasure_items(ix..ix + 1); }
+        cx.notify();
+    }
+
+    /// Bloco plano ao vivo isolado (`LIVE_THINKING` antes de existir grupo no turno): clicável para alternar entre
+    /// prévia de 4 linhas e texto completo em alto contraste rolável (teto de 384 px).
+    pub(super) fn render_live_capsule(&mut self, live_slice: &str, cx: &mut Context<Self>) -> AnyElement {
+        let open = capsule_is_open(self.expanded.contains(LIVE_THINKING));
+        let working = self.chat.state.state == "working";
+        let pulse_slot = (working && !self.in_tab_preview)
+            .then(|| self.brain_pulse_slot(panes::Area::Conversation, "live-thinking-brain", 15.));
+        let header = Button::new(SharedString::from("capsule-live-only"))
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                .hover(theme::hover()).active(theme::hover()))
+            .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
+            .accessibility_label(tr("capsule_thinking_live"))
+            .child(div().w_full().flex().items_center().justify_between().gap(px(10.))
+                .child(div().flex_1().min_w_0().flex().items_center().gap(px(9.))
+                    .child(chrome::brain_badge(24., 15., pulse_slot))
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+                        .child(tr("capsule_thinking_live"))))
+                .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted())))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle(LIVE_THINKING.to_owned(), cx)));
+
+        let body: Option<AnyElement> = if open {
+            let view = self.text_view(LIVE_THINKING, LIVE_THINKING, safe_markdown(live_slice), cx);
+            Some(div().id("capsule-live-only-scroll").pl(px(37.)).pr(px(4.)).pt(px(2.)).pb(px(6.))
+                .max_h(px(THOUGHT_MAX_H)).overflow_y_scroll()
+                .child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()))
+                .into_any_element())
+        } else {
+            let (headline, rest) = split_thought_headline(live_slice);
+            let preview = flat_preview(if rest.is_empty() { live_slice } else { &rest });
+            (headline.is_some() || !preview.is_empty()).then(|| {
+                div().pl(px(37.)).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(3.))
+                    .when_some(headline, |el, title| el.child(div().text_size(px(12.6)).font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text()).truncate().child(title)))
+                    .when(!preview.is_empty(), |el| el.child(div().text_size(px(12.6)).line_height(px(19.))
+                        .text_color(theme::muted()).line_clamp(4).text_ellipsis().child(preview)))
+                    .into_any_element()
+            })
+        };
+
+        div().w_full().flex().flex_col().child(header).children(body).into_any_element()
+    }
+
+    /// Bloco plano de turno: uma linha fechada com cérebro de alto contraste, prévia de 4 linhas + cérebro animado ao
+    /// vivo, abertura direta quando só tem pensamentos, ou lista com teto de altura quando há ferramentas.
+    pub(super) fn render_capsule_group(&mut self, row: &str, parts: &[Tool], cx: &mut Context<Self>) -> AnyElement {
+        let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call));
+        let open = capsule_is_open(self.expanded.contains(row));
+        let live = parts.first().is_some_and(|t| self.running(t.call));
+        let is_last_group = self.prefix_items().last()
+            .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
+        let absorbed_live = live && is_last_group && !self.chat.live_thinking.is_empty();
+
+        let headline = capsule_headline(&summary, live);
+        let meta_items = capsule_meta_items(&summary);
+        let skip_first_meta = !live && summary.thoughts == 0 && !meta_items.is_empty();
+        let shown_meta: Vec<String> = meta_items.into_iter().skip(usize::from(skip_first_meta)).collect();
+
+        // Anima o cérebro APENAS enquanto trabalha ao vivo e fora da prévia de aba; parado fica estático.
+        let pulse_slot = (live && !self.in_tab_preview)
+            .then(|| self.brain_pulse_slot(panes::Area::Conversation, format!("capsule-brain-{row}"), 15.));
+        let toggle_key = row.to_owned();
+        let a11y_label = if shown_meta.is_empty() { headline.clone() } else { format!("{headline} · {}", shown_meta.join(" · ")) };
+
+        let clock_el: Option<AnyElement> = if live && !self.in_tab_preview {
+            summary.first_ts.and_then(|start| {
+                let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
+                let secs = (now - start).max(0.);
+                Instant::now().checked_sub(Duration::from_secs_f64(secs))
+            }).map(|since| {
+                div().h(px(16.)).flex().items_center()
+                    .child(self.elapsed_slot(panes::Area::Conversation, format!("capsule-elapsed-{row}"), since, None))
+                    .into_any_element()
+            })
+        } else {
+            summary.duration.map(|d| {
+                div().font_family(theme::CODE_MONO).text_size(px(11.5)).text_color(theme::muted())
+                    .child(chrome::format_elapsed(d)).into_any_element()
+            })
+        };
+
+        let header = Button::new(SharedString::from(format!("capsule-{row}")))
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                .hover(theme::hover()).active(theme::hover()))
+            .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
+            .accessibility_label(a11y_label)
+            .child(div().w_full().flex().items_center().justify_between().gap(px(10.))
+                .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).flex_wrap()
+                    .child(chrome::brain_badge(24., 15., pulse_slot))
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(headline))
+                    .children(shown_meta.into_iter().map(|item| {
+                        div().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(theme::muted())
+                            .child(div().opacity(0.45).child("·"))
+                            .child(item)
+                    }))
+                    .when(summary.failed > 0 && !live, |el| {
+                        el.child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
+                            .text_size(px(11.5)).text_color(theme::danger()).child(rows::failed_count(summary.failed)))
+                    }))
+                .child(div().flex_none().flex().items_center().gap(px(8.))
+                    .children(clock_el)
+                    .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
+
+        // Prévia de 4 linhas enquanto trabalha ao vivo e fechado (some ao abrir para nunca duplicar).
+        let live_strip: Option<Div> = (!open && live).then(|| {
+            let live_thought_src: Option<String> = if absorbed_live {
+                let text = &self.chat.live_thinking;
+                let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
+                Some(text[start..].to_owned())
+            } else {
+                parts.iter().rev()
+                    .map(|t| &self.chat.events[t.call])
+                    .find(|e| e.kind == "thinking" && e.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+                    .and_then(|e| e.text.clone())
+            };
+            let running_tool = parts.iter().rev()
+                .find(|t| self.chat.events[t.call].kind != "thinking" && t.result.is_none() && self.running(t.call))
+                .map(|t| {
+                    let ev = &self.chat.events[t.call];
+                    let verb = rows::verb(ev.tool_name.as_deref());
+                    let target = rows::chip_text(ev);
+                    if target.is_empty() { verb } else { format!("{verb} {target}") }
+                });
+            if live_thought_src.is_none() && running_tool.is_none() { return None; }
+            let mut strip = div().pl(px(37.)).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(5.));
+            if let Some(src) = live_thought_src {
+                let (title, body) = split_thought_headline(&src);
+                let preview = flat_preview(if body.is_empty() { &src } else { &body });
+                if let Some(title) = title {
+                    strip = strip.child(div().text_size(px(12.6)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).truncate().child(title));
+                }
+                if !preview.is_empty() {
+                    strip = strip.child(div().text_size(px(12.6)).line_height(px(19.)).text_color(theme::muted())
+                        .line_clamp(4).text_ellipsis().child(preview));
+                }
+            }
+            if let Some(tool_label) = running_tool {
+                strip = strip.child(div().flex().items_center().gap(px(6.)).text_size(px(11.8)).text_color(theme::muted())
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(theme::success()))
+                    .child(div().flex_none().child(tr("capsule_running")))
+                    .child(div().min_w_0().truncate().font_family(theme::CODE_MONO).text_size(px(11.5)).child(tool_label)));
+            }
+            Some(strip)
+        }).flatten();
+
+        // Corpo expandido: abertura direta quando só tem pensamentos (regra T3), ou lista com teto fixo no turno misto.
+        let body: Option<Div> = open.then(|| {
+            if summary.actions == 0 {
+                return self.render_thoughts_only_body(row, parts, absorbed_live, cx);
+            }
+            let filter = self.capsule_filters.get(row).copied().unwrap_or_default();
+            let has_both = summary.thoughts > 0 && summary.actions > 0;
+            let visible: Vec<Tool> = parts.iter().copied().filter(|t| {
+                let ev = &self.chat.events[t.call];
+                if ev.kind == "thinking" {
+                    let non_empty = ev.text.as_deref().is_some_and(|s| !s.trim().is_empty());
+                    non_empty && matches!(filter, CapsuleFilter::All | CapsuleFilter::Thoughts)
+                } else {
+                    ev.tool_name.as_deref() != Some("ToolSearch")
+                        && matches!(filter, CapsuleFilter::All | CapsuleFilter::Actions)
+                }
+            }).collect();
+
+            let mut toolbar = div().pl(px(34.)).pr(px(4.)).flex().items_center().justify_between().gap(px(8.)).flex_wrap();
+            let live_count = usize::from(absorbed_live);
+            let thought_count = summary.thoughts + live_count;
+            if has_both {
+                let total = thought_count + summary.actions;
+                let tabs = [
+                    (CapsuleFilter::All, tr("capsule_tab_all"), total),
+                    (CapsuleFilter::Actions, tr("capsule_tab_actions"), summary.actions),
+                    (CapsuleFilter::Thoughts, tr("capsule_tab_thoughts"), thought_count),
+                ];
+                let mut tab_bar = div().flex().items_center().gap(px(4.));
+                for (tab_filter, label, count) in tabs {
+                    let active = filter == tab_filter;
+                    let row_key = row.to_owned();
+                    tab_bar = tab_bar.child(Button::new(SharedString::from(format!("capsule-tab-{row}-{tab_filter:?}")))
+                        .custom(ButtonCustomVariant::new(cx)
+                            .color(if active { theme::hover() } else { transparent_black() })
+                            .foreground(if active { theme::text() } else { theme::muted() })
+                            .hover(theme::hover()).active(theme::hover()))
+                        .h(px(24.)).px(px(9.)).rounded(px(6.)).toggled(active)
+                        .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
+                            .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                            .child(label)
+                            .child(div().font_family(theme::CODE_MONO).text_size(px(11.)).text_color(theme::faint())
+                                .child(count.to_string())))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_capsule_filter(row_key.clone(), tab_filter, cx))));
+                }
+                toolbar = toolbar.child(tab_bar);
+            } else {
+                toolbar = toolbar.child(div());
+            }
+
+            if thought_count > 0 {
+                let all_reasoning = collect_reasoning_with_live(&self.chat.events, parts, absorbed_live.then_some(self.chat.live_thinking.as_str()));
+                if !all_reasoning.is_empty() {
+                    toolbar = toolbar.child(CopyReasoningButton {
+                        id: SharedString::from(format!("capsule-copy-{row}")),
+                        text: all_reasoning,
+                    });
+                }
+            }
+
+            let show_live_step = absorbed_live && matches!(filter, CapsuleFilter::All | CapsuleFilter::Thoughts);
+            let any_inner_open = show_live_step || visible.iter().any(|t| {
+                let ev = &self.chat.events[t.call];
+                if ev.kind == "thinking" {
+                    self.expanded.contains(&format!("{row}#thought-{}", ev.id))
+                } else {
+                    self.expanded.contains(&ev.id)
+                }
+            });
+            let list_max = if any_inner_open { LIST_EXPANDED_MAX } else { LIST_BASE_MAX };
+
+            let visible_len = visible.len();
+            let mut steps = div().id(SharedString::from(format!("capsule-list-{row}")))
+                .pl(px(5.)).pr(px(4.)).pt(px(2.)).pb(px(4.))
+                .max_h(px(list_max)).overflow_y_scroll()
+                .flex().flex_col().gap(px(8.));
+            for (idx, tool) in visible.into_iter().enumerate() {
+                let last = !show_live_step && idx + 1 == visible_len;
+                let step = self.render_capsule_step(tool, row, summary.first_ts, last, cx);
+                steps = steps.child(step);
+            }
+            if show_live_step {
+                let text = &self.chat.live_thinking;
+                let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
+                let live_slice = &text[start..];
+                let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(live_slice), cx);
+                let content = div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                    .child(div().text_size(px(12.8)).font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::accent_text()).child(tr("capsule_thinking_live")))
+                    .child(div().id(SharedString::from(format!("capsule-live-step-{row}")))
+                        .max_h(px(LIVE_THOUGHT_MAX_H)).overflow_y_scroll()
+                        .child(chat_text(&view, cx).text_size(px(12.8)).text_color(theme::text())));
+                steps = steps.child(timeline_step(true, thought_node(), content));
+            }
+
+            div().pt(px(4.)).pb(px(4.)).flex().flex_col().gap(px(8.))
+                .when(has_both || summary.thoughts > 0, |el| el.child(toolbar))
+                .child(steps)
+        });
+
+        // Arquivos enviados ao usuário (`SendUserFile`) seguem à vista fora do bloco fechado, como no Terminal.
+        let sent_outside: Vec<AnyElement> = (!open).then(|| {
+            parts.iter().filter_map(|t| {
+                let call = &self.chat.events[t.call];
+                if !sends_files(call) { return None; }
+                let refs = tool_file_refs(call);
+                if refs.is_empty() { return None; }
+                let key = call.id.clone();
+                let ts = t.result.and_then(|i| self.chat.events[i].ts).or(call.ts);
+                Some(div().pl(px(37.)).pt(px(4.)).child(self.render_refs(&format!("{row}-{key}-sent"), refs, ts, cx)).into_any_element())
+            }).collect()
+        }).unwrap_or_default();
+
+        div().w_full().flex().flex_col()
+            .child(header)
+            .children(live_strip)
+            .children(body)
+            .children(sent_outside)
+            .into_any_element()
+    }
+
+    /// Grupo só de pensamentos (sem ferramentas): abre direto em `theme::text()` rolável até 384 px (regra T3).
+    fn render_thoughts_only_body(&mut self, row: &str, parts: &[Tool], absorbed_live: bool, cx: &mut Context<Self>) -> Div {
+        let mut trace = div().id(SharedString::from(format!("capsule-trace-{row}")))
+            .pl(px(37.)).pr(px(4.)).pt(px(2.)).pb(px(6.))
+            .max_h(px(THOUGHT_MAX_H)).overflow_y_scroll()
+            .flex().flex_col().gap(px(10.));
+        for tool in parts {
+            let ev = &self.chat.events[tool.call];
+            if ev.kind != "thinking" { continue; }
+            let raw = ev.text.as_deref().unwrap_or("").trim();
+            if raw.is_empty() { continue; }
+            let key = format!("{}:thought", ev.id);
+            let view = self.text_view(&key, row, safe_markdown(raw), cx);
+            trace = trace.child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()));
+        }
+        if absorbed_live {
+            let text = &self.chat.live_thinking;
+            let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
+            let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&text[start..]), cx);
+            trace = trace.child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()));
+        }
+        let all_reasoning = collect_reasoning_with_live(&self.chat.events, parts, absorbed_live.then_some(self.chat.live_thinking.as_str()));
+        div().flex().flex_col().gap(px(4.))
+            .child(trace)
+            .when(!all_reasoning.is_empty(), |el| {
+                el.child(div().pl(px(33.)).flex().child(CopyReasoningButton {
+                    id: SharedString::from(format!("capsule-copy-{row}")),
+                    text: all_reasoning,
+                }))
+            })
+    }
+
+    fn render_capsule_step(&mut self, tool: Tool, row: &str, start_ts: Option<f64>, last: bool, cx: &mut Context<Self>) -> Div {
+        let ev = &self.chat.events[tool.call];
+        let step_ts = format_step_offset(start_ts, ev.ts);
+        if ev.kind == "thinking" {
+            let id = ev.id.clone();
+            let raw = ev.text.clone().unwrap_or_default();
+            let (title, body) = split_thought_headline(&raw);
+            let collapsed_label = title.clone().unwrap_or_else(|| flat_preview(&raw));
+            let expand_key = format!("{row}#thought-{id}");
+            let expanded = self.expanded.contains(&expand_key);
+            let toggle_key = expand_key.clone();
+            let display_title = if expanded { title.unwrap_or_else(|| tr("thinking")) } else { collapsed_label };
+
+            let line = Button::new(SharedString::from(format!("capsule-expand-{id}")))
+                .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                    .hover(theme::hover()).active(theme::hover()))
+                .w_full().h_auto().px(px(4.)).py(px(2.)).rounded(px(6.)).justify_start().toggled(expanded)
+                .child(div().w_full().flex().items_center().justify_between().gap(px(8.))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.8))
+                        .font_weight(if expanded { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                        .text_color(if expanded { theme::text() } else { theme::muted() })
+                        .child(display_title))
+                    .child(div().flex_none().flex().items_center().gap(px(6.))
+                        .when_some(step_ts, |el, ts| el.child(div().font_family(theme::CODE_MONO)
+                            .text_size(px(11.)).text_color(theme::faint()).child(ts)))
+                        .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::faint()))))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
+
+            let detail = expanded.then(|| {
+                let full_md = if body.is_empty() { raw } else { body };
+                let view = self.text_view(&format!("{id}:thought"), row, safe_markdown(&full_md), cx);
+                div().id(SharedString::from(format!("capsule-thought-scroll-{id}")))
+                    .pl(px(4.)).pt(px(2.)).pb(px(4.))
+                    .max_h(px(THOUGHT_MAX_H)).overflow_y_scroll()
+                    .child(chat_text(&view, cx).text_size(px(12.8)).text_color(theme::text()))
+            });
+
+            let content = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(line).children(detail);
+            return timeline_step(last, thought_node(), content);
+        }
+
+        // Passo de ferramenta na timeline (1 linha compacta truncada, abre `tool_body` no clique).
+        let key = ev.id.clone();
+        let family = conversation::family(ev.tool_name.as_deref());
+        let verb = rows::verb(ev.tool_name.as_deref());
+        let target = rows::chip_text(ev);
+        let failed = tool.result.is_some_and(|r| self.chat.events[r].is_error == Some(true)) || self.agent_failed(tool.call);
+        let open = self.expanded.contains(&key);
+        let toggle_key = key.clone();
+        let a11y = if target.is_empty() { verb.clone() } else { format!("{verb} {target}") };
+
+        let line = Button::new(SharedString::from(format!("capsule-tool-{key}")))
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                .hover(theme::hover()).active(theme::hover()))
+            .w_full().h_auto().px(px(4.)).py(px(2.)).rounded(px(6.)).justify_start().toggled(open)
+            .accessibility_label(a11y)
+            .child(div().w_full().flex().items_center().justify_between().gap(px(8.))
+                .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(7.))
+                    .child(div().flex_none().text_size(px(12.8)).font_weight(FontWeight::MEDIUM)
+                        .text_color(if failed { theme::danger() } else { theme::text() }).child(verb))
+                    .when(!target.is_empty(), |el| el.child(div().flex_1().min_w_0().truncate()
+                        .font_family(theme::CODE_MONO).text_size(px(11.5)).text_color(theme::muted()).child(target))))
+                .child(div().flex_none().flex().items_center().gap(px(6.))
+                    .when_some(step_ts, |el, ts| el.child(div().font_family(theme::CODE_MONO)
+                        .text_size(px(11.)).text_color(theme::faint()).child(ts)))
+                    .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::faint()))))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
+
+        let sent = {
+            let call = &self.chat.events[tool.call];
+            if sends_files(call) {
+                let refs = tool_file_refs(call);
+                if refs.is_empty() { None } else {
+                    let ts = tool.result.and_then(|i| self.chat.events[i].ts).or(call.ts);
+                    Some(div().pl(px(4.)).pt(px(2.)).child(self.render_refs(&format!("{row}-{key}-sent"), refs, ts, cx)))
+                }
+            } else { None }
+        };
+        let refs_shown_outside = sent.is_some();
+        let detail = open.then(|| div().pl(px(4.)).child(self.tool_body_inner(tool, row, refs_shown_outside, cx)));
+        let content = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(line).children(sent).children(detail);
+        timeline_step(last, tool_node(family, failed), content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ChatEvent, Tool, capsule_headline, capsule_meta_items, collect_reasoning_text,
+        format_step_offset, split_thought_headline, summarize_capsule,
+    };
+    use serde_json::json;
+
+    fn thought(id: &str, text: &str, ts: f64) -> ChatEvent {
+        ChatEvent { kind: "thinking".into(), id: id.into(), text: Some(text.into()), ts: Some(ts), ..Default::default() }
+    }
+
+    fn call(id: &str, name: &str, input: serde_json::Value, ts: f64) -> ChatEvent {
+        ChatEvent {
+            kind: "tool_use".into(), id: id.into(), tool_name: Some(name.into()),
+            tool_input: input.as_object().cloned(), ts: Some(ts), ..Default::default()
+        }
+    }
+
+    fn res(id: &str, error: bool, ts: f64) -> ChatEvent {
+        ChatEvent { kind: "tool_result".into(), id: id.into(), is_error: Some(error), ts: Some(ts), ..Default::default() }
+    }
+
+    #[test]
+    fn summarize_capsule_counts_distinct_reads_thoughts_errors_and_duration() {
+        crate::i18n::english_in_this_thread(false);
+        let events = vec![
+            call("c1", "Read", json!({"file_path": "/a/x.rs"}), 100.0),
+            res("r1", false, 102.0),
+            call("c2", "Read", json!({"file_path": "/a/x.rs"}), 103.0),
+            res("r2", false, 104.0),
+            thought("t1", "**Checking grouping**\n\nDetails here.", 105.0),
+            call("c3", "Bash", json!({"command": "cargo test"}), 110.0),
+            res("r3", true, 125.0),
+            thought("t2", "Second reasoning step", 138.0),
+        ];
+        let parts = vec![
+            Tool { call: 0, result: Some(1) },
+            Tool { call: 2, result: Some(3) },
+            Tool { call: 4, result: None },
+            Tool { call: 5, result: Some(6) },
+            Tool { call: 7, result: None },
+        ];
+        let s = summarize_capsule(&events, &parts, |_| false);
+        assert_eq!((s.thoughts, s.actions, s.reads, s.commands, s.failed), (2, 3, 1, 1, 1));
+        assert_eq!(s.duration.map(|d| d.as_secs()), Some(38));
+        assert_eq!(capsule_headline(&s, false), "Pensou 2×");
+        assert_eq!(capsule_headline(&s, true), "Pensando…");
+        assert_eq!(capsule_meta_items(&s), vec!["1 arquivo", "1 comando"]);
+
+        let all_one = super::CapsuleSummary {
+            thoughts: 1, actions: 5, reads: 1, searches: 1, edits: 1, commands: 1, others: 1,
+            failed: 0, duration: None, first_ts: None,
+        };
+        assert_eq!(capsule_headline(&all_one, false), "Pensou 1×");
+        assert_eq!(capsule_meta_items(&all_one), vec!["1 arquivo", "1 busca", "1 edição", "1 comando", "1 ação"]);
+        crate::i18n::english_in_this_thread(true);
+        assert_eq!(capsule_headline(&all_one, false), "Thought 1×");
+        assert_eq!(capsule_meta_items(&all_one), vec!["1 file", "1 search", "1 edit", "1 command", "1 action"]);
+        crate::i18n::english_in_this_thread(false);
+    }
+
+    #[test]
+    fn split_thought_headline_extracts_bold_heading_and_preserves_plain_paragraphs() {
+        let (title, body) = split_thought_headline("**Mapping turn groups**\n\nIn `incremental.rs`, tools fold.");
+        assert_eq!(title.as_deref(), Some("Mapping turn groups"));
+        assert_eq!(body, "In `incremental.rs`, tools fold.");
+
+        let (title, body) = split_thought_headline("## Root cause\nMissing lock on cache.");
+        assert_eq!(title.as_deref(), Some("Root cause"));
+        assert_eq!(body, "Missing lock on cache.");
+
+        let (title, body) = split_thought_headline("A single plain paragraph without any heading line.");
+        assert_eq!(title, None);
+        assert_eq!(body, "A single plain paragraph without any heading line.");
+    }
+
+    #[test]
+    fn format_step_offset_and_collect_reasoning_ignore_empty_and_out_of_order() {
+        assert_eq!(format_step_offset(Some(100.0), Some(104.0)).as_deref(), Some("00:04"));
+        assert_eq!(format_step_offset(Some(100.0), Some(172.0)).as_deref(), Some("01:12"));
+        assert_eq!(format_step_offset(Some(100.0), Some(90.0)), None);
+
+        let events = vec![
+            thought("t1", "First thought", 1.0),
+            thought("t2", "   ", 2.0),
+            call("c1", "Read", json!({"file_path": "/a"}), 3.0),
+            thought("t3", "Second thought", 4.0),
+        ];
+        let parts = vec![
+            Tool { call: 0, result: None },
+            Tool { call: 1, result: None },
+            Tool { call: 2, result: None },
+            Tool { call: 3, result: None },
+        ];
+        assert_eq!(collect_reasoning_text(&events, &parts), "First thought\n\nSecond thought");
+    }
+}

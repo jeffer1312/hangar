@@ -62,7 +62,11 @@ fn result_value(result: &str) -> Option<Value> {
         serde_json::from_str::<Value>(&texts.concat()).ok()
             .or_else(|| texts.iter().find_map(|t| serde_json::from_str::<Value>(t).ok().filter(Value::is_object)))
     };
-    let value: Value = serde_json::from_str(result).ok()?;
+    let value: Value = serde_json::from_str(result).ok()
+        // Antigravity anexa `[Resource offloaded to file://…]` na linha seguinte ao JSON do rascunho.
+        .or_else(|| serde_json::Deserializer::from_str(result.trim_start()).into_iter::<Value>().next()
+            .and_then(Result::ok).filter(|v| v.is_object() || v.is_array()))
+        .or_else(|| result.lines().find_map(|line| serde_json::from_str::<Value>(line.trim()).ok().filter(Value::is_object)))?;
     Some(match value {
         Value::Array(blocks) => join(&blocks)?,
         Value::Object(ref o) if o.get("hangar_page").is_none() && o.get("content").is_some_and(Value::is_array) => {
@@ -1138,6 +1142,10 @@ mod tests {
         let with_shot = serde_json::json!([{"type": "image"}, {"type": "text", "text": "[Image: source: /x/shot.png]"},
             {"type": "text", "text": r#"{"draft":{"id":"b"}}"#}]).to_string();
         assert!(page_failure(name, &with_shot).is_none(), "rascunho com print também não é falha");
+        let agy_draft = "{\"draft\":{\"id\":\"c\"}}\n[Resource offloaded to file:///tmp/media_0.png]";
+        assert!(page_failure(name, agy_draft).is_none(), "rascunho do Antigravity com sufixo de anexo não é falha");
+        let prefixed_draft = "404 note\n{\"draft\":{\"id\":\"d\"}}";
+        assert!(page_failure(name, prefixed_draft).is_none(), "prefixo escalar não bloqueia o fallback por linha");
         assert!(page_failure("Read", "erro").is_none());
     }
 

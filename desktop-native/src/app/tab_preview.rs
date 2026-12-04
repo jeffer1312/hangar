@@ -47,6 +47,7 @@ conversation_slot! {
     conversation: conversation::incremental::Incremental,
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
+    capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
     orq_days: HashSet<String>,
     table_column: HashMap<String, usize>,
     tables: HashMap<String, (String, std::rc::Rc<[crate::tables::Table]>)>,
@@ -105,7 +106,7 @@ impl ConversationSlot {
             history_installed: false, replace_on_history: false, replace_retry: 0, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
             list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, follow: Default::default(),
             row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(),
-            expanded: HashSet::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
+            expanded: HashSet::new(), capsule_filters: HashMap::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
             live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(),
             visible_preview: Preview::default(), pages: page_card::Pages::new(window.window_handle()), turn_seen: None,
             arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false,
@@ -302,6 +303,12 @@ impl Hangar {
     pub(super) fn toggle_in_tab_preview(&mut self, key: String, cx: &mut Context<Self>) -> bool {
         if self.in_tab_preview || !self.tab_preview_owns(&key) { return false; }
         self.with_tab_preview_slot(cx, |this, cx| this.toggle_here(key, cx));
+        true
+    }
+
+    pub(super) fn set_capsule_filter_in_tab_preview(&mut self, row: String, filter: capsule_look::CapsuleFilter, cx: &mut Context<Self>) -> bool {
+        if self.in_tab_preview || !self.tab_preview_owns(&row) { return false; }
+        self.with_tab_preview_slot(cx, |this, cx| this.set_capsule_filter_here(row, filter, cx));
         true
     }
 
@@ -553,7 +560,7 @@ impl Hangar {
         let a = appearance::get();
         self.chat.settle_pending_pages();
         let stable = self.chat.take_unsynced();
-        let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look(a.tool_look, a.thinking_tools, a.task_list));
+        let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true));
         self.sync_row_ids(Some(delta), cx);
         self.sync_transcript_question();
     }

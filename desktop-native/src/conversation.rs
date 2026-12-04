@@ -20,17 +20,29 @@ pub enum Item {
 /// Escolhas de Aparência que mudam quais linhas a conversa tem. `merge_thinking` (visual Árvore): raciocínio e
 /// chamadas seguidas viram um grupo só, de qualquer tamanho, e o `thinking` deixa de valer. `every_run_groups` (visual
 /// Terminal): chamadas seguidas viram grupo de qualquer tamanho, para a linha dobrada somá-las como o Claude Code.
+/// `thinking_capsule`: agrupa pensamentos e chamadas intercaladas do turno num grupo quando há pelo menos um pensamento.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct View { pub thinking: ThinkingTools, pub tasks: bool, pub merge_thinking: bool, pub every_run_groups: bool }
+pub struct View { pub thinking: ThinkingTools, pub tasks: bool, pub merge_thinking: bool, pub every_run_groups: bool, pub thinking_capsule: bool }
 
 impl Default for View {
-    fn default() -> Self { Self { thinking: ThinkingTools::Search, tasks: false, merge_thinking: false, every_run_groups: false } }
+    fn default() -> Self { Self { thinking: ThinkingTools::Search, tasks: false, merge_thinking: false, every_run_groups: false, thinking_capsule: false } }
 }
 
 impl View {
     /// As linhas que cada visual de ferramentas pede; a conversa principal, a prévia da aba e o subagente montam por aqui.
     pub fn for_look(look: ToolLook, thinking: ThinkingTools, tasks: bool) -> Self {
-        Self { thinking, tasks, merge_thinking: look == ToolLook::Tree, every_run_groups: matches!(look, ToolLook::Terminal | ToolLook::ClaudeDesktop) }
+        Self::for_look_with_capsule(look, thinking, tasks, false)
+    }
+
+    /// Igual a `for_look`, informando explicitamente se "Agrupar pensamento" (cápsula de turno) está ligado.
+    pub fn for_look_with_capsule(look: ToolLook, thinking: ThinkingTools, tasks: bool, thinking_capsule: bool) -> Self {
+        Self {
+            thinking,
+            tasks,
+            merge_thinking: look == ToolLook::Tree,
+            every_run_groups: matches!(look, ToolLook::Terminal | ToolLook::ClaudeDesktop),
+            thinking_capsule,
+        }
     }
 }
 
@@ -128,6 +140,16 @@ pub fn pair_results(events: &[ChatEvent]) -> (HashMap<usize, usize>, HashSet<usi
     (paired, orphans)
 }
 
+/// Evento `thinking` que tem conteúdo visível (descarta blocos vazios ou só com espaços).
+pub(crate) fn is_visible_thinking(event: &ChatEvent) -> bool {
+    event.kind == "thinking" && event.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+}
+
+/// Pelo menos uma parte do grupo é um pensamento visível (não vazio).
+pub(crate) fn has_visible_thinking(events: &[ChatEvent], tools: &[Tool]) -> bool {
+    tools.iter().any(|t| events.get(t.call).is_some_and(is_visible_thinking))
+}
+
 /// `pinned`: chamadas de agente ainda rodando. Saem do meio da conversa (e do grupo) porque o cartão delas fica fixo no fim.
 pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<Item> {
     let (paired, orphans) = pair_results(events);
@@ -136,8 +158,10 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
     let mut thinking: Vec<usize> = Vec::new();
     // Posição e id do bloco de tarefas: onde estava a última chamada de tarefa, com o id da primeira.
     let mut tasks: Option<(usize, String)> = None;
+    let merge = view.merge_thinking || view.thinking_capsule;
     let flush_run = |run: &mut Vec<Tool>, items: &mut Vec<Item>| {
-        if run.len() >= GROUP_MIN || (view.merge_thinking || view.every_run_groups) && !run.is_empty() {
+        let has_thinking = view.thinking_capsule && has_visible_thinking(events, run);
+        if run.len() >= GROUP_MIN || (view.merge_thinking || view.every_run_groups || has_thinking) && !run.is_empty() {
             let id = format!("g-{}", events[run[0].call].id);
             items.push(Item::Group { id, tools: std::mem::take(run) });
         } else { items.extend(run.drain(..).map(Item::Tool)); }
@@ -153,8 +177,14 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
             "tool_result" if !orphans.contains(&i) => continue,
             // Sinal sintético de fim de tarefa em segundo plano: não é saída de ferramenta.
             "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
-            // No grupo da Árvore o raciocínio é mais uma linha; o desenho o separa pelo `kind`.
-            "thinking" if view.merge_thinking => { run.push(Tool { call: i, result: None }); continue; }
+            // Na Árvore ou com a cápsula de turno ligada, o raciocínio entra no grupo junto das chamadas.
+            // Pensamento vazio (ex.: bloco redacted) não entra no `run` da cápsula, senão viraria ferramenta fantasma.
+            "thinking" if merge => {
+                if is_visible_thinking(event) || view.merge_thinking {
+                    run.push(Tool { call: i, result: None });
+                }
+                continue;
+            }
             "thinking" => { flush_run(&mut run, &mut items); thinking.push(i); continue; }
             "tool_use" if view.tasks && is_task_call(event.tool_name.as_deref()) => {
                 flush_thinking(&mut thinking, &mut items);
@@ -1295,5 +1325,21 @@ mod tests {
         assert!(fenced("a ``` b").starts_with("````text"));
         assert_eq!(clip("ação", 2), ("aç", true));
         assert_eq!(clip("ab", 5), ("ab", false));
+    }
+
+    #[test]
+    fn blank_thinking_does_not_become_phantom_tool_in_capsule_view() {
+        let blank = ChatEvent { kind: "thinking".into(), id: "t0".into(), text: Some("   \n ".into()), ..Default::default() };
+        let events = vec![blank.clone(), call("c1", "k1", "Read"), answered("r1", "k1", "ok")];
+        for look in [ToolLook::Classic, ToolLook::Chips, ToolLook::Terminal, ToolLook::ClaudeDesktop] {
+            let view = View::for_look_with_capsule(look, ThinkingTools::Search, false, true);
+            let only_blank = super::build(std::slice::from_ref(&blank), view, &HashSet::new());
+            assert!(only_blank.is_empty(), "pensamento vazio não pode virar item em {look:?}");
+            let with_call = super::build(&events, view, &HashSet::new());
+            assert_eq!(with_call.len(), 1, "só a chamada real deve sobrar em {look:?}");
+            let mut inc = super::incremental::Incremental::default();
+            inc.update(&events, events.len(), view);
+            assert_eq!(inc.items, with_call, "builder incremental precisa bater com build em {look:?}");
+        }
     }
 }

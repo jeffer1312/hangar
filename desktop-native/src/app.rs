@@ -37,6 +37,7 @@ mod landing;
 mod edits;
 mod terminal_look;
 mod desktop_look;
+mod capsule_look;
 mod footer_bar;
 mod git;
 mod grouping;
@@ -955,6 +956,7 @@ pub struct Hangar {
     conversation: conversation::incremental::Incremental,
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
+    capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
     // O `expanded` das conversas que saíram da tela: o que foi aberto ou fechado volta com a conversa.
     kept_expanded: HashMap<SessionKey, HashSet<String>>,
     // Sessão orq: ids dos eventos que abrem um dia novo, para o separador sair antes deles.
@@ -1489,7 +1491,7 @@ impl Hangar {
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
-            list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
+            list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
@@ -3713,8 +3715,13 @@ impl Hangar {
                     self.redraw(panes::Area::Conversation, cx);
                     self.redraw(panes::Area::Bottom, cx);
                 }
-                self.sync_working_row(cx);
-                if turned { self.restart_subagent_count(cx); }
+                if turned {
+                    self.sync_tail_rows(cx);
+                    self.redraw(panes::Area::Conversation, cx);
+                    self.restart_subagent_count(cx);
+                } else {
+                    self.sync_working_row(cx);
+                }
                 self.sync_activity(cx);
                 if finished { self.discover_plan(); }
                 if resumed { self.controls.clear_plan_preview(); }
@@ -3807,6 +3814,7 @@ impl Hangar {
 
     fn reset_details(&mut self) {
         self.expanded.clear();
+        self.capsule_filters.clear();
         self.table_column.clear();
         self.tables.clear();
         self.ask_form = AskForm::default();
@@ -5122,7 +5130,7 @@ impl Hangar {
         self.conversation.require_agent_states(self.provider().0 == "codex");
         self.conversation.set_agent_states(self.codex_agent_states());
         let had_activity = self.has_activity();
-        let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look(a.tool_look, a.thinking_tools, a.task_list));
+        let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true));
         if delta.activity_changed {
             self.sync_activity(cx);
             self.redraw(panes::Area::Side, cx);
@@ -5178,7 +5186,14 @@ impl Hangar {
     /// Reconstrói somente o sufixo invalidado; as linhas anteriores conservam vetores e caches.
     fn sync_row_ids(&mut self, rebuilt: Option<conversation::incremental::Delta>, cx: &mut Context<Self>) {
         let items = self.prefix_items().len();
-        let from = rebuilt.map_or(items, |delta| delta.from).min(items).min(self.row_ids.len());
+        let cap_live_last = items > 0
+            && matches!(self.conversation.items.get(items - 1),
+                Some(Item::Group { tools, .. }) if tools.first().is_some_and(|t| self.running(t.call))
+                    && conversation::has_visible_thinking(&self.chat.events, tools));
+        let absorbs_live = cap_live_last && !self.chat.live_thinking.is_empty();
+        let had_cap_live = items > 0 && self.row_signatures.get(items - 1).is_some_and(|s| s.contains("|cap-live"));
+        let base_from = rebuilt.map_or(items, |delta| delta.from).min(items).min(self.row_ids.len());
+        let from = if (cap_live_last || had_cap_live) && items > 0 { base_from.min(items - 1) } else { base_from };
         let stable = rebuilt.map_or(self.chat.events.len(), |delta| delta.stable_events);
         let opening = self.opening_row_shown();
         self.idle_tick(cx);
@@ -5191,6 +5206,10 @@ impl Hangar {
             let day = matches!(item, Item::Event(_)) && self.orq_days.contains(&id);
             let signature = if day { format!("day{}", signature(item, events)) } else { signature(item, events) };
             let signature = if after_card(prefix, events, from + n) { format!("card{signature}") } else { signature };
+            let signature = if cap_live_last && from + n + 1 == items {
+                if absorbs_live { format!("{signature}|cap-live:{}", self.chat.live_thinking.len()) }
+                else { format!("{signature}|cap-live") }
+            } else { signature };
             // Entrar ou sair do painel muda a altura da linha sem mudar o evento. A enviada com a sessão parada e a que é
             // destino de uma viagem ficam na conversa mesmo listadas na fila.
             let signature = match self.queue_hidden(&id, &queue) {
@@ -5211,7 +5230,12 @@ impl Hangar {
         if self.chat.in_turn() { for (page, _) in &self.chat.pending_pages { ids.push(format!("{PENDING_PAGE}{}", page.id)); signatures.push(String::new()); } }
         // A bolha local de quem acabou de enviar fica onde a linha do servidor vai entrar: logo depois das mensagens.
         if local_send { ids.push(send_flight::LOCAL_SEND.into()); signatures.push(String::new()); }
-        if !self.chat.live_thinking.is_empty() { ids.push(LIVE_THINKING.into()); signatures.push(String::new()); }
+        let keep_live_thinking = self.chat.state.state == "working"
+            || self.row_ids.iter().any(|id| id == LIVE_THINKING);
+        if !self.chat.live_thinking.is_empty() && !absorbs_live && keep_live_thinking {
+            ids.push(LIVE_THINKING.into());
+            signatures.push(format!("cap:{}", self.chat.live_thinking.len()));
+        }
         if let Some(tool) = &self.chat.live_tool { ids.push(LIVE_TOOL.into()); signatures.push(format!("{}{}", tool.name, tool.input)); }
         if !self.visible_preview.text.is_empty() { ids.push(PREVIEW.into()); signatures.push(String::new()); }
         if opening { ids.push(landing::OPENING.into()); signatures.push(String::new()); }
@@ -5649,7 +5673,11 @@ impl Hangar {
                 let name = self.chat.events.get(tool.call)?.tool_name.as_deref();
                 (!conversation::is_agent_call(name) && !conversation::is_page_call(name)).then_some(Some(TOOL_DOT))
             }
-            Item::Group { .. } => Some(Some(TOOL_DOT)),
+            Item::Group { tools, .. } => {
+                if conversation::has_visible_thinking(&self.chat.events, tools) {
+                    None
+                } else { Some(Some(TOOL_DOT)) }
+            }
             Item::Thinking { .. } => Some(None),
             Item::Event(i) => {
                 let event = self.chat.events.get(*i)?;
@@ -5851,6 +5879,12 @@ impl Hangar {
     /// Entrada e resultado da chamada aberta; o mesmo conteúdo no Clássico e nos Chips.
     fn tool_body(&mut self, tool: Tool, row: &str, cx: &mut Context<Self>) -> Div {
         let call = &self.chat.events[tool.call];
+        let shown_outside = appearance::get().tool_look == appearance::ToolLook::Terminal && sends_files(call);
+        self.tool_body_inner(tool, row, shown_outside, cx)
+    }
+
+    pub(super) fn tool_body_inner(&mut self, tool: Tool, row: &str, refs_shown_outside: bool, cx: &mut Context<Self>) -> Div {
+        let call = &self.chat.events[tool.call];
         let key = call.id.clone();
         let error = tool.result.is_some_and(|i| self.chat.events[i].is_error == Some(true));
         let input_key = format!("{key}:input");
@@ -5860,9 +5894,8 @@ impl Hangar {
         let diff = edits::card(call, result, cx);
         let has_diff = diff.is_some();
         let mut body = div().flex().flex_col().gap_2().pt_1().pb_2();
-        // O arquivo que a ferramenta leu ou mandou: a pele Terminal mostra o do SendUserFile fora do corpo, sempre à vista.
-        let shown_outside = appearance::get().tool_look == appearance::ToolLook::Terminal && sends_files(call);
-        let refs = if shown_outside { Vec::new() } else { tool_file_refs(call) };
+        // O arquivo que a ferramenta leu ou mandou: omite aqui quando o bloco pai já o mostrou fora do corpo.
+        let refs = if refs_shown_outside { Vec::new() } else { tool_file_refs(call) };
         let look = appearance::get().tool_look;
         if !refs.is_empty() {
             let ts = result.and_then(|result| result.ts).or(call.ts);
@@ -5977,6 +6010,9 @@ impl Hangar {
     }
 
     fn render_group(&mut self, row: &str, tools: &[Tool], cx: &mut Context<Self>) -> AnyElement {
+        if conversation::has_visible_thinking(&self.chat.events, tools) {
+            return self.render_capsule_group(row, tools, cx);
+        }
         match appearance::get().tool_look {
             appearance::ToolLook::Chips => return self.render_chip_group(row, tools, cx),
             appearance::ToolLook::Tree => return self.render_tree_group(row, tools, cx),
@@ -6064,15 +6100,9 @@ impl Hangar {
     }
 
     fn render_live_thinking(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let text = &self.chat.live_thinking;
+        let text = self.chat.live_thinking.clone();
         let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
-        let source = safe_markdown(&text[start..]);
-        let view = self.text_view(LIVE_THINKING, LIVE_THINKING, source, cx);
-        let look = appearance::get().tool_look;
-        // Só a pele Terminal tem o brilho; o lugar dele é pintado fora da conversa guardada.
-        let focus = (look == appearance::ToolLook::Terminal)
-            .then(|| self.thinking_focus_slot(panes::Area::Conversation, "live-thinking-focus", tr("thinking_live").into()));
-        terminal_look::live_thinking_content(look, &view, focus, cx)
+        self.render_live_capsule(&text[start..], cx)
     }
 
     fn render_live_tool(&self) -> AnyElement {

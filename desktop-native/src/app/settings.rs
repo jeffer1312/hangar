@@ -4,7 +4,7 @@
 use super::*;
 use std::{cell::Cell, rc::Rc};
 use crate::appearance::{self, AnswerButtons, Appearance, AskHighlight, Background, BackgroundScope, CodeFont, DesktopText, Font, Hex, Navigation, Palette, Panels, Reading, SidebarHeight, SurfaceMaterial, Swatch,
-    ThemeMode, ThinkingTools, ToolLook, Wallpaper};
+    ThemeMode, ToolLook, Wallpaper};
 use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState}, slider::{Slider, SliderEvent, SliderState}, tooltip::Tooltip,
     IndexPath, select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
@@ -96,7 +96,7 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 42] = [
     ("settings_font", Some("settings_font_desc")), ("settings_text_size", None), ("settings_code_font", Some("settings_code_font_desc")),
     ("settings_code_size", None), ("settings_terminal_font", Some("settings_terminal_font_desc")),
     ("settings_terminal_size", None), ("settings_line_height", None), ("settings_column", None),
-    ("settings_tool_calls", None), ("settings_task_list", None), ("settings_thinking", None), ("settings_table_chart", None),
+    ("settings_tool_calls", None), ("settings_task_list", None), ("settings_thinking_collapsed", Some("settings_thinking_collapsed_hint")), ("settings_table_chart", None),
     ("settings_ask_highlight", Some("settings_ask_highlight_desc")), ("settings_answer_buttons", Some("settings_answer_buttons_desc")),
     ("settings_collapsed_nav", None), ("settings_sidebar_density", Some("settings_sidebar_density_hint")), ("settings_sidebar_height", Some("settings_only_floating")),
     ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")), ("settings_row_layout", Some("settings_row_layout_hint")),

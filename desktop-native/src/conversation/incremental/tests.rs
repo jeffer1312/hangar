@@ -294,8 +294,10 @@ fn teammate_woken_by_send_message_runs_again_and_ignores_the_late_idle() {
 fn views() -> Vec<View> {
     [ThinkingTools::None, ThinkingTools::Search, ThinkingTools::All].into_iter().flat_map(|thinking| {
         [false, true].into_iter().flat_map(move |tasks| {
-            [ToolLook::Classic, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop].into_iter()
-                .map(move |look| View::for_look(look, thinking, tasks))
+            [false, true].into_iter().flat_map(move |capsule| {
+                [ToolLook::Classic, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop].into_iter()
+                    .map(move |look| View::for_look_with_capsule(look, thinking, tasks, capsule))
+            })
         })
     }).collect()
 }

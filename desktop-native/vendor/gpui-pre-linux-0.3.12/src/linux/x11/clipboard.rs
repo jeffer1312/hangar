@@ -34,13 +34,13 @@ use std::{
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use x11rb::{
     COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, NONE,
-    connection::Connection,
+    connection::{Connection, RequestConnection},
     protocol::{
         Event,
         xproto::{
-            Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
-            PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
-            SelectionRequestEvent, Time, WindowClass,
+            Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux,
+            EventMask, PropMode, Property, PropertyNotifyEvent, SELECTION_NOTIFY_EVENT,
+            SelectionNotifyEvent, SelectionRequestEvent, Time, Window, WindowClass,
         },
     },
     rust_connection::RustConnection,
@@ -194,6 +194,14 @@ struct Selection {
     ///
     /// This is associated with `Self::mutex`.
     data_changed: Condvar,
+}
+
+struct IncrTransfer {
+    target: Atom,
+    bytes: Vec<u8>,
+    offset: usize,
+    chunk_size: usize,
+    started: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -681,7 +689,11 @@ impl Inner {
         Ok(false)
     }
 
-    fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<()> {
+    fn handle_selection_request(
+        &self,
+        event: SelectionRequestEvent,
+        incr_transfers: &mut HashMap<(Window, Atom), IncrTransfer>,
+    ) -> Result<()> {
         let selection = match self.kind_of(event.selection) {
             Some(kind) => kind,
             None => {
@@ -733,7 +745,51 @@ impl Inner {
             if let Some(data_list) = &*data {
                 success = match data_list.iter().find(|d| d.format == event.target) {
                     Some(data) => {
-                        self.server
+                        let max_chunk = self
+                            .server
+                            .conn
+                            .maximum_request_bytes()
+                            .saturating_sub(256)
+                            .clamp(1, 256 * 1024);
+                        if data.bytes.len() > max_chunk {
+                            let now = Instant::now();
+                            incr_transfers.retain(|_, t| now.duration_since(t.started) < Duration::from_secs(30));
+                            let size = data.bytes.len().min(u32::MAX as usize) as u32;
+                            let started = self
+                                .server
+                                .conn
+                                .change_window_attributes(
+                                    event.requestor,
+                                    &ChangeWindowAttributesAux::new()
+                                        .event_mask(EventMask::PROPERTY_CHANGE),
+                                )
+                                .and_then(|_| {
+                                    self.server.conn.change_property32(
+                                        PropMode::REPLACE,
+                                        event.requestor,
+                                        event.property,
+                                        self.atoms.INCR,
+                                        &[size],
+                                    )
+                                })
+                                .and_then(|_| self.server.conn.flush());
+                            if started.is_ok() {
+                                incr_transfers.insert(
+                                    (event.requestor, event.property),
+                                    IncrTransfer {
+                                        target: event.target,
+                                        bytes: data.bytes.clone(),
+                                        offset: 0,
+                                        chunk_size: max_chunk,
+                                        started: now,
+                                    },
+                                );
+                                true
+                            } else {
+                                false
+                            }
+                        } else if self
+                            .server
                             .conn
                             .change_property8(
                                 PropMode::REPLACE,
@@ -742,9 +798,13 @@ impl Inner {
                                 event.target,
                                 &data.bytes,
                             )
-                            .map_err(into_unknown)?;
-                        self.server.conn.flush().map_err(into_unknown)?;
-                        true
+                            .and_then(|_| self.server.conn.flush())
+                            .is_ok()
+                        {
+                            true
+                        } else {
+                            false
+                        }
                     }
                     None => false,
                 };
@@ -866,6 +926,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
 
     let mut written = false;
     let mut notified = false;
+    let mut incr_transfers: HashMap<(Window, Atom), IncrTransfer> = HashMap::new();
 
     loop {
         match context.server.conn.wait_for_event().map_err(into_unknown)? {
@@ -901,9 +962,10 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     context.atom_name(event.target),
                 );
                 // Someone is requesting the clipboard content from us.
-                context
-                    .handle_selection_request(event)
-                    .map_err(into_unknown)?;
+                if let Err(err) = context.handle_selection_request(event, &mut incr_transfers) {
+                    log::warn!("X11 clipboard selection request failed: {err}");
+                    continue;
+                }
 
                 // if we are in the progress of saving to the clipboard manager
                 // make sure we save that we have finished writing
@@ -951,6 +1013,50 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     if written {
                         handover_finished(&context, handover_state);
                     }
+                }
+            }
+            Event::PropertyNotify(event) if event.state == Property::DELETE => {
+                let key = (event.window, event.atom);
+                let finished = if let Some(transfer) = incr_transfers.get_mut(&key) {
+                    if transfer.offset < transfer.bytes.len() {
+                        let end = (transfer.offset + transfer.chunk_size).min(transfer.bytes.len());
+                        let chunk = &transfer.bytes[transfer.offset..end];
+                        let sent = context
+                            .server
+                            .conn
+                            .change_property8(
+                                PropMode::REPLACE,
+                                event.window,
+                                event.atom,
+                                transfer.target,
+                                chunk,
+                            )
+                            .and_then(|_| context.server.conn.flush());
+                        if sent.is_ok() {
+                            transfer.offset = end;
+                            false
+                        } else {
+                            true
+                        }
+                    } else {
+                        let _ = context
+                            .server
+                            .conn
+                            .change_property8(
+                                PropMode::REPLACE,
+                                event.window,
+                                event.atom,
+                                transfer.target,
+                                &[],
+                            )
+                            .and_then(|_| context.server.conn.flush());
+                        true
+                    }
+                } else {
+                    false
+                };
+                if finished {
+                    incr_transfers.remove(&key);
                 }
             }
             _event => {
@@ -1021,7 +1127,6 @@ impl Clipboard {
         }
     }
 
-    #[allow(unused)]
     pub(crate) fn set_image(
         &self,
         image: Image,
@@ -1031,7 +1136,7 @@ impl Clipboard {
         let format = self.image_format_atom(image.format);
         let data = vec![ClipboardData {
             bytes: image.bytes,
-            format: self.inner.atoms.PNG__MIME,
+            format,
         }];
         self.inner.write(data, selection, wait)
     }

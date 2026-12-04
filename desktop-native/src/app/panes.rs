@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString), ThinkingFocus(SharedString) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString), BrainPulse(f32) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -291,10 +291,9 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// O lugar do brilho do "Pensando": a linha apagada fica na área, guardada e acessível; o brilho é pintado por
-    /// cima, fora da view guardada, para a batida não redesenhar a conversa.
-    pub(super) fn thinking_focus_slot(&self, area: Area, key: impl Into<SharedString>, label: SharedString) -> AnyElement {
-        mark_place(self.panes.marks.clone(), area, key.into(), Floating::ThinkingFocus(label)).into_any_element()
+    /// O lugar do cérebro animado na cápsula ao vivo, pintado fora da view guardada para não redesenhar a conversa.
+    pub(super) fn brain_pulse_slot(&self, area: Area, key: impl Into<SharedString>, icon_size: f32) -> AnyElement {
+        mark_place(self.panes.marks.clone(), area, key.into(), Floating::BrainPulse(icon_size)).into_any_element()
     }
 
     /// O que anima nos lugares da área, desenhado fora da view guardada: a batida suja só isso e a raiz, que redesenha
@@ -366,7 +365,7 @@ impl Element for FloatingMark {
         places.into_iter().map(|place| {
             // Texto em cache nasce visível: sem foco, o relógio não redesenha depois do primeiro quadro. O avatar já estava
             // parado na linha: entrar com o fade apagaria o logo.
-            let t = if self.reduce_motion || matches!(place.draw, Floating::Avatar(_) | Floating::Elapsed(..) | Floating::Ago(..) | Floating::Shimmer(_) | Floating::ThinkingFocus(_)) { 1. }
+            let t = if self.reduce_motion || matches!(place.draw, Floating::Avatar(_) | Floating::Elapsed(..) | Floating::Ago(..) | Floating::Shimmer(_) | Floating::BrainPulse(_)) { 1. }
                 else { crate::motion::ease_out((place.born.elapsed().as_secs_f32() / self.fade.as_secs_f32()).min(1.)) };
             let width = f32::from(place.at.size.width);
             let inner = match place.draw {
@@ -375,7 +374,7 @@ impl Element for FloatingMark {
                 Floating::Elapsed(since, suffix) => super::chrome::Elapsed::new(place.key.clone(), since).suffix(suffix).into_any_element(),
                 Floating::Ago(since, suffix, look) => super::chrome::Elapsed::new(place.key.clone(), since).suffix(suffix).look(look).into_any_element(),
                 Floating::Shimmer(text) => super::chrome::Shimmer::new(place.key.clone(), text).into_any_element(),
-                Floating::ThinkingFocus(label) => super::chrome::ThinkingFocus::new(place.key.clone(), label).into_any_element(),
+                Floating::BrainPulse(icon_size) => super::chrome::BrainPulse::new(place.key.clone(), icon_size).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();
             window.with_content_mask(Some(ContentMask { bounds: place.clip }), |window| {

@@ -73,7 +73,7 @@ fn prepare(events: &[ChatEvent], finished: bool, started: Option<f64>) -> Vec<Ro
     let prompt = events.iter().position(|e| e.kind == "user_msg");
     // ponytail: sem o cartão de tarefas (`task_list`); as chamadas de tarefa aparecem como chamadas comuns.
     let a = appearance::get();
-    let view = conversation::View::for_look(a.tool_look, a.thinking_tools, false);
+    let view = conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, false, true);
     let items = conversation::build(events, view, &HashSet::new());
     let paired = conversation::pair_results(events).0;
     let last = events.iter().rposition(|e| e.kind == "assistant_msg" || e.kind == "user_msg");
@@ -478,7 +478,54 @@ impl SubConversation {
                     .into_any_element()
             }
             Row::Tool(tool) => self.render_tool(&tool, cx),
-            Row::Group { id, label, summary, status, tone, tools } => match appearance::get().tool_look {
+            Row::Group { id, label, summary, status, tone, tools } => {
+                let calls: Vec<Tool> = tools.iter().map(|t| Tool { call: t.call, result: t.result }).collect();
+                if conversation::has_visible_thinking(&self.events, &calls) {
+                    let cap_summary = super::capsule_look::summarize_capsule(&self.events, &calls, |_| false);
+                    let open = super::capsule_look::capsule_is_open(self.expanded.contains(&id));
+                    let headline = super::capsule_look::capsule_headline(&cap_summary, false);
+                    let meta = super::capsule_look::capsule_meta_items(&cap_summary);
+                    let skip_first = cap_summary.thoughts == 0 && !meta.is_empty();
+                    let shown_meta: Vec<String> = meta.into_iter().skip(usize::from(skip_first)).collect();
+                    let toggle = id.clone();
+                    let header = Button::new(SharedString::from(format!("sub-capsule-{id}")))
+                        .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                            .hover(theme::hover()).active(theme::hover()))
+                        .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
+                        .accessibility_label(headline.clone())
+                        .child(div().w_full().flex().items_center().justify_between().gap(px(10.))
+                            .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).flex_wrap()
+                                .child(super::chrome::brain_badge(24., 15., None))
+                                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(headline))
+                                .children(shown_meta.into_iter().map(|item| {
+                                    div().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(theme::muted())
+                                        .child(div().opacity(0.45).child("·")).child(item)
+                                }))
+                                .when(cap_summary.failed > 0, |el| {
+                                    el.child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
+                                        .text_size(px(11.5)).text_color(theme::danger()).child(super::rows::failed_count(cap_summary.failed)))
+                                }))
+                            .child(div().flex_none().flex().items_center().gap(px(8.))
+                                .when_some(cap_summary.duration, |el, d| el.child(div().font_family(theme::CODE_MONO)
+                                    .text_size(px(11.5)).text_color(theme::muted()).child(super::chrome::format_elapsed(d))))
+                                .child(super::chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
+                    let lines: Vec<AnyElement> = if open {
+                        let visible: Vec<&ToolRow> = tools.iter().filter(|t| {
+                            let ev = &self.events[t.call];
+                            if ev.kind == "thinking" { conversation::is_visible_thinking(ev) }
+                            else { ev.tool_name.as_deref() != Some("ToolSearch") }
+                        }).collect();
+                        let len = visible.len();
+                        visible.into_iter().enumerate().map(|(n, t)| self.render_tree_part(t, n + 1 == len, cx)).collect()
+                    } else { Vec::new() };
+                    div().w_full().flex().flex_col()
+                        .child(header)
+                        .when(open, |el| el.child(div().id(SharedString::from(format!("sub-capsule-list-{id}")))
+                            .pl(px(8.)).pt(px(2.)).pb(px(4.)).max_h(px(336.)).overflow_y_scroll()
+                            .flex().flex_col().children(lines)))
+                        .into_any_element()
+                } else { match appearance::get().tool_look {
                 // A conversa do subagente é lida depois: o grupo da Árvore abre só no clique.
                 appearance::ToolLook::Tree => {
                     let calls: Vec<Tool> = tools.iter().map(|t| Tool { call: t.call, result: t.result }).collect();
@@ -515,7 +562,7 @@ impl SubConversation {
                     let children: Vec<AnyElement> = if open { tools.iter().map(|t| self.render_tool(t, cx)).collect() } else { Vec::new() };
                     div().flex().flex_col().child(header).when(open, |el| el.child(div().flex().flex_col().pl_5().children(children))).into_any_element()
                 }
-            },
+            } } },
             Row::Thinking { id, summary, count, parts } => {
                 let open = self.expanded.contains(&id);
                 let header = self.header(&id, cx).accessibility_label(format!("{}: {summary}", tr("thinking")))
