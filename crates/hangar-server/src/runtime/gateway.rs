@@ -359,6 +359,9 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     }
     target.binding = CanoBinding { pid:cano.pid,escuta:cano.escuta.clone(),token:cano.token.clone(),versao:cano.versao };
     target.metadata["cano"] = value;
+    // O Codex e o Antigravity mandam a pasta nos pedidos ao agente: a da worktree apagada não vale mais.
+    let cwd = spec.cwd.to_string_lossy();
+    if target.metadata["cwd"] != &*cwd { target.metadata["cwd"] = json!(cwd); }
     Ok(Some(cano))
 }
 /// Marca da configuração que o `claude -p` leu ao nascer: o botão Recarregar e a adoção da reserva
@@ -2046,7 +2049,7 @@ impl RuntimeRegistry {
         };
         let fresh = matches!(launched,Ok(Some(_)));
         // A vista gravada é do processo anterior: com ela o novo nunca recebe o `initialize`.
-        if fresh { metadata["initialized"] = json!(false); metadata["ready"] = json!(false); }
+        if fresh { metadata["initialized"] = json!(false); metadata["ready"] = json!(false); metadata["cwd"] = target.metadata["cwd"].clone(); }
         let epoch_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs_f64()).unwrap_or(0.0);
         let revision = self.revisions.lock().await.entry(target.key.clone()).or_insert_with(||Arc::new(AtomicU64::new(0))).clone();
         let mut engine = RuntimeEngine::new(&target.provider,metadata,target.generation,ClockSample { monotonic_s:0.0,epoch_s })?

@@ -181,7 +181,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   transcript: em 05/11/2026, uma conversa de 242 MB foi ao Arquivo sem o nome.
 - **Sessão sem terminal com a worktree apagada sobe na pasta de onde ela saiu.** A abertura grava
   essa pasta em `worktree.origin` do spec e em `worktree_origin` do sidecar, e a subida e a religação
-  (`runtime/launch_cwd.rs`) a usam quando a pasta da sessão sumiu. Sem ela, a recusa é
+  (`runtime/launch_cwd.rs`) a usam quando a pasta da sessão sumiu; o ator recebe a mesma pasta,
+  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Sem ela, a recusa é
   `launch_cwd_missing`, definitiva. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
 - **Claude com terminal segue o transcript que mudou de pasta.** `EnterWorktree` e `ExitWorktree`
