@@ -45,6 +45,7 @@ pub mod loops;
 pub mod mcp;
 pub mod mermaid;
 pub mod mods;
+pub mod ext_channel;
 pub mod nav_requests;
 pub mod owned_routes;
 pub mod pages;
@@ -261,6 +262,25 @@ pub async fn serve_until_with_guest(
     let codex_logins=state.accounts.codex_logins.clone();
     let codex_readers=state.accounts.codex_readers.clone();
     let device_logins=state.accounts.device_logins.clone();
+    let ext_channel = if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_some_and(|v| v == "1") {
+        None
+    } else {
+        match ext_channel::Running::start(ext_channel::ExtDeps {
+            home: state.accounts.env.home.clone(),
+            auth_token: state.cfg.auth_token.clone(),
+            hub: state.hub.clone(),
+            list: state.list.clone(),
+            devices: state.devices.clone(),
+            diag: state.diag.clone(),
+            mods: state.mods.clone(),
+        }) {
+            Ok(running) => Some(running),
+            Err(error) => {
+                tracing::warn!(code = "ext_channel_start_failed", %error, "canal IPC externo indisponível; o servidor segue sem ele");
+                None
+            }
+        }
+    };
     let mut runtime_registry=None;
     let mut runtime_producers=None;
     let refresh_loop = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -380,6 +400,7 @@ pub async fn serve_until_with_guest(
         let _ = (&mut producer.0).await;
     }
     let cleanup = async {
+        if let Some(ext) = ext_channel { ext.stop().await; }
         startup_producers.shutdown().await;
         harness_installer.shutdown().await;
         if let Some(service) = omp_sync.get() { service.close().await; }

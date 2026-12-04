@@ -62,6 +62,7 @@ hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
 hangar-placement.workspace = true
 hangar-limit-switch.workspace = true
+hangar-ext-channel.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true
 hangar-conversation-transfer.workspace = true

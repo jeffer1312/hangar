@@ -1018,6 +1018,7 @@ pub struct Hangar {
     plugin_band: Value,
     /// Listas de tarefas extraídas da faixa via contrato genérico `hangar:tasks:v1:`.
     plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
+    plugin_context_cards: Vec<crate::plugin_ui::ContextCardSpec>,
     /// Painéis que os mods abriram e o terminal desenhou, do mesmo SSE.
     plugin_panes: Vec<Value>,
     /// Painel na frente segundo o servidor (`shown_id`); `None` quando o servidor não manda.
@@ -1496,7 +1497,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -2035,6 +2036,7 @@ impl Hangar {
         self.terminal_suggestion.clear();
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
+        self.plugin_context_cards.clear();
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -3330,6 +3332,7 @@ impl Hangar {
         self.terminal_suggestion.clear();
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
+        self.plugin_context_cards.clear();
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -3519,6 +3522,8 @@ impl Hangar {
                     self.plugin_local_tab.as_deref());
                 self.plugin_band = s.above;
                 self.plugin_tasks = crate::plugin_ui::extract_task_lists(&self.plugin_band);
+                let cards_changed = self.plugin_context_cards != s.context_cards;
+                self.plugin_context_cards = s.context_cards;
                 self.plugin_panes = s.panes;
                 if let Some(key) = self.selected_key() {
                     let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
@@ -3534,6 +3539,9 @@ impl Hangar {
                 self.plugin_draws += 1;
                 self.keep_plugin_hovered();
                 self.sync_working_row(cx);
+                if cards_changed && !self.in_tab_preview {
+                    self.redraw(panes::Area::Side, cx);
+                }
                 return (true, Changed::Screen);
             }
             "queue" => {
@@ -3761,6 +3769,11 @@ impl Hangar {
                 self.plugin_band = Value::Null;
                 self.plugin_tasks.clear();
                 self.footer_dock_hash = 0;
+                let had_cards = !self.plugin_context_cards.is_empty();
+                self.plugin_context_cards.clear();
+                if had_cards && !self.in_tab_preview {
+                    self.redraw(panes::Area::Side, cx);
+                }
                 self.plugin_panes.clear();
                 self.plugin_shown = None;
                 self.plugin_columns = None;
@@ -10012,16 +10025,20 @@ impl Hangar {
         }
     }
 
-    /// Troca de aba: seguindo o `shown_id`, a aba só muda quando o novo chega; sem ele (servidor antigo), a troca é
-    /// local. O servidor é avisado nos dois casos, menos em sessão só leitura.
+    /// Troca de aba: seguindo o `shown_id`, a aba só muda quando o novo chega; sem ele (servidor antigo) ou em
+    /// plugins externos do canal IPC, a troca é local. O servidor é avisado nos casos nativos, menos em sessão só leitura.
     fn show_plugin(&mut self, site: String, cx: &mut Context<Self>) {
-        if !crate::plugin_ui::follows_server(&crate::plugin_ui::pane_ids(&self.plugin_panes), &self.plugin_shown) {
+        let local_only = self.plugin_source == Some(crate::plugin_ui::UiSource::External);
+        if local_only || !crate::plugin_ui::follows_server(&crate::plugin_ui::pane_ids(&self.plugin_panes), &self.plugin_shown) {
             self.plugin_local_tab = Some(site.clone());
+            if local_only {
+                self.plugin_shown = Some(Some(site.clone()));
+            }
             self.keep_plugin_hovered();
             cx.notify();
             self.redraw(panes::Area::Bottom, cx);
         }
-        if self.selected.as_ref().is_some_and(|s| s.read_only()) { return; }
+        if local_only || self.selected.as_ref().is_some_and(|s| s.read_only()) { return; }
         self.spawn_plugin("show", json!({"site": site}), Payload::PluginShown);
     }
 

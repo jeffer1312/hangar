@@ -1349,6 +1349,7 @@ impl Hangar {
             if beta { content = content.children(self.render_beta_subagent(cx).map(section)); }
             content = content.child(section(self.render_context(status.as_ref(), width, cx)))
                 .when(!notices.is_empty(), |el| el.child(div().px_4().py_3().border_b_1().border_color(theme::border()).flex().flex_col().gap_2().children(notices)));
+            if let Some(cards) = self.render_plugin_context_cards(cx) { content = content.child(section(cards)); }
             if !read_only && let Some(project) = self.render_project(status.as_ref(), cx) { content = content.child(section(project)); }
             if !read_only && let Some(actions) = self.render_shortcuts(readable, width, cx) {
                 content = content.child(div().map(|el| if beta { el.px(px(BETA_SIDE_PAD)).py(px(18.)) } else { el.px(px(SIDE_PAD)).py(px(14.)) }).child(actions));
@@ -1409,6 +1410,34 @@ impl Hangar {
                 px(if floating { theme::PANEL_RADIUS } else { 0. })))
             .child(handle)
             .into_any_element())
+    }
+
+    /// Cartões de resumo vivo publicados por plugins na aba `Contexto` do painel direito.
+    fn render_plugin_context_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.plugin_context_cards.is_empty() {
+            return None;
+        }
+        let view = cx.entity().downgrade();
+        let on_open: std::rc::Rc<dyn Fn(Option<String>, &mut Window, &mut App)> =
+            std::rc::Rc::new(move |pane_id, _, cx| {
+                let Some(pane_id) = pane_id else { return };
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(key) = this.selected_key() {
+                        this.plugin_presentations.entry(key).or_default().restore();
+                    }
+                    this.show_plugin(pane_id, cx);
+                    this.redraw(panes::Area::Bottom, cx);
+                });
+            });
+        let cards: Vec<AnyElement> = self
+            .plugin_context_cards
+            .iter()
+            .enumerate()
+            .map(|(idx, card)| {
+                crate::plugin_ui::render_context_card(card, &format!("ctx-card-{idx}"), on_open.clone())
+            })
+            .collect();
+        Some(div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(cards).into_any_element())
     }
 }
 

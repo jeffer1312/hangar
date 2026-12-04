@@ -2029,6 +2029,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-ext-channel"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hangar-group-store"
 version = "0.1.0"
 dependencies = [
@@ -2645,6 +2661,7 @@ dependencies = [
  "hangar-desktop-theme",
  "hangar-docs",
  "hangar-dream",
+ "hangar-ext-channel",
  "hangar-group-store",
  "hangar-guest-accounts",
  "hangar-guest-schema",
@@ -5989,6 +6006,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
+ "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

@@ -12,9 +12,12 @@ use serde_json::{json, Value};
 use crate::{conversation::{Task, TaskStatus}, theme};
 
 mod btw;
+mod context_card;
 mod panel;
 mod strip;
 mod style;
+
+pub use context_card::{ContextCardSpec, render_card as render_context_card};
 
 pub mod presentation;
 
@@ -596,14 +599,23 @@ fn short(text: &str) -> String {
     out
 }
 
-/// De onde vem a interface dos mods: superfície remota (sessão sem terminal) ou o plugin no terminal.
+/// De onde vem a interface dos mods: superfície remota (sessão sem terminal), o plugin no terminal ou
+/// um serviço local conectado pelo canal IPC externo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UiSource { Surface, Terminal }
+pub enum UiSource { Surface, Terminal, External }
 
 /// O evento `plugin_ui` lido. `shown_id`: `None` quando o servidor não manda (antigo), `Some(None)` sem painel.
 /// `columns` e `source` ausentes ou estranhos valem como "o servidor não mandou".
 #[derive(Debug, Default, PartialEq)]
-pub struct Surfaces { pub above: Value, pub panes: Vec<Value>, pub shown_id: Option<Option<String>>, pub columns: Option<f64>, pub source: Option<UiSource>, pub caps: Vec<String> }
+pub struct Surfaces {
+    pub above: Value,
+    pub panes: Vec<Value>,
+    pub context_cards: Vec<ContextCardSpec>,
+    pub shown_id: Option<Option<String>>,
+    pub columns: Option<f64>,
+    pub source: Option<UiSource>,
+    pub caps: Vec<String>,
+}
 
 /// O dado do SSE `plugin_ui`, por valor: a árvore é movida, não copiada. Painel sem id fica de fora, como no web.
 pub fn surfaces(mut data: Value) -> Surfaces {
@@ -617,12 +629,19 @@ pub fn surfaces(mut data: Value) -> Surfaces {
         Value::Array(panes) => panes.into_iter().filter(|p| p["id"].as_str().is_some_and(|id| !id.is_empty())).collect(),
         _ => Vec::new(),
     };
+    let context_cards = context_card::extract(&data);
     Surfaces {
         above: data["above"].take(),
         panes,
+        context_cards,
         shown_id,
         columns: data["columns"].as_f64().filter(|c| c.is_finite() && *c > 0.),
-        source: match data["source"].as_str() { Some("surface") => Some(UiSource::Surface), Some("terminal") => Some(UiSource::Terminal), _ => None },
+        source: match data["source"].as_str() {
+            Some("surface") => Some(UiSource::Surface),
+            Some("terminal") => Some(UiSource::Terminal),
+            Some("external") => Some(UiSource::External),
+            _ => None,
+        },
         caps: data["caps"].as_array().map(|caps| caps.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default(),
     }
 }

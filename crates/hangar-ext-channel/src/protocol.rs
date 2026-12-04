@@ -1,0 +1,190 @@
+//! Contrato genérico e versionado de mensagens do canal IPC externo.
+//!
+//! O protocolo não conhece consumidores específicos pelo nome; a evolução entre versões do servidor
+//! e dos clientes acontece por `protocol` e negociação de `capabilities`.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Versão atual do protocolo do canal IPC externo.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Capacidades anunciadas pelo servidor nesta fase.
+pub const SERVER_CAPABILITIES: &[&str] = &[
+    "ui.strip.v1",
+    "ui.context_card.v1",
+    "ui.panel.v1",
+    "ui.tasks.v1",
+    "ui.toast",
+];
+
+/// Política de precedência entre UI externa e mods nativos da mesma sessão (`plugin_id`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiPolicy {
+    /// Só exibe a UI externa quando a sessão não tem mod nativo ativo para o mesmo `plugin_id`.
+    #[default]
+    FallbackWhenNoNative,
+    /// Permite que a UI externa prevaleça sobre o mod nativo quando ambos existirem.
+    PreferExternal,
+}
+
+/// Painel publicado por um serviço local externo (mesmo formato de `TerminalPane`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExternalPane {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default = "default_placement")]
+    pub placement: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<u64>,
+    #[serde(default)]
+    pub tree: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+/// Resumo de sessão enviado no snapshot inicial e em eventos `session.*` (sem texto da conversa).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSummary {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle_id: Option<String>,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub state: String,
+    pub headless: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub native_plugins: Vec<String>,
+}
+
+/// Resumo de grupo ativo enviado no snapshot inicial e em eventos `group.changed`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupSummary {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+/// Metadados gravados em `~/.hangar/run/ext-channel.json` para descoberta local.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiscoveryInfo {
+    pub version: u32,
+    pub transport: String,
+    pub address: String,
+    pub pid: u32,
+    pub started_at: f64,
+}
+
+/// Mensagens enviadas pelo assinante externo para o servidor Hangar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    Register {
+        protocol: u32,
+        token: String,
+        client_id: String,
+        plugin_id: String,
+        #[serde(default)]
+        subscribe: Vec<String>,
+        #[serde(default)]
+        capabilities: Vec<String>,
+        #[serde(default)]
+        ui_policy: UiPolicy,
+        #[serde(default)]
+        last_seq: Option<u64>,
+    },
+    UiPublish {
+        session: String,
+        #[serde(default)]
+        above: Option<Value>,
+        #[serde(default)]
+        context_card: Option<Value>,
+        #[serde(default)]
+        panes: Option<Vec<ExternalPane>>,
+        #[serde(default)]
+        shown_id: Option<String>,
+        #[serde(default)]
+        caps: Option<Vec<String>>,
+    },
+    UiClear {
+        session: String,
+    },
+    UiToast {
+        session: String,
+        text: String,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    Ping {
+        #[serde(default)]
+        ts: Option<u64>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Mensagens enviadas pelo servidor Hangar para o assinante externo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    Registered {
+        protocol: u32,
+        server_capabilities: Vec<String>,
+        seq: u64,
+        resync: bool,
+        sessions: Vec<SessionSummary>,
+        groups: Vec<GroupSummary>,
+    },
+    Event {
+        seq: u64,
+        event: String,
+        payload: Value,
+    },
+    Pong {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ts: Option<u64>,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+fn default_placement() -> String {
+    "inline".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_client_message_deserializes_gracefully() {
+        let raw = r#"{"type":"future_feature_v9","data":123}"#;
+        let parsed: ClientMessage = serde_json::from_str(raw).expect("forward compat");
+        assert_eq!(parsed, ClientMessage::Unknown);
+    }
+
+    #[test]
+    fn register_defaults_to_fallback_policy() {
+        let raw = r#"{"type":"register","protocol":1,"token":"t","client_id":"c1","plugin_id":"p1"}"#;
+        let parsed: ClientMessage = serde_json::from_str(raw).expect("register");
+        match parsed {
+            ClientMessage::Register { ui_policy, subscribe, capabilities, last_seq, .. } => {
+                assert_eq!(ui_policy, UiPolicy::FallbackWhenNoNative);
+                assert!(subscribe.is_empty());
+                assert!(capabilities.is_empty());
+                assert_eq!(last_seq, None);
+            }
+            other => panic!("esperava Register, veio {other:?}"),
+        }
+    }
+}
