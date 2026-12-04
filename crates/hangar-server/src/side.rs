@@ -907,7 +907,7 @@ impl Hub {
         // `/clear` fica sem ela até o mod redesenhar. Limpeza e semeadura sob uma trava só. Outra vida ou
         // agente sem o plugin do Claude não herda nenhum dos dois.
         if foreign { self.ctx.mods.release_loose(&self.name); }
-        let ui = takes_mods.then(|| self.ctx.mods.replay(&self.name).into_iter().find(|(event, _)| *event == "plugin_ui")).flatten();
+        let ui = self.ctx.mods.replay_for(&self.name, takes_mods).into_iter().find(|(event, _)| *event == "plugin_ui");
         {
             let mut cache = self.cache.lock().unwrap();
             cache.latest = Default::default();
@@ -949,6 +949,22 @@ impl Hub {
         let bound = self.bound.lock().unwrap();
         let Some(binding) = bound.as_ref().map(|bound| &bound.binding).filter(|binding| binding.takes_mods()) else { return };
         self.deliver_frame(event, data, binding.provider == Provider::Claude);
+    }
+
+    /// Quadro da 3.ª fonte (`External`, canal IPC): entregue para qualquer harness, independente de `takes_mods()`.
+    fn deliver_external_mods(&self, event: &str, data: &str) {
+        let bound = self.bound.lock().unwrap();
+        let Some(binding) = bound.as_ref().map(|bound| &bound.binding) else { return };
+        self.deliver_frame(event, data, binding.provider == Provider::Claude);
+    }
+
+    /// `plugin_ui` da 3.ª fonte (`External`): hubs com mods nativos (`takes_mods()`) recebem a vista composta
+    /// (`with_native`), enquanto os demais harnesses recebem apenas a vista externa (`ext_only`), sem vazar UI nativa.
+    fn deliver_external_ui(&self, with_native: &str, ext_only: &str) {
+        let bound = self.bound.lock().unwrap();
+        let Some(binding) = bound.as_ref().map(|bound| &bound.binding) else { return };
+        let data = if binding.takes_mods() { with_native } else { ext_only };
+        self.deliver_frame("plugin_ui", data, binding.provider == Provider::Claude);
     }
 
     /// Outro processo assumiu o nome: os avisos do anterior saem do retrato e a faixa vazia vai aos aparelhos.
@@ -1290,8 +1306,10 @@ impl Hubs {
                 map.insert(name.to_string(), (hub.clone(), 1));
                 drop(map);
                 // Hub novo começa sem retrato: a faixa e os avisos que o Rust já publicou entram agora. Agente sem o
-                // plugin do Claude não recebe os de uma sessão anterior com o mesmo nome.
-                if takes_mods { hub.seed(ctx.mods.replay(name)); } else { ctx.mods.release_loose(name); }
+                // plugin do Claude não recebe mods nativos/soltos de uma sessão anterior, mas recebe a 3.ª fonte externa.
+                if !takes_mods { ctx.mods.release_loose(name); }
+                let seed = ctx.mods.replay_for(name, takes_mods);
+                if !seed.is_empty() { hub.seed(seed); }
                 return Lease { hubs: self.clone(), hub, guest };
             }
         };
@@ -1350,6 +1368,22 @@ impl Hubs {
         let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
         if let Some(hub) = hub {
             hub.deliver_mods(event, data);
+        }
+    }
+
+    /// Faixa, cartões e avisos da 3.ª fonte (`External`, canal IPC) para qualquer sessão com hub aberto.
+    pub fn deliver_external_mods(&self, name: &str, event: &str, data: &str) {
+        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        if let Some(hub) = hub {
+            hub.deliver_external_mods(event, data);
+        }
+    }
+
+    /// Entrega `plugin_ui` externo escolhendo `with_native` (Claude) ou `ext_only` (demais harnesses) sob a trava do hub.
+    pub fn deliver_external_ui(&self, name: &str, with_native: &str, ext_only: &str) {
+        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        if let Some(hub) = hub {
+            hub.deliver_external_ui(with_native, ext_only);
         }
     }
 

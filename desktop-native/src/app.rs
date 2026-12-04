@@ -1020,6 +1020,7 @@ pub struct Hangar {
     plugin_band: Value,
     /// Listas de tarefas extraídas da faixa via contrato genérico `hangar:tasks:v1:`.
     plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
+    plugin_context_cards: Vec<crate::plugin_ui::ContextCardSpec>,
     /// Painéis que os mods abriram e o terminal desenhou, do mesmo SSE.
     plugin_panes: Vec<Value>,
     /// Painel na frente segundo o servidor (`shown_id`); `None` quando o servidor não manda.
@@ -1032,6 +1033,8 @@ pub struct Hangar {
     plugin_caps: Vec<String>,
     /// Escolha local da aba: começa no último painel aberto e sobrevive aos redesenhos.
     plugin_local_tab: Option<String>,
+    /// Seleção local de painel externo (canal IPC), separada do `plugin_shown` nativo do servidor.
+    plugin_external_tab: Option<String>,
     /// Escolhas locais por sessão, sem alterar o estado do mod no terminal.
     plugin_presentations: HashMap<SessionKey, crate::plugin_ui::presentation::Presentation>,
     /// Gaveta aberta na barra única do rodapé por sessão (Passos, Agentes ou fechada).
@@ -1498,7 +1501,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -2037,6 +2040,7 @@ impl Hangar {
         self.terminal_suggestion.clear();
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
+        self.plugin_context_cards.clear();
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -2044,6 +2048,7 @@ impl Hangar {
         self.plugin_source = None;
         self.plugin_caps.clear();
         self.plugin_local_tab = None;
+        self.plugin_external_tab = None;
         self.plugin_tabs_seen = None;
         self.plugin_hovered.clear();
         self.plugin_fields.clear();
@@ -3332,6 +3337,7 @@ impl Hangar {
         self.terminal_suggestion.clear();
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
+        self.plugin_context_cards.clear();
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -3339,6 +3345,7 @@ impl Hangar {
         self.plugin_source = None;
         self.plugin_caps.clear();
         self.plugin_local_tab = None;
+        self.plugin_external_tab = None;
         self.plugin_tabs_seen = None;
         self.plugin_hovered.clear();
         self.plugin_fields.clear();
@@ -3517,10 +3524,17 @@ impl Hangar {
                     }
                 } else { data };
                 let s = crate::plugin_ui::surfaces(data);
-                self.plugin_local_tab = crate::plugin_ui::follow_local(&old_ids, &crate::plugin_ui::pane_ids(&s.panes),
+                let next_ids = crate::plugin_ui::pane_ids(&s.panes);
+                self.plugin_local_tab = crate::plugin_ui::follow_local(&old_ids, &next_ids,
                     self.plugin_local_tab.as_deref());
+                // Mantém a seleção local externa apenas enquanto o painel existir e o servidor não trocar de aba nativa.
+                if self.plugin_shown != s.shown_id || self.plugin_external_tab.as_deref().is_some_and(|id| !next_ids.iter().any(|n| n == id)) {
+                    self.plugin_external_tab = None;
+                }
                 self.plugin_band = s.above;
                 self.plugin_tasks = crate::plugin_ui::extract_task_lists(&self.plugin_band);
+                let cards_changed = self.plugin_context_cards != s.context_cards;
+                self.plugin_context_cards = s.context_cards;
                 self.plugin_panes = s.panes;
                 if let Some(key) = self.selected_key() {
                     let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
@@ -3536,6 +3550,9 @@ impl Hangar {
                 self.plugin_draws += 1;
                 self.keep_plugin_hovered();
                 self.sync_working_row(cx);
+                if cards_changed && !self.in_tab_preview {
+                    self.redraw(panes::Area::Side, cx);
+                }
                 return (true, Changed::Screen);
             }
             "queue" => {
@@ -3765,6 +3782,11 @@ impl Hangar {
                 self.plugin_band = Value::Null;
                 self.plugin_tasks.clear();
                 self.footer_dock_hash = 0;
+                let had_cards = !self.plugin_context_cards.is_empty();
+                self.plugin_context_cards.clear();
+                if had_cards && !self.in_tab_preview {
+                    self.redraw(panes::Area::Side, cx);
+                }
                 self.plugin_panes.clear();
                 self.plugin_shown = None;
                 self.plugin_columns = None;
@@ -9188,7 +9210,7 @@ impl Hangar {
     /// Com um mod aberto a pergunta herda a altura dele, para a troca não pular; sem mod, cresce com a janela sem o teto do mod.
     fn question_space_height(&self, readable: bool, window: &Window) -> f32 {
         let ids = if readable { crate::plugin_ui::pane_ids(&self.plugin_panes) } else { Vec::new() };
-        let open = crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref()).is_some();
+        let open = self.active_plugin_pane(&ids).is_some();
         let reserve = match self.selected_key().and_then(|key| self.plugin_presentations.get(&key)) {
             Some(presentation) => presentation.reserves_panel(open),
             None => crate::plugin_ui::presentation::Presentation::default().reserves_panel(open),
@@ -9840,7 +9862,7 @@ impl Hangar {
         if let Some(site) = site {
             let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
             if !ids.iter().any(|id| id == site) { return; }
-            if crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref()).as_deref() != Some(site) {
+            if self.active_plugin_pane(&ids).as_deref() != Some(site) {
                 self.show_plugin(site.to_owned(), cx);
             }
         }
@@ -9853,7 +9875,7 @@ impl Hangar {
 
     fn toggle_plugin(&mut self, site: &str, window: &mut Window, cx: &mut Context<Self>) {
         let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
-        let active = crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref());
+        let active = self.active_plugin_pane(&ids);
         let expanded = self.selected_key().and_then(|key| self.plugin_presentations.get(&key))
             .is_some_and(|view| view.reserves_panel(!ids.is_empty()));
         if expanded && active.as_deref() == Some(site) {
@@ -9871,7 +9893,7 @@ impl Hangar {
     fn keep_plugin_hovered_without(&mut self, gone: Option<&str>) {
         if self.plugin_hovered.is_empty() { return; }
         let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
-        let active = crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref()).filter(|id| Some(id.as_str()) != gone);
+        let active = self.active_plugin_pane(&ids).filter(|id| Some(id.as_str()) != gone);
         let pane = active.as_deref()
             .and_then(|id| self.plugin_panes.iter().find(|p| p["id"].as_str() == Some(id)).map(|p| (id, &p["tree"])));
         let band = crate::plugin_ui::visible_band(&self.plugin_band, appearance::get().task_list);
@@ -9988,7 +10010,7 @@ impl Hangar {
             })
         });
         let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
-        let active = crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref());
+        let active = self.active_plugin_pane(&ids);
         let expanded = self.selected_key().and_then(|key| self.plugin_presentations.get(&key))
             .is_some_and(|view| view.reserves_panel(!ids.is_empty()));
         crate::plugin_ui::View { press: self.plugin_press(cx), panes: &self.plugin_panes, minimize: (!self.plugin_panes.is_empty()).then(|| self.plugin_minimize(cx)).flatten(), show, toggle, active, expanded, tabs_scroll: &self.plugin_tabs_scroll, columns: self.plugin_columns,
@@ -9996,11 +10018,20 @@ impl Hangar {
             hover: Some(self.plugin_hover(cx)), hovered: &self.plugin_hovered, fields: &self.plugin_fields, submit }
     }
 
+    fn active_plugin_pane(&self, ids: &[String]) -> Option<String> {
+        if let Some(ext) = self.plugin_external_tab.as_deref()
+            && ids.iter().any(|id| id == ext)
+        {
+            return Some(ext.to_owned());
+        }
+        crate::plugin_ui::active_pane(ids, &self.plugin_shown, self.plugin_local_tab.as_deref())
+    }
+
     /// Rola a fileira de abas até a ativa quando ela mudou. No primeiro quadro o handle ainda não tem geometria (ela só
     /// é gravada no prepaint): a aba fica pendente e o quadro seguinte tenta de novo, no máximo `TAB_SCROLL_WAITS` vezes.
     fn follow_plugin_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
-        let active = crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref());
+        let active = self.active_plugin_pane(&ids);
         let laid_out = self.plugin_tabs_scroll.bounds().size.width > px(0.);
         match crate::plugin_ui::tab_scroll_target(self.plugin_tabs_seen.as_deref(), &ids, active.as_deref(), laid_out) {
             crate::plugin_ui::TabScroll::To(ix) => {
@@ -10016,10 +10047,22 @@ impl Hangar {
         }
     }
 
-    /// Troca de aba: seguindo o `shown_id`, a aba só muda quando o novo chega; sem ele (servidor antigo), a troca é
-    /// local. O servidor é avisado nos dois casos, menos em sessão só leitura.
+    /// Troca de aba: seguindo o `shown_id`, a aba nativa só muda quando o novo chega; sem ele (servidor antigo) ou em
+    /// painéis externos do canal IPC, a troca é local em `plugin_external_tab`, sem sobrescrever o `shown_id` do servidor.
     fn show_plugin(&mut self, site: String, cx: &mut Context<Self>) {
-        if !crate::plugin_ui::follows_server(&crate::plugin_ui::pane_ids(&self.plugin_panes), &self.plugin_shown) {
+        let is_external_pane = self.plugin_panes.iter()
+            .any(|p| p["id"].as_str() == Some(site.as_str()) && p["external"].as_bool() == Some(true));
+        if self.plugin_source == Some(crate::plugin_ui::UiSource::External) || is_external_pane {
+            self.plugin_external_tab = Some(site.clone());
+            self.plugin_local_tab = Some(site);
+            self.keep_plugin_hovered();
+            cx.notify();
+            self.redraw(panes::Area::Bottom, cx);
+            return;
+        }
+        let left_external = self.plugin_external_tab.take().is_some();
+        let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
+        if left_external || !crate::plugin_ui::follows_server(&ids, &self.plugin_shown) {
             self.plugin_local_tab = Some(site.clone());
             self.keep_plugin_hovered();
             cx.notify();
@@ -10207,7 +10250,7 @@ impl Hangar {
     fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::plugin_ui::presentation::{Display, Presentation};
         let ids = if readable { crate::plugin_ui::pane_ids(&self.plugin_panes) } else { Vec::new() };
-        let active = crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref());
+        let active = self.active_plugin_pane(&ids);
         let key = self.selected_key();
         let mut default = Presentation::default();
         let presentation = key.map(|key| self.plugin_presentations.entry(key).or_default()).unwrap_or(&mut default);
