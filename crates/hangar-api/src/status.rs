@@ -1,6 +1,7 @@
 //! Retrato da tela Status (`GET /api/status` e cada evento `status` do SSE), lido pelo servidor,
 //! pelo app nativo e pelo `packages/core`. Horários em RFC 3339 UTC, memória e disco em bytes, CPU
-//! em porcentagem de um núcleo (100 = um núcleo cheio, como o `sysinfo`). Bloco ou campo ausente é
+//! em porcentagem de um núcleo (100 = um núcleo cheio, como o `sysinfo`), salvo a da máquina
+//! (`HostBlock.cpu_pct`) e a das faixas (`Share`, `BandPoint`), em porcentagem da máquina. Bloco ou campo ausente é
 //! "sem fonte": o cliente esconde ou mostra "—", nunca um zero inventado.
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,9 @@ pub struct StatusSnapshot {
     pub outside: Option<OutsideBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leftovers: Option<LeftoversBlock>,
+    /// Memória e CPU da máquina nas três faixas: Hangar, agentes e o resto do PC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pc: Option<PcBlock>,
     #[serde(default)]
     pub attention: Vec<Attention>,
 }
@@ -171,6 +175,30 @@ pub struct SessionsBlock {
     pub queued: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oldest_queued_secs: Option<u64>,
+    /// Uma por sessão aberta, na ordem da lista; ausente = servidor antigo, vazia = nenhuma sessão.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<SessionUse>>,
+}
+
+/// Consumo de uma sessão; a CPU em porcentagem de um núcleo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionUse {
+    pub name: String,
+    pub provider: String,
+    pub headless: bool,
+    pub asleep: bool,
+    /// O mesmo da linha da lista (`working`, `idle`, `awaiting_input`, …).
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f64>,
+    /// Criação original da sessão, pelo `SessionSpec`; ausente sem spec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// Até 20 pontos (5 min), mais antigo primeiro.
+    #[serde(default)]
+    pub cpu_series: Vec<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -251,6 +279,60 @@ pub struct HostBlock {
     pub disk_tmp: Option<DiskUse>,
     pub dir_hangar: DirSize,
     pub dir_build_cache: DirSize,
+    /// Máquina inteira, 0–100; ausente na primeira leitura.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f64>,
+}
+
+/// As três faixas. CPU das faixas em porcentagem da máquina (0–100); a das partes, de um núcleo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PcBlock {
+    pub hangar: Share,
+    pub agents: Share,
+    pub rest: Share,
+    /// Chave `server`, `app`, `cano` ou `tmux`; parte sem fonte não sai.
+    #[serde(default)]
+    pub hangar_parts: Vec<Part>,
+    /// Até 3 programas de fora do Hangar, somados por nome de executável.
+    #[serde(default)]
+    pub rest_top: Vec<NamedUse>,
+    /// Até 240 pontos (1 h), mais antigo primeiro.
+    #[serde(default)]
+    pub cpu_history: Vec<BandPoint>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Share {
+    pub rss_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub key: String,
+    pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f64>,
+    #[serde(default)]
+    pub cpu_series: Vec<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NamedUse {
+    pub name: String,
+    pub rss_bytes: u64,
+}
+
+/// CPU de cada faixa numa rodada, em porcentagem da máquina.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BandPoint {
+    pub ts: String,
+    pub hangar: f64,
+    pub agents: f64,
+    pub rest: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

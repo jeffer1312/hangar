@@ -1,0 +1,347 @@
+[
+  {
+    "name": "tudo certo",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 500,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        },
+        "cpu_pct": 10.5
+      },
+      "attention": []
+    },
+    "expected": {
+      "bad": 0,
+      "warn": 0,
+      "glow": "ok"
+    }
+  },
+  {
+    "name": "sem máquina e sem avisos",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "attention": []
+    },
+    "expected": {
+      "bad": 0,
+      "warn": 0,
+      "glow": "ok"
+    }
+  },
+  {
+    "name": "queda do servidor que já passou não acende o número",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 500,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        },
+        "cpu_pct": 10.5
+      },
+      "attention": [
+        {
+          "severity": "bad",
+          "code": "exits_crash",
+          "target": "exits",
+          "args": [
+            "1"
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "bad": 0,
+      "warn": 1,
+      "glow": "ok"
+    }
+  },
+  {
+    "name": "problema sério agora, com queda passada e aviso leve",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 500,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        },
+        "cpu_pct": 10.5
+      },
+      "attention": [
+        {
+          "severity": "bad",
+          "code": "machine_down",
+          "target": "machines",
+          "args": [
+            "VPS",
+            ""
+          ]
+        },
+        {
+          "severity": "bad",
+          "code": "exits_crash",
+          "target": "exits",
+          "args": [
+            "2"
+          ]
+        },
+        {
+          "severity": "warn",
+          "code": "disk_full",
+          "target": "host",
+          "args": [
+            "76"
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "bad": 1,
+      "warn": 2,
+      "glow": "bad"
+    }
+  },
+  {
+    "name": "aviso leve sozinho não acende o brilho",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 500,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        },
+        "cpu_pct": 10.5
+      },
+      "attention": [
+        {
+          "severity": "warn",
+          "code": "keyring_locked",
+          "target": "outside",
+          "args": []
+        }
+      ]
+    },
+    "expected": {
+      "bad": 0,
+      "warn": 1,
+      "glow": "ok"
+    }
+  },
+  {
+    "name": "memória e CPU em 84,9 % ficam ok",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 151,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        },
+        "cpu_pct": 84.9
+      },
+      "attention": []
+    },
+    "expected": {
+      "bad": 0,
+      "warn": 0,
+      "glow": "ok"
+    }
+  },
+  {
+    "name": "memória do PC em 85 %",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 150,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        },
+        "cpu_pct": 10.5
+      },
+      "attention": [
+        {
+          "severity": "warn",
+          "code": "host_memory_full",
+          "target": "host",
+          "args": [
+            "85",
+            "",
+            ""
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "bad": 0,
+      "warn": 1,
+      "glow": "warn"
+    }
+  },
+  {
+    "name": "memória do PC em 93 % é sério",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 70,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        },
+        "cpu_pct": 10.5
+      },
+      "attention": [
+        {
+          "severity": "bad",
+          "code": "host_memory_full",
+          "target": "host",
+          "args": [
+            "93",
+            "chrome",
+            "4200000000"
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "bad": 1,
+      "warn": 0,
+      "glow": "bad"
+    }
+  },
+  {
+    "name": "CPU da máquina em 85 %",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 500,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        },
+        "cpu_pct": 85.0
+      },
+      "attention": []
+    },
+    "expected": {
+      "bad": 0,
+      "warn": 0,
+      "glow": "warn"
+    }
+  },
+  {
+    "name": "primeira leitura sem CPU da máquina",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "host": {
+        "mem_total": 1000,
+        "mem_available": 500,
+        "swap_total": 0,
+        "swap_used": 0,
+        "cpus": 4,
+        "disk_home": {
+          "used": 1,
+          "total": 100
+        },
+        "dir_hangar": {
+          "computing": false
+        },
+        "dir_build_cache": {
+          "computing": false
+        }
+      },
+      "attention": []
+    },
+    "expected": {
+      "bad": 0,
+      "warn": 0,
+      "glow": "ok"
+    }
+  }
+]

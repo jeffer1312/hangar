@@ -205,15 +205,21 @@ fn attention_text(item: &Attention, now: DateTime<Utc>) -> String {
         "disk_full" | "tmp_full" => &["pct"],
         "session_dead" => &["name"],
         "queue_stuck" => &["minutes"],
+        "host_memory_full" => &["pct", "name", "size"],
         _ => &[],
     };
     let mut values = item.args.clone();
+    // O tamanho vem em bytes; sem programa de fora a frase é outra.
+    let no_top = item.code == "host_memory_full" && values.get(1).is_none_or(String::is_empty);
+    if item.code == "host_memory_full" && let Some(size) = values.get_mut(2) && let Ok(bytes) = size.parse::<u64>() {
+        *size = mb(bytes as f64);
+    }
     // A queda vem como horário; a frase diz há quanto tempo.
     if item.code == "machine_down" && let Some(since) = values.get_mut(1) {
         *since = parse(since).map(|at| span((now - at).num_seconds())).unwrap_or_else(|| "—".into());
     }
     let params: Vec<(&str, &str)> = names.iter().copied().zip(values.iter().map(String::as_str)).collect();
-    let key = format!("status_attention_{}", item.code);
+    let key = if no_top { "status_attention_host_memory_full_no_top".to_owned() } else { format!("status_attention_{}", item.code) };
     let text = tr_shared(&key, &params);
     // Código que esta versão não conhece aparece cru, nunca some.
     if text == key { item.code.clone() } else { text }
@@ -611,7 +617,7 @@ mod tests {
         let blocks = view_model_in(&snapshot, &brt());
         assert_eq!(kinds(&blocks), ["health", "server", "days", "slow", "host"]);
         let bare = StatusSnapshot { generated_at: snapshot.generated_at.clone(), server: None, exits: None, update: None, machines: None,
-            sessions: None, slow: None, host: None, outside: None, leftovers: None, attention: Vec::new() };
+            sessions: None, slow: None, host: None, outside: None, leftovers: None, pc: None, attention: Vec::new() };
         let blocks = view_model_in(&bare, &brt());
         assert_eq!(kinds(&blocks), ["health"]);
         let Block::Health(health) = &blocks[0] else { unreachable!() };

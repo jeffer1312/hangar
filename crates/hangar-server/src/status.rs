@@ -24,9 +24,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
 use hangar_api::status::{
-    ConnectState, ExitsBlock, HostBlock, LeftoversBlock, Machine, MachineState, OutsideBlock, ServerBlock, SessionsBlock,
-    SlowBlock, StatusSnapshot, UpdateBlock, UpdateResult,
+    BandPoint, ConnectState, ExitsBlock, HostBlock, LeftoversBlock, Machine, MachineState, NamedUse, OutsideBlock, PcBlock,
+    ServerBlock, SessionsBlock, SlowBlock, StatusSnapshot, UpdateBlock, UpdateResult,
 };
+use hangar_status::history::{BAND_POINTS, Ring, SESSION_POINTS, Series};
 use hangar_status::leftovers::MuxSession;
 use hangar_status::process::ProcessSampler;
 use hangar_status::sessions::{Children, ProcessGroup, QueueWait, Root};
@@ -83,6 +84,8 @@ pub(crate) struct Reading {
     pub host: Option<Block<HostBlock>>,
     pub outside: Option<Block<OutsideBlock>>,
     pub leftovers: Option<Block<LeftoversBlock>>,
+    /// Programas de fora do Hangar que mais gastam, da mesma leitura de processos das sessões.
+    pub rest_top: Vec<NamedUse>,
 }
 
 /// Quem lê as fontes; o teste troca por um roteiro.
@@ -165,16 +168,33 @@ impl Hub {
     }
 }
 
-/// Os blocos da última leitura de cada um, guardados no próprio retrato: publicar não copia nada.
-#[derive(Default)]
+/// Os blocos da última leitura de cada um, guardados no próprio retrato: publicar não copia nada. As
+/// séries vivem e morrem com o produtor (só memória, sem amostrador sempre ligado).
 struct Parts {
     package_version: Option<String>,
     snapshot: StatusSnapshot,
+    rest_top: Vec<NamedUse>,
+    /// A rodada leu sessões: as séries ganham um ponto no próximo retrato.
+    sessions_fresh: bool,
+    session_series: Series,
+    part_series: Series,
+    bands: Ring<BandPoint>,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self { package_version: None, snapshot: StatusSnapshot::default(), rest_top: Vec::new(), sessions_fresh: false,
+            session_series: Series::new(SESSION_POINTS), part_series: Series::new(BAND_POINTS), bands: Ring::new(BAND_POINTS) }
+    }
 }
 
 impl Parts {
     fn absorb(&mut self, hub: &Hub, reading: Reading, report: &Report) {
         self.package_version = reading.package_version;
+        if reading.sessions.is_some() {
+            self.sessions_fresh = matches!(reading.sessions, Some(Ok(Some(_))));
+            self.rest_top = reading.rest_top;
+        }
         let s = &mut self.snapshot;
         hub.settle(&mut s.server, reading.server, "server", report);
         hub.settle(&mut s.exits, reading.exits, "exits", report);
@@ -190,9 +210,35 @@ impl Parts {
     /// O retrato com a hora e os pontos de atenção desta rodada.
     fn snapshot(&mut self, now: DateTime<Utc>) -> &StatusSnapshot {
         self.snapshot.generated_at = stamp(now);
+        self.snapshot.pc = self.pc(now);
         self.snapshot.attention = Vec::new();
         self.snapshot.attention = hangar_status::attention::attention(&self.snapshot, self.package_version.as_deref());
         &self.snapshot
+    }
+}
+
+impl Parts {
+    /// As faixas do retrato atual, com as séries; ausente sem máquina ou sem sessões.
+    fn pc(&mut self, now: DateTime<Utc>) -> Option<PcBlock> {
+        let fresh = std::mem::take(&mut self.sessions_fresh);
+        let s = &mut self.snapshot;
+        let (Some(host), Some(sessions)) = (&s.host, &mut s.sessions) else { return None };
+        let app = s.machines.iter().flatten().find(|m| m.this_machine).and_then(|m| m.app.as_ref());
+        let mut pc = hangar_status::pc::bands(host, s.server.as_ref(), app, &sessions.by_provider, &sessions.by_process);
+        if fresh {
+            if let (Some(hangar), Some(agents), Some(rest)) = (pc.hangar.cpu_pct, pc.agents.cpu_pct, pc.rest.cpu_pct) {
+                self.bands.push(BandPoint { ts: stamp(now), hangar, agents, rest });
+            }
+            self.part_series.round(pc.hangar_parts.iter().map(|p| (p.key.as_str(), p.cpu_pct)));
+            if let Some(items) = &sessions.items {
+                self.session_series.round(items.iter().map(|i| (i.name.as_str(), i.cpu_pct)));
+            }
+        }
+        for part in &mut pc.hangar_parts { part.cpu_series = self.part_series.get(&part.key); }
+        for item in sessions.items.iter_mut().flatten() { item.cpu_series = self.session_series.get(&item.name); }
+        pc.rest_top = self.rest_top.clone();
+        pc.cpu_history = self.bands.to_vec();
+        Some(pc)
     }
 }
 
@@ -406,13 +452,16 @@ struct Live {
     peers_seen: Mutex<Option<Vec<PeerEntry>>>,
     /// Configuração dos peers sem leitura agora: um aviso ao diário por episódio.
     peers_failing: AtomicBool,
+    /// Algum spec de sessão ilegível na última rodada: um aviso ao diário por episódio.
+    specs_failing: AtomicBool,
 }
 
 impl Live {
     fn new(st: Arc<AppState>) -> Self {
         let list = st.hub.subscribe_internal(&st.list, &st.devices, &st.diag);
         Self { st, list, procs: Arc::default(), funnel: Mutex::new(None), tmux_seen: Mutex::new(None), tmux_hangar: Mutex::default(),
-            host: Arc::default(), peers_seen: Mutex::default(), peers_failing: AtomicBool::new(false) }
+            host: Arc::default(), peers_seen: Mutex::default(), peers_failing: AtomicBool::new(false),
+            specs_failing: AtomicBool::new(false) }
     }
 
     fn server(&self) -> Block<ServerBlock> {
@@ -501,9 +550,9 @@ impl Live {
         self.st.list.snapshot().await.ok().filter(|produced| !produced.facts.unknown).map(|produced| produced.rows)
     }
 
-    async fn sessions_and_leftovers(&self, now: DateTime<Utc>) -> (Block<SessionsBlock>, Block<LeftoversBlock>) {
+    async fn sessions_and_leftovers(&self, now: DateTime<Utc>) -> (Block<SessionsBlock>, Block<LeftoversBlock>, Vec<NamedUse>) {
         const NO_LIST: &str = "status_list_unavailable";
-        let Some(rows) = self.rows().await else { return (Err(NO_LIST), Err(NO_LIST)) };
+        let Some(rows) = self.rows().await else { return (Err(NO_LIST), Err(NO_LIST), Vec::new()) };
         let env = self.st.list.env().clone();
         let panes = match env.mux.shared(PANES_MAX_AGE) {
             Some(panes) => Some(panes),
@@ -533,7 +582,9 @@ impl Live {
         let home = env.dirs.as_ref().map(|dirs| dirs.home.clone());
         let (procs, rows_owned) = (self.procs.clone(), rows.clone());
         let pane_pids: Vec<u32> = panes.iter().flat_map(|panes| panes.iter()).filter_map(|pane| pane.pid).collect();
+        let server_pid = lock(&self.st.status.sampler).pid();
         let counted = tokio::task::spawn_blocking(move || {
+            let (created, specs_unreadable) = created_by_name(&hangar.join("session-specs"));
             let mut all: Vec<SessionRow> = rows_owned.iter().cloned().collect();
             if let Some(home) = &home {
                 let live: Vec<&SessionRow> = rows_owned.iter().collect();
@@ -554,18 +605,36 @@ impl Live {
             });
             refresh(system);
             let children = children_of(system);
-            let block = roots.map(|mut roots| {
+            let counted = roots.map(|mut roots| {
                 // Depois dos panes: as raízes das sessões sem terminal e o app-server do Codex com terminal.
                 for (name, list) in headless { roots.entry(name).or_default().extend(list); }
-                let facts = hangar_status::sessions::Facts { rows: &all, pids: &roots, tmux_server: tmux_server(system, &pane_pids),
-                    children: &children, queues: &queues, now: now.timestamp_millis() as f64 / 1000.0 };
+                let facts = hangar_status::sessions::Facts { rows: &all, created: &created, pids: &roots,
+                    tmux_server: tmux_server(system, &pane_pids), children: &children, queues: &queues,
+                    now: now.timestamp_millis() as f64 / 1000.0 };
                 hangar_status::sessions::sessions_block(&facts, &*system)
             });
+            // Sem as sessões contadas, tudo delas pareceria programa de fora.
+            let rest_top = counted.as_ref().map(|(_, seen)| {
+                let procs = system.processes().iter().filter(|(_, p)| p.thread_kind().is_none());
+                let named: Vec<(u32, String, u64)> = procs.map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned(), p.memory())).collect();
+                hangar_status::pc::rest_top(named.iter().map(|(pid, name, rss)| (*pid, name.as_str(), *rss)), seen, server_pid)
+            }).unwrap_or_default();
+            let block = counted.map(|(block, _)| block);
             let canos = hangar_status::leftovers::canos_in(system, u64::try_from(now.timestamp()).unwrap_or(0));
             let listed: HashSet<String> = all.iter().map(|row| row.name.clone()).collect();
-            (block, canos, bound, listed)
+            (block, canos, bound, listed, rest_top, specs_unreadable)
         }).await;
-        let Ok((block, canos, bound, listed)) = counted else { return (Err("status_task_failed"), Err("status_task_failed")) };
+        let Ok((block, canos, bound, listed, rest_top, specs_unreadable)) = counted else {
+            return (Err("status_task_failed"), Err("status_task_failed"), Vec::new());
+        };
+        // Spec ilegível só deixa a sessão sem "aberta há": um aviso ao diário por episódio.
+        if !specs_unreadable {
+            self.specs_failing.store(false, Ordering::Relaxed);
+        } else if !self.specs_failing.swap(true, Ordering::Relaxed) {
+            tracing::warn!(code = "status_spec_unreadable", "tela Status: spec de sessão ilegível");
+            self.st.diag.report_episode("rust.status_spec_unreadable", "sessions", "status_spec_unreadable",
+                "spec de sessão ilegível na tela Status", json!({}), true);
+        }
         let tmux = self.tmux_orphans(&listed).await;
         let tmux = {
             let mut seen = lock(&self.tmux_seen);
@@ -576,7 +645,7 @@ impl Live {
         if canos.is_none() { tracing::warn!(code = "status_own_user_unread", "tela Status: canos sem o usuário deste processo"); }
         // Na subida, cano de sessão que ainda vai ser religada não é resto.
         let canos = canos.filter(|_| self.st.startup.is_ready()).map(|canos| hangar_status::leftovers::cano_orphans(&canos, &bound));
-        (block.map(Some), Ok(hangar_status::leftovers::block(tmux, canos)))
+        (block.map(Some), Ok(hangar_status::leftovers::block(tmux, canos)), rest_top)
     }
 
     /// Sessões do multiplexador abertas pelo Hangar sem linha na lista, com a hora em que nasceram.
@@ -697,11 +766,11 @@ impl Collect for Live {
             let ((diary, outside), medium, slow) =
                 tokio::join!(async { tokio::join!(self.diary_and_host(now), self.outside(due.slow)) }, medium, slow);
             let (exits, slow_requests, host) = diary.map_or((None, None, None), |(e, s, h)| (Some(e), Some(s), Some(h)));
-            let (sessions, leftovers) = medium.map_or((None, None), |(s, l)| (Some(s), Some(l)));
+            let (sessions, leftovers, rest_top) = medium.map_or((None, None, Vec::new()), |(s, l, r)| (Some(s), Some(l), r));
             let (machines, update) = slow.map_or((None, None), |(m, u)| (Some(m), Some(u)));
             Reading {
                 package_version: package_version.clone(), server: Some(self.server()), exits, update, machines, sessions,
-                slow: slow_requests, host, outside: Some(Ok(Some(outside))), leftovers,
+                slow: slow_requests, host, outside: Some(Ok(Some(outside))), leftovers, rest_top,
             }
         })
     }
@@ -932,6 +1001,26 @@ fn prewarm_canos(dir: &Path, bound: &mut HashSet<u32>) {
     }
 }
 
+/// Criação de cada sessão pelo nome, em RFC 3339: o spec mais novo do nome, no critério da descoberta
+/// (`runtime/other_terminal/targets.rs`). `true` quando algum spec não pôde ser lido; ele fica de fora.
+fn created_by_name(dir: &Path) -> (HashMap<String, String>, bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return (HashMap::new(), false) };
+    let mut newest: HashMap<String, f64> = HashMap::new();
+    let mut unreadable = false;
+    for path in entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|x| x == "json")) {
+        let spec = crate::runtime::queue::read_replaced(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let Some(spec) = spec else { unreadable = true; continue };
+        let (Some(name), Some(created)) = (spec["name"].as_str(), spec["created_at"].as_f64()) else { continue };
+        let slot = newest.entry(name.to_owned()).or_insert(created);
+        if created > *slot { *slot = created; }
+    }
+    let created = newest.into_iter().filter_map(|(name, secs)| {
+        let at = (secs.is_finite() && secs > 0.0).then(|| DateTime::from_timestamp_millis((secs * 1000.0) as i64)).flatten()?;
+        Some((name, stamp(at)))
+    }).collect();
+    (created, unreadable)
+}
+
 /// Quantas esperam e desde quando, pelo arquivo de estado da fila; ilegível fica de fora.
 fn queue_wait(path: &Path, created: f64) -> Option<QueueWait> {
     let bytes = crate::runtime::queue::read_replaced(path).ok()?;
@@ -1015,7 +1104,7 @@ mod tests {
             mem_total: 1, mem_available: 1, swap_total: 0, swap_used: 0, load: None, cpus: 1,
             disk_home: hangar_api::status::DiskUse { used: 95, total: 100 }, disk_tmp: None,
             dir_hangar: hangar_api::status::DirSize { bytes: None, computing: true },
-            dir_build_cache: hangar_api::status::DirSize { bytes: None, computing: true },
+            dir_build_cache: hangar_api::status::DirSize { bytes: None, computing: true }, cpu_pct: None,
         })));
         parts.absorb(&hub, Reading { host, server: Some(Ok(Some(server_block()))), ..Reading::default() }, &quiet());
         let snapshot = parts.snapshot(Utc::now());
@@ -1028,6 +1117,61 @@ mod tests {
         let snapshot = parts.snapshot(Utc::now());
         assert!(snapshot.host.is_none() && snapshot.attention.is_empty(), "bloco que falha sai ausente, sem ponto inventado");
         assert!(snapshot.server.is_some());
+    }
+
+    fn sessions_with(items: &[(&str, f64)]) -> SessionsBlock {
+        SessionsBlock { open: u32::try_from(items.len()).unwrap(), by_provider: vec![], by_process: vec![], dead: vec![], asleep: 0,
+            queued: 0, oldest_queued_secs: None, items: Some(items.iter().map(|(name, cpu)| hangar_api::status::SessionUse {
+                name: (*name).into(), provider: "claude".into(), headless: false, asleep: false, state: "idle".into(),
+                rss_bytes: Some(1), cpu_pct: Some(*cpu), created_at: None, cpu_series: vec![] }).collect()) }
+    }
+
+    #[test]
+    fn status_series_take_one_point_per_session_round_and_a_closed_session_starts_over() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let host = || Some(Ok(Some(HostBlock { mem_total: 100, mem_available: 50, swap_total: 0, swap_used: 0, load: None, cpus: 1,
+            disk_home: hangar_api::status::DiskUse { used: 1, total: 100 }, disk_tmp: None,
+            dir_hangar: hangar_api::status::DirSize { bytes: None, computing: false },
+            dir_build_cache: hangar_api::status::DirSize { bytes: None, computing: false }, cpu_pct: Some(10.0) })));
+        let mut server = server_block();
+        server.cpu_pct = Some(1.0);
+        let base = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc);
+        let round = |parts: &mut Parts, sessions: Option<&[(&str, f64)]>, secs: i64| {
+            let reading = Reading { host: host(), server: Some(Ok(Some(server.clone()))),
+                sessions: sessions.map(|list| Ok(Some(sessions_with(list)))), ..Reading::default() };
+            parts.absorb(&hub, reading, &quiet());
+            parts.snapshot(base + chrono::Duration::seconds(secs)).clone()
+        };
+        for (i, v) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() { round(&mut parts, Some(&[("a", v)]), i as i64 * 15); }
+        let snap = round(&mut parts, None, 65);
+        let items = snap.sessions.as_ref().and_then(|s| s.items.as_deref()).unwrap();
+        assert_eq!(items[0].cpu_series, [1.0, 2.0, 3.0, 4.0], "a rodada sem sessões não acrescenta ponto");
+        let pc = snap.pc.expect("faixas com máquina e sessões");
+        assert_eq!(pc.cpu_history.iter().map(|p| p.ts.as_str()).collect::<Vec<_>>(),
+            ["2026-12-04T12:00:00Z", "2026-12-04T12:00:15Z", "2026-12-04T12:00:30Z", "2026-12-04T12:00:45Z"]);
+        assert_eq!((pc.cpu_history[0].hangar, pc.cpu_history[0].agents, pc.cpu_history[0].rest), (1.0, 0.0, 9.0));
+        assert_eq!(pc.hangar_parts[0].cpu_series, [1.0; 4]);
+
+        round(&mut parts, Some(&[("b", 9.0)]), 75);
+        let snap = round(&mut parts, Some(&[("a", 5.0), ("b", 8.0)]), 90);
+        let series: Vec<(&str, &[f64])> = snap.sessions.as_ref().and_then(|s| s.items.as_deref()).unwrap().iter()
+            .map(|i| (i.name.as_str(), i.cpu_series.as_slice())).collect();
+        assert_eq!(series, [("a", &[5.0][..]), ("b", &[9.0, 8.0][..])], "a sessão que sumiu volta sem a série velha");
+    }
+
+    #[test]
+    fn status_created_at_is_the_newest_spec_of_the_name_and_an_unreadable_spec_is_flagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, body: &str| std::fs::write(dir.path().join(file), body).unwrap();
+        write("a1.json", r#"{"name": "a", "created_at": 1796385600.0}"#);
+        write("a2.json", r#"{"name": "a", "created_at": 1796389200.5}"#);
+        write("b.json", r#"{"name": "b"}"#);
+        write("c.json.tmp", "{");
+        assert_eq!(created_by_name(dir.path()), (HashMap::from([("a".to_owned(), "2026-12-04T13:00:00Z".to_owned())]), false));
+        write("ruim.json", "{");
+        assert!(created_by_name(dir.path()).1, "ilegível avisa e não derruba os outros");
+        assert_eq!(created_by_name(&dir.path().join("nao-existe")), (HashMap::new(), false), "sem pasta, sem specs");
     }
 
     #[test]
@@ -1124,9 +1268,9 @@ mod tests {
         impl hangar_status::sessions::ProcessReading for Nothing {
             fn read(&self, _pid: u32) -> Option<hangar_status::sessions::ProcStat> { None }
         }
-        let facts = hangar_status::sessions::Facts { rows: &rows, pids: &HashMap::new(), tmux_server: None,
+        let facts = hangar_status::sessions::Facts { rows: &rows, created: &HashMap::new(), pids: &HashMap::new(), tmux_server: None,
             children: &HashMap::new(), queues: &queues[..1], now: 1_000.0 + 3_600.0 };
-        let block = hangar_status::sessions::sessions_block(&facts, &Nothing);
+        let (block, _) = hangar_status::sessions::sessions_block(&facts, &Nothing);
         assert_eq!((block.queued, block.oldest_queued_secs), (1, None), "rodada longa não acende fila parada");
     }
 

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use hangar_api::status::{DirSize, DiskUse, HostBlock};
 #[cfg(not(target_os = "linux"))]
 use sysinfo::{DiskRefreshKind, Disks};
-use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
+#[cfg(not(windows))]
+use sysinfo::CpuRefreshKind;
+use sysinfo::{MemoryRefreshKind, System};
 
 /// Leitor da máquina que guarda o `System` entre as rodadas; cada leitura o atualiza.
 ///
@@ -18,6 +20,8 @@ use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
 #[derive(Default)]
 pub struct HostReader {
     system: System,
+    /// O uso da CPU é a diferença desde a leitura anterior: a primeira não tem base e sai `None`.
+    cpu_primed: bool,
     #[cfg(not(target_os = "linux"))]
     disks: Disks,
 }
@@ -34,7 +38,10 @@ impl HostReader {
 
     pub fn read_at(&mut self, home: &Path, temp: &Path, dir_hangar: DirSize, dir_build_cache: DirSize) -> Option<HostBlock> {
         self.system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram().with_swap());
-        self.system.refresh_cpu_list(CpuRefreshKind::nothing());
+        // Não `refresh_cpu_list`: ele recria a lista e zera a base da diferença.
+        self.system.refresh_cpu_usage();
+        let cpu_pct = std::mem::replace(&mut self.cpu_primed, true).then(|| f64::from(self.system.global_cpu_usage()))
+            .filter(|pct| pct.is_finite());
         let (disk_home, disk_tmp) = self.disks(home, temp)?;
         let system = &self.system;
         Some(HostBlock {
@@ -48,6 +55,7 @@ impl HostReader {
             disk_tmp,
             dir_hangar,
             dir_build_cache,
+            cpu_pct,
         })
     }
 }
@@ -218,7 +226,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let mut reader = HostReader::new();
         let host = reader.read_at(home.path(), temp.path(), NONE, NONE).expect("disco da pasta");
-        assert!(reader.read_at(home.path(), temp.path(), NONE, NONE).is_some(), "a segunda leitura atualiza o mesmo leitor");
+        assert_eq!(host.cpu_pct, None, "a primeira leitura da CPU não tem base");
+        let second = reader.read_at(home.path(), temp.path(), NONE, NONE).expect("a segunda leitura atualiza o mesmo leitor");
+        // Sem espera entre as leituras a diferença pode não ter base; com ela, fica na escala da máquina.
+        assert!(second.cpu_pct.is_none_or(|pct| (0.0..=100.0).contains(&pct)), "{:?}", second.cpu_pct);
         assert!(host.mem_total > 0);
         assert!(host.mem_available > 0 && host.mem_available <= host.mem_total);
         assert!(host.swap_used <= host.swap_total);

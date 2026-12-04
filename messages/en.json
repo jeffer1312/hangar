@@ -12477,6 +12477,8 @@
   "status_attention_server_errors": "Server errors in the last 24 h: {count}",
   "status_attention_watchdog": "Watchdog warnings in the last 24 h: {count}",
   "status_attention_keyring_locked": "Keyring locked",
+  "status_attention_host_memory_full": "PC memory at {pct}%. Outside Hangar, the biggest user is {name} ({size}).",
+  "status_attention_host_memory_full_no_top": "PC memory at {pct}%.",
   "status_title": "Status",
   "status_dot_down": "server down",
   "status_loading": "Reading the status",

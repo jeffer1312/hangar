@@ -11,6 +11,9 @@
 //!   versão deste servidor (`server`).
 //! - `disk_full` (warn a partir de 75 %, bad a partir de 90 %, host): uso do disco da casa (`pct`).
 //! - `tmp_full` (warn a partir de 75 %, host): uso do disco do temporário (`pct`).
+//! - `host_memory_full` (warn a partir de 85 %, bad a partir de 93 %, host): memória usada da máquina (`pct`),
+//!   o programa de fora do Hangar que mais gasta (`name`) e o RSS dele em bytes (`size`, que o cliente
+//!   formata); `name` e `size` vazios sem programa de fora, e o cliente usa a chave `_no_top`.
 //! - `session_dead` (bad, sessions): sessão caída (`name`).
 //! - `queue_stuck` (warn a partir de 10 min, sessions): minutos da mensagem mais antiga na fila (`minutes`).
 //! - `server_errors` (warn, slow): respostas 5xx nas 24 h (`count`).
@@ -21,6 +24,8 @@ use hangar_api::status::{Attention, AttentionTarget, DiskUse, ExitKind, MachineS
 pub const DISK_WARN_PCT: f64 = 75.0;
 pub const DISK_BAD_PCT: f64 = 90.0;
 pub const TMP_WARN_PCT: f64 = 75.0;
+pub const MEM_WARN_PCT: f64 = 85.0;
+pub const MEM_BAD_PCT: f64 = 93.0;
 pub const QUEUE_STUCK_SECS: u64 = 600;
 
 /// `package_version` é a deste servidor (`/__hangar_server/health`); sem ela, a versão dos apps não
@@ -58,6 +63,13 @@ pub fn attention(snapshot: &StatusSnapshot, package_version: Option<&str>) -> Ve
         }
         if let Some(tmp) = host.disk_tmp.map(pct).filter(|tmp| *tmp >= TMP_WARN_PCT) {
             push(Severity::Warn, "tmp_full", AttentionTarget::Host, vec![whole(tmp)]);
+        }
+        let memory = pct(DiskUse { used: host.mem_total.saturating_sub(host.mem_available), total: host.mem_total });
+        if memory >= MEM_WARN_PCT {
+            let severity = if memory >= MEM_BAD_PCT { Severity::Bad } else { Severity::Warn };
+            let top = snapshot.pc.as_ref().and_then(|pc| pc.rest_top.first());
+            push(severity, "host_memory_full", AttentionTarget::Host, vec![whole(memory),
+                top.map(|t| t.name.clone()).unwrap_or_default(), top.map(|t| t.rss_bytes.to_string()).unwrap_or_default()]);
         }
     }
     if let Some(sessions) = &snapshot.sessions {
@@ -108,8 +120,8 @@ fn whole(pct: f64) -> String { (pct.floor() as u64).to_string() }
 mod tests {
     use super::*;
     use hangar_api::status::{
-        AppReport, DeadSession, DirSize, Exit, ExitsBlock, HostBlock, HourBucket, Machine, OutsideBlock, SessionsBlock,
-        SlowBlock, WatchdogEvent, WatchdogKind,
+        AppReport, DeadSession, DirSize, Exit, ExitsBlock, HostBlock, HourBucket, Machine, NamedUse, OutsideBlock, PcBlock,
+        SessionsBlock, Share, SlowBlock, WatchdogEvent, WatchdogKind,
     };
 
     const GB: u64 = 1_000_000_000;
@@ -117,7 +129,7 @@ mod tests {
     fn empty() -> StatusSnapshot {
         StatusSnapshot {
             generated_at: "2026-11-17T14:00:00Z".into(), server: None, exits: None, update: None, machines: None,
-            sessions: None, slow: None, host: None, outside: None, leftovers: None, attention: Vec::new(),
+            sessions: None, slow: None, host: None, outside: None, leftovers: None, pc: None, attention: Vec::new(),
         }
     }
 
@@ -134,13 +146,13 @@ mod tests {
         let none = DirSize { bytes: None, computing: false };
         HostBlock { mem_total: 8 * GB, mem_available: 4 * GB, swap_total: 0, swap_used: 0, load: None, cpus: 4,
             disk_home: DiskUse { used: home_used, total: 100 * GB },
-            disk_tmp: tmp_used.map(|used| DiskUse { used, total: 100 * GB }), dir_hangar: none, dir_build_cache: none }
+            disk_tmp: tmp_used.map(|used| DiskUse { used, total: 100 * GB }), dir_hangar: none, dir_build_cache: none, cpu_pct: None }
     }
 
     fn sessions(dead: &[&str], oldest: Option<u64>) -> SessionsBlock {
         SessionsBlock { open: 1, by_provider: vec![], by_process: vec![],
             dead: dead.iter().map(|name| DeadSession { name: (*name).into(), cause: "terminal_died".into() }).collect(),
-            asleep: 0, queued: u32::from(oldest.is_some()), oldest_queued_secs: oldest }
+            asleep: 0, queued: u32::from(oldest.is_some()), oldest_queued_secs: oldest, items: None }
     }
 
     fn codes(list: &[Attention]) -> Vec<(&str, Severity)> { list.iter().map(|a| (a.code.as_str(), a.severity)).collect() }
@@ -217,6 +229,24 @@ mod tests {
         };
         assert_eq!(queue(599), vec![]);
         assert_eq!(queue(600)[0].args, vec!["10".to_owned()]);
+    }
+
+    #[test]
+    fn host_memory_thresholds_and_the_biggest_outside_program() {
+        let at = |available: u64, top: Option<(&str, u64)>| {
+            let mut snap = empty();
+            let mut block = host(0, None);
+            (block.mem_total, block.mem_available) = (1000, available);
+            snap.host = Some(block);
+            snap.pc = top.map(|(name, rss_bytes)| PcBlock { hangar: Share::default(), agents: Share::default(), rest: Share::default(),
+                hangar_parts: vec![], rest_top: vec![NamedUse { name: name.into(), rss_bytes }, NamedUse { name: "b".into(), rss_bytes: 1 }],
+                cpu_history: vec![] });
+            attention(&snap, None).into_iter().map(|a| (a.severity, a.args)).collect::<Vec<_>>()
+        };
+        let args = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(at(151, None), vec![], "84,9 % não chega");
+        assert_eq!(at(150, None), vec![(Severity::Warn, args(&["85", "", ""]))], "sem programa de fora, nome e tamanho vazios");
+        assert_eq!(at(70, Some(("chrome", 4_200_000_000))), vec![(Severity::Bad, args(&["93", "chrome", "4200000000"]))]);
     }
 
     #[test]

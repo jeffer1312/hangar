@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { configureApi, _resetApiEnvForTests, type ApiEnv, type EventSourceLike } from './apiEnv';
 import { configureDiag, _resetDiagForTests } from './diag';
 import {
-  _resetStatusEventRejectsForTests, getStatus, openStatusStream, parseStatusEvent,
+  _resetStatusEventRejectsForTests, getStatus, healthOf, openStatusStream, parseStatusEvent, type StatusBandPoint, type StatusHealth,
+  type StatusNamedUse, type StatusPart, type StatusPcBlock, type StatusSessionUse, type StatusShare,
   type StatusAppReport, type StatusAttention, type StatusAttentionTarget, type StatusConnectState, type StatusDeadSession,
   type StatusDirSize, type StatusDiskUse, type StatusExit, type StatusExitKind, type StatusExitsBlock, type StatusHostBlock,
   type StatusHourBucket, type StatusLeftoversBlock, type StatusMachine, type StatusMachineState, type StatusOutsideBlock,
@@ -16,6 +17,9 @@ import {
 // O contrato é o Rust: a fixture que o `hangar-api` serializa é lida daqui, sem cópia.
 const FIXTURE = join(import.meta.dirname, '..', '..', '..', 'crates/hangar-api/tests/fixtures/status.json');
 const fixture = (): Record<string, unknown> => JSON.parse(readFileSync(FIXTURE, 'utf8'));
+// Os mesmos casos do resumo do ícone valem para a cópia em Rust do nativo.
+const HEALTH_CASES = join(import.meta.dirname, 'statusHealth.fixtures.json');
+type HealthCase = { name: string; snapshot: StatusSnapshot; expected: StatusHealth };
 
 // Conferência em tempo de execução presa aos tipos: o `Shape<T>` obriga uma entrada por campo do tipo
 // (e só eles), e campo opcional no tipo exige `opt(...)`. Assim um campo renomeado em qualquer dos
@@ -54,6 +58,7 @@ const point = obj<StatusPoint>({ ts: str, v: num });
 const usage = obj<StatusUsage>({ key: str, count: num, rss_bytes: opt(num), cpu_pct: opt(num) });
 const disk = obj<StatusDiskUse>({ used: num, total: num });
 const dir = obj<StatusDirSize>({ bytes: opt(num), computing: bool });
+const share = obj<StatusShare>({ rss_bytes: num, cpu_pct: opt(num) });
 const snapshot = obj<StatusSnapshot>({
   generated_at: str,
   server: opt(obj<StatusServerBlock>({
@@ -80,6 +85,10 @@ const snapshot = obj<StatusSnapshot>({
     open: num, by_provider: list(usage), by_process: list(usage),
     dead: list(obj<StatusDeadSession>({ name: str, cause: str })),
     asleep: num, queued: num, oldest_queued_secs: opt(num),
+    items: opt(list(obj<StatusSessionUse>({
+      name: str, provider: str, headless: bool, asleep: bool, state: str, rss_bytes: opt(num), cpu_pct: opt(num),
+      created_at: opt(str), cpu_series: list(num),
+    }))),
   })),
   slow: opt(obj<StatusSlowBlock>({
     hours: list(obj<StatusHourBucket>({ hour_start: str, slow: num, errors: num })),
@@ -90,12 +99,18 @@ const snapshot = obj<StatusSnapshot>({
   })),
   host: opt(obj<StatusHostBlock>({
     mem_total: num, mem_available: num, swap_total: num, swap_used: num, load: opt(triple), cpus: num,
-    disk_home: disk, disk_tmp: opt(disk), dir_hangar: dir, dir_build_cache: dir,
+    disk_home: disk, disk_tmp: opt(disk), dir_hangar: dir, dir_build_cache: dir, cpu_pct: opt(num),
   })),
   outside: opt(obj<StatusOutsideBlock>({
     connect: opt(obj<StatusConnectState>({ enabled: bool, running: bool })), funnel: opt(bool), keyring_locked: opt(bool),
   })),
   leftovers: opt(obj<StatusLeftoversBlock>({ tmux_orphans: opt(list(str)), cano_orphans: opt(num) })),
+  pc: opt(obj<StatusPcBlock>({
+    hangar: share, agents: share, rest: share,
+    hangar_parts: list(obj<StatusPart>({ key: str, count: num, rss_bytes: opt(num), cpu_pct: opt(num), cpu_series: list(num) })),
+    rest_top: list(obj<StatusNamedUse>({ name: str, rss_bytes: num })),
+    cpu_history: list(obj<StatusBandPoint>({ ts: str, hangar: num, agents: num, rest: num })),
+  })),
   attention: list(obj<StatusAttention>({
     severity: enumOf<StatusSeverity>({ bad: true, warn: true }),
     code: str,
@@ -107,7 +122,7 @@ const snapshot = obj<StatusSnapshot>({
 });
 
 const MINIMAL = { generated_at: '2026-11-17T14:23:05Z', attention: [] };
-const BLOCKS = ['server', 'exits', 'update', 'machines', 'sessions', 'slow', 'host', 'outside', 'leftovers'] as const;
+const BLOCKS = ['server', 'exits', 'update', 'machines', 'sessions', 'slow', 'host', 'outside', 'leftovers', 'pc'] as const;
 
 const target = { id: 'b', label: 'Servidor B', baseUrl: 'https://b.test', token: 'token-b' };
 function stubSource(): EventSourceLike {
@@ -172,6 +187,24 @@ describe('retrato de status: contrato C1', () => {
     } finally {
       _resetDiagForTests();
     }
+  });
+});
+
+describe('healthOf: resumo do ícone', () => {
+  const cases = JSON.parse(readFileSync(HEALTH_CASES, 'utf8')) as HealthCase[];
+
+  it('os casos compartilhados são retratos válidos', () => {
+    expect(cases.length).toBeGreaterThan(0);
+    for (const c of cases) expect(snapshot(c.snapshot, c.name)).toEqual([]);
+  });
+
+  it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    expect(healthOf(c.snapshot)).toEqual(c.expected);
+  });
+
+  it('a queda passada nunca entra no número, mesmo sozinha entre avisos sérios', () => {
+    const crash: StatusAttention = { severity: 'bad', code: 'exits_crash', target: 'exits', args: ['3'] };
+    expect(healthOf({ ...MINIMAL, attention: [crash, crash] })).toEqual({ bad: 0, warn: 2, glow: 'ok' });
   });
 });
 

@@ -82,6 +82,22 @@ export interface StatusUsage {
 
 export interface StatusDeadSession { name: string; cause: string }
 
+/** Consumo de uma sessão; CPU em porcentagem de um núcleo. */
+export interface StatusSessionUse {
+  name: string;
+  provider: string;
+  headless: boolean;
+  asleep: boolean;
+  /** O mesmo da linha da lista (`working`, `idle`, `awaiting_input`, …). */
+  state: string;
+  rss_bytes?: number;
+  cpu_pct?: number;
+  /** Criação original da sessão; ausente sem spec. */
+  created_at?: string;
+  /** Até 20 pontos (5 min), mais antigo primeiro. */
+  cpu_series: number[];
+}
+
 export interface StatusSessionsBlock {
   open: number;
   by_provider: StatusUsage[];
@@ -90,6 +106,8 @@ export interface StatusSessionsBlock {
   asleep: number;
   queued: number;
   oldest_queued_secs?: number;
+  /** Ausente = servidor antigo; vazia = nenhuma sessão. */
+  items?: StatusSessionUse[];
 }
 
 export interface StatusHourBucket { hour_start: string; slow: number; errors: number }
@@ -132,6 +150,36 @@ export interface StatusHostBlock {
   disk_tmp?: StatusDiskUse;
   dir_hangar: StatusDirSize;
   dir_build_cache: StatusDirSize;
+  /** Máquina inteira, 0–100; ausente na primeira leitura. */
+  cpu_pct?: number;
+}
+
+/** Uma faixa; CPU em porcentagem da máquina. */
+export interface StatusShare { rss_bytes: number; cpu_pct?: number }
+
+/** Parte do Hangar (`server`, `app`, `cano`, `tmux`); CPU em porcentagem de um núcleo. */
+export interface StatusPart {
+  key: string;
+  count: number;
+  rss_bytes?: number;
+  cpu_pct?: number;
+  cpu_series: number[];
+}
+
+export interface StatusNamedUse { name: string; rss_bytes: number }
+
+/** CPU de cada faixa numa rodada, em porcentagem da máquina. */
+export interface StatusBandPoint { ts: string; hangar: number; agents: number; rest: number }
+
+export interface StatusPcBlock {
+  hangar: StatusShare;
+  agents: StatusShare;
+  rest: StatusShare;
+  hangar_parts: StatusPart[];
+  /** Até 3 programas de fora do Hangar, somados por executável. */
+  rest_top: StatusNamedUse[];
+  /** Até 240 pontos (1 h), mais antigo primeiro. */
+  cpu_history: StatusBandPoint[];
 }
 
 export interface StatusConnectState { enabled: boolean; running: boolean }
@@ -169,7 +217,30 @@ export interface StatusSnapshot {
   host?: StatusHostBlock;
   outside?: StatusOutsideBlock;
   leftovers?: StatusLeftoversBlock;
+  pc?: StatusPcBlock;
   attention: StatusAttention[];
+}
+
+/** Memória usada ou CPU da máquina a partir daqui acende o brilho amarelo. */
+export const HEALTH_WARN_PCT = 85;
+
+export type StatusGlow = 'ok' | 'warn' | 'bad';
+
+export interface StatusHealth { bad: number; warn: number; glow: StatusGlow }
+
+/**
+ * Resumo do ícone: `bad` conta só problema sério que acontece agora. A queda do servidor que já
+ * passou (`exits_crash`) nunca acende o número e conta como aviso. O nativo tem a mesma regra em Rust,
+ * presa aos mesmos casos (`statusHealth.fixtures.json`).
+ */
+export function healthOf(snapshot: StatusSnapshot): StatusHealth {
+  const current = (a: StatusAttention) => a.severity === 'bad' && a.code !== 'exits_crash';
+  const bad = snapshot.attention.filter(current).length;
+  const warn = snapshot.attention.length - bad;
+  const host = snapshot.host;
+  const memory = host && host.mem_total > 0 ? ((host.mem_total - host.mem_available) * 100) / host.mem_total : 0;
+  const hot = memory >= HEALTH_WARN_PCT || (host?.cpu_pct ?? 0) >= HEALTH_WARN_PCT;
+  return { bad, warn, glow: bad > 0 ? 'bad' : hot ? 'warn' : 'ok' };
 }
 
 /** Nome do evento do SSE que carrega cada retrato. */

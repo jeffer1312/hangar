@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hangar_api::session::SessionRow;
-use hangar_api::status::{DeadSession, SessionsBlock, Usage};
+use hangar_api::status::{DeadSession, SessionUse, SessionsBlock, Usage};
 
 /// ppid → filhos, no formato do `ChildrenMap` do servidor (`list/procs.rs`).
 pub type Children = HashMap<i64, Vec<i64>>;
@@ -102,9 +102,11 @@ pub struct QueueWait {
 }
 
 /// O que o bloco precisa, já coletado. `pids` por nome de sessão; `tmux_server` é o pid do servidor do
-/// multiplexador, contado uma vez; `now` em segundos desde a época.
+/// multiplexador, contado uma vez; `now` em segundos desde a época; `created` é a criação de cada
+/// sessão em RFC 3339, pelo nome.
 pub struct Facts<'a> {
     pub rows: &'a [SessionRow],
+    pub created: &'a HashMap<String, String>,
     pub pids: &'a HashMap<String, Vec<Root>>,
     pub tmux_server: Option<u32>,
     pub children: &'a Children,
@@ -132,14 +134,25 @@ impl Acc {
 
 fn is_dead(row: &SessionRow) -> bool { row.state == "dead" }
 
+/// O que a soma devolve: os dois agrupamentos, cada sessão viva na ordem das linhas (sem
+/// `created_at` nem série) e os pids visitados, para quem procura o que é de fora.
+pub struct Counted {
+    pub by_provider: Vec<Usage>,
+    pub by_process: Vec<Usage>,
+    pub items: Vec<SessionUse>,
+    pub seen: HashSet<u32>,
+}
+
 /// Consumo por provedor e por grupo de processo. Cada sessão soma a árvore inteira das raízes dela; um
 /// processo entra uma vez só, mesmo alcançável por duas sessões. No grupo, o filho herda o grupo do
 /// ancestral mais próximo (o MCP do Claude conta no Claude); processo sem grupo nenhum na linha (o shell
 /// do pane) conta no provedor e fica fora de `by_process`. `count` é sessões no provedor e processos
-/// no grupo; linha `dead` fica de fora.
+/// no grupo; linha `dead` fica de fora. Por sessão vale a mesma regra: o pid alcançado por duas conta
+/// na primeira, e a adormecida sai sem consumo (pid de sidecar velho pode ser de outro processo).
 pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server: Option<u32>, children: &Children,
-    procs: &dyn ProcessReading) -> (Vec<Usage>, Vec<Usage>) {
+    procs: &dyn ProcessReading) -> Counted {
     let mut seen = HashSet::new();
+    let mut items = Vec::new();
     let mut providers: BTreeMap<&str, Acc> = BTreeMap::new();
     let mut groups: BTreeMap<ProcessGroup, Acc> = BTreeMap::new();
     if let Some(pid) = tmux_server && seen.insert(pid) && let Some(stat) = procs.read(pid) {
@@ -150,6 +163,7 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
     for row in rows.iter().filter(|row| !is_dead(row)) {
         let provider = providers.entry(row.provider.as_str()).or_default();
         provider.count += 1;
+        let mut own = Acc::default();
         let mut stack: Vec<(u32, Option<ProcessGroup>)> =
             pids.get(&row.name).into_iter().flatten().map(|root| (root.pid, root.group)).collect();
         while let Some((pid, inherited)) = stack.pop() {
@@ -157,6 +171,7 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
             // Sumiu entre o mapa e a leitura: os filhos dele foram herdados por outro processo.
             let Some(stat) = procs.read(pid) else { continue };
             provider.add(&stat);
+            own.add(&stat);
             let group = ProcessGroup::from_executable(&stat.name).or(inherited);
             if let Some(group) = group {
                 let acc = groups.entry(group).or_default();
@@ -167,18 +182,26 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
                 if let Ok(child) = u32::try_from(*child) { stack.push((child, group)); }
             }
         }
+        let (rss_bytes, cpu_pct) = if row.asleep { (None, None) } else { (own.rss, own.cpu) };
+        items.push(SessionUse { name: row.name.clone(), provider: row.provider.clone(), headless: row.headless, asleep: row.asleep,
+            state: row.state.clone(), rss_bytes, cpu_pct, created_at: None, cpu_series: Vec::new() });
     }
     let rank = |key: &str| PROVIDERS.iter().position(|p| *p == key).unwrap_or(PROVIDERS.len());
     let mut by_provider: Vec<(&str, Acc)> = providers.into_iter().collect();
     by_provider.sort_by_key(|entry| rank(entry.0));
-    (by_provider.into_iter().map(|(key, acc)| acc.usage(key)).collect(),
-        groups.into_iter().map(|(group, acc)| acc.usage(group.key())).collect())
+    Counted {
+        by_provider: by_provider.into_iter().map(|(key, acc)| acc.usage(key)).collect(),
+        by_process: groups.into_iter().map(|(group, acc)| acc.usage(group.key())).collect(),
+        items,
+        seen,
+    }
 }
 
 /// O bloco inteiro. `open` não conta as caídas; as adormecidas contam como abertas e também em `asleep`.
-/// Caída sem código na linha sai com a causa `unknown`.
-pub fn sessions_block(facts: &Facts, procs: &dyn ProcessReading) -> SessionsBlock {
-    let (by_provider, by_process) = usage(facts.rows, facts.pids, facts.tmux_server, facts.children, procs);
+/// Caída sem código na linha sai com a causa `unknown`. Devolve também os pids visitados.
+pub fn sessions_block(facts: &Facts, procs: &dyn ProcessReading) -> (SessionsBlock, HashSet<u32>) {
+    let Counted { by_provider, by_process, mut items, seen } = usage(facts.rows, facts.pids, facts.tmux_server, facts.children, procs);
+    for item in &mut items { item.created_at = facts.created.get(&item.name).cloned(); }
     let dead: Vec<DeadSession> = facts.rows.iter().filter(|row| is_dead(row))
         .map(|row| DeadSession { name: row.name.clone(), cause: row.problema.clone().unwrap_or_else(|| "unknown".into()) })
         .collect();
@@ -189,7 +212,7 @@ pub fn sessions_block(facts: &Facts, procs: &dyn ProcessReading) -> SessionsBloc
     let oldest = facts.queues.iter().filter(|q| q.waiting > 0).filter_map(|q| q.oldest_ts).reduce(f64::min);
     // Relógio da fila à frente do nosso (outra máquina gravou) vale zero, nunca negativo.
     let oldest_queued_secs = oldest.map(|ts| (facts.now - ts).max(0.0) as u64);
-    SessionsBlock { open, by_provider, by_process, dead, asleep, queued, oldest_queued_secs }
+    (SessionsBlock { open, by_provider, by_process, dead, asleep, queued, oldest_queued_secs, items: Some(items) }, seen)
 }
 
 #[cfg(test)]
@@ -236,8 +259,11 @@ mod tests {
             ("b", vec![Root { pid: 20, group: None }, Root { pid: 30, group: Some(ProcessGroup::CodexAppServer) }]),
             ("c", vec![Root { pid: 40, group: None }, Root { pid: 41, group: claude }]),
         ]);
-        let (by_provider, by_process) = usage(&rows, &pids, Some(1), &children, &procs);
+        let Counted { by_provider, by_process, items, seen } = usage(&rows, &pids, Some(1), &children, &procs);
 
+        let per: Vec<(&str, Option<u64>, Option<f64>)> = items.iter().map(|i| (i.name.as_str(), i.rss_bytes, i.cpu_pct)).collect();
+        assert_eq!(per, [("a", Some(4 + 300 + 100), Some(12.0)), ("b", Some(4 + 50 + 70), Some(4.0)), ("c", Some(4 + 200), Some(5.0))]);
+        assert_eq!(seen, HashSet::from([1, 10, 11, 12, 20, 21, 30, 40, 41]), "o servidor do tmux também é do Hangar");
         assert_eq!(by_provider.iter().map(|u| u.key.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
         let c = find(&by_provider, "claude");
         assert_eq!((c.count, c.rss_bytes, c.cpu_pct), (2, Some(4 + 300 + 100 + 4 + 200), Some(17.0)), "o pid 11 alcançado duas vezes conta uma");
@@ -257,7 +283,8 @@ mod tests {
         let procs = Fake::new(&[(11, "claude", 300, 1.0)]);
         let children: Children = HashMap::from([(10, vec![11])]);
         let pids = roots(vec![("a", vec![Root { pid: 10, group: None }])]);
-        let (by_provider, by_process) = usage(&[row("a", "claude")], &pids, None, &children, &procs);
+        let Counted { by_provider, by_process, items, .. } = usage(&[row("a", "claude")], &pids, None, &children, &procs);
+        assert_eq!((items[0].rss_bytes, items[0].cpu_pct), (None, None));
         let a = find(&by_provider, "claude");
         assert_eq!((a.count, a.rss_bytes), (1, None), "a sessão conta, a memória fica sem fonte");
         assert!(by_process.is_empty());
@@ -277,14 +304,33 @@ mod tests {
         let children = Children::new();
         let queues = [QueueWait { waiting: 2, oldest_ts: Some(900.0) }, QueueWait { waiting: 1, oldest_ts: Some(700.0) },
             QueueWait { waiting: 0, oldest_ts: Some(100.0) }];
-        let facts = Facts { rows: &rows, pids: &pids, tmux_server: None, children: &children, queues: &queues, now: 1000.0 };
-        let block = sessions_block(&facts, &Fake::new(&[]));
+        let created = HashMap::from([("viva".to_owned(), "2026-12-04T10:00:00Z".to_owned())]);
+        let facts = Facts { rows: &rows, created: &created, pids: &pids, tmux_server: None, children: &children, queues: &queues, now: 1000.0 };
+        let (block, _) = sessions_block(&facts, &Fake::new(&[]));
+        let items = block.items.as_deref().expect("lista de sessões");
+        assert_eq!(items.iter().map(|i| (i.name.as_str(), i.asleep, i.created_at.as_deref())).collect::<Vec<_>>(),
+            [("dorme", true, None), ("viva", false, Some("2026-12-04T10:00:00Z"))], "caídas fora; sem spec, sem criação");
         assert_eq!((block.open, block.asleep, block.queued, block.oldest_queued_secs), (2, 1, 3, Some(300)));
         assert_eq!(block.dead, vec![
             DeadSession { name: "morta".into(), cause: "terminal_out_of_memory".into() },
             DeadSession { name: "sem-codigo".into(), cause: "unknown".into() },
         ]);
         assert_eq!(block.by_provider.iter().map(|u| (u.key.as_str(), u.count)).collect::<Vec<_>>(), [("claude", 1), ("pi", 1)]);
+    }
+
+    #[test]
+    fn a_pid_shared_by_two_sessions_counts_in_the_first_and_a_sleeping_one_has_no_use() {
+        let procs = Fake::new(&[(10, "bash", 4, 1.0), (11, "node", 100, 2.0), (20, "bash", 6, 0.5)]);
+        let children: Children = HashMap::from([(10, vec![11]), (20, vec![11])]);
+        let mut sleeping = row("dorme", "claude");
+        (sleeping.asleep, sleeping.headless) = (true, true);
+        let rows = vec![row("a", "pi"), row("b", "pi"), sleeping];
+        let pids = roots(vec![("a", vec![Root { pid: 10, group: None }]), ("b", vec![Root { pid: 20, group: None }]),
+            ("dorme", vec![Root { pid: 20, group: None }])]);
+        let Counted { items, .. } = usage(&rows, &pids, None, &children, &procs);
+        let per: Vec<(&str, Option<u64>, Option<f64>, bool, bool)> =
+            items.iter().map(|i| (i.name.as_str(), i.rss_bytes, i.cpu_pct, i.headless, i.asleep)).collect();
+        assert_eq!(per, [("a", Some(104), Some(3.0), false, false), ("b", Some(6), Some(0.5), false, false), ("dorme", None, None, true, true)]);
     }
 
     #[test]

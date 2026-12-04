@@ -660,7 +660,59 @@
     ],
     "asleep": 4,
     "queued": 2,
-    "oldest_queued_secs": 840
+    "oldest_queued_secs": 840,
+    "items": [
+      {
+        "name": "hangar-status",
+        "provider": "claude",
+        "headless": false,
+        "asleep": false,
+        "state": "working",
+        "rss_bytes": 612368384,
+        "cpu_pct": 3.2,
+        "created_at": "2026-11-17T09:12:00Z",
+        "cpu_series": [
+          2.1,
+          3.0,
+          3.2
+        ]
+      },
+      {
+        "name": "cx-revisao",
+        "provider": "codex",
+        "headless": true,
+        "asleep": false,
+        "state": "idle",
+        "rss_bytes": 402653184,
+        "cpu_pct": 0.4,
+        "cpu_series": [
+          0.3,
+          0.4
+        ]
+      },
+      {
+        "name": "pi-notas",
+        "provider": "pi",
+        "headless": false,
+        "asleep": false,
+        "state": "awaiting_input",
+        "rss_bytes": 188743680,
+        "cpu_pct": 0.4,
+        "created_at": "2026-11-16T18:40:00Z",
+        "cpu_series": [
+          0.4
+        ]
+      },
+      {
+        "name": "antiga",
+        "provider": "claude",
+        "headless": true,
+        "asleep": true,
+        "state": "idle",
+        "created_at": "2026-11-10T08:00:00Z",
+        "cpu_series": []
+      }
+    ]
   },
   "slow": {
     "hours": [
@@ -849,7 +901,8 @@
     "dir_build_cache": {
       "bytes": 44023414784,
       "computing": false
-    }
+    },
+    "cpu_pct": 23.4
   },
   "outside": {
     "connect": {
@@ -865,6 +918,90 @@
       "teste-voz"
     ],
     "cano_orphans": 0
+  },
+  "pc": {
+    "hangar": {
+      "rss_bytes": 908066816,
+      "cpu_pct": 0.76
+    },
+    "agents": {
+      "rss_bytes": 3407872000,
+      "cpu_pct": 0.83
+    },
+    "rest": {
+      "rss_bytes": 18447387853,
+      "cpu_pct": 21.81
+    },
+    "hangar_parts": [
+      {
+        "key": "server",
+        "count": 1,
+        "rss_bytes": 432013312,
+        "cpu_pct": 3.1,
+        "cpu_series": [
+          1.3,
+          3.1
+        ]
+      },
+      {
+        "key": "app",
+        "count": 1,
+        "rss_bytes": 299892736,
+        "cpu_pct": 2.4,
+        "cpu_series": [
+          2.2,
+          2.4
+        ]
+      },
+      {
+        "key": "cano",
+        "count": 4,
+        "rss_bytes": 125829120,
+        "cpu_pct": 0.5,
+        "cpu_series": [
+          0.5,
+          0.5
+        ]
+      },
+      {
+        "key": "tmux",
+        "count": 1,
+        "rss_bytes": 50331648,
+        "cpu_pct": 0.1,
+        "cpu_series": [
+          0.1,
+          0.1
+        ]
+      }
+    ],
+    "rest_top": [
+      {
+        "name": "chrome",
+        "rss_bytes": 6442450944
+      },
+      {
+        "name": "code",
+        "rss_bytes": 2147483648
+      },
+      {
+        "name": "slack",
+        "rss_bytes": 805306368
+      }
+    ],
+    "cpu_history": [
+      {
+        "ts": "2026-11-17T14:22:35Z",
+        "hangar": 0.71,
+        "agents": 1.2,
+        "rest": 18.4
+      },
+      {
+        "ts": "2026-11-17T14:22:50Z",
+        "hangar": 0.76,
+        "agents": 0.83,
+        "rest": 21.81
+      }
+    ]
   },
   "attention": [
     {

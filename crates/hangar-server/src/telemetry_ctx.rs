@@ -268,7 +268,7 @@ mod tests {
         const G: u64 = 1 << 30;
         const NONE: DirSize = DirSize { bytes: None, computing: false };
         let mut host = HostBlock { mem_total: 100, mem_available: 9, swap_total: 0, swap_used: 0, load: Some([6.0, 1.0, 1.0]), cpus: 4,
-            disk_home: DiskUse { used: 96 * G, total: 100 * G }, disk_tmp: None, dir_hangar: NONE, dir_build_cache: NONE };
+            disk_home: DiskUse { used: 96 * G, total: 100 * G }, disk_tmp: None, dir_hangar: NONE, dir_build_cache: NONE, cpu_pct: None };
         let rows = [row("minha-sessao", "claude", false, "working", None, None), row("b", "claude", false, "idle", None, None),
             row("c", "codex", true, "working", None, None), row("d", "meu-motor", true, "idle", None, None)];
         assert_eq!(map(machine_from(30, Some(&host), None, Some(&rows))), expected(&[("up", "lt1m"), ("mem_free", "lt10"),

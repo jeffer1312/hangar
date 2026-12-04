@@ -12477,6 +12477,8 @@
   "status_attention_server_errors": "Erros do servidor nas últimas 24 h: {count}",
   "status_attention_watchdog": "Avisos do watchdog nas últimas 24 h: {count}",
   "status_attention_keyring_locked": "Chaveiro trancado",
+  "status_attention_host_memory_full": "Memória do PC em {pct} %. Fora do Hangar, quem mais gasta: {name} ({size}).",
+  "status_attention_host_memory_full_no_top": "Memória do PC em {pct} %.",
   "status_title": "Status",
   "status_dot_down": "servidor fora do ar",
   "status_loading": "Lendo o status",
