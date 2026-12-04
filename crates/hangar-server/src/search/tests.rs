@@ -1748,3 +1748,63 @@ fn incremental_update_that_cannot_read_a_file_fails_so_the_next_pass_is_full() {
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(result.is_err(), "arquivo ilegível não some calado: a passada seguinte vira completa");
 }
+
+#[test]
+fn reader_pool_reuses_readonly_connection_across_search_conversations_and_last_messages() {
+    let env = Env::small(quiet());
+    let file = env.write(SID, &[line("agulha rapida", "u1", "user")], false);
+    env.index.update().unwrap();
+    let reals = HashSet::from([crate::list::discover::real(&file.to_string_lossy())]);
+
+    assert_eq!(env.ids("agulha"), ["u1"]);
+    assert_eq!(env.index.conversations().unwrap(), 1);
+    assert_eq!(env.index.last_messages(&reals).unwrap().len(), 1);
+    assert_eq!(env.index.archive_rows().len(), 1);
+    assert_eq!(env.ids("ra"), ["u1"]);
+
+    let opened = env.index.inner.readers.lock().unwrap().opened;
+    assert_eq!(opened, 1, "buscas sequenciais reutilizam uma única conexão read-only do pool");
+
+    // Limpar leitores sobe a geração e força nova abertura na consulta seguinte.
+    env.index.clear_readers();
+    assert_eq!(env.index.conversations().unwrap(), 1);
+    assert_eq!(env.index.inner.readers.lock().unwrap().opened, 2);
+}
+
+#[test]
+fn schema_v4_migrates_in_place_to_v5_and_indexes_file_name_lookup() {
+    let env = Env::small(quiet());
+    let file = env.write(SID, &[line("mensagem preservada", "u1", "user")], false);
+    env.index.update().unwrap();
+
+    // Simula um banco v4 já construído (sem coluna `file_name` nem índice `files_file_name`).
+    *env.index.inner.writer.lock().unwrap() = None;
+    env.index.clear_readers();
+    {
+        let conn = env.db();
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS files_file_name;
+             ALTER TABLE files DROP COLUMN file_name;
+             PRAGMA user_version = 4;"
+        ).unwrap();
+    }
+
+    let reopened = Index::new(env.index.path().parent().unwrap(), env.index.inner.accounts.clone(), env.index.inner.report.clone(), quiet());
+    reopened.open_now().unwrap();
+    assert!(reopened.ready(), "migração v4 -> v5 preserva o índice pronto sem reindexar");
+    assert_eq!(env.count("PRAGMA user_version"), db::SCHEMA_VERSION);
+    let stored_name: String = env.db().query_row("SELECT file_name FROM files LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert_eq!(stored_name, file.file_name().unwrap().to_string_lossy());
+
+    // Confere que a query por `file_name` usa o índice em vez de full table scan.
+    let plan: Vec<String> = env.db()
+        .prepare("EXPLAIN QUERY PLAN SELECT id, path FROM files WHERE file_name = ?1 AND COALESCE(internal, 0) = 0").unwrap()
+        .query_map([&stored_name], |r| r.get::<_, String>(3)).unwrap()
+        .collect::<Result<_, _>>().unwrap();
+    assert!(plan.iter().any(|step| step.contains("files_file_name")), "plano esperado com índice: {plan:?}");
+
+    let reals = HashSet::from([crate::list::discover::real(&file.to_string_lossy())]);
+    let last = reopened.last_messages(&reals).unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].event_id, "u1");
+}

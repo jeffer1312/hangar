@@ -19,7 +19,7 @@ pub(super) struct Observation {
 }
 #[derive(Default)]
 pub(super) struct FileCache {
-    states: crate::list::facts_files::HookStates,
+    states: crate::list::facts_files::SharedHookStates,
     previews: crate::state::preview::HookFiles,
     agy_bypass: Option<((String, i64), bool)>,
     kimi_wire: super::kimi_status::WireTail,
@@ -27,6 +27,9 @@ pub(super) struct FileCache {
     kimi_quotas: super::kimi_status::Stamped<Value>,
 }
 impl FileCache {
+    pub(super) fn new(states: crate::list::facts_files::SharedHookStates) -> Self {
+        Self { states, ..Self::default() }
+    }
     /// O bypass do `agy` é flag do processo e não aparece no rodapé: o registro da abertura diz, lido uma vez por processo.
     fn agy_bypass(&mut self, target: &OtherTarget) -> bool {
         let life = (target.key.clone(), target.agent_pid);
@@ -50,6 +53,9 @@ impl FileCache {
         super::kimi_status::line(&facts, config, quotas, now)
     }
 }
+const MARKER_TTL_ACTIVE: std::time::Duration = std::time::Duration::from_millis(150);
+const MARKER_TTL_IDLE: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub(super) fn read(
     target: &OtherTarget,
     pane: &str,
@@ -58,10 +64,10 @@ pub(super) fn read(
     interested: bool,
 ) -> Result<Observation, RuntimeError> {
     let now = clock().epoch_s;
-    cache.states.refresh(&target.config_dirs);
+    let marker_ttl = if interested { MARKER_TTL_ACTIVE } else { MARKER_TTL_IDLE };
     let marker = cache
         .states
-        .get_state(Some(&target.binding.conversation), |_| false)
+        .marker(&target.config_dirs, &target.binding.conversation, marker_ttl)
         .filter(|marker| marker.ts >= target.agent_birth.max(target.created));
     let mut hook = marker.as_ref().map(|marker| marker.state.clone());
     let mut pending = read_pending_interaction(target)?;

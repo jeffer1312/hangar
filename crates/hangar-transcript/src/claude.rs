@@ -105,6 +105,10 @@ impl RewriteFilter {
         true
     }
 
+    pub(crate) fn max_ts(&self) -> f64 {
+        self.max
+    }
+
     /// Estado para continuar o filtro noutra leitura do mesmo arquivo (o índice lê aos pedaços).
     pub fn to_state(&self) -> String {
         let recent: Vec<(&str, &str, f64)> = self.recent.iter().map(|((t, h), ts)| (t.as_str(), h.as_str(), *ts)).collect();
