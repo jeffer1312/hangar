@@ -1384,3 +1384,26 @@ it('escolha de máquinas e período é compartilhada, sem consultas em tela sem 
   await act(async () => root.render(React.createElement(StatsScreen)));
   expect(net.usage).not.toHaveBeenCalled();
 });
+
+it('limite semanal mostra quanto sobra, quando acaba e para onde foi o uso', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-04T22:00:00Z'));
+  const now = new Date('2026-12-04T22:00:00Z').getTime() / 1000;
+  useServers.setState({ servers: [a] });
+  net.week.mockResolvedValue({ usd_brl: 5, maquinas: [{ id: 'a', estado: 'ok', local: true }, { id: 'b', estado: 'ok' }, { id: 'c', estado: 'fora' }],
+    contas: [{ id: 'one', label: 'Felizardo', provedor: 'claude', pct: 70, inicio_ts: now - 2.5 * 86400, reset_ts: now + 4.5 * 86400, lido_ts: now,
+      uso: { input: 30e3, output: 12.9e6, cache_write: 123.7e6, cache_read: 3.1e9, cost_input: 0.2, cost_output: 264, cost_cache_write: 921, cost_cache_read: 655 } }] });
+  await act(async () => root.render(React.createElement(CostsScreen)));
+  const text = () => node.textContent!.replace(/\s/g, ' ');
+  expect(text()).toContain(m.custos_limite_conta({ conta: 'Felizardo' }));
+  expect(text()).toContain(m.custos_limite_maquinas({ n: 2 }));
+  expect(text()).toContain(m.custos_limite_acaba());
+  expect(text()).toContain('123,7 milhões de tokens');
+  expect(text()).toContain(m.custos_limite_grafico_poucos());
+  expect(text()).toContain(m.custos_limite_fora({ maquinas: `c (${m.custos_limite_estado_fora()})` }));
+  expect(text()).toContain('US$ 1.840');
+  expect(text()).not.toContain('176,7 milhões');
+  await click(m.custos_limite_detalhe_tokens());
+  expect(text()).toContain('176,7 milhões');
+  vi.useRealTimers();
+});
