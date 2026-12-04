@@ -169,7 +169,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_tts_sem_texto", "erro_tts_teto", "erro_ultrafast_conferencia", "erro_ultrafast_indisponivel",
     "erro_upload_inexistente", "erro_upload_interrompido", "erro_usuario_em_uso", "erro_workflow_inexistente",
     "erro_x", "other_terminal_starting",
-    "erro_retomada_convidado_mover", "launch_cwd_missing", "launch_cwd_unreadable",
+    "erro_retomada_convidado_mover", "launch_cwd_missing", "launch_cwd_not_dir", "session_cwd_unreadable",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.

@@ -211,9 +211,10 @@ impl RuntimeRegistry {
             let gemini_home = match &spec.account { crate::session_open::Account::Antigravity { gemini_home } => gemini_home.clone(), _ => None };
             let account = gemini_home.as_ref().map_or_else(hangar_antigravity::Account::default,|dir|hangar_antigravity::Account::extra(dir.into()));
             let created = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
-            let meta = json!({"name":name,"provider":"antigravity","headless":true,"key":target.key,"cwd":target.cwd,"gemini_home":gemini_home,
+            let mut meta = json!({"name":name,"provider":"antigravity","headless":true,"key":target.key,"cwd":target.cwd,"gemini_home":gemini_home,
                 "brain_dir":account.brain_dir(&env.home),"conversation_id":conversation,"model":spec.model,
                 "permission_mode":mode.name(),"jev":spec.jev,"created":created});
+            crate::session_open::open::worktree_origin(&spec,&mut meta);
             let mut next = spec.with(&crate::session_open::SessionChange { reason:crate::session_open::ChangeReason::ModeSwitch,
                 surface:Some(crate::session_open::Surface::Headless),account:None,permission_mode:Some(mode),model:None,effort:None,service_tier:None });
             next.conversation = Some(conversation);

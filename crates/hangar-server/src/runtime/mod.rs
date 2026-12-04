@@ -9,7 +9,7 @@ pub mod claude_sidecar;
 pub mod native_message;
 pub mod codex_launch;
 pub mod claude_launch;
-pub mod launch_cwd;
+pub(crate) mod launch_cwd;
 pub mod codex_pane;
 pub mod codex_plugins;
 pub mod codex_relaunch;

@@ -7,15 +7,16 @@ use super::protocol::RuntimeError;
 
 /// A pasta gravada no sidecar. Apagada, a de onde a worktree da sessão saiu: o `--resume` acha a
 /// conversa em qualquer pasta e continua gravando no mesmo arquivo. Sem as duas a recusa é `launch_*`
-/// (definitiva): tentar de novo não traz a pasta de volta. Bloqueante.
+/// (definitiva): tentar de novo não traz a pasta de volta. Erro de leitura que não é ausência pode passar
+/// (montagem de rede caída) e fica fora do `launch_*`, para a religação tentar de novo. Bloqueante.
 pub(crate) fn resolve(meta: &Value) -> Result<PathBuf, RuntimeError> {
     let cwd = meta["cwd"].as_str().filter(|cwd| !cwd.is_empty())
         .ok_or_else(|| RuntimeError::new("launch_cwd", "o arquivo da sessão não diz a pasta dela"))?;
     match std::fs::metadata(cwd) {
         Ok(found) if found.is_dir() => return Ok(cwd.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Ok(_) => return Err(RuntimeError::new("launch_cwd_unreadable", &format!("o caminho da sessão não é uma pasta: {cwd}"))),
-        Err(error) => return Err(RuntimeError::new("launch_cwd_unreadable",
+        Ok(_) => return Err(RuntimeError::new("launch_cwd_not_dir", &format!("o caminho da sessão não é uma pasta: {cwd}"))),
+        Err(error) => return Err(RuntimeError::new("session_cwd_unreadable",
             &format!("a pasta da sessão não pôde ser aberta ({:?}): {cwd}", error.kind()))),
     }
     let origin = meta["worktree_origin"].as_str().filter(|origin| !origin.is_empty());
@@ -62,5 +63,20 @@ mod tests {
             assert!(error.message.contains(gone.to_str().unwrap()), "{}", error.message);
             assert!(crate::runtime::claude_launch::permanent(&error.code), "a religação não fica tentando");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_folder_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("trancada");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = resolve(&json!({"cwd": locked.join("sessao"), "worktree_origin": dir.path()}));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.code, "session_cwd_unreadable", "{}", error.message);
+        assert!(!crate::runtime::claude_launch::permanent(&error.code), "montagem caída pode voltar");
     }
 }
