@@ -2481,11 +2481,13 @@ impl Hangar {
                     | terminal::Reply::Closed(..) => Some(panes::AreaSet::SIDE | panes::AreaSet::BOTTOM),
                     terminal::Reply::Hangar(..) => None,
                 };
-                let shows_pane_before = self.selected_key()
-                    .is_some_and(|k| self.terminal.as_ref().is_some_and(|p| p.shows_pane_of(&k.server, &k.name)));
+                let open_server = self.open_server();
+                let shows_pane_before = self.selected.as_ref()
+                    .is_some_and(|s| self.terminal.as_ref().is_some_and(|p| p.shows_pane_of(&open_server, &s.name)));
                 self.receive_terminal(reply, window, cx);
-                let shows_pane_after = self.selected_key()
-                    .is_some_and(|k| self.terminal.as_ref().is_some_and(|p| p.shows_pane_of(&k.server, &k.name)));
+                let open_server = self.open_server();
+                let shows_pane_after = self.selected.as_ref()
+                    .is_some_and(|s| self.terminal.as_ref().is_some_and(|p| p.shows_pane_of(&open_server, &s.name)));
                 if shows_pane_before != shows_pane_after {
                     visible = true;
                     if let Some(areas) = &mut notify_areas {
@@ -2646,9 +2648,11 @@ impl Hangar {
                                 if changed {
                                     if self.window_tray.hidden_focused_tab.is_none() {
                                         self.window_tray.hidden_focused_tab = self.visible_order(cx).into_iter().enumerate()
-                                            .find(|(_, target)| self.is_active_key(&target.server)
-                                                && self.row_focus(target).is_some_and(|focus| focus.is_focused(window)))
-                                            .map(|(ix, target)| (ix, target.name));
+                                            .find_map(|(ix, target)| {
+                                                if !self.is_active_key(&target.server) { return None; }
+                                                let focus = self.row_focus(&target)?;
+                                                focus.is_focused(window).then(|| (ix, target.name, focus.downgrade()))
+                                            });
                                     }
                                     let gone = servers::left_list(&self.sessions, &sessions);
                                     self.window_tray.closed_sessions.extend(gone);

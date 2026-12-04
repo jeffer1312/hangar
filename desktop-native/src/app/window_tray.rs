@@ -26,8 +26,8 @@ pub(super) struct WindowTray {
     pub(super) remote_dirty: HashSet<String>,
     /// Sessões encerradas em servidores remotos loopback enquanto a janela estava oculta.
     pub(super) remote_closed: HashMap<String, Vec<String>>,
-    /// Posição e nome da aba da lista ativa que tinha foco antes de o ramo oculto substituir `self.sessions`.
-    pub(super) hidden_focused_tab: Option<(usize, String)>,
+    /// Posição, nome e alça fraca da aba da lista ativa que tinha foco antes de o ramo oculto substituir `self.sessions`.
+    pub(super) hidden_focused_tab: Option<(usize, String, WeakFocusHandle)>,
     last_toggle: Option<Instant>,
 }
 
@@ -247,9 +247,9 @@ impl Hangar {
             gone.sort();
             gone.dedup();
             self.sync_tab_focus(cx);
-            if let Some((ix, name)) = self.window_tray.hidden_focused_tab.take()
+            if let Some((ix, name, weak_focus)) = self.window_tray.hidden_focused_tab.take()
                 && !self.tab_focus.contains_key(&name)
-                && window.focused(cx).is_none()
+                && (window.focused(cx).is_none() || weak_focus.upgrade().is_some_and(|h| h.is_focused(window)))
             {
                 let targets = self.visible_order(cx);
                 match targets.len().checked_sub(1).map(|last| ix.min(last)) {
