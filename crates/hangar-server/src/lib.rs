@@ -296,6 +296,7 @@ pub async fn serve_until_with_guest(
             .with_interactions(state.interactions.clone()).with_plugin(state.plugin.clone())
             .with_terminal_states(state.list.published.clone()).with_terms(state.term.clone())
             .with_permissions(state.state.permissions.clone())
+            .with_terminal_pool(state.state.pool.clone())
             .with_plugin_bridge(session_open::claude::PluginBridge { port: cfg.listen.port(), secret: cfg.auth_token.clone() }));
         registry.bind_lifecycle();
         // A vigia só nasce depois da subida (abaixo): a escrita que chega antes espera por ela.

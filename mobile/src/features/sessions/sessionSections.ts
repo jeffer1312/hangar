@@ -2,6 +2,7 @@ import { agruparSessoes, headerTag, isFallenSession, isOrq, sortSessions, ticket
 import { placeOutside } from './outsideRows';
 import { pickKey } from '../pair/groupPairs';
 import * as m from '../../paraglide/messages';
+import { sortByOrder } from './manualOrder';
 
 export interface SessionSection {
   id: string;
@@ -122,7 +123,8 @@ function listedRows(rows: readonly AggSession[], keep?: string) {
 }
 
 // `looks`: a aparência já calculada pela tela (`groupLooks`); sem ela, cada bloco calcula a sua.
-export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows, mode: GroupBy, search: string, collapsedGroups: ReadonlySet<string>, preferredServerId?: string, pairGroups: GlobalGroup[] = [], keep?: string, identities: ReadonlyMap<string, string> = NO_IDENTITIES, looks?: ReadonlyMap<string, ListGroup>): SessionSection[] {
+// `order`: posições da ordem manual (`orderRanks`); com ela não há seções do topo e cada seção segue a ordem.
+export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows, mode: GroupBy, search: string, collapsedGroups: ReadonlySet<string>, preferredServerId?: string, pairGroups: GlobalGroup[] = [], keep?: string, identities: ReadonlyMap<string, string> = NO_IDENTITIES, looks?: ReadonlyMap<string, ListGroup>, order?: ReadonlyMap<string, number> | null): SessionSection[] {
   const { allLive, isHidden, liveRows } = listedRows(rows, keep);
   const live = new Set(liveRows.map(rowKey));
   const groupOf = new Map<string, GlobalGroup>();
@@ -139,12 +141,15 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
     return matches(r) || (!!g && found.has(g));
   });
   const own = visible.filter((r) => !r.outside);
-  const top = [
+  const top = order ? [] : [
     { id: 'state:awaiting_input', label: m.home_sessions_awaiting(), color: null, sessions: sortSessions(own.filter((r) => r.state === 'awaiting_input')) },
     { id: 'state:working', label: m.home_sessions_working(), color: null, sessions: sortSessions(own.filter((r) => r.state === 'working')) },
   ];
-  const rest = agruparSessoes(own.filter((r) => r.state !== 'awaiting_input' && r.state !== 'working'), mode);
-  if (mode === 'server') rest.sort((a, b) => a.label.localeCompare(b.label));
+  const rest = order
+    ? agruparSessoes(own, mode).map((g) => ({ ...g, sessions: sortByOrder(g.sessions, order) }))
+    : agruparSessoes(own.filter((r) => r.state !== 'awaiting_input' && r.state !== 'working'), mode);
+  // Na ordem manual os projetos também ficam pelo nome, como no nativo: o estado de uma sessão não os troca de lugar.
+  if (mode === 'server' || (order && mode === 'project')) rest.sort((a, b) => a.label.localeCompare(b.label));
   if (mode === 'none' && top.some((g) => g.sessions.length)) rest[0].label = m.home_sessions_ready();
   // Buscando, o bloco abre: o membro achado pode não ser o primeiro.
   const gathered = gatherGroups([...top, ...rest], groupOf, search ? new Set() : collapsedGroups, identities, looks);
@@ -169,4 +174,16 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
   const collapsed = hiddenRows === 'collapsed' && !search;
   return [...out, { id: HIDDEN_SECTION_ID, label: m.session_hidden_group({ n: data.length }), color: null, total: data.length,
     collapsed, data: collapsed ? [] : data, heads: new Map(), rowGroups: new Map() }];
+}
+
+/** Os blocos de cada seção na ordem da tela, em chaves `<servidor>::<nome>`, para mover na ordem manual: grupo é um
+ *  bloco só (inclusive recolhido); "Ocultas" e as sessões de fora ficam de fora. */
+export function sectionBlocks(sections: readonly SessionSection[]): string[][][] {
+  return sections.filter((s) => s.id !== HIDDEN_SECTION_ID).map((s) => s.data.flatMap((r) => {
+    if (r.outside) return [];
+    const key = rowKey(r);
+    const head = s.heads.get(key);
+    if (head) return [head.members.filter((x) => !x.outside).map(rowKey)];
+    return s.rowGroups.has(key) ? [] : [[key]];
+  }));
 }

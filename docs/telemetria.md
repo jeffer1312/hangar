@@ -173,6 +173,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `sidebar_compact`, `tabs_full` | `on`, `off` | PC |
 | `sidebar_height` | `full`, `content` | PC |
 | `sidebar_group` | `none`, `project`, `machine` | PC |
+| `session_order` | `auto`, `manual`: a ordem das sessões automática ou escolhida à mão | PC, celular |
 | `list_group` | `none`, `server`, `project` | celular |
 | `list_organize` | `sessions`, `conversations` | celular |
 | `home_screen` | `sessions`, `new_conversation` | celular |

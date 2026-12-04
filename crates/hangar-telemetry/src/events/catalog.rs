@@ -378,6 +378,7 @@ pub const WARN_MODULES: &[&str] = &[
     "side", "sidecar_prune", "speech", "startup", "state", "stats", "status", "subagents", "tags", "tail",
     "telemetry", "telemetry_ctx", "telemetry_hooks", "telemetry_routes", "term", "terminal_control",
     "terminal_drive", "terminal_facts", "terminal_input", "terminal_launch", "terminal_monitor", "terminal_pty",
+    "terminal_shadow",
     "thumbnail", "ticket_actions", "tour_progress", "transcript", "transcription", "ui", "update", "update_arrived",
     "update_news", "update_notes", "uploads", "usage_cli", "usage_diary", "vault", "vault_keys", "video", "voice",
     "watchdog", "whatsapp", "whatsapp_outbox", "whatsapp_update", "work_review", "work_review_watch", "workflows",

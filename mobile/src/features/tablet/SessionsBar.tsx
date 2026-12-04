@@ -4,6 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { machineNoticeVisible, machinesAllDown, rotuloEstado, type AggSession } from '@hangar/core';
 import { useTabletPrefs, type SessionsBarPlacement } from '../../stores/tabletPrefs';
+import { useAparencia } from '../../stores/aparencia';
+import { orderRanks } from '../sessions/manualOrder';
 import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
 import { useIdentities } from '../pair/identities';
@@ -46,9 +48,11 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const tabsRecentFirst = useTabletPrefs(s => s.tabsRecentFirst);
   const currentServer = selected?.serverId;
   const currentName = selected?.name;
+  const manualOrder = useAparencia(s => s.sessionOrder === 'manual' ? s.manualOrder : null);
+  const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
   const items = useMemo(() => barRows(rows, identities, horizontal, { tabsWorkingFirst, tabsRecentFirst },
-    currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined),
-    [rows, identities, horizontal, tabsWorkingFirst, tabsRecentFirst, currentServer, currentName]);
+    currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined, ranks),
+    [rows, identities, horizontal, tabsWorkingFirst, tabsRecentFirst, currentServer, currentName, ranks]);
   const tabsDetail = useTabletPrefs(s => s.tabsDetail);
   // Filhas ligadas por pai, contadas uma vez por lista: a peça "Filhas" das linhas e abas lê daqui.
   const childCounts = useMemo(() => {

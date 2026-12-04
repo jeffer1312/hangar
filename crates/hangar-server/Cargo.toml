@@ -58,6 +58,7 @@ hangar-interactions.workspace = true
 hangar-interaction-policy.workspace = true
 hangar-terminal-drive.workspace = true
 hangar-terminal-pty.workspace = true
+hangar-terminal-shadow.workspace = true
 hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
 hangar-placement.workspace = true

@@ -1955,6 +1955,19 @@ tinha a TypeSafe fixa.
   Migração: o primeiro valor gravado em `jev_aux_*` e a subida do backend copiam o `jev_texto_*`, ou
   o `LLM_*` do MCP quando o primeiro não existe. Se o legado estiver ilegível, a gravação recusa em
   vez de perdê-lo. O `llm_*` do ditado continua separado, pela regra de capacidades separadas.
+- **04/12/2026: sem auxiliar gravado, a sessão ajuda; recusa da conta cai para ela.** A chave
+  gravada continua vindo primeiro: vazio com endereço ou chave do auxiliar (`jev_aux_*`, ou o
+  `jev_texto_*` de antes; só a chave basta ao Computer Use, que cai no CLIProxy padrão) usa a API;
+  vazio sem os dois vale `session`, decidido num ponto só
+  (`jev_aux::session_helps`), que a abertura Claude, a Codex e o MCP do Computer Use leem; o desktop e
+  o Expo repetem a regra para marcar o segmento, pelo endereço gravado (não o rascunho). No `objetivo`,
+  a API que responde 401, 402 ou 403, ou 400 com corpo de crédito ou chave, não desiste: a chamada
+  falha com o código HTTP no stderr e no trajeto (o corpo do provedor fica fora, pode repetir parte
+  da chave), as seguintes da mesma execução nem vão à API, e o fim diz que a decisão volta para a
+  sessão, como no modo `session`. O escritor de texto, na mesma recusa, escreve pelo comando local
+  (`JEV_TEXTO_CMD`, padrão `claude -p`). Outros erros (rede, 5xx, prazo) seguem como antes. Motivo: a
+  chave sem crédito virava ESCAPE ou parada sem dizer que a sessão podia decidir. Limite: o binário do
+  `hangar-computer-control` lê `LLM_*` por conta própria e não tem esse recuo.
 - **27/11/2026: a ajuda pode ser a própria sessão (`jev_aux_mode`).** Vazio segue o de antes (o
   auxiliar gravado, quando há um); `api` usa o auxiliar; `session` não manda a página nem a tela ao
   auxiliar. O Jev continua recebendo o print pelo provedor dele (entrada "Jev vê o print"). Nesse modo a sessão recebe `JEV_AUX_MODE=session` e nenhum `JEV_AUX_*`, o
@@ -1962,8 +1975,8 @@ tinha a TypeSafe fixa.
   parada por operação arriscada, que espera a ordem do usuário), e o MCP do Computer Use fica sem
   `LLM_*`. O texto dos campos do formulário passa a sair do comando local (`jev_texto_cmd`, padrão
   `claude -p` com o Haiku); sem ele instalado, o `objetivo` para no campo e a decisão volta à
-  sessão. A tela só marca "A própria sessão" com o valor `session`: vazio aparece como "Um modelo
-  por API", que é o que o servidor faz. Motivo: a sessão que chamou o Jev já é um modelo de texto e imagem
+  sessão. A tela marca "A própria sessão" com o valor `session` e, desde 04/12/2026, com vazio sem
+  endereço nem chave do auxiliar, que é o que o servidor faz. Motivo: a sessão que chamou o Jev já é um modelo de texto e imagem
   com o contexto do trabalho, e um auxiliar por API era uma segunda conta a manter. Em 27/11/2026 a
   chave da Anthropic do auxiliar ficou sem crédito, e as sessões culpavam o Jev pelo
   `Your credit balance is too low`. Limite: sem `LLM_*`, o binário do `hangar-computer-control`
@@ -5674,7 +5687,9 @@ não usa nada de dentro do `hangar-server`; o servidor só o liga (rota, estado)
 `hangar-core`, o que precisava de algo de lá entrava no `hangar-server` com a saída registrada no
 plano. Com o `hangar-core` criado (PR #330), todo módulo novo nasce como crate próprio sobre ele, e
 o que precisar do `hangar-server` desce antes para o `hangar-core` ou vira trait no core que o
-servidor implementa. Nenhum crate depende do `hangar-server`: ele é
+servidor implementa. Exceções registradas como crates folha sem `hangar-core`: `hangar-connect-client`,
+`hangar-local-server` (compartilhados com o `desktop-native`) e `hangar-terminal-shadow` (encapsula
+apenas o modelo VT100 puro sobre `alacritty_terminal`, sem domínio do servidor). Nenhum crate depende do `hangar-server`: ele é
 o topo, que monta o `AppState`, as rotas e o `main.rs`. Crate novo entra em `members` e em
 `[workspace.dependencies]` de `crates/Cargo.toml`, herda `version`/`edition` do workspace e repete
 as features de `serde`, `serde_json` e `tokio` que o `hangar-server` declara (sem isso, compilar

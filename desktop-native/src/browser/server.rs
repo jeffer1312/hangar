@@ -20,6 +20,30 @@ const LOGIN_SECS: u64 = 110;
 /// Quanto um `_srv.json` órfão pode durar com este app aberto.
 const RECLAIM_EVERY: Duration = Duration::from_secs(3);
 
+/// Mantém a aba acordada no Linux enquanto um cliente externo (`/cdp/browser`) estiver conectado.
+#[cfg(target_os = "linux")]
+pub struct PipeLease(Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>);
+
+#[cfg(target_os = "linux")]
+impl PipeLease {
+    pub fn new(counter: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        counter.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self(Some(counter))
+    }
+
+    #[cfg(test)]
+    pub fn none() -> Self { Self(None) }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PipeLease {
+    fn drop(&mut self) {
+        if let Some(counter) = self.0.take() {
+            counter.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+}
+
 pub enum Request {
     /// Verbo do `/cmd`, o do hangar-preview.
     /// `secret`: o `valor` do corpo (senha do cofre do `fill-secret`), fora dos `args`. `deadline`: o `deadline_ms` do
@@ -31,9 +55,9 @@ pub enum Request {
     Watch { key: String, viewer: super::relay::Viewer, reply: oneshot::Sender<Result<(), String>> },
     /// O espectador `id` saiu; não vale se outro já o substituiu.
     Unwatch { key: String, id: u64 },
-    /// Pipe do Chromium e página visível da sessão, para o cliente CDP de fora (`/cdp/browser`).
+    /// Pipe do Chromium, página visível da sessão e a guarda que impede dormir enquanto `/cdp/browser` estiver aberto.
     #[cfg(target_os = "linux")]
-    Pipe { key: String, reply: oneshot::Sender<Result<(super::chromium::pipe::Port, String), String>> },
+    Pipe { key: String, reply: oneshot::Sender<Result<(super::chromium::pipe::Port, String, PipeLease), String>> },
     /// Sessão `name` do servidor desta máquina para o `/cdp/browser/<nome>` sem token: abre o navegador dela se ainda
     /// não houver e devolve a chave; `(status, texto)` quando não dá.
     #[cfg(target_os = "linux")]
@@ -904,7 +928,7 @@ mod tests {
         tokio::spawn(async move {
             while let Ok(request) = ui.recv().await {
                 match request {
-                    Request::Pipe { reply, .. } => { let _ = reply.send(Ok((pipe.clone(), visible.clone()))); }
+                    Request::Pipe { reply, .. } => { let _ = reply.send(Ok((pipe.clone(), visible.clone(), PipeLease::none()))); }
                     Request::Open { name, reply } => {
                         let _ = reply.send(if name == "proof" { Ok("srv::proof".into()) } else { Err((404, format!("erro: session_not_found: {name}"))) });
                     }

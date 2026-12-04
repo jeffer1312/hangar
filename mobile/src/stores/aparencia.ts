@@ -13,6 +13,7 @@ import { prefs } from './prefs';
 import { aplicarMaterial, CONVERSA_PADRAO, type Conversa } from '../theme/aplicarMaterial';
 export { leituraEmVigor } from '../theme/aplicarMaterial';
 import type { Paleta } from '../theme/paleta';
+import { renamedInOrder, type SessionOrder } from '../features/sessions/manualOrder';
 
 export type Tema = 'system' | 'light' | 'dark';
 export type Fundo = 'flat' | 'texture' | 'aurora' | 'image';
@@ -44,6 +45,9 @@ const K_IDIOMA = 'aparencia.idioma';
 const K_PENSAMENTO = 'aparencia.pensamentoTools';
 const K_AGRUPAR = 'lista.agrupar';
 const K_ORGANIZAR = 'lista.organizar';
+const K_SESSION_ORDER = 'lista.sessionOrder';
+const K_MANUAL_ORDER = 'lista.manualOrder';
+const SESSION_ORDERS: SessionOrder[] = ['auto', 'manual'];
 const K_FUNDO = 'aparencia.fundo';
 const K_IMAGEM = 'aparencia.imagemUri';
 const K_PANEL = 'aparencia.panelAlpha';
@@ -161,6 +165,15 @@ function conversaValida(v: Partial<Conversa> | null | undefined): Conversa {
   };
 }
 
+function readManualOrder(): string[] {
+  try {
+    const v = JSON.parse(prefs.getString(K_MANUAL_ORDER) ?? '[]');
+    return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 function lerConversa(): Conversa {
   try {
     const v = prefs.getString(K_CONVERSA);
@@ -182,6 +195,14 @@ interface Aparencia {
   setAgrupar: (v: GroupBy) => void;
   organizar: Organizar;
   setOrganizar: (v: Organizar) => void;
+  /** Automática: quem espera no topo, o resto por nome. Manual: a ordem de `manualOrder`. */
+  sessionOrder: SessionOrder;
+  setSessionOrder: (v: SessionOrder) => void;
+  /** Chaves `<servidor>::<nome>` na ordem escolhida à mão. */
+  manualOrder: string[];
+  setManualOrder: (v: string[]) => void;
+  /** A sessão renomeada mantém o lugar na ordem. */
+  renameInOrder: (from: string, to: string) => void;
   homeScreen: HomeScreen;
   setHomeScreen: (v: HomeScreen) => void;
   fundo: Fundo;
@@ -286,6 +307,14 @@ export const useAparencia = create<Aparencia>((set, get) => {
     setAgrupar: (v) => { prefs.set(K_AGRUPAR, v); set({ agrupar: v }); },
     organizar: lerOpcao(K_ORGANIZAR, ORGANIZAR, 'sessions'),
     setOrganizar: (v) => { prefs.set(K_ORGANIZAR, v); set({ organizar: v }); },
+    sessionOrder: lerOpcao(K_SESSION_ORDER, SESSION_ORDERS, 'auto'),
+    setSessionOrder: (v) => { prefs.set(K_SESSION_ORDER, v); set({ sessionOrder: v }); },
+    manualOrder: readManualOrder(),
+    setManualOrder: (v) => { prefs.set(K_MANUAL_ORDER, JSON.stringify(v)); set({ manualOrder: v }); },
+    renameInOrder: (from, to) => {
+      const next = renamedInOrder(get().manualOrder, from, to);
+      if (next) get().setManualOrder(next);
+    },
     homeScreen: lerOpcao(K_HOME_SCREEN, HOME_SCREENS, 'sessions'),
     setHomeScreen: (v) => { prefs.set(K_HOME_SCREEN, v); set({ homeScreen: v }); },
     fundo: lerFundo(),

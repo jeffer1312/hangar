@@ -1723,7 +1723,7 @@ fn what_the_creation_changed_by_itself_is_in_the_log() {
 /// O auxiliar do Jev de antes da configuração única vem do `jev_texto_*` sem o `/chat/completions`.
 #[test]
 fn the_jev_auxiliary_model_falls_back_to_the_browser_one() {
-    let runtime = json!({"jev_api_key": "sk-or-x", "jev_texto_base_url": "https://h/v1/chat/completions?api-version=2",
+    let runtime = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_texto_base_url": "https://h/v1/chat/completions?api-version=2",
         "jev_texto_modelo": "m", "jev_texto_cmd": "texto"});
     let pairs = claude::jev_pairs(true, &runtime);
     let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
@@ -1739,6 +1739,11 @@ fn the_session_itself_helps_instead_of_the_auxiliary_model() {
         "jev_aux_api_key": "sk-ant-x", "jev_aux_modelo": "claude-sonnet-5-5"});
     let keys: Vec<String> = claude::jev_pairs(true, &runtime).into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"]);
+    let unchosen = json!({"jev_api_key": "sk-or-x", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
+    let keys: Vec<String> = claude::jev_pairs(true, &unchosen).into_iter().map(|(k, _)| k).collect();
+    assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "sem escolha, o auxiliar gravado vem primeiro: {keys:?}");
+    let keys: Vec<String> = claude::jev_pairs(true, &json!({"jev_api_key": "sk-or-x"})).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"], "sem auxiliar gravado, a sessão ajuda");
     let api = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
     let keys: Vec<String> = claude::jev_pairs(true, &api).into_iter().map(|(k, _)| k).collect();
     assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "{keys:?}");

@@ -30,6 +30,18 @@ impl PoolCapture {
         }
     }
 
+    /// Leitura rápida da tela-sombra em memória, sem comandos tmux em regime permanente.
+    pub async fn capture_shadow(&self) -> Result<Frame, CaptureFailed> {
+        match self.pool.capture_shadow(self.request.clone()).await {
+            Ok(r) => Ok(Frame { text: r.text, analysis: r.analysis }),
+            Err(e) => Err(CaptureFailed { code: e.0.to_owned(), attempt: self.pool.failure_attempts(&self.request, &e).await }),
+        }
+    }
+
+    pub async fn subscribe(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.pool.subscribe(&self.request).await
+    }
+
     pub async fn release(&self) {
         if let Err(e) = self.pool.release(&self.request.consumer).await {
             tracing::warn!(session = self.request.name.as_str(), code = e.0, "estado: liberar a observação falhou");
