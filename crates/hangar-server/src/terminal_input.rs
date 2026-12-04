@@ -1084,7 +1084,7 @@ impl TerminalDriver {
         result
     }
     pub async fn prompt(&self, text: &str, id: &str) -> DeliveryResult {
-        match self.prompt_inner(text, id, None, true, true).await {
+        match self.prompt_inner(text, id, None, true, true, true).await {
             NoKeysOutcome::Done(result) => result,
             NoKeysOutcome::Fallback { .. } => unreachable!("fallback permitido"),
         }
@@ -1092,7 +1092,7 @@ impl TerminalDriver {
     /// `initial_facts`: reaproveita os fatos que o executor acabou de ler, evitando um segundo `capture-pane`
     /// antes do fast-lane do plugin (que ainda confere a vida do pane dentro do `publish`).
     pub async fn prompt_with_facts(&self, text: &str, id: &str, initial_facts: Option<InputFacts>) -> DeliveryResult {
-        match self.prompt_inner(text, id, initial_facts, true, true).await {
+        match self.prompt_inner(text, id, initial_facts, true, true, true).await {
             NoKeysOutcome::Done(result) => result,
             NoKeysOutcome::Fallback { .. } => unreachable!("fallback permitido"),
         }
@@ -1100,23 +1100,23 @@ impl TerminalDriver {
     /// Tenta só os caminhos sem tecla (socket nativo ou fast-lane `PluginMode::User`), reaproveitando os fatos
     /// já lidos. Devolve `Fallback` se precisar cair no composer/teclado, para o executor rodar o `focus_guard` antes.
     pub async fn prompt_without_keys(&self, text: &str, id: &str, initial_facts: InputFacts) -> NoKeysOutcome {
-        self.prompt_inner(text, id, Some(initial_facts), true, false).await
+        self.prompt_inner(text, id, Some(initial_facts), true, true, false).await
     }
     /// Continuação depois de o `focus_guard` liberar o foco: relê fatos frescos antes de tocar no composer.
-    pub async fn prompt_after_focus_guard(&self, text: &str, id: &str, allow_plugin: bool) -> DeliveryResult {
-        match self.prompt_inner(text, id, None, allow_plugin, true).await {
+    pub async fn prompt_after_focus_guard(&self, text: &str, id: &str, allow_plugin: bool, allow_native: bool) -> DeliveryResult {
+        match self.prompt_inner(text, id, None, allow_plugin, allow_native, true).await {
             NoKeysOutcome::Done(result) => result,
             NoKeysOutcome::Fallback { .. } => unreachable!("fallback permitido"),
         }
     }
-    async fn prompt_inner(&self, text: &str, id: &str, initial_facts: Option<InputFacts>, mut allow_plugin: bool, allow_keys: bool) -> NoKeysOutcome {
+    async fn prompt_inner(&self, text: &str, id: &str, initial_facts: Option<InputFacts>, mut allow_plugin: bool, mut allow_native: bool, allow_keys: bool) -> NoKeysOutcome {
         if !valid_text(text) || text.trim().is_empty() { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Rejected, DeliveryStage::Validate, "invalid_text")); }
         let _serial = self.serial.lock().await;
         let mut facts = match initial_facts {
             Some(f) if f.binding == self.binding => f,
             _ => match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) },
         };
-        if let Some(native) = facts.native.as_ref().filter(|_| recognized_message(text).is_some()) {
+        if allow_native && let Some(native) = facts.native.as_ref().filter(|_| recognized_message(text).is_some()) {
             let mid = native.message_id.as_deref().unwrap_or(id);
             let envelope = native_envelope(native, text, mid);
             if let Err(e) = self.verify().await { return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)); }
@@ -1126,6 +1126,7 @@ impl TerminalDriver {
                 let mut result = DeliveryResult::new(if outcome == WriteOutcome::Written { Disposition::Accepted } else { Disposition::Unknown }, DeliveryStage::Native, "native_write");
                 result.native = true; result.message_id = Some(mid.into()); return NoKeysOutcome::Done(result);
             }
+            allow_native = false;
         }
         for _ in 0..self.limits.ready_attempts.max(1) {
             if facts.open_question { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open")); }
@@ -1133,19 +1134,17 @@ impl TerminalDriver {
             self.settle().await;
             facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
         }
+        if facts.open_question { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open")); }
         if !facts.ready { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "not_ready")); }
         let mut idle = facts.idle;
         // Fast-lane `PluginMode::User`: entrega direto pelo hook do plugin sem capturar nem guardar o composer.
         // O rascunho que a pessoa está digitando no terminal fica lá, intocado, sem Ctrl+S nem `composer_busy`.
         if allow_plugin && facts.plugin_live && !text.trim_start().starts_with('/') && user_mode(&facts, text, false) {
             match self.publish_user(text, id).await {
-                PluginUserOutcome::Accepted(mut result) => {
-                    result.consumed = idle;
-                    return NoKeysOutcome::Done(result);
-                }
+                PluginUserOutcome::Accepted(result) => return NoKeysOutcome::Done(result),
                 PluginUserOutcome::Fallback => {
                     allow_plugin = false;
-                    if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin }; }
+                    if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }
                     // O publish pode ter esperado o rearm ou a recusa do plugin: reconfere antes de tocar no composer.
                     facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
                     if facts.open_question || !facts.ready {
@@ -1156,7 +1155,7 @@ impl TerminalDriver {
                 PluginUserOutcome::Stop(result) => return NoKeysOutcome::Done(result),
             }
         }
-        if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin }; }
+        if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }
         // Os fatos acabaram de ser conferidos, e toda escrita adiante confere de novo antes: essa conferência
         // fecha a leitura do composer, e uma troca de vida no meio não chega a escrever.
         let draft = match self.composer_capture_unverified().await.and_then(|(screen, typed)| Self::composer(&screen, &typed)) {
@@ -1192,6 +1191,16 @@ impl TerminalDriver {
             Ok(false) => return PluginUserOutcome::Fallback,
             Err(e) => return PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Identity, e.0)),
         }
+        // A prontidão pode ter mudado durante a espera do rearm (turno iniciado ou pergunta aberta):
+        // reconfere antes de gravar `writing()` e publicar em `User`.
+        let fresh = match self.verify().await {
+            Ok(f) => f,
+            Err(e) => return PluginUserOutcome::Stop(Self::failed(e, DeliveryStage::Identity)),
+        };
+        if fresh.open_question || !fresh.ready || !fresh.plugin_live || !user_mode(&fresh, text, false) {
+            return PluginUserOutcome::Fallback;
+        }
+        let idle = fresh.idle;
         if self.services.writing().await.is_err() {
             return PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Plugin, "write_journal"));
         }
@@ -1220,13 +1229,19 @@ impl TerminalDriver {
                     if let Err(error) = self.services.abandon_publication(id).await {
                         tracing::warn!(code = error.0, "publicação do plugin não saiu depois da prova pelo transcript");
                     }
-                    return PluginUserOutcome::Accepted(DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, code));
+                    let mut result = DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, code);
+                    result.consumed = idle;
+                    return PluginUserOutcome::Accepted(result);
                 }
             }
         };
         match reply {
             Ok(PluginReply::Unavailable | PluginReply::NotWritten) => PluginUserOutcome::Fallback,
-            Ok(PluginReply::Accepted) => PluginUserOutcome::Accepted(DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, "plugin_accepted")),
+            Ok(PluginReply::Accepted) => {
+                let mut result = DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, "plugin_accepted");
+                result.consumed = idle;
+                PluginUserOutcome::Accepted(result)
+            }
             // Todo `Err` de `services.publish` ocorre antes de enviar ao waiter (`self.check` ou troca de vida):
             // adia sem erguer `terminal_write_barrier`.
             Err(e) => PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Identity, e.0)),
@@ -1738,7 +1753,7 @@ impl TerminalDriver {
 }
 pub enum NoKeysOutcome {
     Done(DeliveryResult),
-    Fallback { allow_plugin: bool },
+    Fallback { allow_plugin: bool, allow_native: bool },
 }
 
 enum PluginUserOutcome {

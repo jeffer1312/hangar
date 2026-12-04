@@ -1325,15 +1325,15 @@ impl Executor {
                             let fast_no_keys=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text)));
                             let fast=if fast_no_keys && let Some(Ok(initial))=facts {
                                 driver.prompt_without_keys(text,&publication,initial).await
-                            }else{input::NoKeysOutcome::Fallback {allow_plugin:true}};
+                            }else{input::NoKeysOutcome::Fallback {allow_plugin:true,allow_native:true}};
                             match fast {
                                 input::NoKeysOutcome::Done(result)=>result,
                                 // Se o caminho sem tecla caiu no fallback (ex.: plugin desconectou ou recusou),
                                 // confere o foco em mod antes de tocar no composer/teclado e relê fatos frescos.
-                                input::NoKeysOutcome::Fallback {allow_plugin}=>match self.focus_guard(root,plugin_live).await {
+                                input::NoKeysOutcome::Fallback {allow_plugin,allow_native}=>match self.focus_guard(root,plugin_live).await {
                                     Some(code)=>DeliveryResult {disposition:input::Disposition::Deferred,stage:input::DeliveryStage::Composer,cleanup:input::Cleanup::NotNeeded,
                                         native:false,message_id:None,code:code.into(),draft:None,consumed:false},
-                                    None=>driver.prompt_after_focus_guard(text,&publication,allow_plugin).await,
+                                    None=>driver.prompt_after_focus_guard(text,&publication,allow_plugin,allow_native).await,
                                 },
                             }
                         },

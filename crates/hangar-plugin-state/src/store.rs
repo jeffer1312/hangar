@@ -471,7 +471,7 @@ impl Store {
                 let stopping = memory.stopping;
                 let s = session(&mut memory, binding)?;
                 if s.publication.is_some() { return Ok(true); }
-                if stopping { return Ok(false); }
+                if stopping || s.ended.is_some() || s.reported.is_some() { return Ok(false); }
                 if s.waiter.as_ref().is_some_and(|w| w.sender.is_some()) { return Ok(true); }
                 let can_rearm = s.ended.is_none()
                     && s.reported.is_none()
@@ -515,7 +515,7 @@ impl Store {
                     if p.receipt.publication_id == request.id { break (p.result.subscribe(), p.deadline); }
                     else { return Ok(PluginReply::Unknown); }
                 }
-                if stopping { return Ok(PluginReply::Unavailable); }
+                if stopping || s.ended.is_some() || s.reported.is_some() { return Ok(PluginReply::Unavailable); }
                 if s.waiter.as_ref().is_none_or(|w| w.sender.is_none()) {
                     // O plugin fecha e reabre o `/pull` logo em seguida; dentro de `REARM_GRACE`, espera a
                     // reconexão em vez de cair no teclado (inclusive quando `send_agent`/`stop_task` consumiu o canal).
@@ -1648,7 +1648,7 @@ mod tests {
         assert_eq!(publish.await.unwrap(), PluginReply::Accepted);
         drop(agent_send);
 
-        // 2) Se o plugin informa outra conversa (`/clear`, `/resume`), `waiter_recent` desliga e o `publish` acorda na hora.
+        // 2) Se o plugin informa outra conversa (`/clear`, `/resume`), `waiter_recent` desliga e o `publish` acorda na hora sem avançar o relógio.
         let (store, binding) = setup();
         drop(store.begin_pull(&binding, pull("i"), Instant::now()).unwrap());
         let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
@@ -1657,7 +1657,26 @@ mod tests {
         switched.session_id = Some("sid-nova".into());
         assert!(store.begin_pull(&binding, switched, Instant::now()).is_err());
         assert_eq!(store.facts(&binding, Instant::now()).unwrap()["waiter_recent"], false);
-        assert_eq!(publish.await.unwrap(), PluginReply::Unavailable);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            publish.as_mut().now_or_never().expect("publish desperta na mudança de conversa sem esperar timeout").unwrap(),
+            PluginReply::Unavailable,
+        );
+
+        // 3) Se `record_state("fim")` encerra a conversa depois de o `/pull` rearmar o sender, `publish` bloqueia o handoff.
+        let (store, binding) = setup();
+        drop(store.begin_pull(&binding, pull("i"), Instant::now()).unwrap());
+        let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
+        assert!(publish.as_mut().now_or_never().is_none());
+        let rearmed = store.begin_pull(&binding, pull("i"), Instant::now()).unwrap();
+        store.record_state(&binding, "fim".into(), None, Instant::now()).unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            publish.as_mut().now_or_never().expect("publish recusa após fim sem entregar ao waiter").unwrap(),
+            PluginReply::Unavailable,
+        );
+        assert!(store.publication_dispatched_at(&binding, "publication-1").unwrap().is_none());
+        drop(rearmed);
     }
 }
 
