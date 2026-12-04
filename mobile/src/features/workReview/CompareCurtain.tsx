@@ -87,7 +87,7 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
         <View style={[styles.card, full && [styles.cardFull, safe]]}>
           <View style={styles.top}>
             <Text style={styles.title} accessibilityRole="header">{item.title}</Text>
-            <Pressable onPress={() => { haptic.selection(); setStageHeight(0); setFull((on) => !on); }} style={styles.iconButton} accessibilityRole="button"
+            <Pressable onPress={() => { haptic.selection(); if (!full) setStageHeight(0); setFull((on) => !on); }} style={styles.iconButton} accessibilityRole="button"
               accessibilityLabel={full ? m.native_video_exit_fullscreen() : m.native_video_fullscreen()}>
               <Icon name={full ? 'Minimize2' : 'Maximize2'} size={18} color={theme.tokens.text.secondary} />
             </Pressable>

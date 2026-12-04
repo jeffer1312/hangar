@@ -10,12 +10,16 @@ const CHROME_W: f32 = 34.;
 /// Altura da janela que não é palco: título, faixa, navegação e respiros.
 const CHROME_H: f32 = 200.;
 const MAX_W: f32 = 980.;
-/// Na tela cheia: a margem mínima que o diálogo do kit guarda e a altura medida de título, faixa e navegação.
-const FULL_EDGE: f32 = 16.;
-const FULL_CHROME_H: f32 = 130.;
+/// Tela cheia: respiro às bordas da janela, espaço entre as faixas e a altura delas (a de cima e a da divisória).
+const FULL_PAD: f32 = 8.;
+const FULL_GAP: f32 = 8.;
+const FULL_CHROME_H: f32 = 24. + 24. + FULL_GAP * 2.;
 
-/// Folga às bordas e altura que não é palco.
-fn margins(full: bool) -> (f32, f32) { if full { (FULL_EDGE, FULL_CHROME_H) } else { (EDGE, CHROME_H) } }
+/// Área útil da janela: sem a sombra que o Linux desenha em volta da janela solta.
+fn dialog_view(window: &Window) -> (f32, f32) {
+    let (view, pad) = (window.viewport_size(), gpui_kit::component::window_paddings(window));
+    (f32::from(view.width - pad.left - pad.right), f32::from(view.height - pad.top - pad.bottom))
+}
 
 pub(super) struct Pair { pub(super) title: String, pub(super) before: String, pub(super) after: String,
     /// Tamanho declarado pelo conector; sem ele, o da imagem de antes.
@@ -28,7 +32,7 @@ pub(super) struct Compare {
     labels: (String, String),
     /// Comparação de uma decisão: sem navegação entre pares.
     single: bool,
-    /// Palco do tamanho da janela, sem o teto de largura.
+    /// Cobrindo a janela inteira, fora do diálogo.
     full: bool,
     /// Posição da divisória, de 0 a 100.
     split: f32,
@@ -38,12 +42,14 @@ pub(super) struct Compare {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Palco que cabe na janela mantendo a proporção da imagem; `full` tira o teto de largura.
+/// Palco que cabe na janela mantendo a proporção da imagem; `full` usa a janela inteira, sem o teto do diálogo.
 pub(super) fn stage_size(viewport: (f32, f32), image: (f32, f32), full: bool) -> (f32, f32) {
-    let (edge, chrome_h) = margins(full);
-    let room = viewport.0 - edge * 2.;
-    let w = (if full { room } else { MAX_W.min(room) } - CHROME_W).max(160.);
-    let max_h = (viewport.1 - chrome_h - edge * 2.).max(120.);
+    let (w, max_h) = if full {
+        (viewport.0 - FULL_PAD * 2., viewport.1 - FULL_PAD * 2. - FULL_CHROME_H)
+    } else {
+        (MAX_W.min(viewport.0 - EDGE * 2.) - CHROME_W, viewport.1 - CHROME_H - EDGE * 2.)
+    };
+    let (w, max_h) = (w.max(160.), max_h.max(120.));
     let h = w * image.1 / image.0.max(1.);
     if h > max_h { (max_h * image.0 / image.1.max(1.), max_h) } else { (w, h) }
 }
@@ -68,15 +74,36 @@ impl Compare {
             let s = i.size(0);
             (s.width.0 as f32, s.height.0 as f32)
         })).unwrap_or((16., 9.));
-        let viewport = window.viewport_size();
-        stage_size((f32::from(viewport.width), f32::from(viewport.height)), image, self.full)
+        stage_size(dialog_view(window), image, self.full)
     }
 
-    /// O diálogo mede o palco no builder, que só roda quando a raiz redesenha.
-    fn toggle_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.full = !self.full;
-        window.refresh();
-        cx.notify();
+    /// Sai do diálogo e a raiz do app passa a desenhar só a cortina, por cima de lista, abas e painel.
+    fn enter_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let me = cx.entity();
+        window.close_dialog(cx);
+        self.full = true;
+        let _ = self.hangar.update(cx, |hangar, cx| { hangar.work_review.full = Some(me); cx.notify(); });
+    }
+
+    /// Volta ao diálogo no mesmo par e com a divisória onde estava.
+    fn leave_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.full = false;
+        let me = cx.entity();
+        // O diálogo devolve o foco a quem estava focado ao abrir: a raiz, não a cortina que sai da tela.
+        let _ = self.hangar.update(cx, |hangar, cx| { hangar.work_review.full = None; hangar.root_focus.focus(window, cx); cx.notify(); });
+        show(me, self.focus.clone(), window, cx);
+    }
+
+    /// Posição e anterior/próxima; sem elas na comparação de uma decisão.
+    fn nav(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let n = self.pairs.len();
+        (!self.single && n > 1).then(|| div().flex().items_center().gap(px(6.)).text_xs().text_color(theme::muted())
+            .child(tr_shared("work_review_position", &[("index", &(self.index + 1).to_string()), ("total", &n.to_string())]))
+            .when(!self.full, |el| el.child(div().flex_1()))
+            .child(Button::new("work-review-curtain-previous").outline().xsmall().label(tr_shared("work_review_previous", &[]))
+                .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))))
+            .child(Button::new("work-review-curtain-next").outline().xsmall().label(tr_shared("work_review_next", &[]))
+                .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx)))))
     }
 
     fn set_split(&mut self, split: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -108,6 +135,7 @@ impl Compare {
         match event.keystroke.key.as_str() {
             "left" if !self.single => self.step(false, window, cx),
             "right" if !self.single => self.step(true, window, cx),
+            "escape" if self.full => self.leave_full(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -121,6 +149,12 @@ fn tag(text: String, right: bool) -> Div {
 
 impl Render for Compare {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // O diálogo fechado devolve o foco a quem o abriu depois da animação; em tela cheia ele volta para cá (Esc, ←/→).
+        // Outro diálogo aberto por cima (atualização, confirmação) fica com o teclado.
+        if self.full && !window.has_active_dialog(cx) && !self.focus.contains_focused(window, cx) {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
         let (w, h) = self.stage(window, cx);
         let (before, after) = self.images(cx);
         let cut = (w * self.split / 100.).round();
@@ -147,29 +181,33 @@ impl Render for Compare {
             .child(div().absolute().top_0().bottom_0().left(px(cut - 1.)).w(px(2.)).bg(theme::accent()))
             .child(tag(self.labels.0.clone(), false))
             .child(tag(self.labels.1.clone(), true));
-        let n = self.pairs.len();
         let full_label = tr(if self.full { "video_exit_fullscreen" } else { "video_fullscreen" });
-        let nav = (!self.single && n > 1).then(|| div().mt(px(8.)).flex().items_center().gap(px(6.)).text_xs().text_color(theme::muted())
-            .child(tr_shared("work_review_position", &[("index", &(self.index + 1).to_string()), ("total", &n.to_string())]))
-            .child(div().flex_1())
-            .child(Button::new("work-review-curtain-previous").outline().xsmall().label(tr_shared("work_review_previous", &[]))
-                .on_click(cx.listener(|this, _, window, cx| this.step(false, window, cx))))
-            .child(Button::new("work-review-curtain-next").outline().xsmall().label(tr_shared("work_review_next", &[]))
-                .on_click(cx.listener(|this, _, window, cx| this.step(true, window, cx)))));
-        div().id("work-review-compare").track_focus(&self.focus).key_context("WorkReviewCompare").on_key_down(cx.listener(Self::on_key))
-            .flex().flex_col()
+        let full_button = Button::new("work-review-curtain-full").ghost().xsmall()
+            .icon(if self.full { IconName::Minimize } else { IconName::Maximize })
+            .tooltip(full_label.clone()).accessibility_label(full_label)
+            .on_click(cx.listener(|this, _, window, cx| if this.full { this.leave_full(window, cx) } else { this.enter_full(window, cx) }));
+        let title = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.pairs[self.index].title.clone());
+        let slider = Slider::new(&self.slider).accessibility_label(tr_shared("work_review_divider_label", &[]))
+            .w_full().bg(theme::accent()).text_color(theme::text());
+        let nav = self.nav(cx);
+        let root = div().id("work-review-compare").track_focus(&self.focus).key_context("WorkReviewCompare").on_key_down(cx.listener(Self::on_key));
+        if self.full {
+            return root.size_full().flex().flex_col().items_center().gap(px(FULL_GAP)).p(px(FULL_PAD))
+                .child(div().w_full().h(px(24.)).flex().items_center().gap_2().text_size(px(13.)).child(title).children(nav).child(full_button))
+                .child(div().flex_1().min_h_0().flex().items_center().justify_center().child(stage))
+                .child(div().w(px(w)).h(px(24.)).flex().items_center().child(slider))
+                .into_any_element();
+        }
+        root.flex().flex_col()
             .child(div().flex().items_center().gap_2().mb(px(10.)).text_size(px(13.))
-                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.pairs[self.index].title.clone()))
-                .child(Button::new("work-review-curtain-full").ghost().xsmall()
-                    .icon(if self.full { IconName::Minimize } else { IconName::Maximize })
-                    .tooltip(full_label.clone()).accessibility_label(full_label)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_full(window, cx))))
+                .child(title)
+                .child(full_button)
                 .child(Button::new("work-review-curtain-close").outline().xsmall().label(tr("close"))
                     .on_click(|_, window, cx| window.close_dialog(cx))))
             .child(stage)
-            .child(div().mt(px(8.)).child(Slider::new(&self.slider).accessibility_label(tr_shared("work_review_divider_label", &[]))
-                .w_full().bg(theme::accent()).text_color(theme::text())))
-            .children(nav)
+            .child(div().mt(px(8.)).child(slider))
+            .children(nav.map(|nav| nav.mt(px(8.))))
+            .into_any_element()
     }
 }
 
@@ -188,14 +226,18 @@ pub(super) fn open(pairs: Vec<Pair>, index: usize, labels: (String, String), sin
         Compare { hangar: owner.downgrade(), pairs, index, labels, single, full: false, split: 50., slider, focus: cx.focus_handle(), stage: None,
             _subscriptions: vec![slide, images] }
     });
+    let focus = compare.read(cx).focus.clone();
+    show(compare, focus, window, cx);
+}
+
+/// O foco vem de quem chama: a cortina pode estar no meio de um `update`, que não deixa ser lida.
+fn show(compare: Entity<Compare>, focus: FocusHandle, window: &mut Window, cx: &mut App) {
     let shown = compare.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
-        let ((w, h), full) = shown.update(cx, |compare, cx| (compare.stage(window, cx), compare.full));
-        let (edge, chrome_h) = margins(full);
-        let top = ((f32::from(window.viewport_size().height) - h - chrome_h) / 2.).max(edge);
+        let (w, h) = shown.update(cx, |compare, cx| compare.stage(window, cx));
+        let top = ((dialog_view(window).1 - h - CHROME_H) / 2.).max(EDGE);
         dialog.w(px(w + CHROME_W)).margin_top(px(top)).close_button(false).child(shown.clone())
     });
-    let focus = compare.read(cx).focus.clone();
     window.defer(cx, move |window, cx| window.focus(&focus, cx));
 }
 
@@ -210,10 +252,10 @@ mod tests {
         // Janela baixa: a altura manda e a largura encolhe na mesma proporção.
         let (w, h) = stage_size((1600., 600.), (1600., 900.), false);
         assert!((w - 625.778).abs() < 0.01 && h == 352., "{w}×{h}");
-        // Tela cheia: a largura vai até a margem do diálogo, sem os 980.
-        assert_eq!(stage_size((1600., 1200.), (1600., 900.), true), (1534., 862.875));
-        // Janela baixa em tela cheia: sobra mais altura que no diálogo comum.
-        assert_eq!(stage_size((1524., 742.), (1600., 900.), true).1, 580.);
+        // Tela cheia: a janela inteira menos o respiro, sem os 980.
+        assert_eq!(stage_size((1600., 1200.), (1600., 900.), true), (1584., 891.));
+        // Janela baixa em tela cheia: a altura manda, com as duas faixas finas fora.
+        assert_eq!(stage_size((1524., 742.), (1600., 900.), true).1, 662.);
     }
 
     #[test]

@@ -61,6 +61,8 @@ pub(super) struct Panel {
     index: usize,
     sending: bool,
     send_error: Option<String>,
+    /// Cortina aberta em tela cheia, desenhada pela raiz no lugar da janela.
+    full: Option<Entity<compare::Compare>>,
     resolved_closed: bool,
     kept_open: bool,
     /// Buscando ou ilegível, o quadro mostra o marcador no lugar.
@@ -81,11 +83,14 @@ impl Default for Panel {
     fn default() -> Self {
         Self { owner: None, seen: None, read: Remote::default(), reading: model::Read::Open, choices: Choices::new(), saving: HashMap::new(), reasons: HashMap::new(), index: 0,
             sending: false, send_error: None, resolved_closed: false, kept_open: false, images: media::MediaCache::with_budget(IMAGE_BUDGET), failed: HashMap::new(), reads: 0, round: 0,
-            advance_seq: 0, strip: ScrollHandle::new(), scroll: ScrollHandle::new() }
+            advance_seq: 0, strip: ScrollHandle::new(), scroll: ScrollHandle::new(), full: None }
     }
 }
 
 impl Panel {
+    /// A cortina em tela cheia, que a raiz desenha no lugar da janela.
+    pub(super) fn full_curtain(&self) -> Option<AnyView> { self.full.clone().map(Into::into) }
+
     fn review(&self) -> Option<&WorkReview> { self.read.ok()?.as_ref().map(|l| &*l.review) }
 
     /// Ler marca a imagem como desenhada neste quadro: o teto não a expulsa.
@@ -251,6 +256,8 @@ impl Hangar {
         panel.read.reset();
         (panel.owner, panel.seen, panel.reading, panel.sending, panel.send_error) = (owner, None, model::Read::Open, false, None);
         panel.advance_seq += 1;
+        // A cortina cheia é da sessão de antes: some junto, sem reabrir o diálogo dela.
+        panel.full = None;
     }
 
     fn load_work_review(&mut self, reading: model::Read, window: &mut Window, cx: &mut Context<Self>) {
