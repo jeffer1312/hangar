@@ -384,10 +384,18 @@ pub async fn week(
         };
         machines.push(serde_json::json!({"id": id, "estado": status}));
     }
-    let contas: Vec<_> = windows.iter().zip(&spent).map(|(w, (_, s))| serde_json::json!({
-        "id": w.identity, "label": w.label, "provedor": w.provider, "pct": w.pct, "reset_ts": w.reset_ts,
-        "inicio_ts": w.start(), "lido_ts": w.read_ts, "uso": s,
-    })).collect();
+    // Sem histórico legível o gráfico fica só com a leitura atual; o resto do cartão continua certo.
+    let history = hangar_quota_history::path(&state.accounts.quota_path());
+    let contas: Vec<_> = windows.iter().zip(&spent).map(|(w, (_, s))| {
+        let historico = hangar_quota_history::series(&history, &w.row, w.reset_ts).unwrap_or_else(|_| {
+            state.diag.report("rust.costs_week_history_unread", "costs_week", "quota_history_unread", "histórico da cota semanal ilegível");
+            Vec::new()
+        });
+        serde_json::json!({
+            "id": w.identity, "label": w.label, "provedor": w.provider, "pct": w.pct, "reset_ts": w.reset_ts,
+            "inicio_ts": w.start(), "lido_ts": w.read_ts, "uso": s, "historico": historico,
+        })
+    }).collect();
     let body = serde_json::json!({"contas": contas, "maquinas": machines, "usd_brl": state.fx.usd_brl()});
     finish(&state, request, "costs_week", Ok(Prepared::Body(body.to_string().into_bytes()))).await
 }

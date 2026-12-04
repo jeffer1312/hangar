@@ -224,7 +224,21 @@ impl QuotaCache {
         }
         crate::runtime::queue::atomic_write(path, &serde_json::to_vec(&self.entries)?)?;
         self.dirty = false;
+        // O histórico é só para o gráfico da semana: falhar nele não pode impedir o cache de cotas.
+        if hangar_quota_history::record(&hangar_quota_history::path(path), &self.week_readings(), super::now()).is_err() {
+            tracing::warn!(code = "quota_history_write_failed", "histórico da cota semanal não gravado");
+        }
         Ok(())
+    }
+
+    /// As leituras boas da janela de 7 dias: `(id, ts, pct, reset_ts)`.
+    fn week_readings(&self) -> Vec<(String, f64, f64, f64)> {
+        self.entries.iter().filter_map(|(id, entry)| {
+            let cota = &entry["cota"];
+            if cota["estado"] != "lida" { return None; }
+            let (pct, reset_ts) = hangar_quota_history::week_window(cota)?;
+            Some((id.clone(), cota["ts"].as_f64()?, pct, reset_ts))
+        }).collect()
     }
 }
 

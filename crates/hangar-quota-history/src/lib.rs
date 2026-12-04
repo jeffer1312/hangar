@@ -1,0 +1,104 @@
+//! As leituras da cota de 7 dias guardadas ao longo da semana, para a tela desenhar a curva do uso. O arquivo fica
+//! ao lado do cache de cotas: `{"<id da linha de cota>": [[ts, pct, reset_ts], ...]}`, só da janela em curso.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+pub const WEEK_SECS: f64 = 7.0 * 86400.0;
+/// Uma leitura a cada 5 min durante a semana inteira.
+const MAX_POINTS: usize = 2016;
+/// O `reset_ts` do Codex sai de "segundos até renovar" e varia alguns segundos entre leituras da mesma janela.
+const SAME_WINDOW_SECS: f64 = 3600.0;
+
+type Doc = BTreeMap<String, Vec<[f64; 3]>>;
+
+pub fn path(quota_cache: &Path) -> PathBuf {
+    quota_cache.with_file_name("cotas-historico.json")
+}
+
+/// A janela de 7 dias da conta inteira numa linha de cota: `(pct, reset_ts)`. A janela por modelo fica de fora.
+pub fn week_window(row: &Value) -> Option<(f64, f64)> {
+    let week = row["janelas"].as_array()?.iter()
+        .find(|w| w["rotulo"] == "7d" && !w["por_modelo"].as_bool().unwrap_or(false))?;
+    Some((week["pct"].as_f64()?, week["reset_ts"].as_f64()?)).filter(|(pct, reset)| pct.is_finite() && reset.is_finite())
+}
+
+/// Arquivo ausente é histórico vazio; ilegível é erro, nunca vazio: a próxima gravação apagaria a semana.
+fn load(path: &Path) -> io::Result<Doc> {
+    match hangar_core::fs::read_replaced(path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Doc::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Acrescenta as leituras novas (`(id, ts, pct, reset_ts)`) e tira as das janelas que já renovaram. Leitura com o
+/// mesmo `ts` da última é a mesma leitura guardada no cache e não entra de novo.
+// ponytail: sem trava de arquivo, o único escritor é o servidor com a trava do cache de cotas.
+pub fn record(path: &Path, readings: &[(String, f64, f64, f64)], now: f64) -> io::Result<()> {
+    let mut doc = load(path)?;
+    let mut changed = false;
+    for (id, ts, pct, reset_ts) in readings {
+        if ![*ts, *pct, *reset_ts].iter().all(|v| v.is_finite()) { continue; }
+        let points = doc.entry(id.clone()).or_default();
+        if points.last().is_some_and(|last| last[0] >= *ts) { continue; }
+        points.push([*ts, *pct, *reset_ts]);
+        changed = true;
+    }
+    for points in doc.values_mut() {
+        let before = points.len();
+        points.retain(|p| p[2] > now);
+        if points.len() > MAX_POINTS { points.drain(..points.len() - MAX_POINTS); }
+        changed |= points.len() != before;
+    }
+    let before = doc.len();
+    doc.retain(|_, points| !points.is_empty());
+    changed |= doc.len() != before;
+    if !changed { return Ok(()); }
+    let bytes = serde_json::to_vec(&doc).map_err(io::Error::other)?;
+    hangar_core::fs::atomic_write(path, &bytes)
+}
+
+/// As leituras `(ts, pct)` da janela que renova em `reset_ts`, em ordem.
+pub fn series(path: &Path, id: &str, reset_ts: f64) -> io::Result<Vec<(f64, f64)>> {
+    let doc = load(path)?;
+    Ok(doc.get(id).into_iter().flatten()
+        .filter(|p| (p[2] - reset_ts).abs() < SAME_WINDOW_SECS && p[0] >= reset_ts - WEEK_SECS)
+        .map(|p| (p[0], p[1]))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn keeps_each_reading_once_and_drops_renewed_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cotas-historico.json");
+        record(&file, &[("claude:/a".into(), 100.0, 10.0, 1000.0), ("claude:/b".into(), 100.0, 5.0, 150.0)], 120.0).unwrap();
+        record(&file, &[("claude:/a".into(), 100.0, 10.0, 1000.0), ("claude:/a".into(), 200.0, 12.0, 1000.5)], 160.0).unwrap();
+        assert_eq!(series(&file, "claude:/a", 1000.0).unwrap(), vec![(100.0, 10.0), (200.0, 12.0)]);
+        assert!(series(&file, "claude:/b", 150.0).unwrap().is_empty(), "a janela de /b renovou em 150");
+        assert!(series(&file, "claude:/a", 1000.0 + WEEK_SECS).unwrap().is_empty(), "outra janela não mistura");
+    }
+
+    #[test]
+    fn an_unreadable_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cotas-historico.json");
+        std::fs::write(&file, b"{").unwrap();
+        assert!(record(&file, &[("x".into(), 1.0, 1.0, 9.0)], 0.0).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{");
+    }
+
+    #[test]
+    fn picks_the_whole_account_week() {
+        let row = json!({"janelas": [{"rotulo":"7d","pct":40.0,"reset_ts":9.0,"por_modelo":true}, {"rotulo":"5h","pct":1.0,"reset_ts":2.0}, {"rotulo":"7d","pct":30.0,"reset_ts":9.0}]});
+        assert_eq!(week_window(&row), Some((30.0, 9.0)));
+    }
+}
