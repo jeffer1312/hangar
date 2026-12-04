@@ -27,7 +27,6 @@ pub(super) enum Tone {
     Neutral,
 }
 
-/// Ícone opcional de um selo semântico ou alerta.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BadgeIcon {
     #[default]
@@ -38,7 +37,6 @@ pub(super) enum BadgeIcon {
     Spinner,
 }
 
-/// Ícone opcional de botão de ação.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ActionIcon {
     #[default]
@@ -50,7 +48,6 @@ pub(super) enum ActionIcon {
     Dot,
 }
 
-/// Estilo visual de um botão de ação.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ActionVariant {
     Primary,

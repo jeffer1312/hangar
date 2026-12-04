@@ -64,15 +64,12 @@ impl StripSpec {
 /// Lê o primeiro marcador `hangar:strip:v1:` filho direto de um `Box` visível que pertença a um
 /// único mod (recusa wrapper que envolve `{next}` com nó `engine`, evitando engolir outros mods).
 pub(super) fn parse_direct(host: &Value) -> Option<StripSpec> {
-    if host["type"] != "Box" || host["props"]["display"] == "none" || contains_engine(host) {
+    if host["type"] != "Box" || host["props"]["display"] == "none" {
         return None;
     }
-    for child in children(host) {
-        if let Some(spec) = parse_marker(child) {
-            return Some(spec);
-        }
-    }
-    None
+    // Roda em todo Box da faixa a cada quadro: a subárvore só é percorrida quando há marcador.
+    let spec = children(host).iter().find_map(parse_marker)?;
+    (!contains_engine(host)).then_some(spec)
 }
 
 /// Renderiza a faixa estruturada nativa preservando os cliques dos `Button` reais da subárvore.
