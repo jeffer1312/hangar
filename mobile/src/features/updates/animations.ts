@@ -54,10 +54,12 @@ import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
 import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
+import { WeekLimitAnimation } from './WeekLimitAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
   'kimi-permissions': KimiPermissionsAnimation,
+  'limite-semanal': WeekLimitAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
   'termos-antigravity': AntigravityTermsAnimation,

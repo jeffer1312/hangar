@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub const VERSION: &str = "claude:12";
+pub const VERSION: &str = "claude:13";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ClaudeFold {
@@ -25,13 +25,15 @@ pub struct ClaudeFold {
     responses: IndexMap<ResponseKey, UsageRow>,
     after_compaction: IndexSet<ResponseKey>,
     compacted: bool,
+    /// O fork começa com a cópia da última resposta do pai, já contada no transcript dele.
+    fork_head: bool,
     accumulator: Accumulator,
 }
 
 impl ClaudeFold {
     pub fn new(session_id: String, subagent: bool, usage_subagent: bool) -> Self {
         Self { session_id, subagent, usage_subagent, number: 0, responses: IndexMap::new(),
-            after_compaction: IndexSet::new(), compacted: false, accumulator: Accumulator::default() }
+            after_compaction: IndexSet::new(), compacted: false, fork_head: false, accumulator: Accumulator::default() }
     }
 
     fn costs(&self) -> Vec<UsageRow> {
@@ -76,9 +78,15 @@ impl Fold for ClaudeFold {
         self.number += 1;
         // Uma só varredura vetorizada no lugar de uma comparação por posição para cada termo.
         static RELEVANT: OnceLock<regex::bytes::Regex> = OnceLock::new();
-        let relevant = RELEVANT.get_or_init(|| regex::bytes::Regex::new(r#""(?:usage|user|attachment|compact_boundary)""#).unwrap());
+        let relevant = RELEVANT.get_or_init(|| regex::bytes::Regex::new(r#""(?:usage|user|attachment|compact_boundary|fork-context-ref)""#).unwrap());
         if !relevant.is_match(raw) { return; }
         let Some(d) = decode(raw) else { return };
+        match text(&d, "type") {
+            Some("fork-context-ref") => { self.fork_head = true; return; }
+            Some("user") => self.fork_head = false,
+            _ if self.fork_head => return,
+            _ => {}
+        }
         let when = text(&d, "timestamp").and_then(LocalTs::from_iso);
         let msg = d.get("message").and_then(Value::as_object);
         let model = msg.and_then(|m| text(m, "model"));
