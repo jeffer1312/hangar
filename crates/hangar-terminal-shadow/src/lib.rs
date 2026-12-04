@@ -78,6 +78,9 @@ pub struct ShadowScreen {
     revision: u64,
     /// Semeada dentro da tela alternativa: o buffer principal está vazio até sair e re-semear.
     seeded_in_alternate: bool,
+    /// Tela alternativa ativa enquanto o tmux ainda mantém linhas no scrollback da tela principal
+    /// (a grade alternativa do Alacritty não guarda esse histórico).
+    alt_screen_has_history: bool,
 }
 
 impl ShadowScreen {
@@ -97,6 +100,7 @@ impl ShadowScreen {
             scrollback,
             revision: 0,
             seeded_in_alternate: false,
+            alt_screen_has_history: false,
         }
     }
 
@@ -132,6 +136,7 @@ impl ShadowScreen {
             self.parser.advance(&mut self.term, b"\x1b[?1049h");
         }
         let body = history_styled.strip_suffix('\n').unwrap_or(history_styled);
+        self.alt_screen_has_history = alternate && !body.is_empty() && body.split('\n').count() > rows;
         if !body.is_empty() {
             let mut lines = body.split('\n').peekable();
             while let Some(line) = lines.next() {
@@ -192,8 +197,18 @@ impl ShadowScreen {
             };
         }
         let was_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let prev_history = self.term.grid().history_size();
         self.parser.advance(&mut self.term, bytes);
         let now_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        if !was_alt && now_alt {
+            let scrolled_before_alt = bytes
+                .windows(3)
+                .position(|w| w == b"\x1b[?")
+                .is_some_and(|i| bytes[..i].contains(&b'\n'));
+            self.alt_screen_has_history = prev_history > 0 || scrolled_before_alt;
+        } else if was_alt && !now_alt {
+            self.alt_screen_has_history = false;
+        }
         let needs_resync = if self.seeded_in_alternate && was_alt && !now_alt {
             self.seeded_in_alternate = false;
             true
@@ -229,6 +244,18 @@ impl ShadowScreen {
 
     pub fn dimensions(&self) -> (usize, usize) {
         (self.cols, self.rows)
+    }
+
+    pub fn history_size(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
+    /// Verdadeiro quando o pedido exige linhas de histórico na tela alternativa mas a grade
+    /// alternativa do Alacritty não guarda o scrollback mantido pelo tmux.
+    pub fn missing_alt_history(&self, requested_lines: u32) -> bool {
+        requested_lines > 0
+            && self.term.mode().contains(TermMode::ALT_SCREEN)
+            && self.alt_screen_has_history
     }
 
     /// Exporta até `history_lines` linhas de histórico mais o viewport visível,
@@ -686,5 +713,31 @@ mod tests {
         assert!(!rep.feed("a\u{0301}".as_bytes()).budget_exceeded);
         let rep_cmd = format!("\x1b[{}b", MAX_ZEROWIDTH_PER_CELL + 4);
         assert!(rep.feed(rep_cmd.as_bytes()).budget_exceeded);
+    }
+
+    #[test]
+    fn missing_alt_history_flags_only_alt_screen_with_scrollback_and_history_request() {
+        // Semeadura em tela alternativa sem histórico não precisa de fallback.
+        let mut clean_alt = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(clean_alt.seed(10, 2, 0, 0, true, SeedModes::default(), "alt1\nalt2"));
+        assert!(!clean_alt.missing_alt_history(200));
+        assert!(!clean_alt.missing_alt_history(0));
+
+        // Semeadura em tela alternativa com histórico acima do viewport sinaliza fallback para `lines > 0`,
+        // mas mantém a leitura somente do viewport (`lines == 0`) em memória.
+        let mut seeded_alt = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(seeded_alt.seed(10, 2, 0, 0, true, SeedModes::default(), "h0\nh1\nalt1\nalt2"));
+        assert!(seeded_alt.missing_alt_history(200));
+        assert!(!seeded_alt.missing_alt_history(0));
+
+        // Entrada na tela alternativa via delta após gerar scrollback também sinaliza fallback até sair.
+        let mut delta_alt = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(delta_alt.seed(10, 2, 0, 1, false, SeedModes::default(), "h0\nh1\nv0\nv1"));
+        assert!(delta_alt.history_size() >= 2);
+        delta_alt.feed(b"\x1b[?1049hALT");
+        assert!(delta_alt.missing_alt_history(200));
+        assert!(!delta_alt.missing_alt_history(0));
+        delta_alt.feed(b"\x1b[?1049l");
+        assert!(!delta_alt.missing_alt_history(200));
     }
 }

@@ -5674,7 +5674,9 @@ não usa nada de dentro do `hangar-server`; o servidor só o liga (rota, estado)
 `hangar-core`, o que precisava de algo de lá entrava no `hangar-server` com a saída registrada no
 plano. Com o `hangar-core` criado (PR #330), todo módulo novo nasce como crate próprio sobre ele, e
 o que precisar do `hangar-server` desce antes para o `hangar-core` ou vira trait no core que o
-servidor implementa. Nenhum crate depende do `hangar-server`: ele é
+servidor implementa. Exceções registradas como crates folha sem `hangar-core`: `hangar-connect-client`,
+`hangar-local-server` (compartilhados com o `desktop-native`) e `hangar-terminal-shadow` (encapsula
+apenas o modelo VT100 puro sobre `alacritty_terminal`, sem domínio do servidor). Nenhum crate depende do `hangar-server`: ele é
 o topo, que monta o `AppState`, as rotas e o `main.rs`. Crate novo entra em `members` e em
 `[workspace.dependencies]` de `crates/Cargo.toml`, herda `version`/`edition` do workspace e repete
 as features de `serde`, `serde_json` e `tokio` que o `hangar-server` declara (sem isso, compilar

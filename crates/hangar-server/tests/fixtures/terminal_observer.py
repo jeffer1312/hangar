@@ -65,9 +65,9 @@ for n, line in enumerate(sys.stdin, 1):
     if n == 2 and mode != 'output-after-info':
         sys.stdout.write('%output %9 wrong-pane\n%output %3 \\033[6n\n')
     columns, rows = (1024, 512) if mode == 'dimensions' else ((21, 4) if mode == 'resize' and n == 6 else (20, 4))
-    cursor_x = 7 if mode == 'output-after-info' and n >= 4 else 0
+    cursor_x = 7 if mode == 'output-after-info' and n >= 5 else 0
     pane_body = 'drifted\n\n\n\n' if mode == 'output-after-info' else 'ready\n\n\n\n'
-    if mode == 'output-after-info' and wrapped and n in (2, 5):
+    if mode == 'output-after-info' and wrapped and n in (2, 6):
         mid_body = f'%3\t{name}\t{columns}\t{rows}\t{cursor_x}\t0\t0\n' if command.startswith('display-message') else pane_body
         tail_output = '%output %3 drifted\n' if n == 2 else '%output %3 !\n'
         sys.stdout.write(

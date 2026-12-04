@@ -607,21 +607,46 @@ async fn output_queued_after_info_forces_reseed_before_next_delta() {
     let pool = TerminalPool::with_program(program, None, Limits::default());
     pool.acquire(request("state")).await.unwrap();
     // 1.ª captura: `%output %3 drifted` chega no mesmo read logo após `HG_END` de `info()`.
+    // Como a semeadura ficou suja, esta chamada cai na captura direta (2.º `capture-pane`) sem renderizar a sombra inconsistente.
     let first = pool.capture(request("state")).await.unwrap();
     assert_eq!(first.text, "drifted\n\n\n\n");
     let after_first = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(after_first.matches("capture-pane ").count(), 1);
-    // 2.ª leitura via `capture_shadow`: a semeadura anterior ficou marcada como suja, então re-semeia
+    assert_eq!(after_first.matches("capture-pane ").count(), 2);
+    // 2.ª leitura via `capture_shadow`: a sombra continua marcada como suja, então re-semeia
     // com o cursor atualizado (7, 0) antes de aceitar deltas.
     let reseeded = pool.capture_shadow(request("state")).await.unwrap();
     assert_eq!(reseeded.text, "drifted\n\n\n\n");
     let after_reseed = std::fs::read_to_string(&log).unwrap();
-    assert_eq!(after_reseed.matches("capture-pane ").count(), 2, "saída enfileirada após info() precisa forçar re-seed");
+    assert_eq!(after_reseed.matches("capture-pane ").count(), 3, "saída enfileirada após info() precisa forçar re-seed");
     // 3.ª leitura via `capture_shadow`: aplica o `%output %3 !` pós-reseed no cursor (7, 0) sem novo `capture-pane`.
     let with_delta = pool.capture_shadow(request("state")).await.unwrap();
     assert_eq!(with_delta.text, "drifted!\n\n\n\n");
     let after_delta = std::fs::read_to_string(&log).unwrap();
     assert_eq!(after_delta.len(), after_reseed.len(), "após re-seed limpo, delta entra em memória sem comandos tmux");
+    pool.release("state").await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn respawn_pane_clear_history_and_alt_screen_scrollback_match_tmux() {
+    let server = IsolatedTmux::new();
+    let pool = server.pool();
+    server.run(&["respawn-pane", "-k", "-t", "=fixture:", "python3 -u -c 'import sys,time; [print(f\"hist-{i}\") for i in range(40)]; print(\"MARK_READY\"); time.sleep(30)'"]);
+    let r = request("state");
+    let seeded = server.await_text(&pool, &r, "MARK_READY").await;
+    assert!(seeded.contains("hist-0"), "{seeded}");
+
+    // `clear-history` limpa o scrollback fora do PTY; `capture()` detecta queda em `#{history_size}` e re-semeia.
+    server.run(&["clear-history", "-t", "=fixture:"]);
+    let after_clear = pool.capture(r.clone()).await.unwrap().text;
+    assert!(!after_clear.contains("hist-0"), "histórico apagado não pode reaparecer: {after_clear}");
+    assert_eq!(after_clear, server.run(&["capture-pane", "-p", "-t", "=fixture:", "-S", "-200"]));
+
+    // `respawn-pane` mantém o ID e a geometria mas troca o PID; `capture()` invalida a sombra pelo PID.
+    server.run(&["respawn-pane", "-k", "-t", "=fixture:", "python3 -u -c 'import sys,time; [print(f\"alt-hist-{i}\") for i in range(40)]; sys.stdout.write(\"\\x1b[?1049hALT_BODY\"); sys.stdout.flush(); time.sleep(30)'"]);
+    let after_respawn = server.await_text(&pool, &r, "ALT_BODY").await;
+    assert!(after_respawn.contains("alt-hist-0"), "scrollback acima da tela alternativa deve ser preservado: {after_respawn}");
+    assert_eq!(after_respawn, server.run(&["capture-pane", "-p", "-t", "=fixture:", "-S", "-200"]));
     pool.release("state").await.unwrap();
 }
 

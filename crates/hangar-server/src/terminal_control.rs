@@ -359,47 +359,21 @@ impl TerminalPool {
     pub async fn subscribe_by_session(&self, name: &str, target: &str) -> Option<watch::Receiver<u64>> {
         if cfg!(windows) { return None; }
         let entries = self.entries.lock().await;
-        if let Some((_, entry)) = entries.actors.iter()
-            .find(|(k, e)| !e.tx.is_closed() && k.name == name && k.target == target)
-        {
-            return Some(entry.changes.clone());
-        }
-        if !pane_id(target) {
-            return None;
-        }
-        // Quando o `Monitor` observa por `=nome:` e só há esse observador na sessão, assina-o.
-        let session_target = format!("={name}:");
-        let mut matches = entries.actors.iter()
-            .filter(|(k, e)| !e.tx.is_closed() && k.name == name);
-        let first = matches.next()?;
-        if matches.next().is_none() && first.0.target == session_target {
-            Some(first.1.changes.clone())
-        } else {
-            None
-        }
+        select_actor(&entries.actors, name, target).map(|entry| entry.changes.clone())
     }
     /// Lê a tela-sombra já ativa em RAM para `(name, pane, expected_created)` sem abrir observador nem registrar consumidor.
     /// Devolve `None` quando não há observador pronto, quando o pane/vida não coincide ou quando a sombra está suja.
     pub async fn peek_shadow(&self, name: &str, pane: &str, expected_created: u64, lines: u32, colors: bool, join: bool) -> Option<(String, u64)> {
         if cfg!(windows) || expected_created == 0 || lines as usize > DEFAULT_SCROLLBACK { return None; }
-        let candidates: Vec<mpsc::Sender<Request>> = {
+        let tx = {
             let entries = self.entries.lock().await;
-            let mut matched: Vec<_> = entries.actors.iter()
-                .filter(|(k, e)| !e.tx.is_closed() && k.name == name)
-                .collect();
-            matched.sort_by_key(|(k, _)| usize::from(k.target != pane));
-            matched.into_iter().map(|(_, e)| e.tx.clone()).collect()
-        };
-        for tx in candidates {
-            let (reply, receive) = oneshot::channel();
-            if tx.try_send(Request::PeekShadow { pane: pane.to_owned(), expected_created, lines, colors, join, reply }).is_err() {
-                continue;
-            }
-            if let Ok(Ok(Some(hit))) = timeout(Duration::from_millis(100), receive).await {
-                return Some(hit);
-            }
+            select_actor(&entries.actors, name, pane).map(|entry| entry.tx.clone())
+        }?;
+        let (reply, receive) = oneshot::channel();
+        if tx.try_send(Request::PeekShadow { pane: pane.to_owned(), expected_created, lines, colors, join, reply }).is_err() {
+            return None;
         }
-        None
+        timeout(Duration::from_millis(100), receive).await.ok()?.ok()?
     }
     /// Adquire o observador e devolve o canal `watch` acordado a cada delta de `%output` ou mudança de layout.
     pub async fn watch(&self, request: CaptureRequest) -> Result<watch::Receiver<u64>> {
@@ -462,6 +436,27 @@ fn validate(r: &CaptureRequest) -> Result<()> {
     }
     Ok(())
 }
+/// Política única de seleção de ator usada por `peek_shadow` e `subscribe_by_session`,
+/// garantindo que a leitura em RAM e a assinatura do `watch` acompanhem o mesmo observador.
+fn select_actor<'a>(actors: &'a HashMap<Key, ActorEntry>, name: &str, target: &str) -> Option<&'a ActorEntry> {
+    if let Some((_, entry)) = actors.iter()
+        .find(|(k, e)| !e.tx.is_closed() && k.name == name && k.target == target)
+    {
+        return Some(entry);
+    }
+    if !pane_id(target) {
+        return None;
+    }
+    let session_target = format!("={name}:");
+    let mut matches = actors.iter().filter(|(k, e)| !e.tx.is_closed() && k.name == name);
+    let first = matches.next()?;
+    if matches.next().is_none() && first.0.target == session_target {
+        Some(first.1)
+    } else {
+        None
+    }
+}
+
 fn quote(value: &str) -> String { format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")) }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -469,17 +464,19 @@ struct PaneInfo { id: String, name: String, columns: usize, rows: usize, cursor_
     /// `session_created` e `pane_pid`, quando o multiplexador os devolveu inteiros.
     life: Option<(u64, i64)>,
     /// Modos e região de rolagem reportados pelo tmux (opcionais para compatibilidade com stubs de 7/9 campos).
-    modes: SeedModes }
+    modes: SeedModes,
+    /// Linhas atuais no scrollback do tmux (`#{history_size}`), quando reportadas.
+    history_size: Option<usize> }
 impl PaneInfo {
     fn parse(text: &str, name: &str) -> Result<Self> {
         let fields: Vec<_> = text.trim_end_matches('\n').split('\t').collect();
-        // Os campos após os 7 básicos são acréscimo (identidade + modos): stubs antigos seguem aceitos.
-        if !matches!(fields.len(), 7 | 9 | 14) || !pane_id(fields[0]) || fields[1] != name || !matches!(fields[6], "0" | "1") {
+        // Os campos após os 7 básicos são acréscimo (identidade + modos + histórico): stubs antigos seguem aceitos.
+        if !matches!(fields.len(), 7 | 9 | 14 | 15) || !pane_id(fields[0]) || fields[1] != name || !matches!(fields[6], "0" | "1") {
             return Err(TerminalError("invalid terminal metadata"));
         }
         let number = |index: usize| fields[index].parse::<usize>().map_err(|_| TerminalError("invalid terminal metadata"));
         let life = fields.get(7).and_then(|created| created.parse().ok()).zip(fields.get(8).and_then(|pid| pid.parse().ok()));
-        let modes = if fields.len() == 14 {
+        let modes = if fields.len() >= 14 {
             SeedModes {
                 origin: fields[9] == "1",
                 scroll_region: fields[10].parse::<usize>().ok().zip(fields[11].parse::<usize>().ok()),
@@ -489,7 +486,8 @@ impl PaneInfo {
         } else {
             SeedModes::default()
         };
-        let info = Self { id: fields[0].into(), name: fields[1].into(), columns: number(2)?, rows: number(3)?, cursor_x: number(4)?, cursor_y: number(5)?, alternate: fields[6] == "1", life, modes };
+        let history_size = fields.get(14).and_then(|value| value.parse::<usize>().ok());
+        let info = Self { id: fields[0].into(), name: fields[1].into(), columns: number(2)?, rows: number(3)?, cursor_x: number(4)?, cursor_y: number(5)?, alternate: fields[6] == "1", life, modes, history_size };
         if info.columns == 0 || info.rows == 0 || info.cursor_x > info.columns || info.cursor_y >= info.rows { return Err(TerminalError("invalid terminal cursor")); }
         Ok(info)
     }
@@ -525,6 +523,7 @@ struct Observer {
     explicit_pane: bool,
     limits: Limits,
     shadow: Option<ShadowScreen>,
+    shadow_life: Option<(u64, i64)>,
     shadow_dirty: bool,
     shadow_disabled: bool,
     seed_phase: SeedPhase,
@@ -545,8 +544,8 @@ impl Observer {
         let stdout = child.stdout.take().unwrap();
         let mut observer = Self {
             child, stdin, stdout, parser: ControlParser::with_shadow(), events: VecDeque::new(),
-            pane: None, explicit_pane: pane_id(&key.target), limits, shadow: None, shadow_dirty: true,
-            shadow_disabled: false, seed_phase: SeedPhase::Idle, paused_pane: false, changes,
+            pane: None, explicit_pane: pane_id(&key.target), limits, shadow: None, shadow_life: None,
+            shadow_dirty: true, shadow_disabled: false, seed_phase: SeedPhase::Idle, paused_pane: false, changes,
         };
         let initialized = timeout(observer.limits.startup, observer.frame()).await
             .map_err(|_| TerminalError("terminal startup timeout")).and_then(|r| r);
@@ -718,7 +717,7 @@ impl Observer {
     }
     async fn info(&mut self, key: &Key) -> Result<(PaneInfo, bool)> {
         let (text, dirty) = self.command_inner(format!(
-            "display-message -p -t {} \"#{{pane_id}}\\t#{{session_name}}\\t#{{pane_width}}\\t#{{pane_height}}\\t#{{cursor_x}}\\t#{{cursor_y}}\\t#{{alternate_on}}\\t#{{session_created}}\\t#{{pane_pid}}\\t#{{origin_flag}}\\t#{{scroll_region_upper}}\\t#{{scroll_region_lower}}\\t#{{insert_flag}}\\t#{{wrap_flag}}\"\n",
+            "display-message -p -t {} \"#{{pane_id}}\\t#{{session_name}}\\t#{{pane_width}}\\t#{{pane_height}}\\t#{{cursor_x}}\\t#{{cursor_y}}\\t#{{alternate_on}}\\t#{{session_created}}\\t#{{pane_pid}}\\t#{{origin_flag}}\\t#{{scroll_region_upper}}\\t#{{scroll_region_lower}}\\t#{{insert_flag}}\\t#{{wrap_flag}}\\t#{{history_size}}\"\n",
             quote(&key.target)
         ), CommandTrack::AfterMiddle).await?;
         let info = PaneInfo::parse(&text, &key.name)?;
@@ -739,6 +738,9 @@ impl Observer {
             return Ok(None);
         }
         let Some(shadow) = self.shadow.as_ref() else { return Ok(None); };
+        if shadow.missing_alt_history(lines) {
+            return Ok(None);
+        }
         let text = shadow.render(lines, colors, join);
         let rev = *self.changes.borrow();
         Ok(Some((text, rev)))
@@ -746,8 +748,15 @@ impl Observer {
     async fn capture_shadow(&mut self, key: &Key, request: CaptureRequest) -> Result<CaptureResult> {
         let drained = self.drain_pending().await?;
         let within_budget = request.lines as usize <= DEFAULT_SCROLLBACK;
-        if drained && !self.shadow_disabled && within_budget && !self.paused_pane && !self.shadow_dirty && self.shadow.is_some() && self.pane.is_some() {
-            let shadow = self.shadow.as_ref().unwrap();
+        if drained
+            && !self.shadow_disabled
+            && within_budget
+            && !self.paused_pane
+            && !self.shadow_dirty
+            && self.pane.is_some()
+            && let Some(shadow) = self.shadow.as_ref()
+            && !shadow.missing_alt_history(request.lines)
+        {
             let pane = self.pane.as_ref().and_then(PaneInfo::identity);
             let text = shadow.render(request.lines, request.colors, request.join);
             let analysis = terminal_state::analyze(&text);
@@ -773,20 +782,26 @@ impl Observer {
         self.pane = Some(info.clone());
         let pane = info.identity();
         let within_budget = request.lines as usize <= DEFAULT_SCROLLBACK;
-        let shadow_matches = self.shadow.as_ref().is_some_and(|s| s.dimensions() == (info.columns, info.rows))
+        let alt_needs_direct = info.alternate && request.lines > 0 && info.history_size.is_some_and(|h| h > 0);
+        let shadow_matches = self.shadow.as_ref().is_some_and(|s| {
+                s.dimensions() == (info.columns, info.rows)
+                    && !s.missing_alt_history(request.lines)
+                    && info.history_size.is_none_or(|h| h >= s.history_size())
+            })
+            && self.shadow_life == info.life
             && prev_alternate == Some(info.alternate)
             && prev_modes == Some(info.modes);
-        if within_budget && !self.shadow_disabled && !self.shadow_dirty && shadow_matches {
+        if within_budget && !self.shadow_disabled && !self.shadow_dirty && !alt_needs_direct && shadow_matches {
             let shadow = self.shadow.as_ref().unwrap();
             let text = shadow.render(request.lines, request.colors, request.join);
             let analysis = terminal_state::analyze(&text);
             let shadow_revision = *self.changes.borrow();
             return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
         }
-        if within_budget && !self.shadow_disabled {
+        if within_budget && !self.shadow_disabled && !alt_needs_direct {
             // Qualquer `%output`/`%pause`/aviso entre o quadro de `info()` (incluindo eventos
-            // já enfileirados após seu `HG_END`) e o `HG_END` do `capture-pane` marca `dirty`,
-            // evitando reutilizar cursor/modos obsoletos no próximo delta.
+            // já enfileirados após seu `HG_END`) e o `HG_END` do `capture-pane` marca `dirty`:
+            // não devolve esta captura pela sombra inconsistente e mantém o re-seed pendente.
             let (seeded_text, dirty) = self.command_inner(format!(
                 "capture-pane -p -e -J -t {} -S -{}\n",
                 quote(&info.id),
@@ -797,16 +812,27 @@ impl Observer {
             });
             let ok = shadow.seed(info.columns, info.rows, info.cursor_x, info.cursor_y, info.alternate, info.modes, &seeded_text);
             if ok {
-                self.shadow_dirty = dirty;
-                let text = shadow.render(request.lines, request.colors, request.join);
-                self.notify_change();
-                let shadow_revision = *self.changes.borrow();
-                let analysis = terminal_state::analyze(&text);
-                return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
+                if !dirty && !shadow.missing_alt_history(request.lines) {
+                    self.shadow_dirty = false;
+                    self.shadow_life = info.life;
+                    let text = shadow.render(request.lines, request.colors, request.join);
+                    self.notify_change();
+                    let shadow_revision = *self.changes.borrow();
+                    let analysis = terminal_state::analyze(&text);
+                    return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
+                }
+                if !dirty {
+                    self.shadow_dirty = false;
+                    self.shadow_life = info.life;
+                } else {
+                    self.shadow_dirty = true;
+                }
+            } else {
+                self.shadow = None;
+                self.shadow_life = None;
+                self.shadow_disabled = true;
+                self.shadow_dirty = true;
             }
-            self.shadow = None;
-            self.shadow_disabled = true;
-            self.shadow_dirty = true;
         }
         let text = self.command(format!("capture-pane -p {}{}-t {} -S -{}\n", if request.colors { "-e " } else { "" }, if request.join { "-J " } else { "" }, quote(&info.id), request.lines)).await?;
         let shadow_revision = *self.changes.borrow();
@@ -814,7 +840,7 @@ impl Observer {
         Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision })
     }
     async fn stop(&mut self) {
-        self.pane = None; self.shadow = None; self.events.clear();
+        self.pane = None; self.shadow = None; self.shadow_life = None; self.events.clear();
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
     }
