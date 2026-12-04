@@ -353,6 +353,7 @@ impl Hangar {
     /// Nova conexão: nada do servidor anterior fica na tela, e a cotação é pedida para os custos.
     pub(super) fn reset_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.device = Device::new(window, cx);
+        self.status_feed_reset();
         self.sync_channel_update_guard(cx);
         self.load_rate(cx);
     }

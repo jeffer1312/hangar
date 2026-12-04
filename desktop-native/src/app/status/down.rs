@@ -240,8 +240,8 @@ pub(crate) fn silent_for(elapsed: Duration) -> String {
 }
 
 /// O servidor selecionado está fora do ar. A lista também cai com 503 quando só os fatos dela falharam: de outra
-/// máquina, só a conexão do retrato que também falhou confirma. `stream` é `None` sem essa conexão aberta (página
-/// fechada), e então de outra máquina não se sabe; aberta, `Some(falhou)`.
+/// máquina, só a conexão do retrato que também falhou confirma. `stream` é `None` sem essa conexão aberta (convite ou
+/// janela na bandeja), e então de outra máquina não se sabe; aberta, `Some(falhou)`.
 pub(super) fn is_down(list_online: bool, list_error: bool, loopback: bool, stream: Option<bool>) -> bool {
     !list_online && list_error && (loopback || stream == Some(true))
 }
@@ -342,20 +342,20 @@ where F: Fn(DeviceReply) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> +
 
 impl Hangar {
     /// O servidor selecionado não responde (`is_down`).
-    fn server_down(&self) -> bool {
+    pub(in crate::app) fn server_down(&self) -> bool {
         let Some(api) = &self.api else { return false };
-        let page = &self.device.status;
-        is_down(self.list_online, self.list_error.is_some(), api.is_loopback(), page.stream.as_ref().map(|_| page.stream_failed))
+        is_down(self.list_online, self.list_error.is_some(), api.is_loopback(), self.status_feed.reach())
     }
 
-    /// Abre ou fecha a queda pelo estado da lista. Chamado no desenho da navegação e da página.
-    pub(super) fn status_down_sync(&mut self) {
+    /// Abre ou fecha a queda pelo estado da lista e da conexão do retrato; devolve se abriu ou fechou. Chamado a cada
+    /// evento da lista e do retrato, e no desenho da navegação e da página.
+    pub(in crate::app) fn status_down_sync(&mut self) -> bool {
         let wanted = self.api.as_ref().filter(|_| self.server_down()).map(|api| (api.identity(), api.is_loopback()));
         let open = self.device.status.down.as_ref().map(|down| down.key.clone());
         match (wanted, open) {
-            (None, None) => {}
+            (None, None) => return false,
             (None, Some(_)) => self.device.status.down = None,
-            (Some((key, _)), Some(open)) if open == key => {}
+            (Some((key, _)), Some(open)) if open == key => return false,
             (Some((key, loopback)), _) => {
                 let port = url::Url::parse(&key).ok().and_then(|url| url.port_or_known_default()).unwrap_or(DEFAULT_PORT);
                 let local = loopback.then(|| Local { port, probe: None, tried: false, busy: false, error: None, generation: 0, task: None });
@@ -363,6 +363,7 @@ impl Hangar {
                 if loopback { self.local_run(None); }
             }
         }
+        true
     }
 
     fn local_mut(&mut self) -> Option<&mut Local> { self.device.status.down.as_mut().and_then(|down| down.local.as_mut()) }
@@ -416,8 +417,8 @@ impl Hangar {
                 local.busy = false;
             }
         }
-        // De pé: a página normal volta sem esperar a espera crescente da conexão do retrato.
-        if back && self.settings == Some(Page::Status) { self.status_retry(cx); }
+        // De pé: a conexão do retrato volta sem a espera crescente dela, para o ícone e a página.
+        if back { self.status_retry(cx); }
         cx.notify();
     }
 

@@ -132,7 +132,7 @@ impl Hangar {
         let note = |text: String| settings_box().px_4().py(px(18.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text);
         let ready = matches!(page.view.value, Some(Ok(_)));
         let top = PageHeader::new(tr("status_title"))
-            .when(ready && page.live, |el| el.badge(div().flex().items_center().gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::NORMAL)
+            .when(ready && self.status_live(), |el| el.badge(div().flex().items_center().gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::NORMAL)
                 .text_color(theme::faint()).child(div().size(px(6.)).rounded_full().bg(theme::success())).child(tr("status_live"))));
         let body: Vec<AnyElement> = match (&self.api, &page.view.value) {
             (None, _) => vec![note(tr("settings_offline")).into_any_element()],
