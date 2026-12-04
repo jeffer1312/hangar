@@ -226,7 +226,8 @@ pub fn conclude_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: O
     } else {
         format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()))
     };
-    tracing::warn!("update: {erro}");
+    // O systemd recusa o escopo quando o tmpfs do usuário enche: o espaço que sobrou diz se foi isso.
+    tracing::warn!(runtime_dir_livre_mb = %hangar_terminal_launch::runtime_dir_free(), "update: {erro}");
     state.write(json!({"fase": "pronto", "ok": false, "erro": erro, "voltou": false, "no_ar": true, "pid": pid}));
 }
 
