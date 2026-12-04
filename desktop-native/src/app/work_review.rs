@@ -89,7 +89,15 @@ impl Default for Panel {
 
 impl Panel {
     /// A cortina em tela cheia, que a raiz desenha no lugar da janela.
-    pub(super) fn full_curtain(&self) -> Option<AnyView> { self.full.clone().map(Into::into) }
+    /// Sem o painel por baixo, quem gira o cache é a cortina cheia: senão nenhuma imagem vista nela sai dele.
+    pub(super) fn full_curtain(&mut self) -> Option<AnyView> {
+        let curtain = self.full.clone()?;
+        self.images.next_frame();
+        Some(curtain.into())
+    }
+
+    /// Tira a cortina cheia; diz se havia uma.
+    pub(super) fn close_full(&mut self) -> bool { self.full.take().is_some() }
 
     fn review(&self) -> Option<&WorkReview> { self.read.ok()?.as_ref().map(|l| &*l.review) }
 

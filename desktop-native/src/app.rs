@@ -3044,6 +3044,7 @@ impl Hangar {
                 }
                 None => {
                     self.close_terminal(false, window, cx);
+                    if self.work_review.close_full() { self.root_focus.focus(window, cx); }
                     self.selection += 1;
                     if let Some(task) = self.session_task.take() { task.abort(); }
                     if let Some(task) = self.history_task.take() { task.abort(); }
@@ -9682,8 +9683,9 @@ impl Render for Hangar {
             return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::SANS).children(self.render_backdrop(window)).child(setup).into_any_element();
         }
-        // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo.
-        if let Some(curtain) = self.work_review.full_curtain() {
+        // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
+        // vence: pedido de login por baixo dela não teria onde aparecer.
+        if !self.connection_dialog && let Some(curtain) = self.work_review.full_curtain() {
             return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::SANS).children(self.render_backdrop(window)).child(curtain).into_any_element();
         }
