@@ -344,8 +344,8 @@ const envTexto = (env, k) => String((k in DO_AUX && !(k in env) ? env[DO_AUX[k]]
 
 // Crédito acabado ou chave recusada: a API não vai responder, e a ajuda cai para a sessão (o texto, para o comando local).
 // O 400 só conta com o corpo falando de crédito ou chave: contexto grande ou modelo errado é falha daquele pedido.
-const accountRefused = (err) => [401, 402, 403].includes(err?.status)
-  || (err?.status === 400 && /credit|balance|billing|quota|api[ _-]?key|unauthori[sz]ed|permission/i.test(err.message));
+const ACCOUNT_REFUSAL_400 = /credit|balance|billing|quota|api[ _-]?key|unauthori[sz]ed|permission/i;
+const accountRefused = (err) => err?.accountRefused === true;
 
 /** Um pedido ao endpoint compatível com a OpenAI; falha vira exceção com a chave mascarada e o `status` da resposta. */
 function chatCompletions({ base, chave, modelo, esforco, quem, maxTokens = 600, esquema = null, avisar = () => {} }) {
@@ -379,7 +379,11 @@ function chatCompletions({ base, chave, modelo, esforco, quem, maxTokens = 600, 
       throw new Error(err?.name === 'TimeoutError' ? `${quem} não respondeu em 60 s`
         : `${quem} falhou: ${jev.semChave(String(err?.message), chave).slice(0, 200)}`);
     }
-    if (!r.ok) throw Object.assign(new Error(`${quem} recusou: ${r.status} ${jev.semChave(corpo, chave).slice(0, 200)}`), { status: r.status });
+    if (!r.ok) {
+      // Classifica pelo corpo inteiro: o motivo pode vir depois do trecho que a mensagem guarda.
+      const refused = [401, 402, 403].includes(r.status) || (r.status === 400 && ACCOUNT_REFUSAL_400.test(corpo));
+      throw Object.assign(new Error(`${quem} recusou: ${r.status} ${jev.semChave(corpo, chave).slice(0, 200)}`), { status: r.status, accountRefused: refused });
+    }
     try {
       return JSON.parse(corpo).choices?.[0]?.message?.content ?? '';
     } catch (err) {

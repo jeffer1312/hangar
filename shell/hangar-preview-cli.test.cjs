@@ -215,6 +215,7 @@ test('objetivo com o print recusado: o passo 1 fraco registra a falha, o passo 2
 });
 
 // Auxiliar por API sem crédito: a Anthropic responde 400 com esta frase, e o pedido não tem como dar certo.
+// O detalhe na frente empurra o motivo para depois do trecho que a mensagem de erro guarda.
 async function auxWithoutCredit() {
   const pedidos = [];
   const server = http.createServer((req, res) => {
@@ -223,7 +224,7 @@ async function auxWithoutCredit() {
     req.on('end', () => {
       pedidos.push(bruto);
       res.writeHead(400, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } }));
+      res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', details: 'x'.repeat(300), message: 'Your credit balance is too low to access the Anthropic API.' } }));
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
