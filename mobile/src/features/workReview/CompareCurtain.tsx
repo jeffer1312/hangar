@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Image, type ImageLoadEventData } from 'expo-image';
-import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { Gesture, GestureDetector, GestureHandlerRootView, ScrollView } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -49,16 +49,21 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
     const { width: w, height: h } = e.source;
     if (w > 0 && h > 0) setLoaded((prev) => (prev[key] === h / w ? prev : { ...prev, [key]: h / w }));
   };
-  // Em pé a largura manda; deitado, a altura da tela limita e a imagem encolhe centrada. Em tela cheia o palco estica
-  // e a altura medida dele é o limite.
+  // Em pé a largura manda; deitado, a altura da tela limita e a imagem encolhe centrada. Em tela cheia a imagem ocupa
+  // a largura inteira, como uma página, e o que passar da altura rola.
   const maxHeight = full ? stageHeight : window.height * 0.62;
-  const imageWidth = box > 0 && maxHeight > 0 ? Math.min(box, maxHeight / aspect) : 0;
+  const imageWidth = box > 0 && maxHeight > 0 ? (full ? box : Math.min(box, maxHeight / aspect)) : 0;
   useEffect(() => { width.value = imageWidth; }, [imageWidth, width]);
 
-  const pan = Gesture.Pan().minDistance(0)
-    .onBegin((e) => { if (width.value > 0) pos.value = Math.min(1, Math.max(0, e.x / width.value)); })
-    .onUpdate((e) => { if (width.value > 0) pos.value = Math.min(1, Math.max(0, e.x / width.value)); })
-    .onFinalize(() => { scheduleOnRN(setPct, Math.round(pos.value * 100)); });
+  const follow = (x: number) => { 'worklet'; if (width.value > 0) pos.value = Math.min(1, Math.max(0, x / width.value)); };
+  // Em tela cheia o arrasto vertical é da rolagem: a divisória só anda com o dedo indo para o lado.
+  const settle = () => { 'worklet'; scheduleOnRN(setPct, Math.round(pos.value * 100)); };
+  const drag = (full
+    ? Gesture.Pan().activeOffsetX([-8, 8]).failOffsetY([-8, 8]).onStart((e) => follow(e.x))
+    : Gesture.Pan().minDistance(0).onBegin((e) => follow(e.x)))
+    .onUpdate((e) => follow(e.x))
+    .onFinalize(settle);
+  const pan = full ? Gesture.Race(drag, Gesture.Tap().onEnd((e) => { follow(e.x); settle(); })) : drag;
   const clip = useAnimatedStyle(() => ({ left: pos.value * width.value }));
   const shifted = useAnimatedStyle(() => ({ left: -pos.value * width.value }));
   const bar = useAnimatedStyle(() => ({ left: pos.value * width.value - 1 }));
@@ -75,17 +80,39 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
   };
   const pad = theme.base.space[3];
   const safe = { paddingTop: Math.max(pad, insets.top), paddingBottom: Math.max(pad, insets.bottom),
-    paddingLeft: Math.max(pad, insets.left), paddingRight: Math.max(pad, insets.right) };
+    paddingLeft: insets.left, paddingRight: insets.right };
+  const edge = full ? { paddingHorizontal: pad } : null;
   if (!item) return null;
   const imageHeight = imageWidth * aspect;
   const many = items.length > 1;
+  const curtain = (
+    <GestureDetector gesture={pan}>
+      <View style={[styles.curtain, full && styles.curtainFull, { width: imageWidth, height: imageHeight }]}
+        accessible accessibilityRole="adjustable" accessibilityLabel={m.work_review_divider_label()}
+        accessibilityValue={{ min: 0, max: 100, now: pct }}
+        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+        onAccessibilityAction={(e) => adjust(e.nativeEvent.actionName === 'increment' ? STEP : -STEP)}>
+        {item.before ? <Image source={item.before} recyclingKey={item.before.uri} contentFit="cover" contentPosition="top left"
+          onLoad={measure('before')} style={{ width: imageWidth, height: imageHeight }} /> : null}
+        {item.after ? <Animated.View style={[styles.clip, clip]}>
+          <Animated.View style={[styles.shifted, { width: imageWidth, height: imageHeight }, shifted]}>
+            <Image source={item.after} recyclingKey={item.after.uri} contentFit="cover" contentPosition="top left"
+              onLoad={measure('after')} style={{ width: imageWidth, height: imageHeight }} />
+          </Animated.View>
+        </Animated.View> : null}
+        {item.after ? <Animated.View pointerEvents="none" style={[styles.bar, bar]} /> : null}
+        <Text style={[styles.tag, styles.tagLeft]}>{item.leftTag}</Text>
+        {item.after ? <Text style={[styles.tag, styles.tagRight]}>{item.rightTag}</Text> : null}
+      </View>
+    </GestureDetector>
+  );
 
   return (
     <Modal visible transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
       <GestureHandlerRootView style={[styles.root, full && styles.rootFull]}>
         <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel={m.native_close()} />
         <View style={[styles.card, full && [styles.cardFull, safe]]}>
-          <View style={styles.top}>
+          <View style={[styles.top, edge]}>
             <Text style={styles.title} accessibilityRole="header">{item.title}</Text>
             <Pressable onPress={() => { haptic.selection(); if (!full) setStageHeight(0); setFull((on) => !on); }} style={styles.iconButton} accessibilityRole="button"
               accessibilityLabel={full ? m.native_video_exit_fullscreen() : m.native_video_fullscreen()}>
@@ -97,30 +124,12 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
           </View>
           <View onLayout={onLayout} style={[styles.stage, full && styles.stageFull]}>
             {imageWidth > 0 ? (
-              <GestureDetector gesture={pan}>
-                <View style={[styles.curtain, { width: imageWidth, height: imageHeight }]}
-                  accessible accessibilityRole="adjustable" accessibilityLabel={m.work_review_divider_label()}
-                  accessibilityValue={{ min: 0, max: 100, now: pct }}
-                  accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-                  onAccessibilityAction={(e) => adjust(e.nativeEvent.actionName === 'increment' ? STEP : -STEP)}>
-                  {item.before ? <Image source={item.before} recyclingKey={item.before.uri} contentFit="cover" contentPosition="top left"
-                    onLoad={measure('before')} style={{ width: imageWidth, height: imageHeight }} /> : null}
-                  {item.after ? <Animated.View style={[styles.clip, clip]}>
-                    <Animated.View style={[styles.shifted, { width: imageWidth, height: imageHeight }, shifted]}>
-                      <Image source={item.after} recyclingKey={item.after.uri} contentFit="cover" contentPosition="top left"
-                        onLoad={measure('after')} style={{ width: imageWidth, height: imageHeight }} />
-                    </Animated.View>
-                  </Animated.View> : null}
-                  {item.after ? <Animated.View pointerEvents="none" style={[styles.bar, bar]} /> : null}
-                  <Text style={[styles.tag, styles.tagLeft]}>{item.leftTag}</Text>
-                  {item.after ? <Text style={[styles.tag, styles.tagRight]}>{item.rightTag}</Text> : null}
-                </View>
-              </GestureDetector>
+              full ? <ScrollView key={index} style={styles.scrollFull} contentContainerStyle={styles.scrollContent}>{curtain}</ScrollView> : curtain
             ) : null}
           </View>
-          {item.after ? <Text style={styles.hint}>{m.work_review_drag_hint()}</Text> : null}
+          {item.after ? <Text style={[styles.hint, edge]}>{m.work_review_drag_hint()}</Text> : null}
           {many ? (
-            <View style={styles.nav}>
+            <View style={[styles.nav, edge]}>
               <Text style={styles.position}>{m.work_review_position({ index: index + 1, total: items.length })}</Text>
               <Pressable onPress={() => step(-1)} style={styles.navButton} accessibilityRole="button" accessibilityLabel={m.work_review_previous_short()}>
                 <Icon name="ChevronLeft" size={16} color={theme.tokens.text.primary} />
@@ -149,9 +158,12 @@ const styles = StyleSheet.create((theme) => ({
   title: { flex: 1, ...theme.type.label, color: theme.tokens.text.primary },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   stage: { alignItems: 'center' },
-  stageFull: { flex: 1, justifyContent: 'center' },
+  stageFull: { flex: 1, alignItems: 'stretch' },
+  scrollFull: { flex: 1 },
+  scrollContent: { flexGrow: 1, justifyContent: 'center', alignItems: 'center' },
   curtain: { position: 'relative', overflow: 'hidden', borderRadius: theme.base.radius.sm, borderWidth: 1,
     borderColor: theme.tokens.border.default, backgroundColor: theme.tokens.bg.base },
+  curtainFull: { borderRadius: 0, borderWidth: 0 },
   clip: { position: 'absolute', top: 0, bottom: 0, right: 0, overflow: 'hidden' },
   shifted: { position: 'absolute', top: 0 },
   bar: { position: 'absolute', top: 0, bottom: 0, width: 2, backgroundColor: theme.tokens.accent.base },
