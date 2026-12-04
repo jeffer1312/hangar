@@ -1959,9 +1959,10 @@ tinha a TypeSafe fixa.
   gravada continua vindo primeiro: vazio com endereço do auxiliar (`jev_aux_base_url`, ou o
   `jev_texto_base_url` de antes) usa a API; vazio sem endereço vale `session`, decidido num ponto só
   (`jev_aux::session_helps`), que a abertura Claude, a Codex e o MCP do Computer Use leem; o desktop e
-  o Expo repetem a regra para marcar o segmento. No `objetivo`, a API que responde 400, 401, 402 ou
-  403 (crédito acabado, chave recusada) não desiste: a chamada falha com o motivo no stderr e no
-  trajeto, as seguintes da mesma execução nem vão à API, e o fim diz que a decisão volta para a
+  o Expo repetem a regra para marcar o segmento, pelo endereço gravado (não o rascunho). No `objetivo`,
+  a API que responde 401, 402 ou 403, ou 400 com corpo de crédito ou chave, não desiste: a chamada
+  falha com o código HTTP no stderr e no trajeto (o corpo do provedor fica fora, pode repetir parte
+  da chave), as seguintes da mesma execução nem vão à API, e o fim diz que a decisão volta para a
   sessão, como no modo `session`. O escritor de texto, na mesma recusa, escreve pelo comando local
   (`JEV_TEXTO_CMD`, padrão `claude -p`). Outros erros (rede, 5xx, prazo) seguem como antes. Motivo: a
   chave sem crédito virava ESCAPE ou parada sem dizer que a sessão podia decidir. Limite: o binário do
