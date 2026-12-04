@@ -437,12 +437,15 @@ async fn prompt_inner(
                 "other_terminal_life_changed",
             );
         }
-        frame = capture(target, io).await.unwrap_or(OtherFrame {
-            text: String::new(),
-            typed: None,
-            styled: None,
-            editor: None,
-        });
+        let Ok(fresh) = capture(target, io).await else {
+            return result(
+                Disposition::Deferred,
+                DeliveryStage::Ready,
+                Cleanup::NotNeeded,
+                "input_unavailable",
+            );
+        };
+        frame = fresh;
         if blocked(target, &frame) {
             return result(
                 Disposition::Deferred,

@@ -732,3 +732,49 @@ async fn agy_prompt_uses_shadow_capture_and_wakes_immediately_on_change() {
     assert!(io.shadow_reads.load(Ordering::SeqCst) >= 2);
     assert!(io.waits.load(Ordering::SeqCst) >= 2);
 }
+
+#[tokio::test]
+async fn prompt_defers_without_writing_when_fifo_capture_fails_after_fast_ready() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct FailingBarrierIo {
+        writes: AtomicUsize,
+        full_reads: AtomicUsize,
+    }
+    impl OtherIo for FailingBarrierIo {
+        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            self.full_reads.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(crate::terminal::failed("capture_failed")) })
+        }
+        fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            let idle = screen("draft.txt").replace("> arrumar o teste do login", "> ");
+            Box::pin(async move { Ok(OtherFrame::from_styled(idle)) })
+        }
+        fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
+    }
+    // Quadro inicial ainda carregando força o laço de prontidão com `capture_fast`.
+    let booting = OtherFrame::from_styled("Iniciando...".into());
+    let io = FailingBarrierIo {
+        writes: AtomicUsize::new(0),
+        full_reads: AtomicUsize::new(0),
+    };
+    let mut kimi_target = target();
+    kimi_target.provider = hangar_transcript::Provider::Kimi;
+    let res = crate::drive::prompt(&kimi_target, &io, "oi", Some(&booting)).await;
+    assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Deferred);
+    assert_eq!(res.code, "input_unavailable");
+    assert_eq!(io.full_reads.load(Ordering::SeqCst), 1, "exige uma captura FIFO antes da escrita");
+    assert_eq!(io.writes.load(Ordering::SeqCst), 0, "falha na captura FIFO não pode escrever às cegas");
+}
