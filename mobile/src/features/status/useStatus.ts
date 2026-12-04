@@ -185,13 +185,36 @@ export function _resetStatusFeedsForTests(): void {
   states.clear();
 }
 
+// Só em desenvolvimento: `EXPO_PUBLIC_STATUS_PREVIEW` com a URL de um retrato em JSON alimenta o ícone e a tela sem
+// servidor, relido a cada 5 s; `#ok` tira os problemas sérios, e a URL sem resposta mostra o servidor fora do ar.
+const PREVIEW = typeof __DEV__ !== 'undefined' && __DEV__ ? process.env.EXPO_PUBLIC_STATUS_PREVIEW : undefined;
+
+function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: string } {
+  const label = useServers((s) => s.servers.find((x) => x.id === s.activeId)?.label) ?? 'PC';
+  const [state, setState] = useState<{ snap?: StatusSnapshot; downSince?: number }>({});
+  useEffect(() => {
+    const [url, variant] = (PREVIEW ?? '').split('#');
+    let alive = true;
+    const load = () => fetch(url).then((r) => r.json()).then((raw: StatusSnapshot) => {
+      if (alive) setState({ snap: variant !== 'ok' ? raw : { ...raw, attention: raw.attention.filter((a) => a.severity !== 'bad'),
+        machines: raw.machines?.filter((mc) => mc.state !== 'down') } });
+    }).catch(() => { if (alive) setState((s) => (s.downSince ? s : { downSince: Date.now() })); });
+    void load();
+    const timer = setInterval(load, 5000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+  const retry = () => {};
+  if (state.downSince) return { view: { kind: 'down', label, since: state.downSince }, retry };
+  return { view: state.snap ? { kind: 'ok', label, snap: state.snap } : { kind: 'loading', label }, retry };
+}
+
 /**
  * Retrato do servidor ativo e o SSE dele, com o app em primeiro plano e o servidor respondendo.
  * `active` diz se quem chama está à vista (a tela em foco, o ícone sem nada por cima). `screen` pede o retrato
  * completo; `icon` se contenta com o leve.
  * Estacionado ou fora do ar, nada sai do aparelho: quem assina só informa.
  */
-export function useStatus(mode: Mode, active: boolean): { view: StatusView; retry: () => void; serverId?: string } {
+function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: () => void; serverId?: string } {
   const server = useServers((s) => s.servers.find((x) => x.id === s.activeId) ?? null);
   // O store recria o servidor quando muda outro campo (rótulo); a conexão só reabre quando muda o que ela
   // usa: id, token e endereço.
@@ -233,3 +256,5 @@ export function useStatus(mode: Mode, active: boolean): { view: StatusView; retr
   if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, retry, serverId };
   return { view: { kind: 'loading', label }, retry, serverId };
 }
+
+export const useStatus: typeof useLiveStatus = PREVIEW ? usePreviewStatus : useLiveStatus;

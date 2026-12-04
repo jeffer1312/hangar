@@ -12,7 +12,7 @@ import { Segmented } from '../usage/CostsVisuals';
 import { Composition, useChartColors } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { INK, RADIUS, SPACE } from '../../theme/scale';
-import { Block, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, bandParts, useBandColors, type HourColumn } from './StatusParts';
+import { Block, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, bandParts, shade, useBandColors, useSeriesColors, type HourColumn } from './StatusParts';
 import { attentionText, BANDS, bandName, bandsOf, bytes, duration, exitDetail, exitKindText, isHot, num, partName, pct, platformName, processName,
   sessionRows, since, stateText, updateLines, when, type MemoryGroup, type SessionFilter, type SessionSort } from './format';
 import * as m from '../../paraglide/messages';
@@ -457,7 +457,7 @@ export const PcCard = memo(function PcCard({ host, pc, exits, update, today, fla
   const used = host.mem_total - host.mem_available;
   const memPct = host.mem_total > 0 ? used / host.mem_total * 100 : 0;
   const label = BANDS.map((b) => `${bandName(b)}: ${bytes(shares[b].rss_bytes)}, ${pct(shares[b].cpu_pct)}`).join(' · ');
-  return <Block title={m.status_pc_title()} hint={m.status_pc_live()} flash={flash} onLayout={onLayout}>
+  return <Block title={m.status_pc_title()} hint={m.status_pc_live()} dot={theme.tokens.status.success} flash={flash} onLayout={onLayout}>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: SPACE[4] }}>
       <View accessible accessibilityRole="image" accessibilityLabel={`${m.status_pc_title()}: ${num(memPct)} % ${m.status_pc_memory()} · ${label}`}
         style={{ width: 150, height: 150, alignSelf: 'center' }}>
@@ -480,8 +480,8 @@ export const PcCard = memo(function PcCard({ host, pc, exits, update, today, fla
         {BANDS.map((b) => <View key={b} style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
           <View style={{ width: 10, height: 10, borderRadius: RADIUS.xs, backgroundColor: colors[b] }} />
           <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontSize: theme.base.text.sm }}>{bandName(b)}</Text>
-          <Num strong>{bytes(shares[b].rss_bytes)}</Num>
-          <Num strong>{pct(shares[b].cpu_pct)}</Num>
+          <Num>{bytes(shares[b].rss_bytes)}</Num>
+          <Num>{pct(shares[b].cpu_pct)}</Num>
         </View>)}
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
           <View style={{ width: 10 }} />
@@ -506,11 +506,13 @@ export const PcCard = memo(function PcCard({ host, pc, exits, update, today, fla
 export const SessionsKindCard = memo(function SessionsKindCard({ items }: { items: StatusSessionUse[] }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const series = useSeriesColors();
+  const rest = useBandColors().rest;
   const total = items.length;
   const kinds = [
-    { label: m.status_kind_terminal(), n: items.filter((s) => !s.asleep && !s.headless).length, color: c.accent },
-    { label: m.status_kind_headless(), n: items.filter((s) => !s.asleep && s.headless).length, color: c.accentText },
-    { label: m.status_kind_asleep(), n: items.filter((s) => s.asleep).length, color: c.faint },
+    { label: m.status_kind_terminal(), n: items.filter((s) => !s.asleep && !s.headless).length, color: series.accent },
+    { label: m.status_kind_headless(), n: items.filter((s) => !s.asleep && s.headless).length, color: series.green },
+    { label: m.status_kind_asleep(), n: items.filter((s) => s.asleep).length, color: rest },
   ];
   return <Block title={m.status_kind_title()} hint={m.status_kind_hint()}>
     <View accessible accessibilityLabel={`${m.status_kind_title()}: ${total} · ${kinds.map((k) => `${k.label} ${k.n}`).join(' · ')}`}
@@ -555,10 +557,12 @@ function PartRow({ part, color }: { part: StatusPart; color: string }) {
 
 /** O Hangar em si: servidor, app, canos, tmux e auxiliares, cada um com a CPU da última hora. */
 export const HangarPartsCard = memo(function HangarPartsCard({ pc, flash, onLayout }: { pc: StatusPcBlock } & Place) {
-  const colors = useChartColors();
+  const series = useSeriesColors();
+  // As cores do nativo (`model::part_row`): servidor no destaque, app âmbar, canos verde, o resto neutro.
+  const colorOf = (key: string) => key === 'server' ? series.accent : key === 'app' ? series.amber : key === 'cano' ? series.green : series.muted;
   return <Block title={m.status_parts_title()} hint={`${bytes(pc.hangar.rss_bytes)} · ${pct(pc.hangar.cpu_pct)}`} flash={flash} onLayout={onLayout}>
     <View style={{ gap: SPACE[3] }}>
-      {pc.hangar_parts.map((p, i) => <PartRow key={p.key} part={p} color={colors[[0, 4, 2, 5, 1][i % 5]]} />)}
+      {pc.hangar_parts.map((p) => <PartRow key={p.key} part={p} color={colorOf(p.key)} />)}
     </View>
   </Block>;
 });
@@ -625,7 +629,7 @@ export const MemoryCard = memo(function MemoryCard({ groups, used, total }: { gr
             {cells.map((cell, i) => <View key={`${cell.label}:${i}`} accessible accessibilityLabel={`${bandName(g.band)}: ${cell.label}, ${bytes(cell.bytes)}`}
               style={{ flexGrow: Math.max(cell.bytes, 1), flexShrink: 1, flexBasis: 0, minHeight: 32, overflow: 'hidden', borderRadius: RADIUS.sm,
                 paddingHorizontal: SPACE[1.5], paddingVertical: SPACE[1],
-                backgroundColor: solid ? withAlpha(colors[g.band], Math.max(0.35, 1 - i * 0.18)) : withAlpha(c.text, Math.max(0.08, 0.22 - i * 0.04)) }}>
+                backgroundColor: solid ? shade(colors[g.band], 1 - i * 0.14) : withAlpha(c.text, Math.max(0.06, 0.22 - i * 0.04)) }}>
               <Text numberOfLines={1} style={{ color: solid ? INK.onAccent : c.text, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold }}>{cell.label}</Text>
               <Text numberOfLines={1} style={{ color: solid ? INK.onAccent : c.muted, fontSize: theme.base.text.xxxs }}>{bytes(cell.bytes)}</Text>
             </View>)}

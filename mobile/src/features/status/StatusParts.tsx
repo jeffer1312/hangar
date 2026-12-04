@@ -1,7 +1,7 @@
 import { memo, useEffect, useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedProps, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
-import Svg, { Circle, G, Line, Polygon, Polyline, Rect } from 'react-native-svg';
+import Svg, { Circle, Defs, G, Line, Polygon, Polyline, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -14,15 +14,18 @@ import { BANDS, bytes, num } from './format';
 import * as m from '../../paraglide/messages';
 
 /** Cartão de um bloco: título, a linha de resumo embaixo dele (como no celular do mock) e o realce de quem veio da lista de atenção. */
-export function Block({ title, hint, right, flash, onLayout, children }: {
-  title: string; hint?: string; right?: ReactNode; flash?: boolean; onLayout?: (y: number) => void; children: ReactNode;
+export function Block({ title, hint, dot, right, flash, onLayout, children }: {
+  title: string; hint?: string; dot?: string; right?: ReactNode; flash?: boolean; onLayout?: (y: number) => void; children: ReactNode;
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   return <View onLayout={(e) => onLayout?.(e.nativeEvent.layout.y)}
     style={{ borderRadius: RADIUS.lg, borderWidth: 1, borderColor: flash ? withAlpha(c.accent, 0.7) : 'transparent' }}>
     <Panel title={title}>
-      {hint ? <Text style={{ color: c.muted, fontSize: theme.base.text.xs, marginTop: -SPACE[2] }}>{hint}</Text> : null}
+      {hint ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5], marginTop: -SPACE[2] }}>
+        {dot ? <View style={{ width: 7, height: 7, borderRadius: RADIUS.full, backgroundColor: dot }} /> : null}
+        <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{hint}</Text>
+      </View> : null}
       {right}
       {children}
     </Panel>
@@ -53,7 +56,7 @@ export function Legend({ items }: { items: { label: string; color: string; extra
       <View style={{ width: 8, height: 8, backgroundColor: item.color, borderRadius: item.shape === 'dot' ? RADIUS.full : 2,
         transform: item.shape === 'diamond' ? [{ rotate: '45deg' }] : undefined }} />
       <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{item.label}</Text>
-      {item.extra ? <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{item.extra}</Text> : null}
+      {item.extra ? <Text style={{ color: c.text, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold }}>{item.extra}</Text> : null}
     </View>)}
   </View>;
 }
@@ -248,24 +251,48 @@ export function Mono({ children, color }: { children: ReactNode; color?: string 
 }
 
 /** Botão de ação dos cartões de erro e parado: 44 pt, ícone e texto. */
-export function ActionButton({ label, icon, onPress }: { label: string; icon: IconName; onPress: () => void }) {
+export function ActionButton({ label, icon, onPress, primary }: { label: string; icon: IconName; onPress: () => void; primary?: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const ink = primary ? INK.onAccent : c.text;
   return <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={() => { haptic.selection(); onPress(); }}
     style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5], paddingHorizontal: SPACE[3],
-      borderRadius: RADIUS.sm, borderWidth: 1, borderColor: c.borderStrong, backgroundColor: pressed ? c.hover : 'transparent' })}>
-    <Icon name={icon} size={15} color={c.text} />
-    <Text style={{ color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium }}>{label}</Text>
+      borderRadius: RADIUS.sm, borderWidth: 1, borderColor: primary ? 'transparent' : c.borderStrong,
+      backgroundColor: primary ? (pressed ? withAlpha(c.accent, 0.85) : c.accent) : pressed ? c.hover : 'transparent' })}>
+    <Icon name={icon} size={15} color={ink} />
+    <Text style={{ color: ink, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium }}>{label}</Text>
   </Pressable>;
 }
 
-/** Agentes: o laranja do `costs::chart(2)` do nativo, para não se confundir com o verde de "tudo certo". */
-const AGENTS_BAND = { dark: '#d95926', light: '#eb6834' } as const;
+/**
+ * Hangar violeta, Agentes laranja e o resto cinza, fixas fora do destaque do tema e opacas: os arcos se cobrem
+ * nas pontas, e cor translúcida somaria até o branco. As mesmas do nativo (`pulse_view::band_colors`).
+ */
+const BAND_COLORS = {
+  dark: { hangar: '#7c7ff0', agents: '#d95926', rest: '#56565c' },
+  light: { hangar: '#5b5fd6', agents: '#eb6834', rest: '#bcbcc3' },
+} as const;
 
-/** Cores das três faixas, as mesmas no ícone, no painel, na tela e no nativo (`pulse_view::band_colors`). */
+/** Cores das três faixas, as mesmas no ícone, no painel, na tela e no nativo. */
 export function useBandColors(): { hangar: string; agents: string; rest: string } {
+  return useSettingsColors().dark ? BAND_COLORS.dark : BAND_COLORS.light;
+}
+
+/** As outras séries do nativo (`costs::chart` 3 e 4): verde e âmbar, fixas como as faixas. */
+const SERIES = { dark: { green: '#199e70', amber: '#c98500' }, light: { green: '#1baf7a', amber: '#eda100' } } as const;
+
+/** Cores de série da tela (tipos de sessão, partes do Hangar), as mesmas do nativo (`status::view::series`). */
+export function useSeriesColors(): { accent: string; green: string; amber: string; muted: string } {
   const c = useSettingsColors();
-  return { hangar: c.accent, agents: c.dark ? AGENTS_BAND.dark : AGENTS_BAND.light, rest: withAlpha(c.text, 0.28) };
+  return { accent: c.accent, ...(c.dark ? SERIES.dark : SERIES.light), muted: c.muted };
+}
+
+/** A cor misturada com preto (`color-mix(… k, #000)` do mock), opaca: os blocos do mapa de memória escurecem um a um. */
+export function shade(color: string, k: number): string {
+  const rgb = rgbOf(color);
+  if (!rgb) return color;
+  const f = Math.max(0, Math.min(1, k));
+  return `rgb(${rgb.map((v) => Math.round(v * f)).join(',')})`;
 }
 
 /** As faixas na ordem dos anéis, prontas para o `RingArcs`; sem valor, a faixa fica vazia. */
@@ -301,8 +328,9 @@ export function RingArcs({ cx, r, width, parts }: { cx: number; r: number; width
   let sum = 0;
   const ends = parts.map((p) => (sum = Math.min(1, sum + Math.max(0, p.value))));
   return <G rotation={-90} origin={`${cx}, ${cx}`}>
-    <Circle cx={cx} cy={cx} r={r} fill="none" stroke={c.hover} strokeWidth={width} />
-    {parts.map((p, i) => ({ p, i })).reverse().map(({ p, i }) => <Arc key={i} cx={cx} r={r} width={width} color={p.color} to={ends[i]} />)}
+    <Circle cx={cx} cy={cx} r={r} fill="none" stroke={withAlpha(c.text, 0.09)} strokeWidth={width} />
+    {/* Arco vazio fica fora: com traço de comprimento zero o Android ainda pinta um ponto no topo. */}
+    {parts.map((p, i) => ({ p, i })).reverse().filter(({ i }) => ends[i] > 0).map(({ p, i }) => <Arc key={i} cx={cx} r={r} width={width} color={p.color} to={ends[i]} />)}
   </G>;
 }
 
@@ -318,6 +346,23 @@ export const MiniSpark = memo(function MiniSpark({ values, color, width, height,
     <Polyline points={line} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" />
   </Svg>;
 });
+
+/** O brilho do mock (um disco borrado a 55 %): gradiente radial que some na borda, sem contorno. */
+function Glow({ color, side }: { color: string; side: number }) {
+  return <View pointerEvents="none" style={{ position: 'absolute', width: side, height: side }}>
+    <Svg width={side} height={side}>
+      <Defs>
+        <RadialGradient id="glow" cx="50%" cy="50%" r="50%">
+          <Stop offset="0" stopColor={color} stopOpacity={0.42} />
+          <Stop offset="0.4" stopColor={color} stopOpacity={0.32} />
+          <Stop offset="0.7" stopColor={color} stopOpacity={0.12} />
+          <Stop offset="1" stopColor={color} stopOpacity={0} />
+        </RadialGradient>
+      </Defs>
+      <Circle cx={side / 2} cy={side / 2} r={side / 2} fill="url(#glow)" />
+    </Svg>
+  </View>;
+}
 
 /** Medidas do desenho do ícone; o da barra (36) e o da animação da novidade (64) não são proporcionais. */
 export interface GlyphDims {
@@ -337,8 +382,7 @@ export function HealthGlyph({ dims, glow, bands, badge, markColor, children }: {
   const tone = useGlowColors();
   const { size } = dims;
   return <>
-    {glow ? <View pointerEvents="none" style={{ position: 'absolute', width: dims.glow, height: dims.glow, borderRadius: RADIUS.full,
-      backgroundColor: withAlpha(tone[glow], 0.16), boxShadow: `0 0 ${dims.blur}px ${withAlpha(tone[glow], 0.55)}` }} /> : null}
+    {glow ? <Glow color={tone[glow]} side={dims.glow + 3 * dims.blur} /> : null}
     {children}
     <View pointerEvents="none" style={{ position: 'absolute', width: size, height: size }}>
       <Svg width={size} height={size}>

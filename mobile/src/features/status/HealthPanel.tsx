@@ -1,12 +1,11 @@
 import { ScrollView, Pressable, Text, View } from 'react-native';
-import Svg from 'react-native-svg';
+import Svg, { Polyline } from 'react-native-svg';
 import { usePathname, useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { healthOf, isCurrentProblem, providerName, type Provider, type StatusAttentionTarget, type StatusMachine, type StatusSnapshot } from '@hangar/core';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { Composition } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { ActionButton, Legend, MiniSpark, RingArcs, useBandColors, useGlowColors } from './StatusParts';
@@ -39,8 +38,18 @@ function Header({ score, title, sub }: { score: { value: number; color: string; 
   </View>;
 }
 
+/** Barra das três faixas do mock: fina, com um respiro entre as faixas. */
+function BandBar({ label, items, total }: { label: string; items: { label: string; value: number; color: string; detail: string }[]; total: number }) {
+  const c = useSettingsColors();
+  return <View accessible accessibilityRole="image" accessibilityLabel={`${label}: ${items.map((it) => `${it.label} ${it.detail}`).join(' · ')}`}
+    style={{ flexDirection: 'row', gap: 2, height: 9, borderRadius: 5, overflow: 'hidden', backgroundColor: withAlpha(c.text, 0.07) }}>
+    {items.filter((it) => it.value > 0).map((it) => <View key={it.label}
+      style={{ width: `${total > 0 ? Math.min(100, it.value / total * 100) : 0}%`, height: 9, backgroundColor: it.color }} />)}
+  </View>;
+}
+
 /** Bloco de memória ou CPU do PC: valor, barra nas três faixas e o valor de cada uma. */
-function Tile({ title, sub, value, note, items }: { title: string; sub: string; value: string; note: string; items: { label: string; value: number; color: string; detail: string }[] }) {
+function Tile({ title, sub, value, note, items, total }: { title: string; sub: string; value: string; note: string; total: number; items: { label: string; value: number; color: string; detail: string }[] }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   return <View style={{ gap: SPACE[1.5], padding: SPACE[3], borderRadius: RADIUS.md, borderWidth: 1, borderColor: c.border, backgroundColor: withAlpha(c.text, 0.04) }}>
@@ -51,7 +60,7 @@ function Tile({ title, sub, value, note, items }: { title: string; sub: string; 
     <Text style={{ color: c.text, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>
       {value} <Text style={{ color: c.muted, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.normal }}>{note}</Text>
     </Text>
-    <Composition label={title} items={items} />
+    <BandBar label={title} items={items} total={total} />
     <Legend items={items.map((it) => ({ label: it.label, color: it.color, extra: it.detail }))} />
   </View>;
 }
@@ -105,26 +114,34 @@ function Summary({ snap, serverId, go, openStatus }: {
       </View>;
     })}
     {host ? <View style={{ gap: SPACE[2] }}>
-      <Tile title={m.status_pop_memory()} sub={m.status_memory_of({ total: bytes(host.mem_total) })} value={bytes(used)}
+      <Tile title={m.status_pop_memory()} sub={m.status_memory_of({ total: bytes(host.mem_total) })} value={bytes(used)} total={host.mem_total}
         note={m.status_pop_memory_used({ pct: num(host.mem_total > 0 ? used / host.mem_total * 100 : 0) })}
         items={shares ? BANDS.map((b) => ({ label: bandName(b), value: shares[b].rss_bytes, color: colors[b], detail: bytes(shares[b].rss_bytes) }))
           : [{ label: m.status_band_rest(), value: used, color: colors.rest, detail: bytes(used) }]} />
-      <Tile title={m.status_pop_cpu()} sub={m.status_host_hint_cpus({ cpus: String(host.cpus) })} value={pct(host.cpu_pct)} note={m.status_pop_cpu_now()}
+      <Tile title={m.status_pop_cpu()} sub={m.status_host_hint_cpus({ cpus: String(host.cpus) })} value={pct(host.cpu_pct)} note={m.status_pop_cpu_now()} total={100}
         items={shares ? BANDS.map((b) => ({ label: bandName(b), value: shares[b].cpu_pct ?? 0, color: colors[b], detail: pct(shares[b].cpu_pct) }))
           : [{ label: m.status_band_rest(), value: host.cpu_pct ?? 0, color: colors.rest, detail: pct(host.cpu_pct) }]} />
     </View> : null}
     {top.length ? <View style={{ gap: SPACE[0.5] }}>
-      <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{m.status_pop_top()}</Text>
-      {top.map((s) => <Pressable key={s.name} accessibilityRole="button" accessibilityLabel={`${s.name}, ${pct(s.cpu_pct)}`}
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{m.status_pop_top()}</Text>
+        <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{m.status_server_cpu()}</Text>
+      </View>
+      {top.map((s) => { const tone = (s.cpu_pct ?? 0) > 50 ? theme.tokens.status.warning : colors.agents; return <Pressable key={s.name} accessibilityRole="button" accessibilityLabel={`${s.name}, ${pct(s.cpu_pct)}`}
         onPress={() => { haptic.selection(); if (serverId) go(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(s.name)}`); }}
         style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[1.5],
           borderRadius: RADIUS.sm, backgroundColor: pressed ? c.hover : 'transparent' })}>
         <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs }}>
           {s.name} <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{providerName(s.provider as Provider)}</Text>
         </Text>
-        <MiniSpark values={s.cpu_series} color={(s.cpu_pct ?? 0) > 50 ? theme.tokens.status.warning : colors.agents} width={58} height={18} max={100} />
-        <Text style={{ minWidth: 52, textAlign: 'right', color: c.text, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{pct(s.cpu_pct)}</Text>
-      </Pressable>)}
+        <MiniSpark values={s.cpu_series} color={tone} width={58} height={18} max={100} />
+        <View style={{ width: 70, alignItems: 'flex-end', gap: 3 }}>
+          <Text style={{ color: c.text, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{pct(s.cpu_pct)}</Text>
+          <View style={{ alignSelf: 'stretch', height: 5, borderRadius: 3, overflow: 'hidden', backgroundColor: withAlpha(c.text, 0.08) }}>
+            <View style={{ width: `${Math.max(0, Math.min(100, s.cpu_pct ?? 0))}%`, height: 5, borderRadius: 3, backgroundColor: tone }} />
+          </View>
+        </View>
+      </Pressable>; })}
     </View> : null}
     {snap.machines?.length ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[1.5] }}>
       {snap.machines.map((mc) => <MachinePill key={mc.id} mc={mc} />)}
@@ -135,6 +152,15 @@ function Summary({ snap, serverId, go, openStatus }: {
       <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{health.warn === 1 ? m.status_pop_soft_one() : m.status_pop_soft({ count: String(health.warn) })}</Text>
     </Pressable> : null}
   </>;
+}
+
+/** A linha do monitor cardíaco do mock, parada: o servidor não dá sinal. */
+function Flatline({ color }: { color: string }) {
+  return <View style={{ height: 46, borderRadius: RADIUS.md, overflow: 'hidden', backgroundColor: withAlpha(color, 0.08) }}>
+    <Svg width="100%" height={46} viewBox="0 0 300 46" preserveAspectRatio="none">
+      <Polyline points="0,30 110,30 118,30 124,16 130,30 300,30" fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" />
+    </Svg>
+  </View>;
 }
 
 /** Painel do ícone: o resumo do Status num toque, preso ao ícone. O celular não reinicia servidor. */
@@ -160,14 +186,21 @@ export function HealthPanel({ open, anchor, view, serverId, onRetry, onClose }: 
         : view.kind === 'down' ? <>
           <Header score={{ value: 1, color: error, mark: '!' }} title={m.status_down_title({ server: view.label })}
             sub={view.since !== undefined ? m.status_pop_down_for({ time: duration(Date.now() - view.since) }) : undefined} />
-          <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{m.status_down_body()}</Text>
+          <Flatline color={error} />
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], padding: SPACE[2], borderRadius: RADIUS.sm,
+            borderWidth: 1, borderColor: withAlpha(error, 0.35), backgroundColor: withAlpha(error, 0.14) }}>
+            <View style={{ width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: withAlpha(error, 0.3) }}>
+              <Text style={{ color: error, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.bold }}>!</Text>
+            </View>
+            <Text style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs }}>{m.status_down_body()}</Text>
+          </View>
         </>
         : view.kind === 'error' ? <Header score={{ value: 0.6, color: theme.tokens.status.warning, mark: '!' }} title={m.status_error_title()} sub={view.label} />
         : view.kind === 'loading' ? <Header score={{ value: 0, color: c.faint, mark: '…' }} title={m.status_loading()} sub={view.label} /> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: SPACE[2] }}>
         {view.kind === 'down' || view.kind === 'error'
           ? <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} />
-          : <ActionButton icon="Activity" label={m.status_pop_open()} onPress={() => openStatus()} />}
+          : <ActionButton primary icon="Activity" label={m.status_pop_open()} onPress={() => openStatus()} />}
       </View>
     </ScrollView>
   </AnchoredPanel>;
