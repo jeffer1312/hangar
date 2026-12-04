@@ -5291,7 +5291,9 @@ do motor e cobrava outra credencial. Catálogo vazio = sem sugestão, e a causa 
 (`rename_suggestion_no_model`), sem aviso na tela. Cada sugestão ocupa uma das vagas do ditado e a
 trava compartilhada da conta enquanto roda. Erro do executor vira 204 e registro no diário
 (`rust.rename_suggestion`). O executor só roda a pedido do dono, por isso o gatilho é do cliente e
-não um trabalho de fundo.
+não um trabalho de fundo. Kimi, Pi, omp e Antigravity não têm executor na conta da sessão: usam a API externa
+da organização quando ligada, senão a conta Claude padrão e depois a Codex padrão (decisão de 04/12/2026, em
+"Descrição da sessão no cabeçalho").
 
 **Sugestão fraca se refaz (29/10/2026).** O modelo responde o nome e, na segunda linha, `boa` ou
 `fraca` (pedido vago ou curto demais). A fraca grava `rename_weak_at` (quantos pedidos a conversa
@@ -6778,14 +6780,27 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Quem escreve.** O dono pelo cabeçalho, o agente pela tool MCP `session_description` (sem `alvo`, a própria
   sessão) ou por `hangar-send --descricao "<texto>" [<sessao>]`, e a CLI externa `ppc` pela mesma rota com o
   token do dono. Todos gravam o mesmo campo.
-- **Sem conector.** O servidor não procura título de ticket em conector para preencher a descrição: a fonte é só
-  quem escreve; o `ppc`, que já conhece o ticket, preenche pela rota.
+- **Sem conector.** O servidor não procura título de ticket em conector para preencher a descrição: a fonte é
+  quem escreve ou o preenchimento automático abaixo; o `ppc`, que já conhece o ticket, preenche pela rota.
 - **Sugestão.** O executor da sugestão de nome (só nome genérico) devolve na terceira linha uma frase, guardada em
   `description_suggestion` só para a sessão ainda sem descrição e mostrada na mesma faixa. Resposta antiga, só
-  com nome e veredito, fica sem descrição. Aceitar renomeia e depois grava a descrição; "Agora não" e renomear
-  apagam as duas sugestões, nunca a descrição. O convidado nunca recebe a sugestão; a descrição, só o par, como
+  com nome e veredito, fica sem descrição. Com veredito `boa` a frase já vira a descrição (preenchimento
+  automático, abaixo) e a faixa mostra só o nome; com `fraca` ou sem veredito, aceitar renomeia e depois grava a
+  descrição. "Agora não" e renomear apagam as duas sugestões, nunca a descrição. O convidado nunca recebe a sugestão; a descrição, só o par, como
   `pair_task`.
 - **Vazia fica à vista.** Quem pode escrever vê "✎ Adicionar descrição" apagado sob o nome; escondida até o
   ponteiro passar, ninguém descobria a linha (relato do dono no primeiro uso). Servidor sem a rota responde 404
   sem código, e os clientes mostram `session_description_unsupported`, nunca o "Not Found" cru.
 - **`CLIENT_API` 31.** O app passa a chamar a rota nova: com servidor abaixo de 31 ele avisa a atualização.
+- **Preenchimento automático (04/12/2026).** Sessão sem descrição e sem decisão do dono ganha a descrição sozinha,
+  sem aceite: `POST /api/sessions/{name}/description` (só do dono, um por sessão de cada vez, 204 calado quando
+  não grava) gera a frase com veredito `boa`/`fraca` e grava só com `boa` explícito; a sugestão de nome com
+  `boa` grava pelo mesmo caminho. O desktop pede ao abrir a conversa e a cada pedido novo, até 3 tentativas por
+  vida da sessão; o Expo ainda não pede. Todo `PUT` (escrever ou apagar) marca `description_auto_done`, e o
+  automático nunca sobrescreve nem volta depois disso. Executor: Claude e Codex usam a conta da sessão; Kimi,
+  Pi, omp e Antigravity usam a API externa da organização quando ligada, senão a conta Claude padrão e depois a
+  Codex padrão, com o consumo nelas. Os pedidos automáticos usam no máximo 2 das vagas do ditado.
+  **Por quê:** a descrição só nascia da sugestão de nome aceita, e sessões já nomeadas (PM, branch) ou com a
+  sugestão recusada ficavam sem ela. O dono decidiu preencher sozinho e respeitar só o que ele escreveu ou
+  apagou, e aceitou mandar a conversa dos agentes sem executor próprio à conta Claude ou Codex padrão, porque
+  sem isso esses agentes nunca teriam nome sugerido nem descrição.

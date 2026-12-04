@@ -1,7 +1,8 @@
 //! Descrição da sessão (`PUT /api/sessions/{name}/description`): o texto curto sob o nome no cabeçalho do
 //! chat. Dono pela tela, agente pela tool `session_description` ou `hangar-send --descricao` e CLI externa
 //! escrevem pela mesma rota; o texto mora no spec (`SessionSpec::description`) e chega à linha da lista.
-//! O servidor não procura texto em conector: sem descrição, o cliente mostra a tarefa do grupo.
+//! `POST` na mesma rota preenche sozinho a sessão ainda sem descrição nem decisão do dono. O servidor não
+//! procura texto em conector: sem descrição, o cliente mostra a tarefa do grupo.
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;

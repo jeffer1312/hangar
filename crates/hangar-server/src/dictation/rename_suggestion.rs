@@ -1,6 +1,7 @@
 //! Sugestão de nome para a sessão de nome genérico (`POST`/`DELETE /api/sessions/{name}/rename-suggestion`).
 //! O executor da organização do ditado nomeia pelo primeiro pedido e pela branch, a pedido do dono; a
-//! sugestão fica no spec e nunca é aplicada sozinha. Falha do executor não vai à tela, só ao diário.
+//! nome sugerido fica no spec e nunca é aplicado sozinho; a descrição que vem com veredito `boa` já é gravada
+//! (`session_description::store_auto`). Falha do executor não vai à tela, só ao diário.
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
