@@ -70,6 +70,30 @@ pub fn process_env(account: &Account, inherited: impl IntoIterator<Item = String
     ProcessEnv { set, unset }
 }
 
+/// O ambiente do `agy` chamado sem `acp` (`models`, `/usage`): a conta adicional roda com o HOME de
+/// `Account::cli_home`, onde `.gemini` aponta para a pasta dela.
+pub fn cli_env(account: &Account, home: &std::path::Path, inherited: impl IntoIterator<Item = String>) -> std::io::Result<ProcessEnv> {
+    let mut env = process_env(account, inherited);
+    let (Some(cli_home), Some(dir)) = (account.cli_home(home), account.gemini_home.as_ref()) else { return Ok(env) };
+    link_gemini(&cli_home.join(".gemini"), dir)?;
+    env.unset.retain(|key| key != "HOME");
+    env.set.push(("HOME".to_owned(), cli_home.to_string_lossy().into_owned()));
+    Ok(env)
+}
+
+fn link_gemini(link: &std::path::Path, dir: &std::path::Path) -> std::io::Result<()> {
+    if std::fs::read_link(link).is_ok_and(|target| target == dir) { return Ok(()) }
+    if let Some(parent) = link.parent() { std::fs::create_dir_all(parent)?; }
+    match std::fs::remove_file(link) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    #[cfg(unix)]
+    { std::os::unix::fs::symlink(dir, link) }
+    #[cfg(windows)]
+    { std::os::windows::fs::symlink_dir(dir, link) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,6 +121,21 @@ mod tests {
         assert_eq!(value(&env, "SSH_CONNECTION"), Some(SEPARATE_LOGIN));
         assert_eq!(value(&env, "AGY_ACP_FORCE_FILE_STORAGE"), Some("1"));
         assert!(!env.unset.iter().any(|k| k == "GEMINI_HOME" || k == "SSH_CONNECTION" || k == "AGY_ACP_FORCE_FILE_STORAGE"));
+    }
+
+    #[test]
+    fn the_cli_of_an_extra_account_runs_with_a_home_whose_gemini_is_the_account_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".antigravity-x");
+        std::fs::create_dir_all(&dir).unwrap();
+        let account = Account::extra(dir.clone());
+        let env = cli_env(&account, home.path(), ["HOME".to_owned()]).unwrap();
+        let cli_home = home.path().join(".hangar/antigravity-home/x");
+        assert_eq!(value(&env, "HOME"), Some(&*cli_home.to_string_lossy()));
+        assert!(!env.unset.contains(&"HOME".to_owned()));
+        assert_eq!(std::fs::read_link(cli_home.join(".gemini")).unwrap(), dir);
+        assert_eq!(cli_env(&account, home.path(), []).unwrap(), env, "a segunda chamada reaproveita o atalho");
+        assert_eq!(value(&cli_env(&Account::default(), home.path(), []).unwrap(), "HOME"), None);
     }
 
     #[test]

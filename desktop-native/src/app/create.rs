@@ -193,6 +193,12 @@ pub(crate) fn provider_segment(provider: &str, on: bool, cx: &App) -> Button {
             .child(chrome::provider_glyph(provider, 16.)).child(provider_name(provider)))
 }
 
+/// O menu do modo, na tela e na novidade; `extra`: a conta adicional do Antigravity, que só abre sem terminal.
+pub(crate) fn mode_menu(tmux: Button, headless: Button, extra: bool) -> Div {
+    div().p(px(popup::INSET)).flex().flex_col().gap(px(2.)).child(popup::title(tr("create_mode"), None)).child(tmux).child(headless)
+        .when(extra, |el| el.child(div().px(px(8.)).py(px(4.)).child(muted(tr("agy_extra_headless_only")))))
+}
+
 /// Uma linha do menu do modo, na tela e na novidade: o nome e, embaixo, o que muda para quem usa.
 pub(crate) fn mode_row(id: &'static str, on: bool, headless: bool, codex: bool) -> Button {
     menu_row_with(id, on, tr(if headless { "create_mode_headless" } else { "create_mode_tmux" }), String::new(),
@@ -259,18 +265,34 @@ impl CodexAccount {
     }
 }
 
-/// Uma conta Google do Antigravity como `GET /api/antigravity-contas` manda. A sessão com terminal abre só na padrão: o
-/// `agy` com terminal ignora o `GEMINI_HOME`, e a lista serve para saber se a padrão tem login.
+/// Uma conta Google do Antigravity como `GET /api/antigravity-contas` manda. A adicional só abre sem terminal: o `agy`
+/// com terminal ignora o `GEMINI_HOME`.
 #[derive(Clone, Debug, Deserialize)]
 struct AgyAccount {
+    /// `default` ou o nome da pasta adicional: é ele que vai ao catálogo de modelos.
+    #[serde(default)] id: String,
     #[serde(rename = "padrao", default)] default: bool,
+    /// A pasta da conta: o `config_dir` da adicional na abertura.
+    #[serde(rename = "pasta", default)] folder: String,
+    #[serde(rename = "credencial", default)] credential: String,
     #[serde(rename = "logado")] signed_in: Option<bool>,
+    #[serde(rename = "termos_aceitos", default)] terms: bool,
+}
+
+impl AgyAccount {
+    fn label(&self) -> String { if self.default { tr("create_agy_default") } else { self.id.clone() } }
+
+    /// O login como o agy disse e, na padrão, os Termos pendentes.
+    fn hint(&self) -> String {
+        let signed = tr(match self.signed_in { Some(true) => "create_agy_signed_in", Some(false) => "create_agy_signed_out", None => "create_agy_unknown" });
+        if self.default && !self.terms { format!("{signed} · {}", tr("create_agy_terms")) } else { signed }
+    }
 }
 
 #[derive(Deserialize)]
 struct AgyList { #[serde(rename = "contas", default)] accounts: Vec<AgyAccount> }
 
-/// A conta padrão do agy, a única em que a sessão abre.
+/// A conta padrão do agy, a da abertura sem escolha.
 fn default_agy_account(accounts: &[AgyAccount]) -> Option<&AgyAccount> { accounts.iter().find(|a| a.default) }
 
 fn choose_codex_account(accounts: &[CodexAccount], requested: Option<&str>) -> Option<usize> {
@@ -661,6 +683,9 @@ pub(in crate::app) struct NewSession {
     codex_account: String,
     codex_pick: Option<Picker>,
     agy: Remote<Vec<AgyAccount>>,
+    /// A conta Google escolhida (`id` da lista); vazio = a padrão.
+    agy_account: String,
+    agy_pick: Option<Picker>,
     headless: bool,
     headless_owner: Option<bool>,
     headless_touched: bool,
@@ -849,7 +874,7 @@ impl NewSession {
             sessions: Remote::default(), same_folder: false, name, provider: "claude", provider_touched: false, providers: Remote::default(), configs: Remote::default(),
             config: None, config_pick: None, customizations: Default::default(), customizations_search,
             customizations_focus: cx.focus_handle().tab_stop(true), codex: Remote::default(), codex_account: String::new(), codex_pick: None,
-            agy: Remote::default(), headless: true, headless_owner: None, headless_touched: false, headless_saving: false,
+            agy: Remote::default(), agy_account: String::new(), agy_pick: None, headless: true, headless_owner: None, headless_touched: false, headless_saving: false,
             difference: false, manual_open: false, manual, choosing: false, choose_error: None, create_seq: 0, creating: false, started: None,
             step: String::new(), error: None, clock: None, models: Remote::default(), model: String::new(), model_choice_touched: false, account_touched: false, account_suggested: false, switched_from: None, force_account: false, effort: String::new(), service_tier: None,
             permission: String::new(), saved_default: None, defaults_ready: false, default_saving: false, default_save_seq: 0, permission_touched: false, subagent: String::new(), engine: String::new(), engine_account: String::new(), engine_account_pick: None, model_pick: None, effort_pick: None,
@@ -1264,6 +1289,7 @@ impl NewSession {
         let seq = self.agy.seq + 1;
         self.agy = Remote::default();
         self.agy.seq = seq;
+        (self.agy_account, self.agy_pick) = (String::new(), None);
     }
 
     fn select_root(&mut self, root: Root, window: &mut Window, cx: &mut Context<Self>) { self.open_root(root, true, window, cx); }
@@ -1390,7 +1416,7 @@ impl NewSession {
 
     /// `save`: o dono grava a escolha como padrão do servidor; sem ele, vale só para esta conversa.
     fn set_headless(&mut self, headless: bool, save: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.headless_locked() { return; }
+        if self.headless_locked() || (!headless && self.agy_extra()) { return; }
         self.scheduled_touch(&["headless"]);
         self.headless = headless;
         self.headless_touched = true;
@@ -1413,7 +1439,11 @@ impl NewSession {
         self.set_headless(headless, false, window, cx);
     }
 
-    fn headless_inherited(&self) -> bool { self.headless_owner != Some(true) && !self.headless_touched }
+    /// A conta adicional do Antigravity não herda o padrão: ela só abre sem terminal.
+    fn headless_inherited(&self) -> bool { self.headless_owner != Some(true) && !self.headless_touched && !self.agy_extra() }
+
+    /// O modo que a sessão vai ter: a conta adicional do Antigravity força o sem terminal.
+    pub(super) fn headless_on(&self) -> bool { self.headless || self.agy_extra() }
 
     /// Antes da leitura da configuração, o valor à vista ainda não é o padrão do servidor.
     fn headless_unread(&self) -> bool { self.jev.loading && self.headless_owner.is_none() }
@@ -1430,10 +1460,32 @@ impl NewSession {
             && self.codex.ok().and_then(|list| list.iter().find(|a| a.id == self.codex_account)).is_some_and(|a| a.auth.status == "connected"))
     }
 
-    /// A conta padrão do Antigravity lida como sem login.
+    /// O id da conta Google escolhida, com a padrão no lugar do vazio.
+    fn agy_route(&self) -> &str { if self.agy_account.is_empty() { "default" } else { &self.agy_account } }
+
+    fn chosen_agy(&self) -> Option<&AgyAccount> { self.agy.ok()?.iter().find(|a| a.id == self.agy_route()) }
+
+    /// Antigravity numa conta adicional: só abre sem terminal.
+    fn agy_extra(&self) -> bool { self.provider == "antigravity" && self.agy_route() != "default" }
+
+    /// A pasta da conta adicional escolhida, que vai como `config_dir`; a padrão vai sem.
+    fn agy_extra_dir(&self) -> Option<String> {
+        self.chosen_agy().filter(|a| self.agy_extra() && !a.default).map(|a| a.folder.clone())
+    }
+
+    fn choose_agy_account(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating || id == self.agy_route() { return; }
+        self.scheduled_touch(&["config_dir", "headless", "model", "effort", "permission_mode"]);
+        (self.agy_account, self.error) = (id, None);
+        // A lista de permissões segue o modo, que a adicional força.
+        self.restore_saved_permission();
+        self.build_permission_pick(window, cx);
+        self.load_models(window, cx);
+    }
+
+    /// A conta Google escolhida lida como sem login.
     fn agy_signed_out(&self) -> bool {
-        self.provider == "antigravity" && !self.agy.loading
-            && self.agy.ok().and_then(|list| default_agy_account(list)).is_some_and(|a| a.signed_in == Some(false))
+        self.provider == "antigravity" && !self.agy.loading && self.chosen_agy().is_some_and(|a| a.signed_in == Some(false))
     }
 
     /// Relê a conta do Antigravity quando ela estava sem login (login feito em Contas ou fora do Hangar, foco que
@@ -1459,11 +1511,13 @@ impl NewSession {
         true
     }
 
-    /// Antigravity: a conta padrão existe e o agy não disse que ela está sem login.
+    /// Antigravity: a conta escolhida existe e o agy não disse que ela está sem login.
     fn agy_ready(&self) -> bool {
-        self.provider != "antigravity" || (!self.agy.loading
-            && self.agy.ok().and_then(|list| default_agy_account(list)).is_some_and(|a| a.signed_in != Some(false)))
+        self.provider != "antigravity" || (!self.agy.loading && self.chosen_agy().is_some_and(|a| a.signed_in != Some(false)))
     }
+
+    /// O aviso de "sem login", pela conta escolhida.
+    fn agy_needs_login(&self) -> String { tr(if self.agy_extra() { "create_agy_needs_login" } else { "create_agy_default_needs_login" }) }
 
     /// Pasta nova: o nome da branch nova digitado para a anterior não vale aqui.
     fn load_branches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1598,15 +1652,18 @@ impl NewSession {
                 if self.engine.is_empty() && !self.subagent.is_empty() { body["subagent_model"] = json!(self.subagent); }
             }
             "codex" => { body["codex_account"] = json!(self.codex_account); },
-            // Sem `config_dir`: a sessão abre na conta padrão do agy.
-            "antigravity" | "kimi" => { if !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); } }
+            "antigravity" | "kimi" => {
+                if !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); }
+                // A adicional vai pela pasta dela (e sem terminal, abaixo); sem `config_dir` é a padrão.
+                if let Some(dir) = self.agy_extra_dir() { body["config_dir"] = json!(dir); }
+            }
             "omp" => { let profile = self.omp.read(cx).value().trim().to_owned(); if !profile.is_empty() { body["omp_profile"] = json!(profile); } }
             _ => {}
         }
         // Escolha incompatível não bloqueia a criação nem vai para outro harness.
         if let Some(tier) = self.service_tier_for_creation() { body["service_tier"] = json!(tier); }
         if has_surfaces(provider) && !self.headless_inherited() {
-            body["headless"] = json!(self.headless);
+            body["headless"] = json!(self.headless_on());
             if provider == "codex" && self.headless && !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); }
         }
         // O bastão não leva o Jev (o interruptor nem aparece) e vai por rota própria, que monta, grava e manda o resumo.
@@ -1632,9 +1689,11 @@ impl NewSession {
             let mut changed = self.scheduled_changed.clone();
             if self.omp.read(cx).value().to_string() != self.scheduled_original.as_ref().and_then(|value| value["omp_profile"].as_str()).unwrap_or_default() { changed.insert("omp_profile"); }
             if self.scheduled_original.as_ref().and_then(|value| value["cwd"].as_str()) != Some(cwd.as_str()) { changed.insert("cwd"); }
-            // A conta adicional do Antigravity que a tarefa guardava sai: a sessão com terminal abre só na padrão.
-            if self.provider == "antigravity" && self.scheduled_original.as_ref().is_some_and(|value| !value["config_dir"].is_null()) {
-                changed.insert("config_dir");
+            // A conta do Antigravity é a escolhida agora; a adicional leva junto o sem terminal.
+            if self.provider == "antigravity" {
+                let saved = self.scheduled_original.as_ref().and_then(|value| value["config_dir"].as_str()).map(str::to_owned);
+                if saved != self.agy_extra_dir() { changed.insert("config_dir"); }
+                if self.agy_extra() { changed.insert("headless"); }
             }
             // Plugins e skills mexidos nesta tela também são escolha: a tarefa nova os guarda.
             if self.scheduled_original.is_none() && self.customization_payload().is_some() { changed.insert("claude_customizations"); }
@@ -1694,11 +1753,11 @@ impl NewSession {
             let claude = provider == "claude";
             let omp = self.omp.read(cx).value().trim().to_owned();
             body = json!({"name": name, "cwd": cwd, "provider": provider, "model": text(&self.model), "effort": text(&self.effort),
-                "config_dir": if claude { self.requested_config() } else { Value::Null },
+                "config_dir": if claude { self.requested_config() } else { self.agy_extra_dir().map_or(Value::Null, |dir| json!(dir)) },
                 "engine": if claude { text(&self.engine) } else { Value::Null },
                 "permission_mode": if claude || provider == "kimi" { text(&self.permission) } else { Value::Null },
                 "omp_profile": if provider == "omp" { text(&omp) } else { Value::Null },
-                "headless": has_surfaces(provider) && self.headless,
+                "headless": has_surfaces(provider) && self.headless_on(),
                 "resumo_por_modelo": self.baton_by_model});
             if provider == "codex" { body["codex_account"] = json!(self.codex_account); }
             if provider == "antigravity" && !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); }
@@ -1979,6 +2038,22 @@ impl NewSession {
                 let list = result.map_err(|e| Hangar::fetch_failure(&e))
                     .and_then(|v| serde_json::from_value::<AgyList>(v).map(|l| l.accounts).map_err(|_| tr("invalid_response")));
                 if !self.agy.finish(seq, list) { return None; }
+                let accounts = self.agy.ok().cloned().unwrap_or_default();
+                // A escolhida fica enquanto existir; a tarefa agendada volta na pasta que guardou; senão, a padrão.
+                let saved = self.config.as_deref().filter(|_| self.scheduled && self.agy_account.is_empty())
+                    .and_then(|dir| accounts.iter().find(|a| a.folder == dir));
+                let at = saved.or_else(|| accounts.iter().find(|a| a.id == self.agy_route()))
+                    .or_else(|| default_agy_account(&accounts)).or_else(|| accounts.first())
+                    .and_then(|chosen| accounts.iter().position(|a| a.id == chosen.id));
+                let id = at.map(|n| accounts[n].id.clone()).unwrap_or_default();
+                if id != self.agy_route() && !(id.is_empty() && self.agy_account.is_empty()) {
+                    self.agy_account = id;
+                    self.restore_saved_permission();
+                    self.build_permission_pick(window, cx);
+                    self.load_models(window, cx);
+                }
+                let choices = accounts.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.label(), hint: a.hint() }).collect();
+                self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| this.choose_agy_account(id, window, cx), window, cx));
                 // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
                 // sessão quem envia é o app, que leva o texto do compositor.
                 if std::mem::take(&mut self.send_after_agy) {
@@ -2642,18 +2717,23 @@ impl NewSession {
                 })))
     }
 
-    /// Sem seletor: a sessão abre na conta padrão, e aqui só aparece a leitura dela, a falha ou a falta de login.
+    /// A conta Google: a padrão ou uma adicional, que só abre sem terminal; abaixo, o login dela ou a falha da leitura.
     fn render_agy_account(&self, cx: &mut Context<Self>) -> Div {
-        let signed_out = self.agy.ok().and_then(|list| default_agy_account(list)).is_some_and(|a| a.signed_in == Some(false));
+        let chosen = self.chosen_agy().filter(|_| !self.agy.loading);
+        let signed_out = self.agy_signed_out();
         div().flex().flex_col().gap(px(6.))
-            .map(|el| match self.agy.value.as_ref() {
+            .child(label(tr("create_agy_account")))
+            .map(|el| match (&self.agy_pick, self.agy.value.as_ref()) {
                 _ if self.agy.loading => el.child(div().id("create-agy-loading").role(Role::Status).child(muted(tr("loading")))),
-                Some(Err(error)) => el.child(alert("create-agy-error", error.clone()))
+                (_, Some(Err(error))) => el.child(alert("create-agy-error", error.clone()))
                     .child(div().child(Button::new("create-agy-retry").outline().small().label(tr("create_try_again")).disabled(self.creating)
                         .on_click(cx.listener(|this, _, _, cx| { this.load_agy(cx); cx.notify(); })))),
+                (Some((pick, _)), _) => el.child(Select::new(pick).disabled(self.creating).accessibility_label(tr("create_agy_account"))),
                 _ => el,
             })
-            .when(signed_out, |el| el.child(alert("create-agy-signed-out", tr("create_agy_default_needs_login"))))
+            .when_some(chosen, |el, a| el.child(muted(a.hint())))
+            .when(self.agy_extra(), |el| el.child(muted(tr("agy_extra_headless_only"))))
+            .when(signed_out, |el| el.child(alert("create-agy-signed-out", self.agy_needs_login())))
     }
 
     fn render_form(&self, path: &str, cx: &mut Context<Self>) -> Div {
@@ -2677,10 +2757,10 @@ impl NewSession {
             let codex = self.provider == "codex";
             let inherited = self.headless_inherited();
             let mode = |id: &'static str, on: bool, title: String, beta: bool, summary: String, headless: bool| {
-                option_card(id, on, title, beta, summary, busy || self.headless_saving || self.headless_unread(), cx)
+                option_card(id, on, title, beta, summary, busy || self.headless_saving || self.headless_unread() || (!headless && self.agy_extra()), cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_headless(headless, true, window, cx)))
             };
-            let help = match (self.provider, self.headless) {
+            let help = match (self.provider, self.headless_on()) {
                 ("codex", false) => "create_mode_tmux_help_codex", ("codex", true) => "create_mode_headless_help_codex",
                 ("antigravity", false) => "create_mode_tmux_help_agy", ("antigravity", true) => "create_mode_headless_help_agy",
                 (_, false) => "create_mode_tmux_help", (_, true) => "create_mode_headless_help",
@@ -2690,10 +2770,11 @@ impl NewSession {
                 .child(label(tr("create_mode")))
                 .when(inherited, |el| el.child(muted(tr("session_mode_server_default"))))
                 .child(div().id("create-modes").role(Role::Group).aria_label(tr("create_mode")).flex().gap(px(12.))
-                    .child(mode("create-mode-tmux", !self.headless && !inherited, tr("create_mode_tmux"), false,
+                    .child(mode("create-mode-tmux", !self.headless_on() && !inherited, tr("create_mode_tmux"), false,
                         tr(mode_summary(false, codex)), false))
-                    .child(mode("create-mode-headless", self.headless && !inherited, tr("create_mode_headless"), false,
+                    .child(mode("create-mode-headless", self.headless_on() && !inherited, tr("create_mode_headless"), false,
                         tr(mode_summary(true, codex)), true)))
+                .when(self.agy_extra(), |el| el.child(muted(tr("agy_extra_headless_only"))))
                 .child(div().child(Disclosure::new("create-difference", self.difference, tr("create_mode_difference"), true)
                     .on_change(move |open, cx| { let _ = this.update(cx, |this, cx| { this.difference = open; cx.notify(); }); })))
                 .when(self.difference, |el| el.child(muted(tr(help))))
@@ -2774,7 +2855,7 @@ fn menu_row_with(id: impl Into<ElementId>, on: bool, label: String, hint: String
 }
 
 /// A linha com a marca da etiqueta à esquerda (ícone na cor dela), como na placa das abas.
-fn menu_row_marked(id: impl Into<ElementId>, on: bool, mark: Option<AnyElement>, label: String, hint: String, below: Option<AnyElement>) -> Button {
+pub(crate) fn menu_row_marked(id: impl Into<ElementId>, on: bool, mark: Option<AnyElement>, label: String, hint: String, below: Option<AnyElement>) -> Button {
     popup::row(id, on).accessibility_label(label.clone()).child(div().w_full().flex().items_center().gap_2()
         .children(mark.map(|mark| div().flex_shrink_0().child(mark)))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
@@ -3105,7 +3186,10 @@ impl NewSession {
                 let label = list.iter().find(|a| a.id == self.codex_account).map(|a| a.name.clone()).unwrap_or_else(|| tr("create_default"));
                 (label, tr("create_codex_account"))
             }), self.codex.ok().and_then(|list| list.iter().find(|a| a.id == self.codex_account)).and_then(|a| a.credential_id.clone())),
-            // O Antigravity abre só na conta padrão: não há conta a escolher.
+            // Com uma conta Google só, não há o que escolher.
+            "antigravity" => (self.agy.ok().filter(|list| list.len() > 1)
+                .map(|_| (self.chosen_agy().map(AgyAccount::label).unwrap_or_else(|| tr("create_agy_default")), tr("create_agy_account"))),
+                self.chosen_agy().map(|a| a.credential.clone())),
             _ => (None, None),
         };
         let badge = credential.as_deref().and_then(|id| self.account_badge(id)).cloned();
@@ -3126,8 +3210,10 @@ impl NewSession {
             .children(self.render_rule_offer(cx))
             .children(account.map(|(label, aria)| {
                 let label = badge.as_ref().map(|b| b.name.trim()).filter(|n| !n.is_empty()).map_or(label, str::to_owned);
-                mark_pill(Menu::Account, open == Some(Menu::Account), account_mark(badge.as_ref(), self.provider, 14.), label, forced.clone(), aria, None,
-                    self.configs.loading || self.codex.loading || self.agy.loading, cx)
+                let pill = mark_pill(Menu::Account, open == Some(Menu::Account), account_mark(badge.as_ref(), self.provider, 14.), label, forced.clone(), aria, None,
+                    self.configs.loading || self.codex.loading || self.agy.loading, cx);
+                // A pílula só aparece com a conta adicional: é ela que a dica aponta.
+                if self.provider == "antigravity" { popup::anchor(pill, crate::tour::anchors::CREATE_AGY_ACCOUNT) } else { pill }
             }))
             .children(self.render_mode_pill(open == Some(Menu::Mode), cx))
     }
@@ -3150,14 +3236,15 @@ impl NewSession {
         if self.scheduled || self.target().is_some() || !has_surfaces(self.provider) { return None; }
         // Sem ser dono, o padrão do servidor não é lido: a pílula não afirma um modo que ele pode não ter.
         let inherited = self.headless_inherited();
-        let text = tr(if inherited { "session_mode_server_default" } else if self.headless { "create_mode_headless" } else { "create_mode_tmux" });
-        let from_server = !self.headless_touched && !inherited;
+        let text = tr(if inherited { "session_mode_server_default" } else if self.headless_on() { "create_mode_headless" } else { "create_mode_tmux" });
+        let from_server = !self.headless_touched && !inherited && !self.agy_extra();
         let label = if from_server { format!("{}: {text}, {}", tr("create_mode"), tr("session_mode_server_default")) } else { format!("{}: {text}", tr("create_mode")) };
         let id = Menu::Mode.anchor();
         Some(popup::anchor(div(), id).child(quiet_button(id, IconName::SquareTerminal, text, true, cx)
             .selected(open).disabled(self.headless_locked())
             .accessibility_label(label)
             .when(from_server, |button| button.tooltip(tr("session_mode_server_default")))
+            .when(self.agy_extra(), |button| button.tooltip(tr("agy_extra_headless_only")))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Menu::Mode, window, cx)))))
     }
 
@@ -3265,7 +3352,7 @@ impl NewSession {
             failed(&self.configs).filter(|_| claude).cloned(),
             failed(&self.codex).filter(|_| self.provider == "codex").cloned(),
             failed(&self.agy).filter(|_| self.provider == "antigravity").cloned(),
-            (self.provider == "antigravity" && !self.agy.loading && self.agy.ok().is_some() && !self.agy_ready()).then(|| tr("create_agy_default_needs_login")),
+            (self.provider == "antigravity" && !self.agy.loading && self.agy.ok().is_some() && !self.agy_ready()).then(|| self.agy_needs_login()),
             failed(&self.models).map(|e| format!("{}: {e}", tr("create_models_failed"))),
             failed(&self.checkout).map(|e| tr("create_checkout_failed").replace("{reason}", e)),
             (!self.roots.loading && self.roots.ok().is_some_and(Vec::is_empty)).then(|| tr("new_chat_no_roots")),
@@ -3281,12 +3368,11 @@ impl NewSession {
             Menu::Folder => return self.render_compact_folders(cx).p_3().max_h(room).into_any_element(),
             Menu::Model => return self.render_model_menu(cx).into_any_element(),
             Menu::Mode => {
-                let (codex, current, inherited) = (self.provider == "codex", self.headless, self.headless_inherited());
+                let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_extra());
                 let locked = self.headless_locked();
                 let row = |id: &'static str, headless: bool, cx: &mut Context<Self>| mode_row(id, current == headless && !inherited, headless, codex)
-                    .disabled(locked).on_click(cx.listener(move |this, _, window, cx| this.choose_mode(headless, window, cx)));
-                return div().p(px(popup::INSET)).flex().flex_col().gap(px(2.)).child(popup::title(tr("create_mode"), None))
-                    .child(row("new-chat-mode-tmux", false, cx)).child(row("new-chat-mode-headless", true, cx)).into_any_element();
+                    .disabled(locked || (extra && !headless)).on_click(cx.listener(move |this, _, window, cx| this.choose_mode(headless, window, cx)));
+                return mode_menu(row("new-chat-mode-tmux", false, cx), row("new-chat-mode-headless", true, cx), extra).into_any_element();
             }
             // O Git da pasta e as worktrees passam da altura livre em tela baixa: o menu rola dentro dela.
             Menu::Branch => return div().id("new-chat-branch-menu").max_h(room).overflow_y_scroll().p(px(popup::INSET))
@@ -3378,6 +3464,21 @@ impl NewSession {
                 }).collect();
                 div().when_some(self.proxy_note(), |el, note| el.child(alert("new-chat-proxy-error", note)))
                     .child(Self::menu_list("new-chat-engine-accounts", rows)).into_any_element()
+            }
+            Menu::Account if self.provider == "antigravity" => {
+                let rows = self.agy.ok().into_iter().flatten().filter(|a| wanted(&query, &a.label(), &a.hint())).map(|account| {
+                    let id = account.id.clone();
+                    let mark = account_mark(self.account_badge(&account.credential), "antigravity", 14.);
+                    menu_row_marked(SharedString::from(format!("new-chat-agy-{id}")), id == self.agy_route(), Some(mark), account.label(), account.hint(), None)
+                        .disabled(self.creating)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.menu.set(None);
+                            this.choose_agy_account(id.clone(), window, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                }).collect();
+                Self::menu_list("new-chat-agy-list", rows)
             }
             Menu::Account if self.provider == "codex" => {
                 let rows = self.codex.ok().into_iter().flatten().filter(|a| wanted(&query, &a.name, &a.hint())).map(|account| {
@@ -4196,12 +4297,12 @@ mod tests {
     }
 
     #[test]
-    fn new_session_opens_antigravity_only_in_the_default_google_account() {
+    fn new_session_falls_back_to_the_default_google_account() {
         let accounts: Vec<super::AgyAccount> = serde_json::from_value(json!([
             {"id":"trabalho", "padrao":false, "pasta":"/h/.antigravity-trabalho", "logado":true, "termos_aceitos":false},
             {"id":"default", "padrao":true, "pasta":"/h/.gemini", "logado":false, "termos_aceitos":true}
         ])).unwrap();
-        // Só a padrão: a adicional logada não a substitui, porque o agy com terminal só conhece a pasta da padrão.
+        // Sem escolha, a padrão: a adicional logada não a substitui.
         assert_eq!(super::default_agy_account(&accounts).map(|a| a.signed_in), Some(Some(false)));
         assert!(super::default_agy_account(&accounts[..1]).is_none());
         assert!(super::default_agy_account(&[]).is_none());

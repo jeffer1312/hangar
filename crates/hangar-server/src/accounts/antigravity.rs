@@ -162,8 +162,8 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     let program = || crate::cli_probe::resolve_program("agy", &state.accounts.env);
     let env = hangar_antigravity::env::process_env(&account, state.accounts.env.base.keys().cloned());
     match (&parts[1..], method) {
-        ([], Method::DELETE) => delete(&id, dir),
-        (["login"] | ["login", "codigo"], Method::POST) | (["termos"] | ["termos", "resposta"], _) if dir.is_some() => only_default(),
+        ([], Method::DELETE) => delete(&id, &home, dir),
+        (["termos"] | ["termos", "resposta"], _) if dir.is_some() => only_default(),
         (["termos"], Method::POST) => {
             if program().is_none() { return fail(409, "erro_agy_ausente", "o agy não está instalado nesta máquina") }
             start_terms(&TERMS, Arc::new(terms_windows(&state.accounts.env)), &home, env).await
@@ -177,7 +177,7 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         }
         (["login"], Method::POST) => {
             let Some(program) = program() else { return fail(409, "erro_agy_ausente", "o agy não está instalado nesta máquina") };
-            start_login(&id, &program, &home, env)
+            start_login(&id, &program, &home, &account, env)
         }
         (["login"], Method::GET) => login_status(&id, query.get("attempt_id").map(String::as_str), &home),
         (["login"], Method::DELETE) => cancel_login(&id, query.get("attempt_id").map(String::as_str)),
@@ -230,7 +230,13 @@ fn signed_in(program: &Path, home: &Path, account: &Account, keys: Vec<String>) 
     if let Some((at, value)) = SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&dir).copied() && at.elapsed() < signed_ttl(value) {
         return value;
     }
-    let env = hangar_antigravity::env::process_env(account, keys);
+    let env = match hangar_antigravity::env::cli_env(account, home, keys) {
+        Ok(env) => env,
+        Err(error) => {
+            tracing::warn!(code = "agy_cli_home_failed", error = &error as &dyn std::error::Error, "HOME da conta adicional do Antigravity não preparado");
+            return None;
+        }
+    };
     let value = match probe::signed_in(program, home, &env, PROBE_LIMIT) {
         Ok(value) => value,
         // Erro de execução não entra no cache: a próxima leitura tenta de novo.
@@ -264,17 +270,13 @@ fn forget_signed(account: &Account, home: &Path) {
     SIGNED.lock().unwrap_or_else(|e| e.into_inner()).remove(&account.gemini_dir(home));
 }
 
-/// O `agy` com terminal ignora o `GEMINI_HOME`: o login de uma conta adicional gravava na padrão. A pasta e o
-/// login por conta ficam no `hangar-antigravity` para o modo sem terminal, ainda não medido.
+/// Os Termos são aceitos no `agy` com terminal, que só abre a conta padrão.
 fn only_default() -> Response {
-    fail(409, ADDITIONAL, "o Antigravity só usa a conta padrão (a do ~/.gemini) por enquanto")
+    fail(409, ADDITIONAL, "a conta adicional do Antigravity só abre sem terminal; os Termos são da conta padrão")
 }
 const ADDITIONAL: &str = "erro_conta_antigravity_adicional";
 
-fn create(_home: &Path, _body: &Value) -> Response { only_default() }
-
-#[cfg(test)]
-fn create_folder(home: &Path, body: &Value) -> Response {
+fn create(home: &Path, body: &Value) -> Response {
     let Some(name) = body["name"].as_str().filter(|n| valid_name(n) && *n != DEFAULT_ID) else {
         return fail(422, "erro_nome_conta_invalido", "use letras minúsculas, números, - e _ (até 32)");
     };
@@ -287,18 +289,24 @@ fn create_folder(home: &Path, body: &Value) -> Response {
     Json(json!({"id": name, "pasta": dir.to_string_lossy()})).into_response()
 }
 
-fn delete(id: &str, dir: Option<PathBuf>) -> Response {
+fn delete(id: &str, home: &Path, dir: Option<PathBuf>) -> Response {
     let Some(dir) = dir else { return fail(409, "erro_conta_padrao", "a conta padrão do agy não se apaga pelo Hangar") };
     if in_use(&Account::extra(dir.clone())) { return fail(409, "erro_conta_em_uso", "há uma sessão do agy aberta nesta conta"); }
     if let Some((_, _, mut attempt)) = attempts().remove(id) { attempt.cancel(); }
     match std::fs::remove_dir_all(&dir) {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Ok(()) => {
+            if let Some(cli_home) = Account::extra(dir).cli_home(home)
+                && let Err(error) = std::fs::remove_dir_all(&cli_home) && error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(code = "agy_cli_home_not_removed", error = &error as &dyn std::error::Error, "HOME da conta adicional do Antigravity apagada ficou no disco");
+            }
+            Json(json!({"ok": true})).into_response()
+        }
         Err(e) => fail(500, "erro_conta_nao_apagada", &e.to_string()),
     }
 }
 
-fn start_login(id: &str, program: &Path, home: &Path, env: hangar_antigravity::env::ProcessEnv) -> Response {
-    let attempt = match login::Attempt::start(program, home, env) {
+fn start_login(id: &str, program: &Path, home: &Path, account: &Account, env: hangar_antigravity::env::ProcessEnv) -> Response {
+    let attempt = match login::Attempt::start(program, home, account, env) {
         Ok(attempt) => attempt,
         Err(e) => return fail(500, "erro_login_nao_iniciou", &e.to_string()),
     };
@@ -520,8 +528,8 @@ async fn cancel_terms(attempts: &TermsAttempts, win: &PrivateWindows, attempt_id
 }
 
 async fn logout(program: &Path, home: &Path, env: hangar_antigravity::env::ProcessEnv, account: &Account) -> Response {
-    let (program, cwd) = (program.to_owned(), home.to_owned());
-    let done = tokio::task::spawn_blocking(move || probe::logout(&program, &cwd, &env, PROBE_LIMIT)).await;
+    let (program, cwd, target) = (program.to_owned(), home.to_owned(), account.clone());
+    let done = tokio::task::spawn_blocking(move || probe::logout(&program, &cwd, &target, &env, PROBE_LIMIT)).await;
     forget_signed(account, home);
     match done {
         Ok(Ok(true)) => {
@@ -583,22 +591,26 @@ mod tests {
         assert!(account_of(home.path(), DEFAULT_ID).is_some_and(|(a, dir)| a.is_default() && dir.is_none()));
         assert!(account_of(home.path(), "trabalho").is_none(), "sem a marca não é conta");
         assert!(account_of(home.path(), "../x").is_none());
-        let created = create_folder(home.path(), &json!({"name": "trabalho"}));
+        let created = create(home.path(), &json!({"name": "trabalho"}));
         assert_eq!(created.status(), StatusCode::OK);
         let (account, _) = account_of(home.path(), "trabalho").unwrap();
         assert_eq!(id_of(&account), "trabalho");
-        assert_eq!(create_folder(home.path(), &json!({"name": "trabalho"})).status(), StatusCode::CONFLICT);
-        assert_eq!(create_folder(home.path(), &json!({"name": "Ruim"})).status(), StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(delete(DEFAULT_ID, None).status(), StatusCode::CONFLICT);
+        assert_eq!(create(home.path(), &json!({"name": "trabalho"})).status(), StatusCode::CONFLICT);
+        assert_eq!(create(home.path(), &json!({"name": "Ruim"})).status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(delete(DEFAULT_ID, home.path(), None).status(), StatusCode::CONFLICT);
     }
 
-    /// Só a conta padrão com terminal: criar conta e entrar numa adicional são recusados.
     #[test]
-    fn additional_accounts_are_refused() {
+    fn deleting_an_additional_account_also_drops_the_home_of_its_cli() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(create(home.path(), &json!({"name": "trabalho"})).status(), StatusCode::CONFLICT);
+        assert_eq!(create(home.path(), &json!({"name": "trabalho"})).status(), StatusCode::OK);
+        let (account, dir) = account_of(home.path(), "trabalho").unwrap();
+        let cli_home = account.cli_home(home.path()).unwrap();
+        hangar_antigravity::env::cli_env(&account, home.path(), []).unwrap();
+        assert!(cli_home.join(".gemini").exists());
+        assert_eq!(delete("trabalho", home.path(), dir).status(), StatusCode::OK);
         assert!(!home.path().join(format!("{}trabalho", paths::ACCOUNT_PREFIX)).exists());
-        assert_eq!(only_default().status(), StatusCode::CONFLICT);
+        assert!(!cli_home.exists());
     }
 
     mod terms {
@@ -947,7 +959,7 @@ mod tests {
         #[tokio::test]
         async fn terms_routes_refuse_an_additional_account_and_a_missing_agy() {
             let home = tempfile::tempdir().unwrap();
-            assert_eq!(create_folder(home.path(), &json!({"name": "trabalho"})).status(), StatusCode::OK);
+            assert_eq!(create(home.path(), &json!({"name": "trabalho"})).status(), StatusCode::OK);
             let state = state(home.path());
             for (method, uri) in [(Method::POST, "/api/antigravity-contas/trabalho/termos"), (Method::GET, "/api/antigravity-contas/trabalho/termos?attempt_id=x"),
                 (Method::POST, "/api/antigravity-contas/trabalho/termos/resposta"), (Method::DELETE, "/api/antigravity-contas/trabalho/termos")] {

@@ -176,7 +176,7 @@ pub const SERVER_CODES: &[&str] = &[
 pub const WARN_CODES: &[&str] = &[
     "access_line_body_unreadable", "account_reconcile_warning", "account_release_kill_failed",
     "account_release_moved", "account_release_mux", "account_unlock_failed", "account_usage_task_failed",
-    "agy_account_check_failed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
+    "agy_account_check_failed", "agy_cli_home_failed", "agy_cli_home_not_removed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
     "agy_models_failed", "agy_parent_unreadable", "agy_persona_failed", "agy_persona_truncated",
     "agy_prompt_inactive", "agy_quota_forget_failed", "agy_quota_unparsed", "agy_quota_unreadable",
     "agy_rule_failed", "agy_rule_unreadable", "agy_signed_probe_failed", "agy_statusline_not_written",

@@ -865,18 +865,28 @@ fn antigravity_without_a_choice_follows_the_claude_default_mode() {
     assert!(resolved.warnings.iter().any(|w| w.contains("modo padrão do Claude")));
 }
 
-/// O `agy` grava os dados em `~/.gemini` com qualquer `GEMINI_HOME`: conta adicional é recusada com e sem
-/// terminal, a padrão (sem pasta) abre.
+/// O `agy` com terminal só lê `~/.gemini`: a conta adicional abre só sem terminal, e escolhê-la sem dizer a
+/// superfície já abre sem terminal. A padrão (sem pasta) abre nas duas.
 #[test]
-fn antigravity_refuses_an_additional_account_with_and_without_a_terminal() {
+fn antigravity_opens_an_additional_account_only_without_a_terminal() {
+    let mut fixture = with_saved_default("antigravity", Value::Null);
+    fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
     for headless in [false, true] {
-        let mut fixture = with_saved_default("antigravity", Value::Null);
-        fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
         fixture["scenario"]["steps"][0]["json"]["headless"] = json!(headless);
         assert!(resolve_fixture(&fixture).is_ok(), "a conta padrão abre (headless={headless})");
-        fixture["scenario"]["steps"][0]["json"]["config_dir"] = json!("<ROOT>/home/.antigravity-trabalho");
-        let error = resolve_fixture(&fixture).unwrap_err();
-        assert_eq!((error.status, error.code), (409, Some("erro_conta_antigravity_adicional")), "headless={headless}");
+    }
+    let home = tempfile::tempdir().unwrap();
+    let account = home.path().join(".antigravity-trabalho");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::write(account.join(hangar_antigravity::paths::MARKER), "").unwrap();
+    fixture["scenario"]["steps"][0]["json"]["config_dir"] = json!(account);
+    fixture["scenario"]["steps"][0]["json"]["headless"] = json!(false);
+    let error = resolve_fixture(&fixture).unwrap_err();
+    assert_eq!((error.status, error.code), (409, Some("erro_conta_antigravity_adicional")));
+    for headless in [json!(true), Value::Null] {
+        fixture["scenario"]["steps"][0]["json"]["headless"] = headless.clone();
+        let resolved = resolve_fixture(&fixture).unwrap_or_else(|e| panic!("headless={headless}: {e:?}"));
+        assert_eq!(resolved.spec.surface, Surface::Headless, "headless={headless}");
     }
 }
 

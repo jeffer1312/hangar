@@ -13,7 +13,7 @@ import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { CodexContaLogin } from '../../src/features/config/CodexContaLogin';
 import { AntigravityContaLogin } from '../../src/features/config/AntigravityContaLogin';
 import { AntigravityTermos } from '../../src/features/config/AntigravityTermos';
-import { antigravityAccountLabel, antigravityLoginText, isAdditionalAntigravity } from '../../src/features/accounts/antigravity';
+import { antigravityAccountLabel, antigravityLoginText } from '../../src/features/accounts/antigravity';
 import { ResetFeedback } from '../../src/features/accounts/CodexReset';
 import { EngineStatus, useEngines } from '../../src/features/accounts/Engines';
 import { ProxyCard, managedVersion, useProxyUpdate } from '../../src/features/accounts/ProxyUpdate';
@@ -253,7 +253,8 @@ function ServerAccounts({ server }: { server: Server | null }) {
   // Sem cota nem e-mail: o Hangar não lê o login do Google, só pergunta ao agy se a conta entrou.
   const agyStatus = (account: AntigravityAccount | undefined, loggedIn?: boolean | null) => {
     const parts = [providerName('antigravity'), antigravityLoginText(account ? account.logado : loggedIn)];
-    if (account && !account.termos_aceitos) parts.push(m.mobile_antigravity_terms_pending());
+    // Termos só existem na padrão; a adicional abre sem terminal e não os oferece.
+    if (account?.padrao && !account.termos_aceitos) parts.push(m.mobile_antigravity_terms_pending());
     if (account?.em_uso) parts.push(m.mobile_antigravity_in_use());
     if (agy && !agy.instalado) parts.push(m.erro_agy_ausente());
     return { email: '', plan: '', description: parts.join(' · ') };
@@ -318,8 +319,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
     credentials.map(accountForCredential).filter((id): id is CodexAccount => id !== null).map((account) => account.id),
   );
   const built: IdentityRow[] = [
-    ...credentials.filter(credential => credential.tipo !== 'cliproxy'
-      && !(credential.tipo === 'antigravity' && isAdditionalAntigravity(credential.id, agy?.contas))).map((credential): IdentityRow => {
+    ...credentials.filter(credential => credential.tipo !== 'cliproxy').map((credential): IdentityRow => {
       const account = accountForCredential(credential);
       const google = agyFor(credential);
       // O nome natural da padrão vem do servidor em português; o apelido dado pela pessoa vence.
@@ -359,7 +359,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
         };
       }),
     ...(agy?.contas ?? [])
-      .filter((google) => google.padrao && !credentials.some((credential) => credential.id === google.credencial))
+      .filter((google) => !credentials.some((credential) => credential.id === google.credencial))
       .map((google): IdentityRow => {
         const title = antigravityAccountLabel(google);
         return {
@@ -422,10 +422,8 @@ function ServerAccounts({ server }: { server: Server | null }) {
   if (server) {
     actions.push({ label: m.contas_nova(), onPress: () => startLogin() });
     actions.push({ label: m.mobile_accounts_claude_add(), onPress: () => setNewClaude(true), disabled: loading });
-    // Só a padrão: o atalho existe enquanto ela não aparece na lista (o agy nunca entrou nesta máquina).
-    if (agy?.instalado && !agy.contas.some((account) => account.padrao)) {
-      actions.push({ label: m.mobile_accounts_antigravity_add(), onPress: () => setAgyLogin({}) });
-    }
+    // A folha pergunta: entrar na padrão ou criar uma adicional.
+    if (agy?.instalado) actions.push({ label: m.mobile_accounts_antigravity_add(), onPress: () => setAgyLogin({}) });
   }
 
   return (
@@ -469,8 +467,8 @@ function ServerAccounts({ server }: { server: Server | null }) {
       {server && agyLogin ? (
         <AntigravityContaLogin key={JSON.stringify([server.id, server.baseUrl, server.token, agyLogin.accountId ?? ''])} server={server}
           accounts={agy?.contas ?? []} accountId={agyLogin.accountId}
-          onComplete={() => {
-            if ((agyLogin.accountId ?? 'default') === 'default') termsAfterLogin.current = true;
+          onComplete={(accountId) => {
+            if (accountId === 'default') termsAfterLogin.current = true;
             void load(server);
           }} onClose={() => setAgyLogin(null)} />
       ) : null}

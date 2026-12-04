@@ -1,4 +1,4 @@
-import { Children, Fragment, useEffect, useState, useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useState, useCallback, useRef, type ComponentProps, type ReactNode } from 'react';
 import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { AccessibilityInfo, ActivityIndicator, AppState, BackHandler, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
@@ -23,6 +23,9 @@ import type { AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Pro
 import { SessionSettingsControl } from '../../chat/SessionSettings';
 import { permissionLabel } from '../pills/permissionLabel';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
+import { antigravityAccountLabel } from '../accounts/antigravity';
+import { AgyExtraHint, antigravityAccountActions } from './AgyAccountChoice';
+import { TourAnchor } from '../tour/TourAnchor';
 import { semEsforco } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
 import { useServers } from '../../stores/servers';
@@ -41,7 +44,7 @@ import { CodexContextControl, useCodexContextControl } from './CodexContextContr
 import { NewConversation, type HomePresentation } from './NewConversation';
 import { SPEED_TIERS, speedHint, speedLabel, type Tier } from '../pills/serviceTierControl';
 import { QuietPill } from './QuietPill';
-import { SettingRow } from './SettingRow';
+import { RowGroup, SettingRow } from './SettingRow';
 import { readMachine, rememberMachine } from './choicesPrefs';
 import { superficie } from '../../theme/superficie';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
@@ -229,8 +232,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const [codexProgress, setCodexProgress] = useState('');
   const codexGeneration = useRef(0);
   const codexController = useRef<AbortController | null>(null);
-  // Conta Google do Antigravity: só a padrão, porque o agy com terminal ignora a pasta de outra conta.
-  // `agyAccount` fica vazio até a lista responder ou falhar, e segura a criação até lá.
+  // Conta Google do Antigravity: `agyAccount` é o id da rota (`default` ou o nome da pasta). A adicional só
+  // abre sem terminal. Fica vazio até a lista responder ou falhar, e segura a criação até lá.
   const [agyAccounts, setAgyAccounts] = useState<AntigravityAccount[]>([]);
   const [agyAccount, setAgyAccount] = useState('');
   const [agyInstalled, setAgyInstalled] = useState(true);
@@ -294,6 +297,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const contaAgy = agyAccounts.find((account) => account.id === agyAccount);
   // Lista que falhou abre na padrão; a conta que o agy diz estar fora não abre.
   const agyReady = provider !== 'antigravity' || (!agyLoading && !!agyAccount && agyInstalled && contaAgy?.logado !== false);
+  // Conta adicional do Antigravity: só abre sem terminal, então a escolha de terminal fica presa.
+  const agyExtra = provider === 'antigravity' && contaAgy?.padrao === false;
   const esforcosDoModelo = (value: string) => effortLevels('codex', modelos, value);
   const niveisEsforco = provider === 'codex' ? esforcosDoModelo(modelo)
     : provider === 'claude' && semEsforco(modelo) ? [] : (EFFORT_LEVELS[provider] ?? []);
@@ -401,13 +406,14 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         if (!alive) return;
         setAgyInstalled(r.instalado);
         setAgyAccounts(r.contas);
-        setAgyAccount('default');
+        // Reler a lista (login feito fora, volta ao app) não desfaz a conta escolhida.
+        setAgyAccount((current) => r.contas.some((account) => account.id === current) ? current : 'default');
       })
       .catch((cause: unknown) => {
         if (!alive) return;
         setAgyError(loadErrorText(cause, m.mobile_antigravity_accounts_error()));
         // Sem a lista, abre na padrão do mesmo jeito.
-        setAgyAccount('default');
+        setAgyAccount((current) => current || 'default');
         retry.failed(cause);
       })
       .finally(() => { if (alive) setAgyLoading(false); });
@@ -733,19 +739,20 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
 
   // Nome em branco: o store gera projeto + sufixo da tentativa.
   const canHeadless = canChooseSurface(provider);
-  const headlessField = canHeadless && headlessPick !== null ? { headless: headlessPick } : {};
+  const headlessField = agyExtra ? { headless: true } : canHeadless && headlessPick !== null ? { headless: headlessPick } : {};
+  const sessionHeadless = agyExtra || (canHeadless && headless);
   // Um `manual` salvo como padrão não vale com terminal: a linha mostra o padrão e o pedido não o leva.
-  const agyModes = permissionModes('antigravity', canHeadless && headless);
+  const agyModes = permissionModes('antigravity', sessionHeadless);
   const agyPermission = agyModes.includes(permissao) ? permissao : '';
-  const agyDefaultShown = canHeadless && headless ? agyDefaultMode.headless : agyDefaultMode.terminal;
+  const agyDefaultShown = sessionHeadless ? agyDefaultMode.headless : agyDefaultMode.terminal;
   const agyDefaultLabel = agyDefaultShown && agyModes.includes(agyDefaultShown)
     ? m.criar_padrao_modo({ modo: permissionLabel(agyDefaultShown) }) : m.criar_padrao();
   const settings: Omit<NewConversationInput['body'], 'cwd'> = provider === 'codex'
     // Permissão do Codex só vale sem terminal; o corpo só existe com o modo já conhecido.
     ? { provider: 'codex', model: modelo || null, effort: esforco || null, permission_mode: headless ? permissao || null : null, codex_account: codexAccount, ...headlessField }
     : provider === 'antigravity'
-    // Só a conta padrão (~/.gemini), que vai sem pasta; o esforço vem no id do modelo.
-    ? { provider, config_dir: null, model: modelo || null,
+    // A conta padrão (~/.gemini) vai sem pasta; o esforço vem no id do modelo.
+    ? { provider, config_dir: agyExtra && contaAgy ? contaAgy.pasta : null, model: modelo || null,
       permission_mode: agyPermission || null, ...headlessField }
     : {
       provider,
@@ -760,7 +767,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       subagent_model: provider === 'claude' && !engine ? subagente || null : null,
       ...headlessField,
     };
-  const body = picked && defaultsReady && !(canHeadless && modeUnknown) && !bindingBlocked && !seedPending && !modelsLoading && codexReady && agyReady && !providersLoading && (!providersError || providerTouched.current) ? { ...settings, ...(fastAvailable && serviceTier ? { service_tier: serviceTier } : {}), cwd: picked, remember_provider: true, ...(name.trim() ? { name: name.trim() } : {}), ...(worktree ?? {}) } : null;
+  const body = picked && defaultsReady && !(canHeadless && modeUnknown && !agyExtra) && !bindingBlocked && !seedPending && !modelsLoading && codexReady && agyReady && !providersLoading && (!providersError || providerTouched.current) ? { ...settings, ...(fastAvailable && serviceTier ? { service_tier: serviceTier } : {}), cwd: picked, remember_provider: true, ...(name.trim() ? { name: name.trim() } : {}), ...(worktree ?? {}) } : null;
 
   // Reserva pré-aquecida enquanto a tela está aberta, na frente e compondo; o form remonta por
   // máquina, então desmontar também cobre a troca de servidor.
@@ -786,14 +793,14 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   useEffect(() => () => reserve.current?.release(), []);
   // A reserva só sobe sem terminal; sem escolha, ela leva o modo lido do servidor, o mesmo que a criação vai resolver.
   const reserveBody = foreground && home?.mode !== 'sessions' && body
-    ? (headlessPick === null && canHeadless && serverHeadless !== null ? { ...body, headless: serverHeadless } : body) : null;
+    ? (headlessPick === null && canHeadless && !agyExtra && serverHeadless !== null ? { ...body, headless: serverHeadless } : body) : null;
   const reserveKey = reserveBody ? JSON.stringify(reserveBody) : '';
   useEffect(() => { reserve.current?.update(active, reserveBody); }, [active, reserveKey]);
   const takePrewarm = useCallback(() => reserve.current?.take() ?? null, []);
   const resumePrewarm = useCallback(() => reserve.current?.resume(), []);
 
   // A escolha de agora no formato do padrão do servidor; a permissão é a que iria no pedido.
-  const defaultPermission = provider === 'claude' || provider === 'kimi' ? permissao : provider === 'codex' ? (canHeadless && headless ? permissao : '')
+  const defaultPermission = provider === 'claude' || provider === 'kimi' ? permissao : provider === 'codex' ? (sessionHeadless ? permissao : '')
     : provider === 'antigravity' ? agyPermission : '';
   // Gravação de um escopo que já saiu não cobre o padrão lido do escopo novo.
   const onDefaultSaved = useCallback((key: string, value: SessionDefaults | null) =>
@@ -868,6 +875,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     if (!target || !selectedConfig) return;
     setSwitchedFrom(selectedConfig);
     setSelectedConfig(target);
+  };
+  const chooseAgyAccount = (value: string) => {
+    onTouched();
+    providerTouched.current = true;
+    setProvidersError('');
+    setAgyAccount(value);
   };
   const chooseCodexAccount = (value: string) => {
     onTouched();
@@ -960,21 +973,23 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // A mesma escolha vira pílula na conversa nova e linha no formulário completo.
   const terminalChoice: Choice = {
     icon: 'SquareTerminal',
-    label: canHeadless && modeUnknown ? m.comum_carregando() : canHeadless && headless ? m.criar_modo_exec_headless() : m.criar_modo_exec_tmux(),
+    label: canHeadless && modeUnknown && !agyExtra ? m.comum_carregando() : sessionHeadless ? m.criar_modo_exec_headless() : m.criar_modo_exec_tmux(),
     aria: m.criar_modo_exec(),
-    menuTitle: canHeadless ? m.criar_modo_exec() : terminalOnly,
+    menuTitle: agyExtra ? m.mobile_antigravity_extra_headless_only() : canHeadless ? m.criar_modo_exec() : terminalOnly,
     actions: [
       {
-        id: 'headless', title: m.criar_modo_exec_headless(), state: on(canHeadless && !modeUnknown && headless), attributes: { disabled: !canHeadless },
+        id: 'headless', title: m.criar_modo_exec_headless(), state: on(agyExtra || (canHeadless && !modeUnknown && headless)), attributes: { disabled: !canHeadless },
         subtitle: !canHeadless ? terminalOnly
           : provider === 'codex' ? m.criar_modo_exec_headless_resumo_codex() : m.criar_modo_exec_headless_resumo(),
       },
       {
-        id: 'tmux', title: m.criar_modo_exec_tmux(), state: on(!canHeadless || (!modeUnknown && !headless)),
-        subtitle: provider === 'codex' ? m.criar_modo_exec_tmux_resumo_codex() : m.criar_modo_exec_tmux_resumo(),
+        id: 'tmux', title: m.criar_modo_exec_tmux(), state: on(!agyExtra && (!canHeadless || (!modeUnknown && !headless))),
+        attributes: { disabled: agyExtra },
+        subtitle: agyExtra ? m.mobile_antigravity_extra_headless_only()
+          : provider === 'codex' ? m.criar_modo_exec_tmux_resumo_codex() : m.criar_modo_exec_tmux_resumo(),
       },
     ],
-    onAction: (id) => { if (canHeadless) chooseHeadless(id === 'headless'); },
+    onAction: (id) => { if (canHeadless && !agyExtra) chooseHeadless(id === 'headless'); },
   };
 
   const janelaCheia = provider === 'claude' ? janelaEsgotada(cotaSelecionada) : null;
@@ -1013,6 +1028,21 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     return tag ? <AccountGlyph icon={tag.icon} color={tagHex(tag.color) ?? theme.tokens.text.secondary} provider={provider} size={14} /> : undefined;
   };
   const accountChoice = ((): Choice | null => {
+    if (provider === 'antigravity') {
+      const aria = m.mobile_create_antigravity_account();
+      if (agyLoading && !agyAccounts.length) return { icon: 'CircleUser', label: m.comum_carregando(), aria, disabled: true };
+      // Falha de carga já aparece nos avisos, e a criação segue na padrão.
+      if (!agyAccounts.length) return null;
+      return {
+        icon: 'CircleUser',
+        leading: contaAgy ? tagGlyph(contaAgy.credencial) : undefined,
+        label: contaAgy ? antigravityAccountLabel(contaAgy) : m.criar_padrao(),
+        aria,
+        menuTitle: aria,
+        actions: antigravityAccountActions(agyAccounts, agyAccount, (account) => tagGlyph(account.credencial)),
+        onAction: chooseAgyAccount,
+      };
+    }
     if (provider !== 'claude' && provider !== 'codex') return null;
     if (proxyEngine) {
       const label = boundAccount ? [boundAccount.email || boundAccount.label, boundAccount.plan].filter(Boolean).join(' · ') : m.cliproxy_no_bound_account();
@@ -1064,7 +1094,11 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       onAction: chooseCodexAccount,
     };
   })();
-  const accountPill = accountChoice ? <QuietPill {...accountChoice} /> : null;
+  // A dica do tour aponta a escolha da conta do Google quando ela já pode ser tocada.
+  const agyAnchor = provider === 'antigravity' && accountChoice && !accountChoice.disabled ? 'create-agy-account' : null;
+  const accountPill = !accountChoice ? null : provider === 'antigravity'
+    ? <TourAnchor id={agyAnchor} style={styles.pillAnchor}><QuietPill {...accountChoice} /></TourAnchor>
+    : <QuietPill {...accountChoice} />;
   // Leitura nova falhou e ficaram os números da anterior: sem o motivo, eles pareceriam atuais.
   const cotaAntiga = motivoCotaAntiga(cotaSelecionada);
   // Conta com a janela em 100% não responde: o aviso diz isso em cor de alerta, além dos números.
@@ -1102,8 +1136,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
           <Text style={styles.hint}>{m.native_retry()}</Text>
         </Pressable>
       </View> : null}
-      {provider === 'antigravity' && contaAgy && contaAgy.logado !== false && !contaAgy.termos_aceitos
+      {provider === 'antigravity' && contaAgy?.padrao && contaAgy.logado !== false && !contaAgy.termos_aceitos
         ? <Text style={styles.hint}>{m.mobile_antigravity_terms_create_hint()}</Text> : null}
+      {agyExtra ? <AgyExtraHint /> : null}
       {projectWarning ? <Text style={styles.error} accessibilityRole="alert">{projectWarning}</Text> : null}
       {error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
       {catalogError ? <Text style={styles.error} accessibilityRole="alert">{catalogError}</Text> : null}
@@ -1416,7 +1451,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     const modelActions = [{ id: '', title: m.criar_padrao(), state: on(!modelo) },
       ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), title: md.name ?? md.id, state: on(valorModelo(md) === modelo),
         subtitle: [md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')].filter(Boolean).join(' · ') || undefined }))];
-    const accountLabel = provider === 'claude' ? m.comum_conta_claude() : m.native_create_codex_account();
+    const accountLabel = provider === 'claude' ? m.comum_conta_claude()
+      : provider === 'antigravity' ? m.mobile_create_antigravity_account() : m.native_create_codex_account();
     return (
       <View style={styles.form}>
         <View style={styles.navbar}>
@@ -1456,9 +1492,11 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             {/* Os seis agentes à vista, como o seletor do PC: um menu preso à linha cortava os de baixo. */}
             <ProviderTrack value={provider} onChange={chooseProvider} probe={providerProbe} disabled={creating} />
             <RowGroup>
-              {accountChoice ? <SettingRow icon={accountChoice.icon ?? 'CircleUser'} label={accountLabel} value={accountChoice.label}
-                tone={accountChoice.tone} disabled={accountChoice.disabled} actions={accountChoice.actions}
-                menuTitle={accountChoice.menuTitle} onAction={accountChoice.onAction} /> : null}
+              {accountChoice ? <TourAnchor id={agyAnchor}>
+                <SettingRow icon={accountChoice.icon ?? 'CircleUser'} label={accountLabel} value={accountChoice.label}
+                  tone={accountChoice.tone} disabled={accountChoice.disabled} actions={accountChoice.actions}
+                  menuTitle={accountChoice.menuTitle} onAction={accountChoice.onAction} />
+              </TourAnchor> : null}
               {!retomavel ? <SettingRow icon="Sparkles" label={m.composer_modelo()} disabled={modelsLoading}
                 value={modelsLoading ? m.comum_carregando() : chipLabel} actions={modelActions} onAction={chooseModel} /> : null}
               {!retomavel && niveisEsforco.length ? <SettingRow icon="Gauge" label={m.composer_esforco()} value={esforco || m.criar_padrao()}
@@ -1567,7 +1605,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             onPress={() => setBranchOpen(true)} /> : null}
           {accountPill}
           {/* Sem o texto, a cor diz o modo: realçado quando a sessão nasce no terminal. */}
-          <QuietPill {...terminalChoice} iconOnly tone={canHeadless && headless ? undefined : 'accent'} />
+          <QuietPill {...terminalChoice} iconOnly tone={sessionHeadless ? undefined : 'accent'} />
         </>
       )}
       providerChip={(
@@ -1635,7 +1673,7 @@ const styles = StyleSheet.create((theme) => ({
   folderScreen: { flex: 1, paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[3] },
   formScroll: { gap: theme.base.space[3], paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[8] },
   group: { backgroundColor: superficie(theme), borderRadius: theme.base.radius.lg, overflow: 'hidden' },
-  sep: { height: StyleSheet.hairlineWidth, marginLeft: theme.base.space[10] + theme.base.space[0.5], backgroundColor: theme.tokens.border.default },
+  pillAnchor: { flexShrink: 1, minWidth: 0 },
   pickerWrap: { minHeight: 380, flex: 1 },
   more: { minHeight: 36, paddingHorizontal: theme.base.space[2], justifyContent: 'center' },
   menuHeader: { gap: theme.base.space[2], paddingBottom: theme.base.space[1] },
@@ -1710,12 +1748,3 @@ const styles = StyleSheet.create((theme) => ({
   ghostTxt: { color: theme.tokens.text.secondary, fontSize: theme.base.text.sm },
 }));
 
-// Grupo de linhas do formulário: o fio entre elas sai sozinho, também quando uma linha condicional some.
-function RowGroup({ children }: { children: ReactNode }) {
-  const rows = Children.toArray(children);
-  return (
-    <View style={styles.group}>
-      {rows.map((row, i) => <Fragment key={i}>{i ? <View style={styles.sep} /> : null}{row}</Fragment>)}
-    </View>
-  );
-}
