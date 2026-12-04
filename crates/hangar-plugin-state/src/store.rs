@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 
 use hangar_interactions::{InteractionBinding, InteractionKind, InteractionStore, InteractionTarget, plugin_target, plugin_semantic};
 use super::{PluginMode, PluginReply, PluginRequest, ServiceError};
@@ -12,6 +12,10 @@ use super::{PluginMode, PluginReply, PluginRequest, ServiceError};
 const POLL: Duration = Duration::from_secs(25);
 const NO_POLL: Duration = Duration::from_secs(5);
 const ALIVE: Duration = Duration::from_secs(35);
+/// Janela curta entre o fim de um `/pull` e o rearm seguinte do mesmo plugin.
+const REARM_GRACE: Duration = Duration::from_millis(500);
+/// Quanto o `publish` espera o próximo `/pull` quando o dono acabou de fechar o anterior.
+const REARM_WAIT: Duration = Duration::from_millis(300);
 /// Quanto o último `/pull` ainda prova a conversa, a mesma janela do estado recente.
 const PULL_PROOF: Duration = Duration::from_secs(90);
 const HOOK_ALIVE: Duration = Duration::from_secs(2);
@@ -117,6 +121,7 @@ struct Session {
     binding: InteractionBinding,
     owner: Option<Owner>,
     waiter: Option<Waiter>,
+    waiter_arrived: Arc<Notify>,
     heartbeat: Option<Instant>,
     publication: Option<Publication>,
     questions: BTreeMap<String, Question>,
@@ -206,6 +211,7 @@ fn loaded_after(instance: &str, owner: &str) -> bool {
 }
 fn finish_session(session: Session) {
     if let Some(mut waiter) = session.waiter { let _ = waiter.send(json!({"text":null})); }
+    session.waiter_arrived.notify_waiters();
     if let Some(publication) = session.publication {
         publication.result.send_replace(Some(if publication.handed { PluginReply::Unknown } else { PluginReply::NotWritten }));
     }
@@ -229,6 +235,7 @@ impl Store {
         }
         if let Some(old) = memory.sessions.remove(&binding.key) { finish_session(old); }
         memory.sessions.insert(binding.key.clone(), Session { binding: binding.clone(), owner: None, waiter: None,
+            waiter_arrived: Arc::new(Notify::new()),
             heartbeat: None, publication: None, questions: BTreeMap::new(), closed: HashMap::new(), state: None, state_revision: 0, suggestion: String::new(), plan: None,
             agents: HashMap::new(), agent_waits: HashMap::new(), agent_late: VecDeque::new(), agent_outbox: VecDeque::new(), agent_next: 0, ended: None, reported: None });
         self.notify(&binding.key);
@@ -250,6 +257,7 @@ impl Store {
         memory.stopping = true;
         for session in memory.sessions.values_mut() {
             if let Some(mut waiter) = session.waiter.take() { let _ = waiter.send(json!({"text":null})); }
+            session.waiter_arrived.notify_waiters();
             for question in session.questions.values_mut() {
                 if let Some(mut waiter) = question.waiter.take() { let _ = waiter.send(json!({"answers":null})); }
             }
@@ -299,6 +307,7 @@ impl Store {
         let (sender, receiver) = oneshot::channel();
         s.waiter = Some(Waiter { id, sender: Some(sender) });
         s.heartbeat = Some(now);
+        s.waiter_arrived.notify_waiters();
         self.notify(&binding.key);
         Ok(Poll { guard: Some(PollGuard { store: self, binding: binding.clone(), request_id: None, id, handed: false }),
             receiver: Some(receiver), ready: None, timeout: POLL, pause: Duration::ZERO })
@@ -450,30 +459,53 @@ impl Store {
     }
 
     pub async fn publish(&self, binding: &InteractionBinding, request: PluginRequest) -> Result<PluginReply, ServiceError> {
-        let (result, deadline) = {
-            let mut memory = self.memory.lock().map_err(|_| unavailable())?;
-            let stopping = memory.stopping;
-            let s = session(&mut memory, binding)?;
-            if s.publication.as_ref().is_some_and(|p| p.mode == PluginMode::Focus && Instant::now() >= p.deadline) {
-                s.publication = None;
-            }
-            if let Some(p) = &s.publication {
-                if p.receipt.publication_id == request.id { (p.result.subscribe(), p.deadline) }
-                else { return Ok(PluginReply::Unknown); }
-            } else {
-                if stopping || s.waiter.is_none() { return Ok(PluginReply::Unavailable); }
-                if s.owner.as_ref().is_none_or(|o| !o.modes.contains("receipt_v2") || request.mode == PluginMode::Focus && !o.modes.contains("focus")) {
-                    return Ok(PluginReply::NotWritten);
+        let rearm_deadline = tokio::time::Instant::now() + REARM_WAIT;
+        let (result, deadline) = loop {
+            let waiting = {
+                let mut memory = self.memory.lock().map_err(|_| unavailable())?;
+                let stopping = memory.stopping;
+                let s = session(&mut memory, binding)?;
+                if s.publication.as_ref().is_some_and(|p| p.mode == PluginMode::Focus && Instant::now() >= p.deadline) {
+                    s.publication = None;
                 }
-                let receipt = Receipt { publication_id: request.id, generation: binding.generation, session_id: binding.conversation.clone() };
-                let payload = json!({"text":request.text,"modo":request.mode,"publication_id":receipt.publication_id,
-                    "generation":receipt.generation,"session_id":receipt.session_id});
-                let deadline = Instant::now() + if request.mode == PluginMode::Focus { FOCUS } else { PUBLISH };
-                let (result, rx) = watch::channel(None);
-                let waiter = s.waiter.as_mut().ok_or_else(unavailable)?;
-                if !waiter.send(payload) { return Ok(PluginReply::NotWritten); }
-                s.publication = Some(Publication { receipt, mode: request.mode, result, deadline, handed: false, poll_id: waiter.id });
-                (rx, deadline)
+                if let Some(p) = &s.publication {
+                    if p.receipt.publication_id == request.id { break (p.result.subscribe(), p.deadline); }
+                    else { return Ok(PluginReply::Unknown); }
+                }
+                if stopping { return Ok(PluginReply::Unavailable); }
+                if s.waiter.is_none() {
+                    // O plugin fecha e reabre o `/pull` em ~10 ms; se o dono acabou de passar por aqui,
+                    // espera brevemente a reconexão em vez de cair no teclado à toa.
+                    let can_rearm = s.ended.is_none()
+                        && s.owner.as_ref().is_some_and(|o| {
+                            o.seen.elapsed() < REARM_GRACE
+                                && o.modes.contains("receipt_v2")
+                                && (request.mode != PluginMode::Focus || o.modes.contains("focus"))
+                        });
+                    if can_rearm && tokio::time::Instant::now() < rearm_deadline {
+                        let mut notified = Box::pin(Arc::clone(&s.waiter_arrived).notified_owned());
+                        notified.as_mut().enable();
+                        notified
+                    } else {
+                        return Ok(PluginReply::Unavailable);
+                    }
+                } else {
+                    if s.owner.as_ref().is_none_or(|o| !o.modes.contains("receipt_v2") || request.mode == PluginMode::Focus && !o.modes.contains("focus")) {
+                        return Ok(PluginReply::NotWritten);
+                    }
+                    let receipt = Receipt { publication_id: request.id, generation: binding.generation, session_id: binding.conversation.clone() };
+                    let payload = json!({"text":request.text,"modo":request.mode,"publication_id":receipt.publication_id,
+                        "generation":receipt.generation,"session_id":receipt.session_id});
+                    let deadline = Instant::now() + if request.mode == PluginMode::Focus { FOCUS } else { PUBLISH };
+                    let (result, rx) = watch::channel(None);
+                    let waiter = s.waiter.as_mut().ok_or_else(unavailable)?;
+                    if !waiter.send(payload) { return Ok(PluginReply::NotWritten); }
+                    s.publication = Some(Publication { receipt, mode: request.mode, result, deadline, handed: false, poll_id: waiter.id });
+                    break (rx, deadline);
+                }
+            };
+            if tokio::time::timeout_at(rearm_deadline, waiting).await.is_err() {
+                return Ok(PluginReply::Unavailable);
             }
         };
         let reply = wait_result(result, deadline).await;
@@ -577,7 +609,10 @@ impl Store {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
         let s = session(&mut memory, binding)?;
         if state == "working" { s.suggestion.clear(); }
-        if state == "fim" { s.ended = Some(now); }
+        if state == "fim" {
+            s.ended = Some(now);
+            s.waiter_arrived.notify_waiters();
+        }
         s.state = Some((now, state, reason));
         s.state_revision += 1;
         self.notify(&binding.key);
@@ -734,8 +769,11 @@ impl Store {
             let mut value = serde_json::to_value(q).expect("campos serializáveis");
             value["seen_age_ms"] = json!(age(s.questions[&q.id].seen)); value
         }) } else { None };
+        let waiter_recent = s.waiter.is_none()
+            && s.ended.is_none()
+            && s.owner.as_ref().is_some_and(|o| now.saturating_duration_since(o.seen) < REARM_GRACE);
         Ok(json!({"plugin_state":s.state.as_ref().map(|(at,state,reason)| json!({"state":state,"reason":reason,"age_ms":age(*at)})),
-            "waiter_open":s.waiter.is_some(),"heartbeat_age_ms":s.heartbeat.map(age),"question":question,
+            "waiter_open":s.waiter.is_some(),"waiter_recent":waiter_recent,"heartbeat_age_ms":s.heartbeat.map(age),"question":question,
             "questions":questions,"suggestion":s.suggestion,
             "owner_instance":s.owner.as_ref().map(|owner| &owner.instance),
             "declared_modes":s.owner.as_ref().map(|owner| { let mut modes:Vec<_>=owner.modes.iter().collect();modes.sort();modes }).unwrap_or_default()}))
@@ -1495,6 +1533,36 @@ mod tests {
         let (store, binding) = setup();
         assert_eq!(store.record_agent(&binding, "a1", AgentState::Finished, Some(i64::MAX)).unwrap_err().0, "plugin_body_invalid");
         assert!(store.agent_lives(&binding).unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn publish_waits_for_rearming_pull_within_grace_window_and_times_out_otherwise() {
+        let (store, binding) = setup();
+        let now = Instant::now();
+        // O plugin fechou o `/pull` anterior há pouco: `waiter_recent` fica verdadeiro durante a janela.
+        drop(store.begin_pull(&binding, pull("i"), now).unwrap());
+        let after = Instant::now();
+        assert_eq!(store.facts(&binding, after).unwrap()["waiter_open"], false);
+        assert_eq!(store.facts(&binding, after).unwrap()["waiter_recent"], true);
+        assert_eq!(store.facts(&binding, after + REARM_GRACE).unwrap()["waiter_recent"], false);
+
+        // `publish` espera o próximo `/pull` reconectar e entrega nele assim que chega.
+        let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
+        assert!(publish.as_mut().now_or_never().is_none(), "espera o rearm em vez de devolver Unavailable");
+        let rearmed = store.begin_pull(&binding, pull("i"), Instant::now()).unwrap();
+        assert!(publish.as_mut().now_or_never().is_none());
+        assert_eq!(rearmed.wait().await["publication_id"], "publication-1");
+        store.acknowledge(&binding, Some(&receipt()), PluginMode::User, true).unwrap();
+        assert_eq!(publish.await.unwrap(), PluginReply::Accepted);
+
+        // Sem novo `/pull` até o fim da janela de espera, volta `Unavailable` (cai no fallback).
+        let reply = store.publish(&binding, PluginRequest { id: "publication-2".into(), ..request(PluginMode::User) }).await.unwrap();
+        assert_eq!(reply, PluginReply::Unavailable);
+
+        // Depois de `session.end` (`fim`), não espera nem marca `waiter_recent`.
+        store.record_state(&binding, "fim".into(), None, Instant::now()).unwrap();
+        assert_eq!(store.facts(&binding, Instant::now()).unwrap()["waiter_recent"], false);
+        assert_eq!(store.publish(&binding, PluginRequest { id: "publication-3".into(), ..request(PluginMode::User) }).await.unwrap(), PluginReply::Unavailable);
     }
 }
 

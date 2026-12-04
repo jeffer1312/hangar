@@ -219,7 +219,7 @@ impl LocalTerminalFacts {
                 idle = state == "idle" || state == "awaiting_input" && ready && screen_idle && !open_question;
             }
         }
-        let live = current && plugin["waiter_open"] == true;
+        let live = current && (plugin["waiter_open"] == true || plugin["waiter_recent"] == true);
         // Em qualquer SO, como o `_native_socket` do Python: quem não fala o socket (o escritor fora do Unix)
         // responde `NotWritten` e a entrega segue pelo teclado.
         let native = if let Some((sender, _)) = input::message_prefix(text)

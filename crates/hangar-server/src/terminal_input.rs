@@ -1058,9 +1058,17 @@ impl TerminalDriver {
         result
     }
     pub async fn prompt(&self, text: &str, id: &str) -> DeliveryResult {
+        self.prompt_with_facts(text, id, None).await
+    }
+    /// `initial_facts`: reaproveita os fatos que o executor acabou de ler, evitando um segundo `capture-pane`
+    /// antes do fast-lane do plugin (que ainda confere a vida do pane dentro do `publish`).
+    pub async fn prompt_with_facts(&self, text: &str, id: &str, initial_facts: Option<InputFacts>) -> DeliveryResult {
         if !valid_text(text) || text.trim().is_empty() { return DeliveryResult::new(Disposition::Rejected, DeliveryStage::Validate, "invalid_text"); }
         let _serial = self.serial.lock().await;
-        let mut facts = match self.verify().await { Ok(f) => f, Err(e) => return Self::failed(e, DeliveryStage::Identity) };
+        let mut facts = match initial_facts {
+            Some(f) if f.binding == self.binding => f,
+            _ => match self.verify().await { Ok(f) => f, Err(e) => return Self::failed(e, DeliveryStage::Identity) },
+        };
         if let Some(native) = facts.native.as_ref().filter(|_| recognized_message(text).is_some()) {
             let mid = native.message_id.as_deref().unwrap_or(id);
             let envelope = native_envelope(native, text, mid);
@@ -1079,6 +1087,20 @@ impl TerminalDriver {
             facts = match self.verify().await { Ok(f) => f, Err(e) => return Self::failed(e, DeliveryStage::Identity) };
         }
         if !facts.ready { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "not_ready"); }
+        let idle = facts.idle;
+        let mut allow_plugin = true;
+        // Fast-lane `PluginMode::User`: entrega direto pelo hook do plugin sem capturar nem guardar o composer.
+        // O rascunho que a pessoa está digitando no terminal fica lá, intocado, sem Ctrl+S nem `composer_busy`.
+        if facts.plugin_live && !text.trim_start().starts_with('/') && user_mode(&facts, text, false) {
+            match self.publish_user(text, id).await {
+                PluginUserOutcome::Accepted(mut result) => {
+                    result.consumed = idle;
+                    return result;
+                }
+                PluginUserOutcome::Fallback => allow_plugin = false,
+                PluginUserOutcome::Stop(result) => return result,
+            }
+        }
         // Os fatos acabaram de ser conferidos, e toda escrita adiante confere de novo antes: essa conferência
         // fecha a leitura do composer, e uma troca de vida no meio não chega a escrever.
         let draft = match self.composer_capture_unverified().await.and_then(|(screen, typed)| Self::composer(&screen, &typed)) {
@@ -1090,63 +1112,79 @@ impl TerminalDriver {
             other => other,
         };
         let draft = match draft { Ok(d) => d, Err(e) => return Self::failed(e, DeliveryStage::Composer) };
-        let idle = facts.idle;
         if draft.is_empty() {
-            let mut result = self.deliver(text, id, draft, None, None).await;
+            let mut result = self.deliver(text, id, draft, None, None, allow_plugin).await;
             result.consumed = idle && result.disposition == Disposition::Accepted;
             return result;
         }
         // O guardado tem uma vaga só: ocupado, o Ctrl+S jogaria fora o que já estava nele.
         if draft.stashed { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Composer, "composer_busy"); }
         let mut result = match self.stash_draft(&draft).await {
-            Ok(before) => self.deliver(text, id, before, Some(&draft), None).await,
+            Ok(before) => self.deliver(text, id, before, Some(&draft), None, allow_plugin).await,
             Err(e) => Self::failed(e, DeliveryStage::Composer),
         };
         result.consumed = idle && result.disposition == Disposition::Accepted;
         result.draft = Some(self.settle_draft(&draft, result.disposition).await);
         result
     }
-    async fn deliver(&self, text: &str, id: &str, mut before: ComposerSnapshot, draft: Option<&ComposerSnapshot>, expected: Option<&ExpectedInteraction>) -> DeliveryResult {
+    /// Entrega direta pelo plugin em modo `User` (sem tocar no composer nem apertar tecla).
+    async fn publish_user(&self, text: &str, id: &str) -> PluginUserOutcome {
+        if self.services.writing().await.is_err() {
+            return PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Plugin, "write_journal"));
+        }
+        let request = PluginRequest { id: id.into(), text: text.into(), mode: PluginMode::User };
+        // Modo `user`: o aviso do plugin só sai depois dos hooks da conta. Vale o que vier antes,
+        // ele ou o `enqueue` no transcript, como no Python.
+        let mark = self.services.transcript_mark().await.ok().flatten();
+        let since = crate::state::monitor::wall_now();
+        let publish = self.services.publish(&self.binding, request);
+        tokio::pin!(publish);
+        let reply = loop {
+            tokio::select! {
+                reply = &mut publish => break reply,
+                _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                    let code = if let Some(mark) = mark && self.services.transcript_enqueued(mark, text).await.unwrap_or(false) { "plugin_enqueued" }
+                        else if self.services.prompt_started(since, text).await.unwrap_or(false) { "prompt_started" }
+                        else { continue };
+                    drop(publish);
+                    // Falhar aqui deixa a publicação no lugar: a próxima entrega sai incerta até o prazo dela.
+                    if let Err(error) = self.services.abandon_publication(id).await {
+                        tracing::warn!(code = error.0, "publicação do plugin não saiu depois da prova pelo transcript");
+                    }
+                    return PluginUserOutcome::Accepted(DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, code));
+                }
+            }
+        };
+        match reply {
+            Ok(PluginReply::Unavailable | PluginReply::NotWritten) => PluginUserOutcome::Fallback,
+            Ok(PluginReply::Accepted) => PluginUserOutcome::Accepted(DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, "plugin_accepted")),
+            _ => PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Unknown, DeliveryStage::Plugin, "plugin_uncertain")),
+        }
+    }
+    async fn deliver(&self, text: &str, id: &str, mut before: ComposerSnapshot, draft: Option<&ComposerSnapshot>, expected: Option<&ExpectedInteraction>, allow_plugin: bool) -> DeliveryResult {
         let facts = match self.verify().await { Ok(f) => f, Err(e) => return Self::failed(e, DeliveryStage::Identity) };
         if facts.open_question || !facts.ready { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "input_unavailable"); }
         let mut refresh_guard = false;
         // Conversar guardado fica no composer: a publicação geral não carrega a interação.
-        if expected.is_none() && facts.plugin_live && !text.trim_start().starts_with('/') {
+        if allow_plugin && expected.is_none() && facts.plugin_live && !text.trim_start().starts_with('/') {
             // Com algo guardado, o envio vai pelo composer: só ele devolve o guardado.
-            let mode = if user_mode(&facts, text, before.stashed) { PluginMode::User } else { PluginMode::Fill };
-            let request = PluginRequest { id: id.into(), text: text.into(), mode: mode.clone() };
-            if self.services.writing().await.is_err() { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Plugin, "write_journal"); }
-            // Modo `user`: o aviso do plugin só sai depois dos hooks da conta. Vale o que vier antes,
-            // ele ou o `enqueue` no transcript, como no Python.
-            let user = mode == PluginMode::User;
-            let mark = if user { self.services.transcript_mark().await.ok().flatten() } else { None };
-            let since = crate::state::monitor::wall_now();
-            let publish = self.services.publish(&self.binding, request);
-            tokio::pin!(publish);
-            let reply = if !user { (&mut publish).await } else { loop {
-                tokio::select! {
-                    reply = &mut publish => break reply,
-                    _ = tokio::time::sleep(Duration::from_millis(50)) => {
-                        let code = if let Some(mark) = mark && self.services.transcript_enqueued(mark, text).await.unwrap_or(false) { "plugin_enqueued" }
-                            else if self.services.prompt_started(since, text).await.unwrap_or(false) { "prompt_started" }
-                            else { continue };
-                        drop(publish);
-                        // Falhar aqui deixa a publicação no lugar: a próxima entrega sai incerta até o prazo dela.
-                        if let Err(error) = self.services.abandon_publication(id).await {
-                            tracing::warn!(code = error.0, "publicação do plugin não saiu depois da prova pelo transcript");
-                        }
-                        return DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, code);
+            if user_mode(&facts, text, before.stashed) {
+                match self.publish_user(text, id).await {
+                    PluginUserOutcome::Accepted(result) => return result,
+                    PluginUserOutcome::Fallback => refresh_guard = true,
+                    PluginUserOutcome::Stop(result) => return result,
+                }
+            } else {
+                let request = PluginRequest { id: id.into(), text: text.into(), mode: PluginMode::Fill };
+                if self.services.writing().await.is_err() { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Plugin, "write_journal"); }
+                match self.services.publish(&self.binding, request).await {
+                    Ok(PluginReply::Unavailable | PluginReply::NotWritten) => refresh_guard = true,
+                    Ok(PluginReply::Filled) => {
+                        if self.prove_filled(text, &before).await { return self.submit(text, &before, draft, expected).await; }
+                        return self.partial(text, &before, DeliveryStage::InputProof).await;
                     }
+                    _ => return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Plugin, "plugin_uncertain"),
                 }
-            } };
-            match reply {
-                Ok(PluginReply::Unavailable | PluginReply::NotWritten) => refresh_guard = true,
-                Ok(PluginReply::Accepted) if mode == PluginMode::User => return DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, "plugin_accepted"),
-                Ok(PluginReply::Filled) if mode == PluginMode::Fill => {
-                    if self.prove_filled(text, &before).await { return self.submit(text, &before, draft, expected).await; }
-                    return self.partial(text, &before, DeliveryStage::InputProof).await;
-                }
-                _ => return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Plugin, "plugin_uncertain"),
             }
         }
         // `?` sozinho, digitado com o campo vazio, abre a ajuda de atalhos do Claude e não vira texto; colado, entra.
@@ -1473,7 +1511,7 @@ impl TerminalDriver {
             };
             if !self.verify().await.is_ok_and(|facts| facts.ready && !facts.open_question) { continue; }
             if let Err(error) = self.check_source(expected, true) { return Self::interaction_failure(error, true); }
-            let mut result = self.deliver(text, operation_id, before, None, Some(expected)).await;
+            let mut result = self.deliver(text, operation_id, before, None, Some(expected), true).await;
             if result.disposition != Disposition::Accepted {
                 result.disposition = Disposition::Unknown;
                 result.code = "erro_sem_confirmacao_resposta".into();
@@ -1625,15 +1663,21 @@ impl TerminalDriver {
         DeliveryResult::new(Disposition::Unknown, DeliveryStage::Answer, "answer_unproved")
     }
 }
-/// O plugin entrega sem tecla nenhuma (`PluginMode::User`): sessão parada, sem rascunho guardado, sem `@`
-/// nem `!`. Com o plugin vivo e fora disso, `Fill`, que aperta `Enter`.
+enum PluginUserOutcome {
+    Accepted(DeliveryResult),
+    Fallback,
+    Stop(DeliveryResult),
+}
+
+/// O plugin entrega sem tecla nenhuma (`PluginMode::User`): sessão parada, sem rascunho já guardado pelo
+/// `stash_draft`, sem `@` nem `!`. No fast-lane de `prompt_with_facts`, ele roda antes mesmo de ler o
+/// composer, deixando o texto digitado no terminal intacto.
 fn user_mode(facts: &InputFacts, text: &str, stashed: bool) -> bool {
     facts.plugin_user && facts.idle && !stashed && !text.contains('@') && !text.trim_start().starts_with('!')
 }
 
 /// A entrega de `text` com estes fatos vai apertar tecla no pane? Não no modo `User` do plugin nem na
-/// entrega nativa (socket), que não passam pelo teclado. Antes do rascunho ser lido: com um rascunho
-/// guardado o modo vira `Fill`, e a entrega nativa que não escreve cai na digitação.
+/// entrega nativa (socket), que não passam pelo teclado (e rodam antes de ler/guardar o composer).
 pub fn presses_keys(facts: &InputFacts, text: &str) -> bool {
     if native_message(facts, text) { return false; }
     let slash = text.trim_start().starts_with('/');

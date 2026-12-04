@@ -4,7 +4,7 @@ import { type Bridge, askResend, clearBridge, instance, lastState, setBridge } f
 // A largada divide o `session.start` com o state.ts por MATCHER — dois hooks no
 // mesmo evento sem matcher o engine recusa. O filtro não é enfeite: sem prompt
 // box (`-p`, SDK) não há o que entregar.
-const REARM_MS = 50;
+const REARM_MS = 10;
 // Sem o long-poll a espera cairia num `$.clock.sleep`, o único `$` que CONSOME
 // o orçamento de 10 s do hook; a chamada HTTP em voo não consome nada.
 const BACKOFF_MS = 2000;
