@@ -3380,7 +3380,7 @@ impl Hangar {
             Err(_) => { self.error = Some(tr("invalid_response")); return (false, Changed::Screen); }
         };
         if (!self.history_installed || self.replace_on_history) && !matches!(update, ChatUpdate::Reset) {
-            self.pending_chat.push((update, Instant::now()));
+            self.hold_chat_update(update);
             return (true, Changed::Nothing);
         }
         if self.in_tab_preview {
@@ -3398,6 +3398,34 @@ impl Hangar {
         };
         self.apply_chat_update(update, Instant::now(), window, cx);
         (true, changed)
+    }
+
+    /// Retido até o histórico: quadro que substitui o anterior por inteiro toma o lugar dele, sem atravessar mensagem nem
+    /// quadro vazio, para a fila não crescer com a prévia ao vivo enquanto o `/history` falha. Estado repetido fica com a
+    /// primeira chegada, que conta para o aviso de fim de turno.
+    fn hold_chat_update(&mut self, update: ChatUpdate) {
+        let kind = |update: &ChatUpdate| match update {
+            ChatUpdate::Preview(preview) if !preview.text.is_empty() => Some(0),
+            ChatUpdate::Thinking(text) if !text.is_empty() => Some(1),
+            ChatUpdate::LiveTool(Some(_)) => Some(2),
+            ChatUpdate::CommandOutput(_) => Some(3),
+            ChatUpdate::State(_) => Some(4),
+            _ => None,
+        };
+        if let Some(new) = kind(&update) {
+            for index in (0..self.pending_chat.len()).rev() {
+                let held = &self.pending_chat[index].0;
+                let Some(old) = kind(held) else { break };
+                if old != new { continue; }
+                if let (ChatUpdate::State(before), ChatUpdate::State(after)) = (held, &update) {
+                    if before == after { return; }
+                    break;
+                }
+                self.pending_chat.remove(index);
+                break;
+            }
+        }
+        self.pending_chat.push((update, Instant::now()));
     }
 
     fn apply_chat_update(&mut self, update: ChatUpdate, received_at: Instant, window: &mut Window, cx: &mut Context<Self>) {
