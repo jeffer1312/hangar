@@ -929,7 +929,11 @@ pub(crate) fn ring_canvas(side: f32, diameter: f32, stroke: f32, arcs: impl Into
 
 /// O anel do `ring_canvas` no centro de `bounds`, para quem pinta vários anéis no mesmo canvas.
 pub(crate) fn paint_ring(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, arcs: &[(f32, f32, Hsla)], window: &mut Window) {
-    let track = theme::text().opacity(0.16);
+    paint_ring_on(bounds, diameter, stroke, theme::text().opacity(0.16), arcs, window);
+}
+
+/// O mesmo anel com outro trilho: os anéis das faixas usam um trilho mais apagado que o cinza do resto do PC.
+pub(crate) fn paint_ring_on(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, track: Hsla, arcs: &[(f32, f32, Hsla)], window: &mut Window) {
     let ring = Bounds::centered_at(bounds.center(), size(px(diameter), px(diameter)));
     window.paint_quad(outline(ring, track, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
     let (center, radius) = (bounds.center(), (diameter - stroke) / 2.);

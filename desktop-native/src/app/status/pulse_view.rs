@@ -148,8 +148,18 @@ fn pulse_frame(root: bool) -> impl IntoElement {
     }, |_, _, _, _| {}).absolute().size_0()
 }
 
-/// Hangar, Agentes e o resto do PC, nesta ordem em todo lugar (mock: `chart-1`, `chart-2` e o texto apagado).
-pub(crate) fn band_colors() -> [Hsla; 3] { [super::super::costs::chart(1), super::super::costs::chart(2), theme::text().opacity(0.28)] }
+/// Hangar, Agentes e o resto do PC, nesta ordem em todo lugar (mock: violeta, laranja e cinza). Fixas, fora do destaque do
+/// tema, e opacas: os arcos são pontos que se cobrem, e cor translúcida somaria até o branco.
+pub(crate) fn band_colors() -> [Hsla; 3] {
+    let dark = theme::is_dark();
+    [rgb(if dark { 0x7c7ff0 } else { 0x5b5fd6 }).into(), super::super::costs::chart(2), rest_gray()]
+}
+
+/// O trilho dos anéis das faixas (mock: o texto a 9 %), bem abaixo do cinza do resto para os dois não se confundirem.
+pub(crate) fn band_track() -> Hsla { theme::text().opacity(0.09) }
+
+/// O cinza do resto do PC: o texto a 28 % sobre o cartão do mock, já misturado.
+pub(crate) fn rest_gray() -> Hsla { rgb(if theme::is_dark() { 0x56565c } else { 0xbcbcc3 }).into() }
 
 fn band_names() -> [String; 3] { [tr("status_pulse_band_hangar"), tr("status_pulse_band_agents"), tr("status_pulse_band_rest")] }
 
@@ -173,13 +183,14 @@ pub(crate) fn health_glyph(side: f32, glow: Glow, memory: &[f32], cpu: &[f32]) -
     let (memory, cpu) = (arcs(memory), arcs(cpu));
     let (stroke, outer, inner, inset) = (side * 0.074, side * 0.968, side * 0.726, side * 0.1);
     div().relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
-        // O brilho do mock: um círculo apagado na cor do estado, desfocado em volta.
-        .child(div().absolute().left(px(inset)).top(px(inset)).size(px(side - 2. * inset)).rounded_full().bg(glow.opacity(0.1))
-            .shadow(vec![BoxShadow { color: glow.opacity(0.45), offset: point(px(0.), px(0.)), blur_radius: px(side * 0.27),
+        // O brilho do mock (`filter: blur(10px)`, opacidade .55): só a sombra de um círculo sem fundo. A sombra do GPUI
+        // usa metade do raio como desvio, então o dobro do blur do CSS; mais apertado, o brilho vira um disco que cobre os anéis.
+        .child(div().absolute().left(px(inset)).top(px(inset)).size(px(side - 2. * inset)).rounded_full()
+            .shadow(vec![BoxShadow { color: glow.opacity(0.5), offset: point(px(0.), px(0.)), blur_radius: px(side * 0.53),
                 spread_radius: px(0.), inset: false }]))
         .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
-            chrome::paint_ring(bounds, outer, stroke, &memory, window);
-            chrome::paint_ring(bounds, inner, stroke, &cpu, window);
+            chrome::paint_ring_on(bounds, outer, stroke, band_track(), &memory, window);
+            chrome::paint_ring_on(bounds, inner, stroke, band_track(), &cpu, window);
         }).absolute().inset_0())
         .child(chrome::hangar_mark(side * 0.47, theme::text()))
 }
@@ -209,7 +220,8 @@ fn head(score: Div, title: String, sub: String) -> AnyElement {
 /// Aviso sério: a faixa vermelha do mock, com a ação à direita.
 fn alert(text: String, action: Option<Stateful<Div>>) -> AnyElement {
     let bad = theme::danger();
-    div().flex().items_center().gap(px(10.)).px(px(10.)).py(px(9.)).rounded(px(10.)).bg(bad.opacity(0.14))
+    div().flex().items_center().gap(px(10.)).px(px(10.)).py(px(9.)).rounded(px(10.))
+        .bg(linear_gradient(90., linear_color_stop(bad.opacity(0.22), 0.), linear_color_stop(bad.opacity(0.06), 1.)))
         .border_1().border_color(bad.opacity(0.35)).text_size(px(12.5))
         .child(div().size(px(24.)).flex_shrink_0().rounded(px(7.)).bg(bad.opacity(0.3)).flex().items_center().justify_center()
             .text_color(bad).font_weight(FontWeight::BOLD).child("!"))
@@ -383,7 +395,7 @@ impl Hangar {
                 moving |= tile_moving;
                 el
             })).collect();
-        if !tiles.is_empty() { out.push(div().flex().gap(px(8.)).children(tiles).when(moving, |el| el.child(next_frame())).into_any_element()); }
+        if !tiles.is_empty() { out.push(div().flex().flex_col().gap(px(8.)).children(tiles).when(moving, |el| el.child(next_frame())).into_any_element()); }
         if !panel.top.is_empty() { out.push(self.health_top(&panel.top, cx)); }
         out.extend(pills(&panel.machines, false, wave));
         if health.warn > 0 {
@@ -443,12 +455,15 @@ impl Hangar {
                 let account = choice.account.clone().unwrap_or_else(|| tr("status_agent_account_default"));
                 let agent = choice.agent;
                 // O andamento do agente aparece na página Status, que abre junto.
-                fix_button(agent, &account).outline().on_click(cx.listener(move |this, _, window, cx| {
+                fix_button(agent, &account).custom(ButtonCustomVariant::new(cx).color(theme::text().opacity(0.05)).foreground(theme::text())
+                    .hover(theme::hover()).active(theme::hover())).on_click(cx.listener(move |this, _, window, cx| {
                     this.agent_start(agent, cx);
                     this.health_open_status(None, window, cx);
                 }))
             });
-            let start = start_button().danger().on_click(cx.listener(|this, _, _, cx| this.local_start(cx)));
+            let bad = theme::danger();
+            let start = start_button().custom(ButtonCustomVariant::new(cx).color(bad).foreground(on_danger()).hover(bad.opacity(0.88))
+                .active(bad.opacity(0.8))).on_click(cx.listener(|this, _, _, cx| this.local_start(cx)));
             div().flex().flex_wrap().justify_end().gap(px(6.)).children(fix).child(start)
         } else {
             div().flex().justify_end().gap(px(6.))

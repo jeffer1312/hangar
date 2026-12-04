@@ -344,6 +344,8 @@ impl Hangar {
     /// O servidor selecionado não responde (`is_down`).
     pub(in crate::app) fn server_down(&self) -> bool {
         let Some(api) = &self.api else { return false };
+        #[cfg(debug_assertions)]
+        if super::PREVIEW_UP.load(std::sync::atomic::Ordering::Relaxed) { return false; }
         is_down(self.list_online, self.list_error.is_some(), api.is_loopback(), self.status_feed.reach())
     }
 

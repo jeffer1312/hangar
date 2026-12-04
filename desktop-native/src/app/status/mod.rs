@@ -206,6 +206,8 @@ impl Hangar {
 
     /// Abre a conexão. O retrato que já está na tela fica até o próximo chegar.
     fn status_connect(&mut self) {
+        #[cfg(debug_assertions)]
+        if PREVIEW_UP.load(std::sync::atomic::Ordering::Relaxed) { return; }
         let Some(api) = self.api.clone() else { return };
         let full = self.settings == Some(Page::Status);
         let generation = self.status_feed.begin();
@@ -278,6 +280,41 @@ impl Hangar {
         self.status_down_sync();
         self.device.status.down.as_ref()?;
         self.local_dot().unwrap_or_else(|| Some((theme::danger(), tr("status_nav_down"))))
+    }
+}
+
+/// `HANGAR_NATIVE_PREVIEW=status-page` e `=health-popover`: o servidor conta como de pé e a conexão não abre, só o
+/// retrato da fixture fica na tela.
+#[cfg(debug_assertions)]
+pub(super) static PREVIEW_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(debug_assertions)]
+impl Hangar {
+    /// `HANGAR_NATIVE_PREVIEW=status-page|health-popover|health-popover-down` (build de debug): a página e o popover com o
+    /// retrato completo da fixture. O caído vale com o servidor da conexão fora do ar (endereço que não responde).
+    pub(in crate::app) fn status_preview(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot: StatusSnapshot =
+            serde_json::from_str(include_str!("../../../../crates/hangar-api/tests/fixtures/status.json")).expect("fixture");
+        // `status-page@sessions`: rola até o bloco de um ponto de atenção, para fotografar a parte de baixo.
+        let (name, jump) = name.split_once('@').map_or((name, None), |(name, key)| (name, Some(key)));
+        let down = name == "health-popover-down";
+        PREVIEW_UP.store(!down, std::sync::atomic::Ordering::Relaxed);
+        if !down { self.status_feed.stop(); }
+        (self.status_feed.snapshot, self.status_feed.live) = (Some(Box::new(snapshot)), !down);
+        if name == "status-page" {
+            self.open_settings(Page::Status, window, cx);
+            let target = match jump {
+                Some("machines") => Some(AttentionTarget::Machines),
+                Some("sessions") => Some(AttentionTarget::Sessions),
+                Some("host") => Some(AttentionTarget::Host),
+                _ => None,
+            };
+            if let Some(target) = target { self.jump_to(target_key(target)); }
+        } else {
+            self.close_popups();
+            self.health_open = true;
+        }
+        cx.notify();
     }
 }
 

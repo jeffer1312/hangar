@@ -56,10 +56,11 @@ fn card(flash: bool) -> Div {
     settings_box().px(px(16.)).py(px(14.)).when(flash, |el| el.border_color(theme::accent()))
 }
 
+/// Cabeçalho quieto do mock: o nome à esquerda e a nota à direita, os dois apagados; o número do bloco é quem chama o olho.
 fn card_head(title: String, hint: Option<String>) -> Div {
-    div().flex().items_center().gap(px(8.)).mb(px(10.)).min_w_0()
-        .child(div().flex_shrink_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .children(hint.map(|hint| div().min_w_0().truncate().text_size(px(11.5)).text_color(theme::faint()).child(hint)))
+    div().flex().items_center().gap(px(8.)).mb(px(10.)).min_w_0().text_size(px(12.)).text_color(theme::muted())
+        .child(div().flex_shrink_0().child(title))
+        .children(hint.map(|hint| div().flex_1().min_w_0().truncate().text_right().child(hint)))
 }
 
 fn swatch(color: Hsla, round: bool) -> Div { div().size(px(9.)).flex_shrink_0().rounded(px(if round { 5. } else { 3. })).bg(color) }
@@ -122,12 +123,14 @@ fn pc_rings(values: &[f32]) -> Div {
     let (memory, cpu) = (super::pulse_view::arcs(slice(values, 0..3)), super::pulse_view::arcs(slice(values, 3..6)));
     div().size(px(RING_SIDE)).flex_shrink_0().child(canvas(|_, _, _| (), move |bounds, _, window, _| {
         let outer = RING_SIDE - 4.;
-        chrome::paint_ring(bounds, outer, RING_STROKE, &memory, window);
-        chrome::paint_ring(bounds, outer - 2. * (RING_STROKE + 4.), RING_STROKE, &cpu, window);
+        let track = super::pulse_view::band_track();
+        chrome::paint_ring_on(bounds, outer, RING_STROKE, track, &memory, window);
+        chrome::paint_ring_on(bounds, outer - 2. * (RING_STROKE + 4.), RING_STROKE, track, &cpu, window);
     }).size_full())
 }
 
-fn kind_colors() -> [Hsla; 3] { [series(1), series(3), theme::muted()] }
+// O cinza opaco do resto: `muted` é translúcido e somaria nos pontos do arco.
+fn kind_colors() -> [Hsla; 3] { [series(1), series(3), super::pulse_view::rest_gray()] }
 
 /// A rosca dos tipos de sessão, com um vão entre os pedaços que desconta a ponta redonda dos arcos.
 fn donut(shares: &[f32]) -> Div {
@@ -160,7 +163,7 @@ fn mini_spark(id: String, values: &[f64], color: Hsla, width: Option<f32>, heigh
     let rows: Vec<Row> = values.iter().enumerate().map(|(i, v)| Row { key: i.to_string().into(), v: *v }).collect();
     let peak = values.iter().copied().fold(0., f64::max);
     let chart = AreaChart::new(rows).id(SharedString::from(id)).x(|r: &Row| r.key.clone()).x_axis(false).grid(false)
-        .y(|r: &Row| r.v).stroke(color).fill(color.opacity(0.22)).linear().y_domain(0., peak.max(1.) * 1.2).y_padding(0., 0.);
+        .y(|r: &Row| r.v).stroke(color).fill(color.opacity(0.22)).linear().y_domain(0., peak.max(3.) * 2.5).y_padding(0., 0.);
     Some(div().h(px(height)).map(|el| match width { Some(w) => el.w(px(w)).flex_shrink_0(), None => el.flex_1().min_w_0() }).child(chart))
 }
 
@@ -304,7 +307,7 @@ impl Hangar {
         let rings = &self.device.status.rings;
         let hero = pc.now.as_ref().map(|now| {
             let head = div().flex().items_center().gap(px(8.)).mb(px(12.))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(shared("status_pc_title")))
+                .child(div().text_size(px(12.)).text_color(theme::muted()).child(shared("status_pc_title")))
                 .when(self.status_live(), |el| el.child(div().ml_auto().flex().items_center().gap(px(6.)).text_size(px(11.5)).text_color(theme::muted())
                     .child(PulseDot::new("status-pc-live", 7., theme::success())).child(shared("status_pc_live"))));
             let label = now.rows.iter().map(|r| format!("{} {} · {}", r.name, r.memory, r.cpu)).collect::<Vec<_>>().join("; ");
@@ -377,7 +380,8 @@ impl Hangar {
                 .h(px(26.)).px(px(6.)).rounded(px(6.)).accessibility_label(fill(tr("status_sort_by"), &[("column", &label)]))
                 .child(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).child(if on { format!("{label} ↓") } else { label }))
                 .on_click(cx.listener(move |this, _, _, cx| { this.device.status.sort = column; cx.notify(); }));
-            div().map(|el| match width { Some(w) => el.w(px(w)).flex_shrink_0(), None => el.flex_1().min_w_0() }).ml(px(-6.)).child(button)
+            // `flex`: o botão fica do tamanho do rótulo, alinhado à esquerda da coluna como no mock.
+            div().flex().map(|el| match width { Some(w) => el.w(px(w)).flex_shrink_0(), None => el.flex_1().min_w_0() }).ml(px(-6.)).child(button)
         };
         let head_row = div().flex().items_center().gap(px(8.)).px(px(8.)).pb(px(4.)).border_b_1().border_color(theme::border())
             .child(header(Column::Name, tr("status_col_session"), None, cx))
@@ -531,7 +535,12 @@ fn stacked_chart(points: &[super::model::BandSample], label: String) -> Stateful
         .child(chart)
 }
 
-fn shade(color: Hsla, k: f32) -> Hsla { Hsla { l: (color.l * k).clamp(0., 1.), ..color } }
+/// A cor misturada com preto (`color-mix(… k, #000)` do mock): no HSL, baixar só a luz de um violeta claro dá um azul berrante.
+fn shade(color: Hsla, k: f32) -> Hsla {
+    let c = color.to_rgb();
+    let k = k.clamp(0., 1.);
+    Rgba { r: c.r * k, g: c.g * k, b: c.b * k, a: c.a }.into()
+}
 
 /// Onde está a memória do PC: uma coluna por faixa, larga pelo tamanho dela, e blocos que pesam pela memória.
 fn status_memory(m: &Memory) -> Div {
@@ -543,11 +552,8 @@ fn status_memory(m: &Memory) -> Div {
             .child(div().flex().items_center().gap(px(5.)).min_w_0().text_size(px(11.)).text_color(theme::muted())
                 .child(swatch(color, false)).child(div().min_w_0().truncate().child(g.title.clone())))
             .child(div().h(px(TREEMAP_HEIGHT)).flex().flex_col().gap(px(4.)).children(g.cells.iter().enumerate().map(|(i, c)| {
-                let step = i as f32 * 0.12;
-                // O resto do PC é neutro; as faixas do Hangar e dos agentes escurecem bloco a bloco, em degradê.
-                let bg: gpui_kit::Background = if rest { theme::text().opacity((0.22 - 0.04 * i as f32).max(0.06)).into() } else {
-                    linear_gradient(160., linear_color_stop(shade(color, 1. - step), 0.), linear_color_stop(shade(color, 0.78 - step), 1.))
-                };
+                // O resto do PC é neutro; as faixas do Hangar e dos agentes escurecem 14 % a cada bloco, como no mock.
+                let bg: Hsla = if rest { theme::text().opacity((0.22 - 0.04 * i as f32).max(0.06)) } else { shade(color, 1. - 0.14 * i as f32) };
                 let cell = div().id(SharedString::from(format!("status-mem-{:?}-{i}", g.band))).flex_basis(px(0.)).flex_grow(c.weight / total)
                     .min_h(px(32.)).rounded(px(8.)).px(px(8.)).py(px(6.)).overflow_hidden().bg(bg)
                     .text_color(if rest { theme::text() } else { theme::on_press() })
