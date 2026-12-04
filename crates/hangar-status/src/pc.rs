@@ -10,14 +10,16 @@ use crate::sessions::{Children, ProcessReading};
 /// Programas de fora mostrados.
 pub const REST_TOP: usize = 3;
 
-/// O app não manda pid: os executáveis do Hangar saem dos programas de fora pelo nome. `hangar` é o app
+/// Os executáveis do Hangar, para achar pelo nome as raízes dos ajudantes (o app não manda pid). `hangar` é o app
 /// no Windows (`Hangar.exe`) e no macOS.
 const HANGAR_EXECUTABLES: [&str; 5] = ["hangar-native", "hangar", "hangar-cano", "hangar-server", "hangar-launcher"];
 /// O app nativo: a memória dele já vem na parte `app`.
 const APP_EXECUTABLES: [&str; 2] = ["hangar-native", "hangar"];
 
-/// O nome sem o `.exe` do Windows.
-fn exe_base(name: &str) -> &str { name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name) }
+/// O nome sem o `.exe` do Windows, em qualquer caixa.
+fn exe_base(name: &str) -> &str {
+    name.len().checked_sub(4).filter(|&cut| name.get(cut..).is_some_and(|ext| ext.eq_ignore_ascii_case(".exe"))).map_or(name, |cut| &name[..cut])
+}
 
 /// O processo é do Hangar pelo nome. `Some(false)`: o app nativo, que já tem parte própria.
 pub fn hangar_process(name: &str) -> Option<bool> {
@@ -119,12 +121,13 @@ pub fn helpers(roots: &[(u32, bool)], children: &Children, taken: &mut HashSet<u
 }
 
 /// Os programas de fora que mais gastam memória, somados por nome de executável (o Chrome com vários
-/// processos vira um item). Fora: os pids do Hangar (`taken`: sessões e ajudantes), o do servidor e os
-/// executáveis do Hangar. `procs` = (pid, nome, RSS).
+/// processos vira um item). Fora: os pids do Hangar deste servidor (`taken`: sessões, ajudantes, app e lançador) e o
+/// do servidor. Pelo pid, não pelo nome: o Hangar de outro usuário ou de outro servidor está no resto do PC e aparece
+/// aqui. `procs` = (pid, nome, RSS).
 pub fn rest_top<'a>(procs: impl IntoIterator<Item = (u32, &'a str, u64)>, taken: &HashSet<u32>, server_pid: u32) -> Vec<NamedUse> {
     let mut by_name: HashMap<&str, u64> = HashMap::new();
     for (pid, name, rss) in procs {
-        if rss == 0 || pid == server_pid || taken.contains(&pid) || hangar_process(name).is_some() { continue; }
+        if rss == 0 || pid == server_pid || taken.contains(&pid) { continue; }
         *by_name.entry(exe_base(name)).or_default() += rss;
     }
     let mut top: Vec<NamedUse> = by_name.into_iter().map(|(name, rss_bytes)| NamedUse { name: name.to_owned(), rss_bytes }).collect();
@@ -193,15 +196,18 @@ mod tests {
 
     #[test]
     fn outside_programs_sum_by_name_and_leave_the_hangar_out() {
-        let seen = HashSet::from([30]);
+        // 21 (app) e 22 (cano) o coletor já atribuiu a este servidor; 60 é o servidor de outro usuário.
+        let seen = HashSet::from([21, 22, 30]);
         let procs = [(10, "chrome", 500), (11, "chrome", 300), (12, "chrome", 200), (20, "code", 700), (21, "hangar-native", 900),
             (22, "hangar-cano", 50), (30, "claude", 2000), (40, "hangar-server", 400), (41, "firefox", 100), (42, "kworker", 0),
-            (50, "slack", 600)];
+            (50, "slack", 600), (60, "hangar-server", 650)];
         let top = rest_top(procs, &seen, 40);
         let got: Vec<(&str, u64)> = top.iter().map(|u| (u.name.as_str(), u.rss_bytes)).collect();
-        assert_eq!(got, [("chrome", 1000), ("code", 700), ("slack", 600)], "app, cano fora de sessão, servidor e agente da sessão não entram");
-        assert_eq!(rest_top([(1, "Chrome.exe", 5), (2, "HANGAR-NATIVE.EXE", 9), (3, "Hangar.exe", 7), (4, "hangar", 8)], &HashSet::new(), 0),
-            vec![NamedUse { name: "Chrome".into(), rss_bytes: 5 }], "o app no Windows e no macOS também é do Hangar");
+        assert_eq!(got, [("chrome", 1000), ("code", 700), ("hangar-server", 650)],
+            "app, cano e agente atribuídos e o servidor não entram; o servidor de outro usuário entra");
+        assert_eq!(rest_top([(1, "Chrome.Exe", 5), (2, "Chrome.EXE", 4), (3, "Hangar.exe", 7)], &HashSet::from([3]), 0),
+            vec![NamedUse { name: "Chrome".into(), rss_bytes: 9 }], "o .exe sai em qualquer caixa");
+        assert_eq!(hangar_process("Hangar.Exe"), Some(false), "o app no Windows com o .exe em outra caixa");
     }
 
     struct Fake(HashMap<u32, ProcStat>);

@@ -23,8 +23,8 @@ export function Block({ title, hint, dot, right, flash, onLayout, children }: {
     style={{ borderRadius: RADIUS.lg, borderWidth: 1, borderColor: flash ? withAlpha(c.accent, 0.7) : 'transparent' }}>
     <Panel title={title}>
       {hint ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5], marginTop: -SPACE[2] }}>
-        {dot ? <View style={{ width: 7, height: 7, borderRadius: RADIUS.full, backgroundColor: dot }} /> : null}
-        <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{hint}</Text>
+        {dot ? <View style={{ width: 7, height: 7, flexShrink: 0, borderRadius: RADIUS.full, backgroundColor: dot }} /> : null}
+        <Text style={{ flex: 1, color: c.muted, fontSize: theme.base.text.xs }}>{hint}</Text>
       </View> : null}
       {right}
       {children}

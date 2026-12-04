@@ -363,13 +363,14 @@ pub(super) fn fit(parts: [f64; 3]) -> [f32; 3] {
     let sum: f64 = parts.iter().sum();
     let k = if sum > 1. { 1. / sum } else { 1. };
     let (mut end, mut edge) = (0., 0.);
-    parts.map(|p| {
+    let mut shares = [0f32; 3];
+    for (share, p) in shares.iter_mut().zip(parts) {
         end += p * k;
         let next = (end * 200.).round() / 200.;
-        let share = next - edge;
+        *share = (next - edge) as f32;
         edge = next;
-        share as f32
-    })
+    }
+    shares
 }
 
 /// Memória de cada faixa sobre o total da máquina; a página e o ícone usam esta mesma conta.

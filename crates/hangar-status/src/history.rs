@@ -18,6 +18,7 @@ impl<T: Clone> Ring<T> {
     pub fn new(cap: usize) -> Self { Self { cap, items: VecDeque::with_capacity(cap) } }
 
     pub fn push(&mut self, value: T) {
+        if self.cap == 0 { return; }
         if self.items.len() >= self.cap { self.items.pop_front(); }
         self.items.push_back(value);
     }
@@ -82,5 +83,8 @@ mod tests {
         let mut ring = Ring::new(2);
         for v in ["x", "y", "z"] { ring.push(v); }
         assert_eq!(ring.to_vec(), ["y", "z"]);
+        let mut none = Ring::new(0);
+        none.push(3);
+        assert!(none.to_vec().is_empty(), "capacidade zero não guarda nada");
     }
 }

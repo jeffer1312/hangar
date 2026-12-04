@@ -41,6 +41,8 @@ vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode
 vi.mock('../tablet/TabletShell', () => ({ TabletShell: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name }) }));
 vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null }));
+// O ícone tem testes próprios em Status; aqui só a navegação da inicial.
+vi.mock('../status/HealthIcon', () => ({ HealthIcon: () => null }));
 vi.mock('../sessions/SessionList', () => ({ SessionList: ({ variant }: { variant?: string }) => React.createElement('div', { 'data-list': variant }) }));
 vi.mock('../sessions/ServerSheet', () => ({ ServerSheet: () => null }));
 vi.mock('../sessions/SessionsDrawer', () => ({

@@ -19,7 +19,7 @@
 //! - `server_errors` (warn, slow): respostas 5xx nas 24 h (`count`).
 //! - `watchdog` (warn, slow): avisos do watchdog nas 24 h (`count`).
 //! - `keyring_locked` (warn, outside): sem argumentos.
-use hangar_api::status::{Attention, AttentionTarget, DiskUse, ExitKind, MachineState, Severity, StatusSnapshot};
+use hangar_api::status::{Attention, AttentionTarget, DiskUse, ExitKind, HostBlock, MachineState, Severity, StatusSnapshot};
 
 pub const DISK_WARN_PCT: f64 = 75.0;
 pub const DISK_BAD_PCT: f64 = 90.0;
@@ -64,7 +64,7 @@ pub fn attention(snapshot: &StatusSnapshot, package_version: Option<&str>) -> Ve
         if let Some(tmp) = host.disk_tmp.map(pct).filter(|tmp| *tmp >= TMP_WARN_PCT) {
             push(Severity::Warn, "tmp_full", AttentionTarget::Host, vec![whole(tmp)]);
         }
-        let memory = pct(DiskUse { used: host.mem_total.saturating_sub(host.mem_available), total: host.mem_total });
+        let memory = memory_pct(host);
         if memory >= MEM_WARN_PCT {
             let severity = if memory >= MEM_BAD_PCT { Severity::Bad } else { Severity::Warn };
             let top = snapshot.pc.as_ref().and_then(|pc| pc.rest_top.first());
@@ -105,6 +105,9 @@ pub fn older(older: &str, than: &str) -> bool {
         _ => false,
     }
 }
+
+/// Memória usada da máquina, em porcentagem: a conta do aviso `host_memory_full`.
+pub fn memory_pct(host: &HostBlock) -> f64 { pct(DiskUse { used: host.mem_total.saturating_sub(host.mem_available), total: host.mem_total }) }
 
 fn numbers(version: &str) -> Option<Vec<u64>> {
     version.trim().split('.').map(|part| part.parse().ok()).collect()

@@ -199,7 +199,8 @@ export function HealthPanel({ open, anchor, view, serverId, onRetry, onClose, on
             <Text style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs }}>{m.status_down_body()}</Text>
           </View>
         </>
-        : view.kind === 'error' ? <Header score={{ value: 0.6, color: theme.tokens.status.warning, mark: '!' }} title={m.status_error_title()} sub={view.label} />
+        // Leitura que falhou sozinha não é ação da pessoa: sem o amarelo de aviso, só o texto e o "Tentar de novo".
+        : view.kind === 'error' ? <Header score={{ value: 0, color: c.faint, mark: '…' }} title={m.status_error_title()} sub={view.label} />
         : view.kind === 'loading' ? <Header score={{ value: 0, color: c.faint, mark: '…' }} title={m.status_loading()} sub={view.label} /> : null}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: SPACE[2] }}>
         {view.kind === 'down' || view.kind === 'error'

@@ -323,6 +323,25 @@ describe('tela Status', () => {
     expect(calls.openStream).toHaveBeenLastCalledWith(renewed, undefined, FULL);
   });
 
+  it('token novo não mostra o retrato lido com o anterior até a primeira leitura dele', async () => {
+    calls.getStatus.mockResolvedValue(FIXTURE);
+    calls.openStream.mockImplementation(() => fakeSource());
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.add(root);
+    const render = () => act(async () => root.render(createElement(StatusScreen)));
+    await render();
+    expect(container.textContent).toContain(m.status_host_title());
+    calls.servers = [{ ...a, label: 'Outro nome' }];
+    await render();
+    expect(container.textContent, 'só o rótulo mudou: o retrato fica').toContain(m.status_host_title());
+    calls.servers = [{ ...a, token: 'tb' }];
+    calls.getStatus.mockReturnValue(new Promise(() => {}));
+    await render();
+    expect(container.textContent).not.toContain(m.status_host_title());
+    expect(container.textContent, 'carregando, sem erro').not.toContain(m.status_error_title());
+  });
+
   it('retrato igual bloco a bloco mantém a referência do bloco', () => {
     const next: StatusSnapshot = { ...JSON.parse(JSON.stringify(FIXTURE)), generated_at: 'depois', sessions: { ...FIXTURE.sessions!, queued: 99 } };
     const out = keepUnchanged(FIXTURE, next);
@@ -653,7 +672,7 @@ describe('tela Status', () => {
       expect(c.textContent).toContain(m.status_host_title());
     });
 
-    it('troca do leve para o completo com a releitura em falha: o retrato fica e tenta de novo', async () => {
+    it('troca do leve para o completo com a releitura em falha: a tela não usa o retrato leve e tenta de novo', async () => {
       calls.getStatus.mockResolvedValueOnce(FIXTURE)
         .mockRejectedValueOnce(Object.assign(new Error('500: boom'), { status: 500 })).mockResolvedValue(FIXTURE);
       calls.openStream.mockImplementation(() => fakeSource());
@@ -665,11 +684,28 @@ describe('tela Status', () => {
       await render(false);
       await render(true);
       expect(calls.getStatus).toHaveBeenCalledTimes(2);
-      expect(container.textContent).not.toContain(m.status_error_title());
-      expect(container.textContent).toContain(m.status_host_title());
+      expect(container.textContent).not.toContain(m.status_host_title());
+      expect(container.textContent).toContain(m.status_error_title());
+      expect(container.querySelector(`button[aria-label="${m.status_icon_label()}"]`)?.textContent, 'o ícone segue com o retrato leve').toBe('1');
       await tick(1000);
       expect(calls.getStatus).toHaveBeenCalledTimes(3);
       expect(calls.getStatus).toHaveBeenLastCalledWith(a, FULL);
+      expect(container.textContent).toContain(m.status_host_title());
+    });
+
+    it('sem leitura boa por 30 s com a conexão aberta, o retrato sai e o erro aparece', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const source = fakeSource();
+      calls.getStatus.mockResolvedValueOnce(FIXTURE).mockRejectedValue(Object.assign(new Error('500: boom'), { status: 500 }));
+      calls.openStream.mockReturnValueOnce(source).mockReturnValue(fakeSource());
+      const c = await mount();
+      await act(async () => source.onerror?.(new Event('error')));
+      await tick(29_000);
+      expect(calls.getStatus.mock.calls.length).toBeGreaterThan(2);
+      expect(c.textContent).toContain(m.status_host_title());
+      await tick(2_000);
+      expect(c.textContent).not.toContain(m.status_host_title());
+      expect(c.textContent).toContain(m.status_error_title());
     });
 
     for (const how of ['ping', 'queda'] as const) {

@@ -143,7 +143,8 @@ pub struct Counted {
     pub seen: HashSet<u32>,
 }
 
-/// Consumo por provedor e por grupo de processo. Cada sessão soma a árvore inteira das raízes dela; um
+/// Consumo por provedor e por grupo de processo. Cada sessão soma a árvore inteira das raízes dela, menos o cano
+/// (da faixa Hangar; o provedor o soma e a faixa Agentes o desconta); um
 /// processo entra uma vez só, mesmo alcançável por duas sessões. No grupo, o filho herda o grupo do
 /// ancestral mais próximo (o MCP do Claude conta no Claude); processo sem grupo nenhum na linha (o shell
 /// do pane) conta no provedor e fica fora de `by_process`. `count` é sessões no provedor e processos
@@ -172,8 +173,9 @@ pub fn usage(rows: &[SessionRow], pids: &HashMap<String, Vec<Root>>, tmux_server
             // Sumiu entre o mapa e a leitura: os filhos dele foram herdados por outro processo.
             let Some(stat) = procs.read(pid) else { continue };
             provider.add(&stat);
-            own.add(&stat);
             let group = ProcessGroup::from_executable(&stat.name).or(inherited);
+            // O cano é da faixa Hangar: a sessão, como a faixa Agentes, fica sem ele.
+            if group != Some(ProcessGroup::Cano) { own.add(&stat); }
             if let Some(group) = group {
                 let acc = groups.entry(group).or_default();
                 acc.count += 1;
@@ -346,6 +348,19 @@ mod tests {
         assert_eq!((claude.count, claude.rss_bytes, claude.cpu_pct), (1, None, None), "conta como sessão, sem consumo");
         assert!(by_process.is_empty());
         assert_eq!((items[0].rss_bytes, items[0].cpu_pct), (None, None));
+    }
+
+    #[test]
+    fn the_session_leaves_its_cano_out_like_the_agents_band() {
+        // pane bash(10); cano(100) → claude(101), na ordem dos sidecars: o cano antes do agente.
+        let procs = Fake::new(&[(10, "bash", 4, 0.5), (100, "hangar-cano", 100, 1.0), (101, "claude", 300, 6.0)]);
+        let children: Children = HashMap::from([(100, vec![101])]);
+        let pids = roots(vec![("a", vec![Root { pid: 10, group: None }, Root { pid: 100, group: Some(ProcessGroup::Cano) },
+            Root { pid: 101, group: Some(ProcessGroup::Claude) }])]);
+        let Counted { by_provider, by_process, items, .. } = usage(&[row("a", "claude")], &pids, None, &children, &procs);
+        assert_eq!((items[0].rss_bytes, items[0].cpu_pct), (Some(304), Some(6.5)), "shell e agente; o cano fica na faixa Hangar");
+        assert_eq!(find(&by_provider, "claude").rss_bytes, Some(404), "o provedor ainda soma o cano, que a faixa Agentes desconta");
+        assert_eq!(find(&by_process, "cano").rss_bytes, Some(100));
     }
 
     #[test]

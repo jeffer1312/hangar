@@ -32,6 +32,10 @@ const COL_STATE: f32 = 130.;
 const COL_CPU: f32 = 150.;
 const COL_MEM: f32 = 84.;
 const COL_AGE: f32 = 84.;
+/// Abaixo disto a tabela rola de lado: as colunas fixas, os vãos, a margem da linha e um nome legível.
+const TABLE_MIN: f32 = COL_STATE + COL_CPU + COL_MEM + COL_AGE + 4. * 8. + 2. * 8. + 140.;
+/// O menor pedaço da rosca, em fração de volta: com a ponta redonda, um ponto visível.
+const DONUT_MIN_ARC: f32 = 0.004;
 /// Batida do pulso: o bastante para o anel crescer liso sem redesenhar a cada quadro.
 const PULSE_BEAT: Duration = Duration::from_millis(66);
 
@@ -135,13 +139,20 @@ fn kind_colors() -> [Hsla; 3] { [series(1), series(3), super::pulse_view::rest_g
 /// A rosca dos tipos de sessão, com um vão entre os pedaços que desconta a ponta redonda dos arcos.
 fn donut(shares: &[f32]) -> Div {
     let gap = (DONUT_STROKE + 4.) / (std::f32::consts::TAU * (DONUT - 2. - DONUT_STROKE) / 2.);
-    let mut start = 0.;
-    let arcs: Vec<_> = shares.iter().zip(kind_colors()).map(|(share, color)| {
-        let arc = (start + gap / 2., (share - gap).max(0.), color);
-        start += share;
-        arc
-    }).collect();
+    let arcs = donut_arcs(shares, gap).into_iter().zip(kind_colors()).map(|((start, extent), color)| (start, extent, color));
     chrome::ring_canvas(DONUT, DONUT - 2., DONUT_STROKE, arcs)
+}
+
+/// (início, extensão) de cada pedaço. Tipo com sessão nunca some: abaixo do vão, o pedaço vira um ponto.
+fn donut_arcs(shares: &[f32], gap: f32) -> Vec<(f32, f32)> {
+    let mut start = 0.;
+    let mut arcs = Vec::with_capacity(shares.len());
+    for &share in shares {
+        let extent = if share > 0. { (share - gap).max(DONUT_MIN_ARC.min(share)) } else { 0. };
+        arcs.push((start + gap / 2., extent));
+        start += share;
+    }
+    arcs
 }
 
 /// Os anéis indo do valor anterior ao novo (`RING_FILL`), uma vez a cada troca; com movimento reduzido, direto no novo.
@@ -395,8 +406,9 @@ impl Hangar {
         } else { rows.into_iter().map(|row| self.status_table_row(row, cx).into_any_element()).collect() };
         card(flash).px(px(8.)).py(px(10.))
             .child(div().px(px(8.)).child(card_head(tr("status_table_title"), Some(t.hint.clone())).child(div().ml_auto().flex_shrink_0().child(filters))))
-            .child(head_row)
-            .child(div().flex().flex_col().children(body))
+            // Estreita, a tabela rola de lado em vez de esmagar o nome e vazar as colunas fixas do cartão.
+            .child(div().id("status-table-scroll").w_full().overflow_x_scroll()
+                .child(div().min_w(px(TABLE_MIN)).flex().flex_col().child(head_row).child(div().flex().flex_col().children(body))))
             .children(chips)
     }
 
@@ -742,4 +754,23 @@ fn status_outside(o: &Outside, flash: bool) -> Div {
     let has_tiles = tiles.is_some();
     card(flash).child(card_head(tr("status_outside_title"), None)).children(tiles)
         .when(!o.chips.is_empty(), |el| el.child(if has_tiles { chip_row(&o.chips) } else { chip_row(&o.chips).mt(px(0.)) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::donut_arcs;
+
+    #[test]
+    fn status_donut_keeps_a_kind_with_few_sessions_visible() {
+        let gap = 0.071;
+        let arcs = donut_arcs(&[0.95, 0.05, 0.], gap);
+        assert!(arcs[1].1 > 0., "5 % das sessões ainda tem pedaço: {arcs:?}");
+        assert_eq!(arcs[2].1, 0., "tipo sem sessão fica sem pedaço");
+        assert!((arcs[0].1 - (0.95 - gap)).abs() < 1e-6, "o pedaço grande segue com o vão");
+        assert!(arcs.iter().map(|a| a.1).sum::<f32>() <= 1., "não passa da volta");
+        let even = donut_arcs(&[0.5, 0.5, 0.], gap);
+        assert!((even[1].0 - (0.5 + gap / 2.)).abs() < 1e-6 && (even[1].1 - (0.5 - gap)).abs() < 1e-6);
+    }
 }

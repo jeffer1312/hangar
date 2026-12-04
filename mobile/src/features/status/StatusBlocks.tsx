@@ -616,6 +616,9 @@ export const MemoryCard = memo(function MemoryCard({ groups, used, total }: { gr
   const { theme } = useUnistyles();
   const colors = useBandColors();
   const sum = groups.reduce((s, g) => s + g.bytes, 0) || 1;
+  // Cada célula pede 32 pt: a coluna com mais células define a altura das três.
+  const most = Math.max(1, ...groups.map((g) => g.cells.length));
+  const height = Math.max(160, most * 32 + (most - 1) * SPACE[1]);
   return <Block title={m.status_memory_title()} hint={m.status_memory_hint({ used: bytes(used), total: bytes(total) })}>
     <View style={{ flexDirection: 'row', gap: SPACE[1.5] }}>
       {groups.map((g) => {
@@ -626,7 +629,7 @@ export const MemoryCard = memo(function MemoryCard({ groups, used, total }: { gr
             <View style={{ width: 8, height: 8, borderRadius: RADIUS.xs, backgroundColor: colors[g.band] }} />
             <Text numberOfLines={1} style={{ flexShrink: 1, color: c.muted, fontSize: theme.base.text.xxs }}>{`${bandName(g.band)} · ${bytes(g.bytes)}`}</Text>
           </View>
-          <View style={{ height: 160, gap: SPACE[1] }}>
+          <View style={{ height, gap: SPACE[1] }}>
             {cells.map((cell, i) => <View key={`${cell.label}:${i}`} accessible accessibilityLabel={`${bandName(g.band)}: ${cell.label}, ${bytes(cell.bytes)}`}
               style={{ flexGrow: Math.max(cell.bytes, 1), flexShrink: 1, flexBasis: 0, minHeight: 32, overflow: 'hidden', borderRadius: RADIUS.sm,
                 paddingHorizontal: SPACE[1.5], paddingVertical: SPACE[1],
