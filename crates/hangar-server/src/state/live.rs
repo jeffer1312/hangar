@@ -226,7 +226,17 @@ static NEXT_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// Dono novo no mapa que a lista lê: cresce a cada `Monitor` ou feed.
 pub(crate) fn next_owner() -> u64 { NEXT_OWNER.fetch_add(1, Ordering::Relaxed) }
 
-struct CaptureSlot { generation: u64, target: String, capture: Arc<PaneCapture> }
+/// Janela de assentamento para coalescer rajadas de `%output` antes de acordar o `Monitor`.
+const SHADOW_SETTLE: Duration = Duration::from_millis(80);
+/// Limite máximo de espera durante rajada contínua de saída antes de acordar o `Monitor`.
+const SHADOW_MAX_COALESCE: Duration = Duration::from_millis(200);
+
+struct CaptureSlot {
+    generation: u64,
+    target: String,
+    capture: Arc<PaneCapture>,
+    shadow_task: Option<tokio::task::AbortHandle>,
+}
 
 fn cut_of(view: &crate::mods::state::TerminalView) -> (Option<u32>, Option<String>) {
     let columns = view.crop_columns.filter(|_| view.panes.iter().any(|pane| pane.placement == "dock")).and_then(|c| u32::try_from(c).ok());
@@ -286,10 +296,35 @@ impl LiveSources {
         if let Some(s) = slot.as_ref().filter(|s| s.generation == generation && s.target == target) {
             return s.capture.clone();
         }
+        if let Some(prev) = slot.as_mut()
+            && let Some(task) = prev.shadow_task.take()
+        {
+            task.abort();
+        }
         let sid = self.sid().unwrap_or_default();
         let capture = Arc::new(PaneCapture::new(self.env.pool.clone(), self.env.program(), &self.name, &sid, target.clone()));
-        *slot = Some(CaptureSlot { generation, target, capture: capture.clone() });
+        *slot = Some(CaptureSlot { generation, target, capture: capture.clone(), shadow_task: None });
         capture
+    }
+
+    async fn ensure_shadow_watch(&self) {
+        let capture = {
+            let mut slot = self.capture.lock().await;
+            let Some(s) = slot.as_mut() else { return };
+            if s.shadow_task.as_ref().is_some_and(|task| !task.is_finished()) {
+                return;
+            }
+            s.shadow_task = None;
+            s.capture.clone()
+        };
+        let Some(rx) = capture.subscribe().await else { return };
+        let mut slot = self.capture.lock().await;
+        let Some(s) = slot.as_mut() else { return };
+        if !Arc::ptr_eq(&s.capture, &capture) || s.shadow_task.is_some() {
+            return;
+        }
+        let wake = self.wake.clone();
+        s.shadow_task = Some(tokio::spawn(watch_shadow(rx, wake)).abort_handle());
     }
 
     fn report(&self, event: &'static str, code: &str, reason: &'static str) {
@@ -309,7 +344,10 @@ impl Drop for LiveSources {
         crate::telemetry_hooks::speed_unwatch(&self.name, self.owner);
         // Sem `Monitor`, a lista volta a classificar sozinha: estado dele parado aqui mentiria.
         self.env.list.published.clear(self.owner, &self.name);
-        let slot = self.capture.get_mut().take();
+        let mut slot = self.capture.get_mut().take();
+        if let Some(task) = slot.as_mut().and_then(|s| s.shadow_task.take()) {
+            task.abort();
+        }
         // O consumidor do pool vive até o fim do aluguel se ninguém o soltar.
         if let (Some(slot), Ok(rt)) = (slot, tokio::runtime::Handle::try_current()) {
             rt.spawn(async move { slot.capture.release().await });
@@ -400,12 +438,17 @@ impl Sources for LiveSources {
         let epoch = self.epoch();
         *self.last_frame.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let registry = self.env.runtime.get().ok_or_else(|| CaptureFailed { code: "state_runtime_unbound".into(), attempt: None })?;
-        if registry.hand_opened(&self.name).await { return self.pane().await.capture().await; }
+        if registry.hand_opened(&self.name).await {
+            let captured = self.pane().await.capture().await;
+            if captured.is_ok() { self.ensure_shadow_watch().await; }
+            return captured;
+        }
         let binding = registry.interaction_binding_readonly(&self.name).await.map_err(|e| CaptureFailed { code: e.code, attempt: None })?;
         if self.sid().as_deref() != Some(binding.conversation.as_str()) { return Err(CaptureFailed { code: "state_binding_changed".into(), attempt: None }); }
         let revision = self.env.permissions.lock().map_err(|_| CaptureFailed { code: "permission_store_unavailable".into(), attempt: None })?
             .revision(&binding.conversation);
         let captured = self.pane().await.capture().await;
+        if captured.is_ok() { self.ensure_shadow_watch().await; }
         if self.epoch() != epoch || registry.interaction_binding_readonly(&self.name).await.ok().as_ref() != Some(&binding) {
             return Err(CaptureFailed { code: "state_binding_changed".into(), attempt: None });
         }
@@ -560,7 +603,11 @@ impl Sources for LiveSources {
         });
     }
 
-    async fn preview_capture(&self) -> Option<Result<Frame, CaptureFailed>> { Some(self.pane().await.capture().await) }
+    async fn preview_capture(&self) -> Option<Result<Frame, CaptureFailed>> {
+        let captured = self.pane().await.capture_shadow().await;
+        if captured.is_ok() { self.ensure_shadow_watch().await; }
+        Some(captured)
+    }
 
     async fn preview_files(&self, stem: &str) -> Vec<HookFile> {
         let (list, files, stem) = (self.env.list.clone(), self.hook_files.clone(), stem.to_owned());
@@ -620,6 +667,26 @@ fn read_files(env: &StateEnv, name: &str, sid: Option<&str>) -> Result<FileFacts
     let loop_info = row.loop_status.is_some().then(|| LoopInfo { status: row.loop_status, iter: row.loop_iter, max: row.loop_max });
     let shells = shell_pid.map(|pid| super::shells::shells_of(pid, &*procs)).unwrap_or_default();
     Ok(FileFacts { marker: marker.as_ref().map(|m| m.state.clone()), marker_ts: marker.map(|m| m.ts), open_question, status_line, loop_info, shells, unavailable: None })
+}
+
+/// Acorda o `Monitor` quando a tela-sombra recebe saída ou mudança estrutural, coalescendo rajadas.
+async fn watch_shadow(mut rx: tokio::sync::watch::Receiver<u64>, wake: Arc<Notify>) {
+    let _ = rx.borrow_and_update();
+    while rx.changed().await.is_ok() {
+        let max_deadline = tokio::time::Instant::now() + SHADOW_MAX_COALESCE;
+        loop {
+            let settle_at = (tokio::time::Instant::now() + SHADOW_SETTLE).min(max_deadline);
+            match tokio::time::timeout_at(settle_at, rx.changed()).await {
+                Ok(Ok(())) if tokio::time::Instant::now() < max_deadline => continue,
+                Ok(Err(_)) => {
+                    wake.notify_one();
+                    return;
+                }
+                _ => break,
+            }
+        }
+        wake.notify_one();
+    }
 }
 
 /// Segue o ator de entrada terminal da sessão: erro e escritor parado viram o problema do estado.
@@ -757,5 +824,43 @@ mod tests {
             hooks.states.get_state(Some("s1"), |_| false).map(|m| m.state).as_deref() == Some("working")
         });
         assert!(seen, "a escrita suja a cópia e a leitura seguinte a vê");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watch_shadow_coalesces_bursts_and_caps_continuous_stream() {
+        let (tx, rx) = tokio::sync::watch::channel(0u64);
+        let wake = Arc::new(Notify::new());
+        let task = tokio::spawn(watch_shadow(rx, wake.clone()));
+        tokio::task::yield_now().await;
+
+        // Rajada curta: coalescida até assentar `SHADOW_SETTLE`.
+        for rev in 1..=5 {
+            tx.send_replace(rev);
+            tokio::time::advance(Duration::from_millis(10)).await;
+            tokio::task::yield_now().await;
+        }
+        let woke_early = tokio::time::timeout(Duration::from_millis(1), wake.notified()).await.is_ok();
+        assert!(!woke_early, "não acorda durante rajada antes do assentamento");
+
+        tokio::time::advance(SHADOW_SETTLE).await;
+        tokio::time::timeout(Duration::from_millis(1), wake.notified()).await
+            .expect("acorda logo após a janela de assentamento");
+
+        // Rajada contínua: mesmo sem pausa, o teto `SHADOW_MAX_COALESCE` garante despertar.
+        let mut rev = 10u64;
+        let woke = tokio::select! {
+            _ = wake.notified() => true,
+            _ = async {
+                for _ in 0..10 {
+                    rev += 1;
+                    tx.send_replace(rev);
+                    tokio::time::advance(Duration::from_millis(30)).await;
+                    tokio::task::yield_now().await;
+                }
+            } => false,
+        };
+        assert!(woke, "rajada contínua acorda dentro do teto de coalescimento");
+        task.abort();
+        let _ = task.await;
     }
 }

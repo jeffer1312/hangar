@@ -62,10 +62,22 @@ for n, line in enumerate(sys.stdin, 1):
         sys.stdout.write(''.join(f'%begin 1 {index} 0\n' + body + f'%end 1 {index} 0\n' for index, body in frames))
         sys.stdout.flush()
         continue
-    if n == 2:
+    if n == 2 and mode != 'output-after-info':
         sys.stdout.write('%output %9 wrong-pane\n%output %3 \\033[6n\n')
     columns, rows = (1024, 512) if mode == 'dimensions' else ((21, 4) if mode == 'resize' and n == 6 else (20, 4))
-    frame(n * 100 + 17, f'%3\t{name}\t{columns}\t{rows}\t0\t0\t0\n' if command.startswith('display-message') else 'ready\n\n\n\n')
+    cursor_x = 7 if mode == 'output-after-info' and n >= 5 else 0
+    pane_body = 'drifted\n\n\n\n' if mode == 'output-after-info' else 'ready\n\n\n\n'
+    if mode == 'output-after-info' and wrapped and n in (2, 6):
+        mid_body = f'%3\t{name}\t{columns}\t{rows}\t{cursor_x}\t0\t0\n' if command.startswith('display-message') else pane_body
+        tail_output = '%output %3 drifted\n' if n == 2 else '%output %3 !\n'
+        sys.stdout.write(
+            f'%begin 1 {n * 100 + 17} 0\n{mid_body}%end 1 {n * 100 + 17} 0\n'
+            f'%begin 1 {n * 100 + 39} 0\n{end}%end 1 {n * 100 + 39} 0\n'
+            f'{tail_output}'
+        )
+        sys.stdout.flush()
+        continue
+    frame(n * 100 + 17, f'%3\t{name}\t{columns}\t{rows}\t{cursor_x}\t0\t0\n' if command.startswith('display-message') else pane_body)
     if wrapped:
         if n == 3 and mode == 'missing-end':
             continue

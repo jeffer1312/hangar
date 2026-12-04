@@ -91,6 +91,11 @@ async fn capture(target: &OtherTarget, io: &dyn OtherIo) -> Result<OtherFrame, R
     life(target, io).await?;
     frame
 }
+async fn capture_fast(target: &OtherTarget, io: &dyn OtherIo) -> Result<OtherFrame, RuntimeError> {
+    let frame = io.capture_shadow().await;
+    life(target, io).await?;
+    frame
+}
 async fn pending(
     target: &OtherTarget,
     io: &dyn OtherIo,
@@ -179,8 +184,8 @@ pub async fn dismiss_agy_feedback(
     write_io(target, io, "Escape", false, None).await?;
     let deadline = Instant::now() + SETTLE;
     loop {
-        tokio::time::sleep(PROOF_INTERVAL).await;
-        let after = capture(target, io).await?;
+        io.wait_change(PROOF_INTERVAL).await;
+        let after = capture_fast(target, io).await?;
         if !after.text.trim().is_empty()
             && !hangar_core::terminal_state::agy_feedback_survey(&after.text)
         {
@@ -394,8 +399,39 @@ async fn prompt_inner(
         );
     }
     let deadline = Instant::now() + if codex(target) { CODEX_READY_WAIT } else { Duration::from_secs(8) };
-    while !ready(target, &frame) && Instant::now() < deadline {
-        tokio::time::sleep(READY_POLL).await;
+    loop {
+        let mut used_fast = false;
+        while !ready(target, &frame) && Instant::now() < deadline {
+            io.wait_change(READY_POLL).await;
+            if life(target, io).await.is_err() {
+                return result(
+                    Disposition::Deferred,
+                    DeliveryStage::Identity,
+                    Cleanup::NotNeeded,
+                    "other_terminal_life_changed",
+                );
+            }
+            used_fast = true;
+            frame = capture_fast(target, io).await.unwrap_or(OtherFrame {
+                text: String::new(),
+                typed: None,
+                styled: None,
+                editor: None,
+            });
+            if blocked(target, &frame) {
+                return result(
+                    Disposition::Deferred,
+                    DeliveryStage::Ready,
+                    Cleanup::NotNeeded,
+                    "input_unavailable",
+                );
+            }
+        }
+        if !used_fast {
+            break;
+        }
+        // Confirma o composer e a prontidão com barreira FIFO no tmux antes da primeira escrita,
+        // para não digitar sobre um rascunho ainda na fila de saída do servidor.
         if life(target, io).await.is_err() {
             return result(
                 Disposition::Deferred,
@@ -404,12 +440,19 @@ async fn prompt_inner(
                 "other_terminal_life_changed",
             );
         }
-        frame = capture(target, io).await.unwrap_or(OtherFrame {
-            text: String::new(),
-            typed: None,
-            styled: None,
-            editor: None,
-        });
+        let Ok(fresh) = capture(target, io).await else {
+            return result(
+                Disposition::Deferred,
+                DeliveryStage::Ready,
+                Cleanup::NotNeeded,
+                "input_unavailable",
+            );
+        };
+        frame = fresh;
+        // Antes do bloqueio genérico: o menu do Codex sai com o código dele (`codex_menu_open`).
+        if let Some(refused) = codex_busy(target, &frame) {
+            return refused;
+        }
         if blocked(target, &frame) {
             return result(
                 Disposition::Deferred,
@@ -417,6 +460,9 @@ async fn prompt_inner(
                 Cleanup::NotNeeded,
                 "input_unavailable",
             );
+        }
+        if ready(target, &frame) || Instant::now() >= deadline {
+            break;
         }
     }
     if !ready(target, &frame)
@@ -488,18 +534,15 @@ async fn prompt_inner(
     let multiline = text.contains('\n');
     let typed_at = Instant::now();
     let full_settle = if slash { SETTLE } else if multiline { MULTILINE_SETTLE } else { INPUT_SETTLE };
-    tokio::time::sleep(if slash {
-        SETTLE
-    } else if multiline {
-        PROMPT_MULTILINE_SETTLE
+    if slash {
+        tokio::time::sleep(SETTLE).await;
     } else {
-        PROMPT_SETTLE
-    })
-    .await;
+        io.wait_change(if multiline { PROMPT_MULTILINE_SETTLE } else { PROMPT_SETTLE }).await;
+    }
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut positive = false;
     loop {
-        match capture(target, io).await {
+        match capture_fast(target, io).await {
             Ok(current) => {
                 if blocked(target, &current) && !slash {
                     return result(
@@ -542,7 +585,7 @@ async fn prompt_inner(
             )
             .await;
         }
-        tokio::time::sleep(PROOF_INTERVAL).await;
+        io.wait_change(PROOF_INTERVAL).await;
     }
     if !positive {
         tokio::time::sleep_until(typed_at + full_settle).await;
@@ -575,10 +618,20 @@ async fn prompt_inner(
                 &error.code,
             );
         }
-        tokio::time::sleep(if slash { SETTLE } else { PROOF_INTERVAL }).await;
+        if slash {
+            tokio::time::sleep(SETTLE).await;
+        } else {
+            io.wait_change(PROOF_INTERVAL).await;
+        }
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let current = match capture(target, io).await {
+            // Comando de barra precisa da barreira FIFO (`capture`) antes de decidir por um segundo Enter,
+            // mantendo leitura da sombra quando limpa e evitando ler quadro pré-Enter no seletor do Codex.
+            let current = match if slash {
+                capture(target, io).await
+            } else {
+                capture_fast(target, io).await
+            } {
                 Ok(current) => current,
                 Err(error) if error.code == "other_terminal_life_changed" => {
                     return result(
@@ -679,7 +732,7 @@ async fn prompt_inner(
                     "submit_unproved",
                 );
             }
-            tokio::time::sleep(PROOF_INTERVAL).await;
+            io.wait_change(PROOF_INTERVAL).await;
         }
     }
     result(

@@ -83,6 +83,18 @@ pub trait OtherIo: Send + Sync {
         self.prove(target)
     }
     fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>>;
+    /// Leitura rápida da tela-sombra em memória, sem comandos do multiplexador em regime permanente.
+    fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+        self.capture()
+    }
+    /// Aguarda até a próxima mudança da tela-sombra ou até `max_wait`.
+    fn wait_change<'a>(&'a self, max_wait: std::time::Duration) -> BoxFuture<'a, ()> {
+        Box::pin(tokio::time::sleep(max_wait))
+    }
+    /// Canal acordado a cada atualização da tela-sombra, quando o observador já está ativo.
+    fn screen_changes<'a>(&'a self) -> BoxFuture<'a, Option<tokio::sync::watch::Receiver<u64>>> {
+        Box::pin(async { None })
+    }
     fn write<'a>(
         &'a self,
         target: &'a OtherTarget,
