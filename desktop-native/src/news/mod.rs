@@ -1,6 +1,7 @@
 //! Animações das novidades da atualização: cada uma é desenhada com as mesmas partes do app que ela mostra.
 
 mod account_tags;
+mod agy_account;
 mod agent_fix;
 mod agy_terms;
 mod antigravity;
@@ -144,6 +145,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "portas-da-sessao" => Some(session_ports::render),
         "antigravity" => Some(antigravity::render),
         "termos-antigravity" => Some(agy_terms::render),
+        "antigravity-outra-conta" => Some(agy_account::render),
         "contagens-anonimas" => Some(telemetry_consent::render),
         "maquina-sugerida" => Some(placement_suggest::render),
         "continuar-depois-da-queda" => Some(auto_continue::render),

@@ -448,8 +448,8 @@ impl NewSession {
         }
         if let Some(config) = self.config.clone() { query.push(("config_dir".into(), config)); }
         if self.provider == "codex" { query.push(("codex_account".into(), self.codex_account.clone())); }
-        // O catálogo do Antigravity é o que o agy lista para a conta padrão, a única em que a sessão abre.
-        if self.provider == "antigravity" { query.push(("conta".into(), "default".into())); }
+        // O catálogo do Antigravity é o que o agy lista para a conta escolhida.
+        if self.provider == "antigravity" { query.push(("conta".into(), self.agy_route().to_owned())); }
         let default_key = self.default_key();
         let scope = self.default_scope();
         self.request(cx, move |api, send| Box::pin(async move {
@@ -734,7 +734,7 @@ impl NewSession {
     /// A permissão existe para o Claude, para o Codex sem terminal e para o Antigravity, cada um com a própria lista.
     pub(super) fn permissions(&self) -> Option<&'static [&'static str]> {
         if self.is_transfer() { return None; }
-        match (self.provider, self.headless && !self.headless_inherited()) {
+        match (self.provider, self.headless_on() && !self.headless_inherited()) {
             ("claude", _) => Some(&PERMISSIONS),
             ("kimi", _) => Some(&["yolo", "auto"]),
             ("codex", true) => Some(&CODEX_PERMISSIONS),
@@ -781,7 +781,7 @@ impl NewSession {
 
     /// O nome do modo no seletor. O "padrão" do Antigravity diz o modo que o servidor vai usar, quando é um modo dele.
     pub(super) fn permission_shown(&self, mode: &str) -> String {
-        let account = if self.headless && !self.headless_inherited() { &self.account_mode.headless } else { &self.account_mode.terminal };
+        let account = if self.headless_on() && !self.headless_inherited() { &self.account_mode.headless } else { &self.account_mode.terminal };
         match account.as_deref().filter(|_| mode.is_empty() && self.provider == "antigravity") {
             Some(account) => tr("create_permission_default_as").replace("{mode}", &permission_label(account, self.provider)),
             None => permission_label(mode, self.provider),

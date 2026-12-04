@@ -213,8 +213,9 @@ async fn antigravity_catalog(st: &Arc<AppState>, conta: Option<&str>) -> Result<
         .ok_or_else(|| coded(404, "erro_conta_antigravity_inexistente", "conta do Antigravity não encontrada"))?;
     let program = crate::cli_probe::resolve_program("agy", &env)
         .ok_or_else(|| coded(409, "erro_agy_ausente", "o agy não está instalado nesta máquina"))?;
-    let process = hangar_antigravity::env::process_env(&account, env.base.keys().cloned());
     let home = env.home.clone();
+    let process = hangar_antigravity::env::cli_env(&account, &home, env.base.keys().cloned())
+        .map_err(|error| coded(500, "erro_modelos_antigravity", &format!("a pasta da conta para o agy não foi preparada: {error}")))?;
     let listed = tokio::task::spawn_blocking(move || hangar_antigravity::probe::models(&program, &home, &process, std::time::Duration::from_secs(20))).await;
     let models = match listed {
         Ok(Ok(Some(models))) => models,

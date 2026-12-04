@@ -43,6 +43,7 @@ pub fn from_acp_mode(mode:&str) -> Option<crate::session_open::PermissionMode> {
 
 pub fn argv(meta:&Value) -> Result<Vec<String>,RuntimeError> {
     let mut argv = vec!["agy".to_owned(),"acp".to_owned()];
+    argv.extend(account(meta)?.acp_args());
     if stored_mode(meta)? == crate::session_open::PermissionMode::BypassPermissions { argv.push("--dangerously-skip-permissions".into()); }
     Ok(argv)
 }
@@ -111,7 +112,7 @@ mod tests {
         std::fs::write(dir.join(hangar_antigravity::paths::MARKER),"").unwrap();
         let meta = json!({"name":"ag","key":"k1","gemini_home":dir,"permission_mode":"bypassPermissions"});
         let launch = launch_env(&base(),&meta).unwrap();
-        assert_eq!(launch.program,["agy","acp","--dangerously-skip-permissions"]);
+        assert_eq!(launch.program,["agy","acp","--gemini-dir",&*dir.to_string_lossy(),"--dangerously-skip-permissions"]);
         assert_eq!(launch.env["GEMINI_HOME"],dir.to_string_lossy());
         assert_eq!(launch.env["SSH_CONNECTION"],hangar_antigravity::env::SEPARATE_LOGIN);
         for mode in ["manual","acceptEdits","auto","plan"] {

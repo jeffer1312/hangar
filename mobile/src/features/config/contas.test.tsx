@@ -10,7 +10,7 @@ const calls = vi.hoisted(() => ({
   agy: vi.fn(),
   login: null as { server: unknown; accountId?: string } | null,
   agyLogin: null as { server: unknown; accountId?: string } | null,
-  agyLoginDone: null as null | (() => void),
+  agyLoginDone: null as null | ((accountId: string) => void),
   terms: null as null | { onDone: () => void; onSignIn: () => void; onOpenTerminal: () => void; onClose: () => void },
   createSession: vi.fn(),
 }));
@@ -48,7 +48,7 @@ vi.mock('./CodexContaLogin', () => ({
   },
 }));
 vi.mock('./AntigravityContaLogin', () => ({
-  AntigravityContaLogin: (props: { server: unknown; accountId?: string; onComplete: () => void }) => {
+  AntigravityContaLogin: (props: { server: unknown; accountId?: string; onComplete: (accountId: string) => void }) => {
     calls.agyLogin = { server: props.server, accountId: props.accountId };
     calls.agyLoginDone = props.onComplete;
     return createElement('div', { 'data-testid': 'agy-login' }, props.accountId ?? 'new');
@@ -241,7 +241,7 @@ describe('contas Codex', () => {
     expect([...again.querySelectorAll('span')].map((s) => s.textContent).filter((t) => t === 'Alfa' || t === 'Bravo')).toEqual(['Bravo', 'Alfa']);
     root2.unmount();
   });
-  it('lista só a conta Google padrão pelo estado do agy e entra nela; a adicional fica fora', async () => {
+  it('lista as contas Google pelo estado do agy, entra na padrão e apaga a adicional; Termos só na padrão', async () => {
     calls.list.mockResolvedValue([]);
     calls.credentials.mockResolvedValue([
       { id: 'antigravity:/h/.gemini', tipo: 'antigravity', auth_method: 'oauth', nome: 'Google (padrão)', nome_natural: 'Google (padrão)',
@@ -262,17 +262,20 @@ describe('contas Codex', () => {
 
     expect(calls.agy).toHaveBeenCalledWith(server);
     expect(container.textContent).toContain(m.mobile_antigravity_default_account());
-    expect(container.textContent).not.toContain('trabalho');
+    expect(container.textContent).toContain('trabalho');
     expect(container.textContent).toContain(m.mobile_antigravity_terms_pending());
     expect(container.textContent).toContain(m.mobile_antigravity_no_quota());
     // Termos pendentes na padrão: a ação existe, e o texto diz que quem aceita é a pessoa.
     expect(container.textContent).toContain(m.mobile_antigravity_accept_terms());
     expect(container.textContent).toContain(m.mobile_antigravity_accept_terms_hint());
     const buttons = () => [...container.querySelectorAll('button')];
+    // A padrão fora entra; a adicional logada sai e pode ser apagada, sem o botão dos Termos.
     expect(buttons().filter((b) => b.textContent === 'Entrar')).toHaveLength(1);
-    expect(buttons().some((b) => b.textContent === m.lista_remover())).toBe(false);
-    // Com a padrão na lista, entrar é pela linha dela: não há atalho de conta nova.
-    expect(buttons().some((b) => b.textContent === m.mobile_accounts_antigravity_add())).toBe(false);
+    expect(buttons().filter((b) => b.textContent === m.contas_sair())).toHaveLength(1);
+    expect(buttons().filter((b) => b.textContent === m.lista_remover())).toHaveLength(1);
+    expect(buttons().filter((b) => b.textContent === m.mobile_antigravity_accept_terms())).toHaveLength(1);
+    // O atalho abre a folha que escolhe entre a padrão e uma adicional nova.
+    expect(buttons().some((b) => b.textContent === m.mobile_accounts_antigravity_add())).toBe(true);
     await act(async () => buttons().find((b) => b.textContent === 'Entrar')!.click());
     expect(calls.agyLogin).toEqual({ server, accountId: 'default' });
     root.unmount();
@@ -303,7 +306,7 @@ describe('contas Codex', () => {
     expect(terms()).toBeNull();
     expect(calls.agyLogin).toEqual({ server, accountId: 'default' });
 
-    await act(async () => calls.agyLoginDone!());
+    await act(async () => calls.agyLoginDone!('default'));
     await act(async () => Promise.resolve());
     await act(async () => Promise.resolve());
     expect(login()).toBeNull();
@@ -324,7 +327,7 @@ describe('contas Codex', () => {
     calls.agy.mockResolvedValue({ instalado: true, contas: [
       { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: true, termos_aceitos: true, em_uso: false },
     ] });
-    await act(async () => calls.agyLoginDone!());
+    await act(async () => calls.agyLoginDone!('default'));
     await act(async () => Promise.resolve());
     await act(async () => Promise.resolve());
     expect(container.querySelector('[data-testid="agy-terms"]')).toBeNull();

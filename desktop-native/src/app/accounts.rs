@@ -539,10 +539,11 @@ fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_co
                 Some(false) => subtitle.push(muted(tr("accounts_agy_signed_out"))),
                 None => {}
             }
-            if c.agy.as_ref().is_some_and(|a| !a.terms) {
+            // Os Termos são só da padrão: a adicional não abre com terminal, onde eles são aceitos.
+            if c.agy.as_ref().is_some_and(|a| a.default && !a.terms) {
                 subtitle.push((agy_terms::terms_tr("pending"), Tone::Warn));
-                // A sessão abre na casa (a pasta-mãe do `~/.gemini`): com terminal o agy só usa a conta padrão.
-                agy_terms = c.agy.as_ref().filter(|a| a.default).and(c.path.as_deref().and_then(server_parent));
+                // A sessão abre na casa (a pasta-mãe do `~/.gemini`).
+                agy_terms = c.path.as_deref().and_then(server_parent);
             }
             let id = c.agy.as_ref().map_or_else(|| antigravity::route_id(c.path.as_deref()), |a| a.id.clone());
             agy = Some((id, signed == Some(true)));
@@ -636,8 +637,7 @@ fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_co
             "claude" if c.managed != Some(false) && logged == Some(true) && !c.expired() =>
                 Some(vec!["claude-configs".into(), c.natural.clone(), "logout".into()]),
             "codex" if logged == Some(true) => c.codex_account.clone().map(|id| vec!["codex-contas".into(), id, "logout".into()]),
-            // Só a padrão: o `agy` com terminal ignora o `GEMINI_HOME`, e a saída de uma adicional tiraria o login da padrão.
-            "antigravity" => agy.as_ref().filter(|(id, signed)| *signed && id == "default").map(|(id, _)| vec!["antigravity-contas".into(), id.clone(), "logout".into()]),
+            "antigravity" => agy.as_ref().filter(|(_, signed)| *signed).map(|(id, _)| vec!["antigravity-contas".into(), id.clone(), "logout".into()]),
             _ => None,
         },
         remove,
@@ -1568,11 +1568,11 @@ impl Hangar {
                 .when(inherit, |el| el.tooltip(tr("accounts_inherit")).accessibility_label(tr("accounts_inherit")))
                 .on_click(cx.listener(move |this, _, window, cx| this.start_codex(Some(account.clone()), inherit, window, cx)))
         });
-        // Antigravity, como no mock: Entrar sem login e Sair com login só na padrão; Apagar na adicional sem login.
+        // Antigravity, como no mock: Entrar sem login e Sair com login; Apagar na adicional sem login (logada, pelo menu).
         let agy = row.agy.clone().filter(|_| changing.is_none()).map(|(account, signed)| {
             let (id, remove_id) = (row.id.clone(), row.id.clone());
             div().flex().items_center().gap(px(6.))
-                .when(!signed && account == "default", |el| el.child(Button::new(SharedString::from(format!("accounts-agy-in-{}", row.id))).outline().small()
+                .when(!signed, |el| el.child(Button::new(SharedString::from(format!("accounts-agy-in-{}", row.id))).outline().small()
                     .label(tr("accounts_agy_sign_in")).disabled(busy)
                     .on_click(cx.listener(move |this, _, window, cx| this.start_agy(Some(account.clone()), window, cx)))))
                 .when(row.sign_out.is_some(), |el| el.child(Button::new(SharedString::from(format!("accounts-agy-out-{}", row.id))).outline().small()
@@ -1959,7 +1959,7 @@ mod tests {
         assert_eq!(extra.agy, Some(("trabalho".to_owned(), false)));
         assert!(extra.sign_out.is_none());
         assert_eq!(extra.remove.as_ref().map(|r| r.0.clone()), Some(vec!["antigravity-contas".to_owned(), "trabalho".to_owned()]));
-        assert!(extra.subtitle.0.contains(&super::agy_terms::terms_tr("pending")));
+        assert!(!extra.subtitle.0.contains(&super::agy_terms::terms_tr("pending")), "os Termos não são da adicional");
         assert_eq!(default.agy_terms, None, "Termos aceitos não oferecem a sessão");
         assert_eq!(extra.agy_terms, None, "a adicional não abre com terminal");
         let pending: Vec<super::antigravity::AgyAccount> = serde_json::from_value(json!([
@@ -1983,8 +1983,8 @@ mod tests {
         // Sem a lista do agy, o id da rota sai da pasta.
         let alone = build_row(&list[1], &HashMap::new(), false, 0.);
         assert_eq!(alone.agy, Some(("trabalho".to_owned(), true)));
-        // Logada ou não, a adicional não sai pelo Hangar: o agy com terminal só conhece a pasta da padrão.
-        assert!(alone.sign_out.is_none());
+        // A adicional logada sai pela rota dela.
+        assert_eq!(alone.sign_out, Some(vec!["antigravity-contas".to_owned(), "trabalho".to_owned(), "logout".to_owned()]));
     }
 
     #[test]

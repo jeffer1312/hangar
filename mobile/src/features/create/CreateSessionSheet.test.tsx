@@ -310,7 +310,8 @@ vi.mock('../../paraglide/messages', () => ({
     'native_create_provider_aria native_create_default_for_harness ' +
     'criar_criar criar_agente comum_voltar comum_cancelar criar_escolher_pasta native_create_worktrees native_create_worktrees_merged native_create_worktree_session ' +
     'mobile_create_antigravity_account mobile_antigravity_default_account mobile_antigravity_signed_in mobile_antigravity_login_unknown ' +
-    'mobile_antigravity_accounts_error mobile_antigravity_sign_in_first mobile_antigravity_signed_out mobile_antigravity_terms_create_hint erro_agy_ausente'
+    'mobile_antigravity_accounts_error mobile_antigravity_sign_in_first mobile_antigravity_signed_out mobile_antigravity_terms_create_hint erro_agy_ausente ' +
+    'mobile_antigravity_extra_headless_only'
   ).split(' ').map((k) => [k, () => k])),
 }));
 
@@ -2004,10 +2005,9 @@ describe('CreateSessionSheet Codex', () => {
     root.unmount();
   });
 
-  it('Antigravity com terminal abre só na conta Google padrão, com o modelo e sem esforço nem o modo que pergunta', async () => {
+  it('Antigravity com terminal abre na conta Google padrão, com o modelo e sem esforço nem o modo que pergunta', async () => {
     calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
     calls.defaults.mockResolvedValue({ model: '', effort: '', permission: 'manual' });
-    // Uma adicional antiga na lista não vira escolha: com terminal o agy grava tudo na padrão.
     calls.agy.mockResolvedValue({ instalado: true, contas: [
       { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: true, termos_aceitos: false, em_uso: false },
       { id: 'trabalho', padrao: false, pasta: '/h/.antigravity-trabalho', credencial: 'antigravity:/h/.antigravity-trabalho',
@@ -2018,9 +2018,6 @@ describe('CreateSessionSheet Codex', () => {
     try {
       for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
       expect(calls.models).toHaveBeenLastCalledWith(server, 'antigravity', null, null, 'default', expect.any(AbortSignal));
-      expect([...container.querySelectorAll<HTMLButtonElement>('button')]
-        .some((b) => b.getAttribute('aria-label')?.startsWith('mobile_create_antigravity_account'))).toBe(false);
-      expect(button(container, 'trabalho')).toBeFalsy();
       expect(container.textContent).toContain('mobile_antigravity_terms_create_hint');
       // O padrão do servidor é sem terminal; com terminal o `manual` salvo não vai.
       await act(async () => button(container, 'criar_modo_exec: criar_modo_exec_headless')!.click());
@@ -2030,6 +2027,32 @@ describe('CreateSessionSheet Codex', () => {
       expect(body).toEqual(expect.objectContaining({ provider: 'antigravity', config_dir: null, permission_mode: null, headless: false }));
       expect(body).not.toHaveProperty('effort');
       expect(body).not.toHaveProperty('codex_account');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('Antigravity na conta adicional abre sem terminal, com a pasta e o catálogo dela', async () => {
+    calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
+    calls.agy.mockResolvedValue({ instalado: true, contas: [
+      { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: true, termos_aceitos: true, em_uso: false },
+      { id: 'trabalho', padrao: false, pasta: '/h/.antigravity-trabalho', credencial: 'antigravity:/h/.antigravity-trabalho',
+        logado: true, termos_aceitos: false, em_uso: false },
+    ] });
+    calls.models.mockResolvedValue({ kind: 'antigravity', reduced: false, models: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      const trigger = [...container.querySelectorAll<HTMLButtonElement>('button')]
+        .find((b) => b.getAttribute('aria-label')?.startsWith('mobile_create_antigravity_account'))!;
+      await act(async () => trigger.click());
+      await act(async () => button(container, 'trabalho')!.click());
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(calls.models).toHaveBeenLastCalledWith(server, 'antigravity', null, null, 'trabalho', expect.any(AbortSignal));
+      expect(container.textContent).toContain('mobile_antigravity_extra_headless_only');
+      // Termos só existem na padrão: a adicional não manda aceitá-los.
+      expect(container.textContent).not.toContain('mobile_antigravity_terms_create_hint');
+      await send(container);
+      const body = calls.create.mock.calls[0][1];
+      expect(body).toEqual(expect.objectContaining({ provider: 'antigravity', config_dir: '/h/.antigravity-trabalho', headless: true }));
     } finally { act(() => root.unmount()); }
   });
 
