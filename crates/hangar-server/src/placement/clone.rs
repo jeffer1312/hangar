@@ -39,7 +39,10 @@ pub async fn clone(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let result = tokio::task::spawn_blocking(move || clone_into(&asked.origin, &dir, CLONE_WAIT, &diag)).await
         .unwrap_or_else(|_| Err(refusal(500, "placement_clone_failed", "o clone não terminou", json!({}))));
     match result {
-        Ok(root) => json_response(StatusCode::OK, json!({"root": root})),
+        Ok(root) => {
+            hangar_workspace::worktrees::discovery_changed();
+            json_response(StatusCode::OK, json!({"root": root}))
+        }
         Err(r) => {
             st.diag.report("rust.placement_clone_failed", "", r.code.unwrap_or_default(), "clone do balanceamento recusado");
             json_response(StatusCode::from_u16(r.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), r.body())

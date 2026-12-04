@@ -852,11 +852,32 @@ pub struct Discovery {
     pub partial: bool,
 }
 
-type DiscoveryCache = HashMap<Vec<String>, (Instant, Discovery)>;
+struct Cached {
+    at: Instant,
+    generation: u64,
+    scan: Discovery,
+}
+
+type DiscoveryCache = HashMap<Vec<String>, Cached>;
 static DISCOVERY: LazyLock<Mutex<DiscoveryCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static SCANNING: LazyLock<Mutex<HashMap<Vec<String>, Arc<Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-const DISCOVERY_TTL: Duration = Duration::from_secs(30);
+static REFRESHING: LazyLock<(Mutex<HashSet<Vec<String>>>, std::sync::Condvar)> =
+    LazyLock::new(|| (Mutex::new(HashSet::new()), std::sync::Condvar::new()));
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// A busca percorre a pasta pessoal inteira (centenas de milhares de pastas): com todos os núcleos,
+/// cada pedido que a refazia travava a máquina por segundos.
+static SCAN_POOL: LazyLock<std::result::Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> = LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(DISCOVERY_THREADS)
+        .thread_name(|i| format!("busca-repos-{i}"))
+        .build()
+});
+const DISCOVERY_THREADS: usize = 2;
+/// Repositório novo fora do Hangar é raro; a lista velha responde e a busca refaz por trás.
+const DISCOVERY_FRESH: Duration = Duration::from_secs(10 * 60);
+/// A tela de worktrees pede a lista de novo a cada abertura e no Atualizar.
+pub const DISCOVERY_SCREEN_FRESH: Duration = Duration::from_secs(30);
 const DISCOVERY_LIMIT: usize = 1_000_000;
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(5);
 
@@ -892,6 +913,14 @@ impl Walk<'_> {
 }
 
 fn scan_repositories(locations: &[String], roots: &[String], budget: Duration) -> Discovery {
+    // O prazo começa quando a busca ganha vaga no pool, não na fila.
+    match &*SCAN_POOL {
+        Ok(pool) => pool.install(|| walk_repositories(locations, roots, budget)),
+        Err(_) => walk_repositories(locations, roots, budget),
+    }
+}
+
+fn walk_repositories(locations: &[String], roots: &[String], budget: Duration) -> Discovery {
     let walk = Walk {
         roots,
         starts: locations.iter().map(|p| real(Path::new(p))).collect(),
@@ -1011,6 +1040,36 @@ pub fn origin_url(root: &str) -> Option<String> {
 
 /// Repositórios autorizados, inclusive quando já não há conversa recente deles.
 pub fn discover_repositories(roots: &[String]) -> Discovery {
+    discover_within(roots, DISCOVERY_FRESH)
+}
+
+/// Só a primeira busca de uma lista de raízes é esperada; depois quem pede recebe a guardada.
+fn discover_within(roots: &[String], fresh: Duration) -> Discovery {
+    let (key, locations) = discovery_key(roots);
+    match cached(&key, fresh) {
+        Some((scan, true)) => scan,
+        Some((scan, false)) => {
+            refresh_behind(key, locations, roots.to_vec());
+            scan
+        }
+        None => rescan(&key, &locations, roots, Instant::now()),
+    }
+}
+
+/// O Hangar criou um repositório (clone): a próxima leitura de cada lista busca de novo por trás.
+pub fn discovery_changed() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Busca de novo por trás quando a lista guardada passou de `older_than`, sem esperar.
+pub fn refresh_discovery(roots: &[String], older_than: Duration) {
+    let (key, locations) = discovery_key(roots);
+    if let Some((_, false)) = cached(&key, older_than) {
+        refresh_behind(key, locations, roots.to_vec());
+    }
+}
+
+fn discovery_key(roots: &[String]) -> (Vec<String>, Vec<String>) {
     let mut locations = roots.to_vec();
     if let Some(home) = crate::home()
         && let Ok(settings) = crate::worktree_settings::load_default()
@@ -1026,37 +1085,84 @@ pub fn discover_repositories(roots: &[String]) -> Discovery {
     key.sort();
     key.push(String::new());
     key.extend(locations.iter().cloned());
-    let cached = || {
-        DISCOVERY
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&key)
-            .filter(|(at, _)| at.elapsed() < DISCOVERY_TTL)
-            .map(|(_, scan)| scan.clone())
-    };
-    if let Some(scan) = cached() {
-        return scan;
-    }
-    // Uma varredura por lista de raízes: quem chega durante ela espera e lê o resultado, e outra
-    // lista de raízes não espera esta.
+    (key, locations)
+}
+
+/// Lista incompleta (prazo ou teto estourado) não segura a busca por 10 min.
+fn fresh_for(scan: &Discovery, fresh: Duration) -> Duration {
+    if scan.partial { fresh.min(DISCOVERY_SCREEN_FRESH) } else { fresh }
+}
+
+/// A lista guardada e se ela ainda vale.
+fn cached(key: &[String], fresh: Duration) -> Option<(Discovery, bool)> {
+    let generation = GENERATION.load(Ordering::Relaxed);
+    DISCOVERY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(key)
+        .map(|c| (c.scan.clone(), c.generation == generation && c.at.elapsed() < fresh_for(&c.scan, fresh)))
+}
+
+/// Uma varredura por lista de raízes: quem chega durante ela espera e lê o resultado, e outra
+/// lista de raízes não espera esta.
+fn rescan(key: &[String], locations: &[String], roots: &[String], asked: Instant) -> Discovery {
     let turn = {
         let mut scanning = SCANNING.lock().unwrap_or_else(|error| error.into_inner());
         if scanning.len() >= 16 {
             scanning.retain(|_, turn| Arc::strong_count(turn) > 1);
         }
-        scanning.entry(key.clone()).or_default().clone()
+        scanning.entry(key.to_vec()).or_default().clone()
     };
     let _turn = turn.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(scan) = cached() {
-        return scan;
+    if let Some(c) = DISCOVERY.lock().unwrap_or_else(|error| error.into_inner()).get(key)
+        && c.at >= asked
+    {
+        return c.scan.clone();
     }
-    let scan = scan_repositories(&locations, roots, DISCOVERY_BUDGET);
+    // Mudança durante a busca deixa o resultado já velho.
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let at = Instant::now();
+    let scan = scan_repositories(locations, roots, DISCOVERY_BUDGET);
     let mut cache = DISCOVERY.lock().unwrap_or_else(|error| error.into_inner());
     if cache.len() >= 16 {
         cache.clear();
     }
-    cache.insert(key, (Instant::now(), scan.clone()));
+    cache.insert(key.to_vec(), Cached { at, generation, scan: scan.clone() });
     scan
+}
+
+/// Uma busca por trás por lista de raízes; pedido que chega com ela andando não abre outra.
+fn refresh_behind(key: Vec<String>, locations: Vec<String>, roots: Vec<String>) {
+    struct Done(Vec<String>);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            let (running, finished) = &*REFRESHING;
+            running.lock().unwrap_or_else(|error| error.into_inner()).remove(&self.0);
+            finished.notify_all();
+        }
+    }
+    if !REFRESHING.0.lock().unwrap_or_else(|error| error.into_inner()).insert(key.clone()) {
+        return;
+    }
+    let done = Done(key.clone());
+    let asked = Instant::now();
+    // Sem thread a lista velha continua valendo e o próximo pedido tenta de novo.
+    let _ = std::thread::Builder::new().name("busca-repos".into()).spawn(move || {
+        let _done = done;
+        rescan(&key, &locations, &roots, asked);
+    });
+}
+
+#[cfg(test)]
+fn wait_for_refresh(roots: &[String]) {
+    let (key, _) = discovery_key(roots);
+    let (running, finished) = &*REFRESHING;
+    let guard = running.lock().unwrap_or_else(|error| error.into_inner());
+    let (guard, timeout) = finished
+        .wait_timeout_while(guard, Duration::from_secs(30), |running| running.contains(&key))
+        .unwrap_or_else(|error| error.into_inner());
+    drop(guard);
+    assert!(!timeout.timed_out(), "a busca por trás não terminou");
 }
 
 /// Ausência de repositórios não esconde uma varredura que ficou incompleta.
@@ -1640,6 +1746,58 @@ mod tests {
         let discovery = discover_repositories(&[text(&root)]);
         assert!(discovery.repos.is_empty());
         assert!(!discovery.partial);
+    }
+
+    fn new_repo(path: &Path) -> String {
+        std::fs::create_dir_all(path).unwrap();
+        fixture_git(path, &["init", "-b", "main"]);
+        text(&real(path))
+    }
+
+    #[test]
+    fn an_old_discovery_answers_with_what_it_had_and_searches_again_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("projects");
+        let a = new_repo(&root.join("a"));
+        let roots = [text(&root)];
+        let fresh = Duration::from_secs(600);
+        assert_eq!(discover_within(&roots, fresh).repos, vec![a.clone()]);
+        let b = new_repo(&root.join("b"));
+        assert_eq!(discover_within(&roots, fresh).repos, vec![a.clone()], "lista nova não busca de novo");
+        assert_eq!(discover_within(&roots, Duration::ZERO).repos, vec![a.clone()], "lista velha responde na hora");
+        wait_for_refresh(&roots);
+        assert_eq!(discover_within(&roots, fresh).repos, vec![a, b], "a busca por trás acha o repositório novo");
+    }
+
+    #[test]
+    fn a_change_or_the_worktrees_screen_searches_again_behind() {
+        // `discovery_changed` envelhece as listas de todos os testes do processo.
+        if t4_isolated("a_change_or_the_worktrees_screen_searches_again_behind") { return; }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("projects");
+        let a = new_repo(&root.join("a"));
+        let roots = [text(&root)];
+        let fresh = Duration::from_secs(600);
+        assert_eq!(discover_within(&roots, fresh).repos, vec![a.clone()]);
+        let b = new_repo(&root.join("b"));
+        discovery_changed();
+        assert_eq!(discover_within(&roots, fresh).repos, vec![a.clone()]);
+        wait_for_refresh(&roots);
+        assert_eq!(discover_within(&roots, fresh).repos, vec![a.clone(), b.clone()], "clone feito pelo Hangar entra na lista");
+        let c = new_repo(&root.join("c"));
+        refresh_discovery(&roots, Duration::ZERO);
+        wait_for_refresh(&roots);
+        assert_eq!(discover_within(&roots, fresh).repos, vec![a, b, c], "a tela de worktrees renova a lista");
+    }
+
+    #[test]
+    fn an_incomplete_discovery_is_searched_again_sooner() {
+        let fresh = Duration::from_secs(600);
+        let complete = Discovery { repos: vec![], partial: false };
+        let incomplete = Discovery { repos: vec![], partial: true };
+        assert_eq!(fresh_for(&complete, fresh), fresh);
+        assert_eq!(fresh_for(&incomplete, fresh), Duration::from_secs(30));
+        assert_eq!(fresh_for(&incomplete, Duration::ZERO), Duration::ZERO);
     }
 
     fn t4_isolated(name: &str) -> bool {
