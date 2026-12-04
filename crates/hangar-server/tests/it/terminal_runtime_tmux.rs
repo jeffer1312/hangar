@@ -45,7 +45,7 @@ while True:
     let handle=TerminalActor::spawn(target,QueueActor::start(store,lease),PolicyClient::new(),options,broadcast::channel(128).0,Arc::new(AtomicU64::new(0)));
     let command=RuntimeCommand {operation_id:"real-io".into(),kind:OperationKind::Input,payload:json!({"text":"ação 😀 C:\\Users\\test","pre_transcript":false})};
     assert_eq!(handle.command(command.clone()).await.unwrap().disposition,Disposition::Accepted); handle.command(command).await.unwrap(); handle.confirm().await.unwrap();
-    let state:Value=serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap(); assert_eq!(state["rows"][0]["confirmed"],true);
+    let state:Value=serde_json::to_value(queue::load_state(&state_path).unwrap().unwrap()).unwrap(); assert_eq!(state["rows"][0]["confirmed"],true);
     let contents=std::fs::read_to_string(transcript).unwrap(); assert_eq!(contents.lines().count(),1); let received:Value=serde_json::from_str(contents.trim()).unwrap(); assert_eq!(received["message"]["content"],"ação 😀 C:\\Users\\test");
     handle.stop().await.unwrap();
 }

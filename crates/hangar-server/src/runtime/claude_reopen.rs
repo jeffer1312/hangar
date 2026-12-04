@@ -583,8 +583,9 @@ pub fn settle_switches(env:&crate::accounts::environment::AccountEnvironment) {
 fn provider_switch_recovery(env: &crate::accounts::environment::AccountEnvironment, record: ProviderSwitchRecord) -> std::io::Result<Option<(SessionSpec, bool)>> {
     crate::session_open::record::path(&env.home, &record.spec.key)?;
     let (state, _) = super::codex_terminal::queue_files(&env.claude_base.join(".hangar-queue"), &record.spec.key);
-    let state = super::queue::read_replaced(&state)?;
-    let (state, _) = super::queue::State::load(&state)?;
+    let Some(state) = super::queue::load_state(&state)? else {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "estado da fila ausente"));
+    };
     if state.owner_key != record.spec.key || state.name != record.spec.name || state.runtime_state["terminal_lifecycle"]["closed"] == true {
         return Ok(None);
     }
@@ -1638,6 +1639,7 @@ impl RuntimeRegistry {
                 store.exec(generation,&format!("requeue-confirm:{}",crate::mods::state::random_hex(8)),clock(),super::queue::Action::Confirm { entry_ids:vec![id] })
                     .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
             }
+            store.flush().map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
             if requeued>0 {tracing::info!(requeued,"mensagens sem confirmação voltaram à fila");}
             Ok(requeued)
         }).await.map_err(|_|refused("queue_job","a fila da sessão não respondeu"))?
@@ -1645,19 +1647,22 @@ impl RuntimeRegistry {
 
     async fn queue_generation(&self,key:&str) -> Result<u64,RuntimeError> {
         let (state,_)=super::codex_terminal::queue_files(&self.codex_environment().claude_base.join(".hangar-queue"),key);
-        tokio::task::spawn_blocking(move||match super::queue::read_replaced(&state) {
-            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Ok(1),
+        tokio::task::spawn_blocking(move||match super::queue::state_generation(&state) {
+            Ok(None)=>Ok(1),
+            Ok(Some(generation))=>Ok(generation),
             Err(_)=>Err(refused("queue_io","fila da sessão inacessível")),
-            Ok(raw)=>serde_json::from_slice::<Value>(&raw).ok().and_then(|s|s["generation"].as_u64()).ok_or_else(||refused("queue_io","fila da sessão ilegível")),
         }).await.map_err(|_|refused("queue_job","a fila da sessão não respondeu"))?
     }
 
     /// Só a linha não entregue segura a troca (`_motivo_ocupada`).
     async fn queue_pending(&self,key:&str) -> bool {
         let (state,_)=super::codex_terminal::queue_files(&self.codex_environment().claude_base.join(".hangar-queue"),key);
-        tokio::task::spawn_blocking(move||match super::queue::read_replaced(&state) {
-            Err(_)=>false,
-            Ok(raw)=>serde_json::from_slice::<Value>(&raw).is_ok_and(|s|s["rows"].as_array().is_some_and(|rows|rows.iter().any(|r|r["delivered"]==false))),
+        tokio::task::spawn_blocking(move||{
+            if let Ok(Some(loaded)) = super::queue::load_state(&state) {
+                return loaded.rows.iter().any(|r|r["delivered"]==false);
+            }
+            super::queue::read_replaced(&state).ok().and_then(|raw|serde_json::from_slice::<Value>(&raw).ok())
+                .is_some_and(|s|s["rows"].as_array().is_some_and(|rows|rows.iter().any(|r|r["delivered"]==false)))
         }).await.unwrap_or(false)
     }
 }

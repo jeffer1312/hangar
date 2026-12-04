@@ -6,8 +6,6 @@ use std::sync::Mutex;
 
 use hangar_api::session::SessionRow;
 
-use crate::queue_feed::{Marker, marker};
-
 /// Fila não se leu: só diário, a linha sai com zero.
 pub(crate) const UNREADABLE: &str = "list_queue_unreadable";
 
@@ -15,9 +13,9 @@ pub(crate) const UNREADABLE: &str = "list_queue_unreadable";
 /// chave → (nome, caminho, início da vida).
 pub(crate) type QueueFiles = BTreeMap<String, (String, PathBuf, f64)>;
 
-/// Última contagem por arquivo: fila sem gravação nova desde o tique anterior não é relida.
+/// Última contagem por fila: fila sem gravação nova desde o tique anterior não é relida.
 #[derive(Default)]
-pub(crate) struct QueueCounts { last: Mutex<HashMap<PathBuf, (Marker, f64, u32)>> }
+pub(crate) struct QueueCounts { last: Mutex<HashMap<PathBuf, (u64, f64, u32)>> }
 
 impl QueueCounts {
     /// Lê disco: chamar fora do runtime. Sessão sem entrada no runtime fica com zero.
@@ -46,21 +44,21 @@ fn file_of<'a>(row: &SessionRow, files: &'a QueueFiles) -> Option<(&'a Path, f64
     Some((path.as_path(), *created))
 }
 
-/// O mesmo corte do painel e da drenagem (`waiting_ids`). A marca é a de antes da leitura: uma gravação
-/// no meio dela faz o tique seguinte reler. Falha conta zero e não guarda a marca.
-fn count(name: &str, path: &Path, created: f64, previous: Option<&(Marker, f64, u32)>) -> (u32, Option<(Marker, f64, u32)>) {
+/// O mesmo corte do painel e da drenagem (`waiting_ids`). A revisão é a de antes da leitura: uma gravação
+/// no meio dela faz o tique seguinte reler. Falha conta zero e não guarda a revisão.
+fn count(name: &str, path: &Path, created: f64, previous: Option<&(u64, f64, u32)>) -> (u32, Option<(u64, f64, u32)>) {
     let unreadable = |reason| { super::facts::note("rust.list_queue_unreadable", name, UNREADABLE.into(), reason); (0, None) };
-    let mark = match marker(path) {
-        Ok(Some(mark)) => mark,
+    let rev = match crate::runtime::queue::state_revision(path) {
+        Ok(Some(rev)) => rev,
         Ok(None) => return (0, None),
         Err(_) => return unreadable("a fila da sessão não se leu; a linha sai sem a contagem"),
     };
-    if let Some(kept) = previous.filter(|(m, c, _)| *m == mark && *c == created) { return (kept.2, Some(*kept)); }
+    if let Some(kept) = previous.filter(|(r, c, _)| *r == rev && *c == created) { return (kept.2, Some(*kept)); }
     let Ok(waiting) = crate::runtime::queue::waiting_in(path, created) else {
         return unreadable("a fila da sessão não se leu; a linha sai sem a contagem");
     };
     let n = u32::try_from(waiting).unwrap_or(u32::MAX);
-    (n, Some((mark, created, n)))
+    (n, Some((rev, created, n)))
 }
 
 #[cfg(test)]

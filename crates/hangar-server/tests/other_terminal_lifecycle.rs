@@ -658,9 +658,14 @@ async fn other_lifecycle_close_failure_preserves_queue_and_success_cleans_only_a
         .unwrap();
     std::fs::write(root.path().join("refuse"), b"1").unwrap();
     let refused = registry.close_other("pi-a").await;
-    let retained = std::fs::read(&target.state_path).unwrap();
+    let retained = serde_json::to_string(
+        &hangar_server::runtime::queue::load_state(&target.state_path)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     assert!(refused.is_some_and(|result| result.is_err()));
-    assert!(String::from_utf8_lossy(&retained).contains("guardar"));
+    assert!(retained.contains("guardar"));
     assert_eq!(after_count.load(Ordering::SeqCst), 0);
     std::fs::remove_file(root.path().join("refuse")).unwrap();
     let closed = registry.close_other("pi-a").await;

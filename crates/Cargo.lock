@@ -2548,6 +2548,7 @@ dependencies = [
  "hangar-core",
  "hangar-transcript",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha1_smol",

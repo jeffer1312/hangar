@@ -193,17 +193,14 @@ impl RuntimeRegistry {
         let (state_path, lease_path) = super::super::codex_terminal::queue_files(&queue_dir, key);
         let read = {
             let state_path = state_path.clone();
-            tokio::task::spawn_blocking(move || super::super::queue::read_replaced(&state_path))
+            tokio::task::spawn_blocking(move || super::super::queue::state_generation(&state_path))
                 .await
                 .map_err(|_| failure("queue_job"))?
         };
         let generation = match read {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Ok(None) => return Ok(false),
+            Ok(Some(generation)) => generation,
             Err(_) => return Err(failure("queue_io")),
-            Ok(raw) => serde_json::from_slice::<Value>(&raw)
-                .ok()
-                .and_then(|state| state["generation"].as_u64())
-                .ok_or_else(|| failure("queue_io"))?,
         };
         rename_queue(&state_path, &queue_dir, &lease_path, key, generation, name).await?;
         Ok(true)

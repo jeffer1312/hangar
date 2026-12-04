@@ -1505,8 +1505,7 @@ esac
         assert_eq!(projection.len(),1,"projeção contém somente a entrada do lançador: {projection:?}");
         assert_eq!(projection[0]["delivered"],true);assert_eq!(projection[0]["pre_transcript"],true);
         assert_eq!(projection[0]["text"],body["kickoff"]);
-        let raw=std::fs::read(queue.join("runtime").join(format!("{}.json",meta["key"].as_str().unwrap()))).unwrap();
-        let (state,_)=hangar_server::runtime::queue::State::load(&raw).unwrap();
+        let state=hangar_server::runtime::queue::load_state(&queue.join("runtime").join(format!("{}.json",meta["key"].as_str().unwrap()))).unwrap().unwrap();
         assert_eq!(state.rows.len(),1,"uma única entrada no estado runtime");
         assert!(projection[0]["id"].as_str().is_some_and(|id|!id.is_empty()));
         assert_eq!(state.rows[0]["id"],projection[0]["id"],"projeção e runtime são a mesma entrada, não dois kickoffs");

@@ -25,8 +25,10 @@ pub mod queue {
     #[cfg(test)]
     pub(crate) use hangar_core::fs::atomic_write_inspected;
     pub use hangar_runtime_queue::{
-        Action, CODEX_LIFE, Lease, Operation, QueueActor, State, Status, Store,
-        acquire_lease, acquire_lease_within, discard, oldest_waiting, refusal, waiting_ids, waiting_in,
+        Action, CODEX_LIFE, Lease, Operation, QueueActor, State, Status, Store, WalStats,
+        acquire_lease, acquire_lease_within, discard, has_pending_rows, list_runtime_states,
+        load_state, oldest_waiting, refusal, state_exists, state_generation, state_revision,
+        try_state_exists, waiting_ids, waiting_in, wal_db_path, wal_stats,
     };
     pub(crate) use hangar_runtime_queue::{CAP, legacy_rows, projection_path, queue_text_ok};
     pub(super) use hangar_runtime_queue::{BATCH_SIZE_MESSAGE, BATCH_TOO_LARGE, BatchValidator, queue_problem};

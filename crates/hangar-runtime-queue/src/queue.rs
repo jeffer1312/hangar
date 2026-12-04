@@ -254,19 +254,44 @@ fn decode(state: &mut State, state_path: &Path, kept: Option<&Value>) -> Option<
     Some(hash)
 }
 
-/// Grava o estado inteiro, catálogo incluído. `written` diz que ainda há irmão do formato antigo: sai depois do
-/// principal, que já leva o catálogo.
-fn persist(state_path: &Path, state: &mut State, written: &mut Option<String>) -> io::Result<()> {
-    atomic_write(state_path, &serde_json::to_vec(state)?)?;
-    if written.is_some() {
-        match std::fs::remove_file(commands_path(state_path)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound =>
-                // Fica marcado: a gravação seguinte tenta apagar de novo.
-                tracing::warn!(code = "queue_commands_left", io_kind = ?error.kind(), "catálogo de comandos antigo ficou no disco"),
-            _ => *written = None,
-        }
+/// Apaga o arquivo legado (`state.json`) e o catálogo irmão (`.commands`) após a migração para o SQLite WAL.
+fn cleanup_legacy_files(state_path: &Path, had_commands: bool) {
+    if had_commands
+        && let Err(error) = std::fs::remove_file(commands_path(state_path))
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(code = "queue_commands_left", io_kind = ?error.kind(), "catálogo de comandos antigo ficou no disco");
     }
-    Ok(())
+    if let Err(error) = std::fs::remove_file(state_path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(code = "queue_commands_left", io_kind = ?error.kind(), "estado legado da fila ficou no disco após migração");
+    }
+}
+
+/// Normaliza um estado já carregado (migra v1->v2, enxuga recibos e confirma comandos locais antigos).
+fn normalize_state(mut state: State) -> io::Result<(State, bool)> {
+    let mut migrated = state.version == 1;
+    if migrated {
+        state.version = VERSION;
+        state.next_seq = RECENT_CALLS + 1;
+    }
+    if state.version != VERSION
+        || state.next_seq == 0
+        || !state.rows.iter().all(Value::is_object)
+        || !state.runtime_state.is_object()
+    {
+        return Err(invalid("estado da fila incompatível"));
+    }
+    for (_, receipt) in state.operations.iter_mut().filter(|(key, _)| key.starts_with(CALL_PREFIX)) {
+        migrated |= shrink_receipt_payload(&mut receipt.payload);
+    }
+    if !needs_terminal_recovery(&state) {
+        migrated |= confirm_answered_commands(&mut state);
+        migrated |= confirm_side_questions(&mut state);
+        migrated |= state.compact_inner();
+    }
+    Ok((state, migrated))
 }
 
 impl State {
@@ -300,21 +325,8 @@ impl State {
     /// Lê v1 ou v2 já podado; devolve se precisa regravar (veio da v1 ou confirmou comando
     /// local antigo). Sem ordem gravada, tudo o que veio da v1 conta como antigo: fora da janela já na leitura.
     pub fn load(bytes: &[u8]) -> io::Result<(Self, bool)> {
-        let mut state: State = serde_json::from_slice(bytes).map_err(|_| invalid("estado da fila inválido"))?;
-        let mut migrated = state.version == 1;
-        if migrated { state.version = VERSION; state.next_seq = RECENT_CALLS + 1; }
-        if state.version != VERSION || state.next_seq == 0 || !state.rows.iter().all(Value::is_object)
-            || !state.runtime_state.is_object() { return Err(invalid("estado da fila incompatível")); }
-        // Recibo gravado antes do corte encolhe já na leitura; se enxugou volume antigo, regrava ao abrir.
-        for (_, receipt) in state.operations.iter_mut().filter(|(key, _)| key.starts_with(CALL_PREFIX)) {
-            migrated |= shrink_receipt_payload(&mut receipt.payload);
-        }
-        if !needs_terminal_recovery(&state) {
-            migrated |= confirm_answered_commands(&mut state);
-            migrated |= confirm_side_questions(&mut state);
-            migrated |= state.compact_inner();
-        }
-        Ok((state, migrated))
+        let state: State = serde_json::from_slice(bytes).map_err(|_| invalid("estado da fila inválido"))?;
+        normalize_state(state)
     }
 
     /// Poda o que nada mais lê; mesma regra do `compact` em runtime_queue.py.
@@ -448,7 +460,8 @@ pub enum Action {
 }
 
 pub struct Store {
-    state_path: PathBuf,
+    slot: String,
+    wal: crate::wal::WalLease,
     projection_dir: PathBuf,
     /// Compartilhado com as leituras: a escrita troca o `Arc` inteiro, e a leitura não copia o estado.
     state: Arc<State>,
@@ -456,9 +469,14 @@ pub struct Store {
     recover_before_compact: bool,
     /// Projeção segurada pelo envio direto: a linha só aparece depois do `BeginDispatch`, já entregue.
     held: bool,
-    /// sha256 do catálogo de comandos que o arquivo irmão guarda; `None`: sem irmão conferido.
-    commands_hash: Option<String>,
     observer: Option<DeliveryObserver>,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // Garante visibilidade de qualquer escrita coalescida ainda na fila antes de soltar a lease.
+        let _ = self.wal.flush_slot_if_pending(&self.slot);
+    }
 }
 
 /// Funções do servidor chamadas para mensagens recém-confirmadas, após a gravação da fila.
@@ -511,20 +529,34 @@ pub fn acquire_lease(path: &Path) -> io::Result<Arc<Lease>> {
 /// TUI e app-server que a vigia adotou nesta fila: outra TUI com a mesma chave é outra sessão.
 pub const CODEX_LIFE: &str = "codex_life";
 
-/// Apaga a fila de uma sessão encerrada (o estado e, com `projection`, a projeção por nome). Chamar
-/// com a trava; ausente é nada a apagar.
+/// Apaga a fila de uma sessão encerrada (o estado no SQLite WAL, eventuais arquivos legados e,
+/// com `projection`, a projeção por nome). Chamar com a trava; ausente é nada a apagar.
 pub fn discard(state_path: &Path, projection_dir: &Path, projection: bool) -> io::Result<()> {
-    let bytes = match std::fs::read(state_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
     let ignore_missing = |result: io::Result<()>| match result {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
-    if projection && let Ok((state, _)) = State::load(&bytes) {
-        ignore_missing(std::fs::remove_file(projection_dir.join(format!("{}.jsonl", sanitize(&state.name)))))?;
+    let mut name = crate::wal::delete_sqlite(state_path)?;
+    let legacy_bytes = match std::fs::read(state_path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if name.is_none() && legacy_bytes.is_none() {
+        return Ok(());
+    }
+    if projection {
+        if name.is_none()
+            && let Some(bytes) = &legacy_bytes
+            && let Ok((state, _)) = State::load(bytes)
+        {
+            name = Some(state.name);
+        }
+        if let Some(session_name) = name {
+            ignore_missing(std::fs::remove_file(
+                projection_dir.join(format!("{}.jsonl", sanitize(&session_name))),
+            ))?;
+        }
     }
     // O ciclo de modos gravado pelo executor terminal e o catálogo de comandos morrem com a fila da mesma vida.
     ignore_missing(std::fs::remove_file(state_path.with_extension("modes")))?;
@@ -545,26 +577,53 @@ fn sanitize(name: &str) -> String {
 pub fn projection_path(projection_dir: &Path, name: &str) -> PathBuf { projection_dir.join(format!("{}.jsonl", sanitize(name))) }
 
 impl Store {
-    pub fn open(state_path: &Path, projection_dir: &Path, mut initial: State) -> io::Result<Self> {
+    pub fn open(state_path: &Path, projection_dir: &Path, initial: State) -> io::Result<Self> {
         if let Some(parent) = state_path.parent() { std::fs::create_dir_all(parent)?; }
         std::fs::create_dir_all(projection_dir)?;
-        let mut commands_hash = None;
-        let state = match read_replaced(state_path) {
-            Ok(bytes) => {
-                let (mut state, migrated) = State::load(&bytes)?;
+        let slot = crate::wal::slot_of(state_path)?;
+        let wal = crate::wal::WalLease::open_for(state_path)?;
+        let state = match wal.read_from_disk(&slot)? {
+            Some((loaded, disk_revision)) => {
+                let (state, migrated) = normalize_state(loaded)?;
                 if state.owner_key != initial.owner_key { return Err(invalid("estado da fila incompatível")); }
-                commands_hash = decode(&mut state, state_path, None);
-                if migrated && !needs_terminal_recovery(&state) { persist(state_path, &mut state, &mut commands_hash)?; }
+                let state = Arc::new(state);
+                if migrated && !needs_terminal_recovery(&state) {
+                    wal.persist(&slot, Arc::clone(&state), crate::wal::DirtyMask::ALL, false, crate::wal::Urgency::Immediate)?;
+                } else {
+                    wal.seed_live_cache(&slot, disk_revision, Arc::clone(&state));
+                }
+                cleanup_legacy_files(state_path, true);
                 state
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                persist(state_path, &mut initial, &mut commands_hash)?;
-                initial
-            }
-            Err(error) => return Err(error),
+            None => match read_replaced(state_path) {
+                Ok(bytes) => {
+                    let (mut state, _) = State::load(&bytes)?;
+                    if state.owner_key != initial.owner_key { return Err(invalid("estado da fila incompatível")); }
+                    let had_commands = decode(&mut state, state_path, None).is_some();
+                    let state = Arc::new(state);
+                    wal.persist(&slot, Arc::clone(&state), crate::wal::DirtyMask::ALL, true, crate::wal::Urgency::Immediate)?;
+                    cleanup_legacy_files(state_path, had_commands);
+                    state
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    let state = Arc::new(initial);
+                    wal.persist(&slot, Arc::clone(&state), crate::wal::DirtyMask::ALL, true, crate::wal::Urgency::Immediate)?;
+                    state
+                }
+                Err(error) => return Err(error),
+            },
         };
-        let recover_before_compact=needs_terminal_recovery(&state);
-        let mut store = Self { state_path:state_path.into(), projection_dir:projection_dir.into(), state:Arc::new(state), fenced:false, recover_before_compact, held:false, commands_hash, observer:None };
+        let recover_before_compact = needs_terminal_recovery(&state);
+        let mut store = Self {
+            slot,
+            wal,
+            projection_dir: projection_dir.into(),
+            state,
+            fenced: false,
+            recover_before_compact,
+            held: false,
+            observer: None,
+        };
         store.ensure_projection()?;
         Ok(store)
     }
@@ -575,6 +634,11 @@ impl Store {
     }
 
     pub fn state(&self) -> &State { &self.state }
+
+    /// Garante que todas as mutações coalescidas já foram commitadas no banco WAL.
+    pub fn flush(&self) -> io::Result<()> {
+        self.wal.flush()
+    }
 
     pub fn ensure_projection(&mut self) -> io::Result<()> {
         self.held = false;
@@ -595,19 +659,31 @@ impl Store {
         Ok(())
     }
 
-    /// Depois de uma gravação que falhou, o disco é a verdade: relê o estado dele. Com o disco ainda
-    /// recusando, a próxima gravação falha de novo e bloqueia outra vez.
+    /// Depois de uma gravação que falhou, o banco WAL no disco é a verdade: relê o estado dele. Com o disco
+    /// ainda recusando, a próxima gravação falha de novo e bloqueia outra vez.
     pub fn unfence(&mut self) -> io::Result<()> {
+        if self.wal.take_slot_error(&self.slot).is_some() {
+            self.fenced = true;
+        }
         if self.fenced {
-            let mut state = State::load(&std::fs::read(&self.state_path)?)?.0;
-            let kept = self.state.runtime_state.get("view").and_then(|view| view.get("commands")).filter(|commands| !commands.is_null());
-            self.commands_hash = decode(&mut state, &self.state_path, kept);
-            self.state = Arc::new(state);
-            self.recover_before_compact=needs_terminal_recovery(&self.state);
+            self.wal.invalidate_live(&self.slot);
+            let (loaded, disk_revision) = self.wal.read_from_disk(&self.slot)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "estado da fila ausente"))?;
+            let state = Arc::new(normalize_state(loaded)?.0);
+            self.wal.seed_live_cache(&self.slot, disk_revision, Arc::clone(&state));
+            self.state = state;
+            self.recover_before_compact = needs_terminal_recovery(&self.state);
             self.ensure_projection()?;
             self.fenced = false;
         }
         Ok(())
+    }
+
+    fn needs_unfence(&mut self) -> bool {
+        if self.wal.take_slot_error(&self.slot).is_some() {
+            self.fenced = true;
+        }
+        self.fenced
     }
 
     pub fn exec(&mut self, generation: u64, call_id: &str, clock: ClockSample, action: Action) -> io::Result<Value> {
@@ -620,7 +696,7 @@ impl Store {
         self.exec_validated(generation,call_id,clock,action,hold,None)
     }
 
-    /// Executa várias ações em sequência numa única gravação durável (`persist`) e numa única
+    /// Executa várias ações em sequência numa única gravação durável (`wal.persist`) e numa única
     /// sincronização da projeção. Preserva idempotência por `call_id` e atomicidade: se qualquer
     /// ação falhar, nem o estado em memória nem o disco mudam.
     pub fn exec_batch(
@@ -650,6 +726,7 @@ impl Store {
         let mut recovered = false;
         let mut next_held = was_held;
         let mut need_projection_readonly = false;
+        let mut hints = Vec::with_capacity(actions.len());
 
         for (call_id, action) in actions {
             if call_id.is_empty() {
@@ -694,6 +771,9 @@ impl Store {
                 _ => None,
             };
             let targeted = target.is_some();
+            if !readonly {
+                hints.push(crate::wal::ActionHint::of(&action, &state));
+            }
             if self.recover_before_compact && !recovered && !readonly && !matches!(&action, Action::Recover) {
                 apply(&mut state, Action::Recover, clock, &call_id)?;
                 recovered = true;
@@ -723,14 +803,28 @@ impl Store {
 
         if mutated {
             state.compact();
+            let (dirty, urgency) = if recovered {
+                (crate::wal::DirtyMask::ALL, crate::wal::Urgency::Immediate)
+            } else {
+                let mut dirty = crate::wal::DirtyMask::EMPTY;
+                let mut urgency = crate::wal::Urgency::Coalesced;
+                for hint in hints {
+                    dirty = dirty.merge(hint.dirty(&self.state, &state));
+                    if hint.urgency(&self.state, &state) == crate::wal::Urgency::Immediate {
+                        urgency = crate::wal::Urgency::Immediate;
+                    }
+                }
+                (dirty, urgency)
+            };
+            let next_state = Arc::new(state);
             self.fenced = true;
-            persist(&self.state_path, &mut state, &mut self.commands_hash)?;
-            if let Some(observer) = self.observer && (observer.tracks)(&state.name) {
-                for row in newly_confirmed(&self.state, &state) {
-                    (observer.delivered)(&state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
+            self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, urgency)?;
+            if let Some(observer) = self.observer && (observer.tracks)(&next_state.name) {
+                for row in newly_confirmed(&self.state, &next_state) {
+                    (observer.delivered)(&next_state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
                 }
             }
-            self.state = Arc::new(state);
+            self.state = next_state;
             self.fenced = false;
             self.recover_before_compact = false;
             self.held = next_held;
@@ -776,8 +870,11 @@ impl Store {
         };
         let targeted = target.is_some();
         let mut state = (*self.state).clone();
+        let hint = (!readonly).then(|| crate::wal::ActionHint::of(&action, &state));
+        let mut recovered = false;
         if self.recover_before_compact && !readonly && !matches!(&action,Action::Recover) {
             apply(&mut state,Action::Recover,clock,call_id)?;
+            recovered = true;
         }
         let mut result = apply(&mut state, action, clock, call_id)?;
         // A recusa acontece antes do diário e da projeção: os membros continuam editáveis.
@@ -802,14 +899,21 @@ impl Store {
             receipt.seq = seq;
             state.operations.insert(receipt_id, receipt);
             state.compact();
+            let (dirty, urgency) = if recovered {
+                (crate::wal::DirtyMask::ALL, crate::wal::Urgency::Immediate)
+            } else {
+                let hint = hint.expect("hint calculado para ação mutadora");
+                (hint.dirty(&self.state, &state), hint.urgency(&self.state, &state))
+            };
+            let next_state = Arc::new(state);
             self.fenced = true;
-            persist(&self.state_path, &mut state, &mut self.commands_hash)?;
-            if let Some(observer) = self.observer && (observer.tracks)(&state.name) {
-                for row in newly_confirmed(&self.state, &state) {
-                    (observer.delivered)(&state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
+            self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, urgency)?;
+            if let Some(observer) = self.observer && (observer.tracks)(&next_state.name) {
+                for row in newly_confirmed(&self.state, &next_state) {
+                    (observer.delivered)(&next_state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
                 }
             }
-            self.state = Arc::new(state);
+            self.state = next_state;
             self.fenced = false;
             self.recover_before_compact=false;
             self.held = hold || binds && was_held;
@@ -932,8 +1036,129 @@ pub fn waiting_ids(state:&State,min_ts:f64)->Vec<String> {
     state.rows.iter().filter(|row|current(row,min_ts) && waiting_row(state,row)).map(|row|row_id(row).to_owned()).collect()
 }
 
-/// Quantas mensagens esperam a vez na fila gravada em `path` (o corte de `waiting_ids`); arquivo ausente é zero.
+/// Carrega o estado da fila gravado em `path` (SQLite WAL ou arquivo legado `.json`).
+/// Retorna `Ok(None)` quando a fila não existe.
+pub fn load_state(path: &Path) -> io::Result<Option<State>> {
+    if let Some(state) = crate::wal::read_state_sqlite(path)? {
+        return Ok(Some(state));
+    }
+    let bytes = match hangar_core::fs::read_replaced(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let (mut state, _) = State::load(&bytes)?;
+    let _ = decode(&mut state, path, None);
+    Ok(Some(state))
+}
+
+/// Informa se existe estado durável para `path` no SQLite WAL ou no arquivo legado, propagando erros
+/// de leitura/corrupção do banco em vez de silenciá-los como ausente.
+pub fn try_state_exists(path: &Path) -> io::Result<bool> {
+    if crate::wal::exists_sqlite(path)? {
+        return Ok(true);
+    }
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Informa se existe estado durável para `path` no SQLite WAL ou no arquivo legado.
+pub fn state_exists(path: &Path) -> bool {
+    try_state_exists(path).unwrap_or(false)
+}
+
+/// Revisão monotônica do estado em `path` (usada para pular releituras quando nada mudou).
+/// `Ok(None)` indica fila ausente.
+pub fn state_revision(path: &Path) -> io::Result<Option<u64>> {
+    if let Some(rev) = crate::wal::revision_sqlite(path)? {
+        return Ok(Some(rev));
+    }
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    // Bit alto evita colisão entre revisão sintética do arquivo legado e a revisão do SQLite.
+    Ok(Some((1u64 << 63) | (modified.wrapping_mul(31) ^ meta.len())))
+}
+
+/// Lê apenas a geração gravada em `path` em O(1); `Ok(None)` quando ausente.
+pub fn state_generation(path: &Path) -> io::Result<Option<u64>> {
+    if let Some(generation) = crate::wal::generation_sqlite(path)? {
+        return Ok(Some(generation));
+    }
+    let bytes = match hangar_core::fs::read_replaced(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid("estado da fila inválido"))?;
+    let generation = value["generation"]
+        .as_u64()
+        .ok_or_else(|| invalid("estado da fila inválido"))?;
+    Ok(Some(generation))
+}
+
+/// Informa se a fila gravada em `path` possui alguma linha não entregue (`delivered != true`).
+/// Ausente é `Ok(false)`.
+pub fn has_pending_rows(path: &Path) -> io::Result<bool> {
+    if let Some(pending) = crate::wal::has_pending_rows_sqlite(path)? {
+        return Ok(pending);
+    }
+    let bytes = match hangar_core::fs::read_replaced(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid("estado da fila inválido"))?;
+    Ok(value["rows"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["delivered"] != true)))
+}
+
+/// Lista todos os estados gravados em `runtime_dir` (SQLite WAL + eventuais `.json` legados).
+pub fn list_runtime_states(runtime_dir: &Path) -> io::Result<Vec<(String, State)>> {
+    let mut states = crate::wal::list_states_sqlite(runtime_dir)?;
+    let seen: BTreeSet<String> = states.iter().map(|(slot, _)| slot.clone()).collect();
+    let entries = match std::fs::read_dir(runtime_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(states),
+        Err(error) => return Err(error),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(slot) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if seen.contains(&slot) {
+            continue;
+        }
+        if let Ok(bytes) = hangar_core::fs::read_replaced(&path)
+            && let Ok((mut state, _)) = State::load(&bytes)
+        {
+            let _ = decode(&mut state, &path, None);
+            states.push((slot, state));
+        }
+    }
+    Ok(states)
+}
+
+/// Quantas mensagens esperam a vez na fila gravada em `path` (o corte de `waiting_ids`); ausente é zero.
 pub fn waiting_in(path: &Path, created: f64) -> io::Result<usize> {
+    if let Some(count) = crate::wal::waiting_in_sqlite(path, created)? {
+        return Ok(count);
+    }
     let bytes = match hangar_core::fs::read_replaced(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
@@ -1694,6 +1919,7 @@ pub type BatchValidator = Box<dyn FnOnce(&mut Value)->io::Result<()> + Send>;
 enum QueueMessage {
     Exec { generation:u64, call_id:String, clock:ClockSample, action:Action, hold:bool, validate:Option<BatchValidator>, reply:oneshot::Sender<io::Result<Value>> },
     ExecBatch { generation:u64, clock:ClockSample, actions:Vec<(String, Action)>, hold:bool, reply:oneshot::Sender<io::Result<Vec<Value>>> },
+    Flush(oneshot::Sender<io::Result<()>>),
     Stop,
     Snapshot(oneshot::Sender<io::Result<Arc<State>>>),
 }
@@ -1711,29 +1937,48 @@ impl QueueActor {
         let actor_lease = lease.clone();
         let (sender,mut receiver) = mpsc::channel(32);
         let task = tokio::spawn(async move {
-            let mut store = store;
+            let mut store = Some(store);
             while let Some(message) = receiver.recv().await {
+                let Some(mut current) = store.take() else { break; };
                 match message {
-                    QueueMessage::Stop => break,
+                    QueueMessage::Stop => {
+                        let _ = tokio::task::spawn_blocking(move || current.flush()).await;
+                        break;
+                    }
+                    QueueMessage::Flush(reply) => {
+                        let job = tokio::task::spawn_blocking(move || { let result = current.flush(); (current,result) }).await;
+                        match job {
+                            Ok((next,result)) => { store = Some(next); let _ = reply.send(result); }
+                            Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
+                        }
+                    }
                     QueueMessage::Snapshot(reply) => {
-                        if store.fenced {
-                            let job = tokio::task::spawn_blocking(move || { let result = store.unfence(); (store,result) }).await;
+                        if current.needs_unfence() {
+                            let job = tokio::task::spawn_blocking(move || { let result = current.unfence(); (current,result) }).await;
                             match job {
-                                Ok((next,result)) => { store = next; if let Err(error) = result { let _ = reply.send(Err(error)); continue; } }
+                                Ok((next,result)) => {
+                                    let snap = next.state.clone();
+                                    store = Some(next);
+                                    if let Err(error) = result { let _ = reply.send(Err(error)); continue; }
+                                    let _ = reply.send(Ok(snap));
+                                    continue;
+                                }
                                 Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
                             }
                         }
-                        let _ = reply.send(Ok(store.state.clone()));
+                        let snap = current.state.clone();
+                        store = Some(current);
+                        let _ = reply.send(Ok(snap));
                     }
                     QueueMessage::Exec { generation,call_id,clock,action,hold,validate,reply } => {
                         let lease = lease.clone();
                         let job = tokio::task::spawn_blocking(move || {
                             let _lease = lease;
-                            let result = store.exec_validated(generation,&call_id,clock,action,hold,validate);
-                            (store,result)
+                            let result = current.exec_validated(generation,&call_id,clock,action,hold,validate);
+                            (current,result)
                         }).await;
                         match job {
-                            Ok((next,result)) => { store = next; let _ = reply.send(result); }
+                            Ok((next,result)) => { store = Some(next); let _ = reply.send(result); }
                             Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
                         }
                     }
@@ -1741,15 +1986,18 @@ impl QueueActor {
                         let lease = lease.clone();
                         let job = tokio::task::spawn_blocking(move || {
                             let _lease = lease;
-                            let result = store.exec_batch_held(generation,clock,actions,hold);
-                            (store,result)
+                            let result = current.exec_batch_held(generation,clock,actions,hold);
+                            (current,result)
                         }).await;
                         match job {
-                            Ok((next,result)) => { store = next; let _ = reply.send(result); }
+                            Ok((next,result)) => { store = Some(next); let _ = reply.send(result); }
                             Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
                         }
                     }
                 }
+            }
+            if let Some(remaining) = store {
+                let _ = tokio::task::spawn_blocking(move || remaining.flush()).await;
             }
         });
         Self { sender,task,initial,lease:actor_lease }
@@ -1782,6 +2030,12 @@ impl QueueActor {
         self.sender.send(QueueMessage::ExecBatch { generation,clock,actions,hold,reply }).await
             .map_err(|_|invalid("fila encerrada"))?;
         response.await.map_err(|_|invalid("fila encerrada sem recibo"))?
+    }
+
+    pub async fn flush(&self) -> io::Result<()> {
+        let (reply,response) = oneshot::channel();
+        self.sender.send(QueueMessage::Flush(reply)).await.map_err(|_|invalid("fila encerrada"))?;
+        response.await.map_err(|_|invalid("fila encerrada sem confirmação"))?
     }
 
     pub async fn snapshot(&self) -> io::Result<Arc<State>> {
@@ -2040,9 +2294,9 @@ mod lifecycle_tests {
         let stored=&store.state().operations["call::advance"].payload["state"];
         assert_eq!(stored.as_str().map(str::len),Some(64));
         assert!(!serde_json::to_string(&store.state().operations["call::advance"]).unwrap().contains("/command-0"));
-        // O catálogo aparece uma vez só no disco, na vista: o recibo não o repete.
-        let count=|file:&Path|String::from_utf8(std::fs::read(file).unwrap()).unwrap().matches("\"/command-0\"").count();
-        assert_eq!(count(&path),1);
+        // O catálogo aparece uma vez só no estado persistido, na vista: o recibo não o repete.
+        let persisted = serde_json::to_string(&load_state(&path).unwrap().unwrap()).unwrap();
+        assert_eq!(persisted.matches("\"/command-0\"").count(),1);
         assert!(!path.with_extension("commands").exists());
         assert_eq!(store.exec(4,"advance",clock,advance(json!({"metadata":{"b":2,"a":1},"view":{"commands":commands}}))).unwrap(),json!({"generation":5}));
         assert!(store.exec(4,"advance",clock,advance(json!({"view":{"commands":[]},"metadata":{"a":1,"b":2}}))).is_err());
@@ -2088,7 +2342,7 @@ mod lifecycle_tests {
         let (path,mut store)=with_catalog(&dir,&commands);
         append(&mut store,"a");
         assert!(!path.with_extension("commands").exists(),"o catálogo foi para um arquivo à parte");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("/command-0"));
+        assert!(serde_json::to_string(&load_state(&path).unwrap().unwrap()).unwrap().contains("/command-0"));
         drop(store);
         assert_eq!(reopen(&dir).state().runtime_state["view"]["commands"],commands);
     }
@@ -2107,8 +2361,9 @@ mod lifecycle_tests {
         let mut store=reopen(&dir);
         assert_eq!(store.state().runtime_state["view"]["commands"],commands);
         append(&mut store,"b");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("/command-0"),"a gravação não devolveu o catálogo ao arquivo da fila");
+        assert!(serde_json::to_string(&load_state(&path).unwrap().unwrap()).unwrap().contains("/command-0"),"a gravação não devolveu o catálogo ao estado da fila");
         assert!(!path.with_extension("commands").exists(),"o arquivo à parte ficou");
+        assert!(!path.exists(),"o arquivo legado foi removido após migração para SQLite WAL");
         drop(store);
         let store=reopen(&dir);
         assert_eq!(store.state().runtime_state["view"]["commands"],commands);
@@ -2407,8 +2662,9 @@ mod panel_tests {
         assert_eq!(receipt.payload["payload"].as_str().map(str::len), Some(64));
         assert!(receipt.result["payload"].is_null());
         assert!(receipt.result["wire_attempts"].as_object().is_some_and(serde_json::Map::is_empty));
-        let disk_after = std::fs::read(&state_path).unwrap();
-        assert!(disk_after.len() < raw_bytes.len() / 2, "state.json encolhe já no Store::open");
+        let persisted = serde_json::to_vec(&load_state(&state_path).unwrap().unwrap()).unwrap();
+        assert!(persisted.len() < raw_bytes.len() / 2, "estado persistido encolhe já no Store::open");
+        assert!(!state_path.exists(), "state.json legado sai após migrar para SQLite WAL");
     }
 
     #[test]
@@ -2441,10 +2697,10 @@ mod panel_tests {
         let raw_bytes = serde_json::to_vec(&raw).unwrap();
         std::fs::write(&state_path, &raw_bytes).unwrap();
         let _opened = Store::open(&state_path, &projection_dir, State::new("k", 1, "s", vec![])).unwrap();
-        let disk_after = std::fs::read(&state_path).unwrap();
-        assert!(disk_after.len() < raw_bytes.len() / 2, "op.slim() dispara regravação no Store::open");
-        let (_, migrated_again) = State::load(&disk_after).unwrap();
-        assert!(!migrated_again, "segunda abertura do arquivo já enxuto não regrava");
+        let persisted = serde_json::to_vec(&load_state(&state_path).unwrap().unwrap()).unwrap();
+        assert!(persisted.len() < raw_bytes.len() / 2, "op.slim() dispara regravação no Store::open");
+        let (_, migrated_again) = State::load(&persisted).unwrap();
+        assert!(!migrated_again, "segunda abertura do estado já enxuto não regrava");
     }
 
     #[test]

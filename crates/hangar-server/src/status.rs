@@ -932,10 +932,9 @@ fn prewarm_canos(dir: &Path, bound: &mut HashSet<u32>) {
     }
 }
 
-/// Quantas esperam e desde quando, pelo arquivo de estado da fila; ilegível fica de fora.
+/// Quantas esperam e desde quando, pelo estado durável da fila; ilegível fica de fora.
 fn queue_wait(path: &Path, created: f64) -> Option<QueueWait> {
-    let bytes = crate::runtime::queue::read_replaced(path).ok()?;
-    let (state, _) = crate::runtime::queue::State::load(&bytes).ok()?;
+    let state = crate::runtime::queue::load_state(path).ok()??;
     let waiting = crate::runtime::queue::waiting_ids(&state, created).len();
     Some(QueueWait { waiting: u32::try_from(waiting).unwrap_or(u32::MAX), oldest_ts: crate::runtime::queue::oldest_waiting(&state, created) })
 }

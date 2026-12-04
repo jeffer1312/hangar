@@ -159,7 +159,7 @@ async fn a_parked_headless_session_goes_to_a_terminal_resuming_the_same_conversa
     assert!(!fx.sidecar_path("s1").exists(),"o sidecar sai: nada sobe o processo sem terminal por cima");
     let (found,_) = registry.terminal_view("s1").await.expect("o terminal novo foi adotado");
     assert_eq!(found,key);
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     assert_eq!(state["generation"],2,"a vida nova é a geração seguinte");
     let spec:Value = serde_json::from_slice(&std::fs::read(fx.home.join(format!(".hangar/session-specs/{key}.json"))).unwrap()).unwrap();
     assert_eq!((spec["surface"].as_str(),spec["permission_mode"].as_str()),(Some("terminal"),Some("acceptEdits")),"o spec gravado é o da vida nova");
@@ -229,8 +229,7 @@ async fn after_a_reopen_the_new_life_delivers_what_arrives_after_it_not_before()
     let append = |id:&str,ts:Option<f64>| Action::Append { text:id.into(),delivered:false,ts,pre_transcript:false,entry_id:Some(id.into()) };
     registry.queue_action("s1","antes".into(),append("antes",Some(target.created - 5.0))).await.unwrap();
     registry.queue_action("s1","depois".into(),append("depois",None)).await.unwrap();
-    let raw = std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap();
-    let (state,_) = hangar_server::runtime::queue::State::load(&raw).unwrap();
+    let state = hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap();
     assert_eq!(hangar_server::runtime::queue::waiting_ids(&state,target.created),vec!["depois".to_owned()]);
     registry.close(&key,2).await.unwrap();
     fx.finish();
@@ -770,7 +769,7 @@ async fn an_unanswered_delivery_goes_back_to_the_queue_on_reopen() {
     }
     let registry = fx.registry().await;
     registry.reopen_claude_session("s1",mode_switch(true),None).await.unwrap().map_err(|f|f.error.code).unwrap();
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     let rows = state["rows"].as_array().unwrap();
     let by_id = |id:&str|rows.iter().find(|r|r["id"]==id).cloned().unwrap_or(Value::Null);
     assert_eq!((by_id("perdida")["confirmed"].as_bool(),by_id("chegou")["confirmed"].as_bool()),(Some(true),Some(true)),"{state}");
@@ -1220,8 +1219,7 @@ async fn terminal_registry(fx:&Fixture) -> Arc<RuntimeRegistry> {
 }
 
 fn generation(fx:&Fixture,key:&str) -> u64 {
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
-    state["generation"].as_u64().unwrap()
+    hangar_server::runtime::queue::state_generation(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()
 }
 
 fn gone(pid:u32) -> bool { std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default().is_empty() }
@@ -1273,7 +1271,7 @@ async fn delete_r1_3_headless_claude_whose_agent_outlives_the_cano_is_500() {
     assert!(agent.is_some(),"o agente seguiu vivo depois do cano");
     assert_eq!((status,body["detail"]["code"].as_str()),(500,Some("session_kill_unconfirmed")),"{body}");
     assert!(fx.sidecar_path("s1").exists(),"sidecar conservado");
-    assert!(fx.queue.join(format!("runtime/{key}.json")).exists(),"fila conservada");
+    assert!(hangar_server::runtime::queue::state_exists(&fx.queue.join(format!("runtime/{key}.json"))),"fila conservada");
 }
 
 /// R1-01 (decisões 1 e 3): o convidado com conta fecha o Claude sem terminal aberto aqui pelo fechamento
@@ -1296,7 +1294,7 @@ async fn delete_r1_01_login_guest_closes_a_headless_claude_of_the_rust() {
     assert!(!registry.has_entry(None,"s1").await,"a entrada saiu");
     assert!(!fx.sidecar_path("s1").exists(),"sidecar apagado");
     // O fechamento não apaga a fila: esvazia e grava nela o fim da vida, que é o que a encerra.
-    let queue = std::fs::read_to_string(fx.queue.join(format!("runtime/{key}.json"))).expect("fila com o fechamento");
+    let queue = serde_json::to_string(&hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().expect("fila com o fechamento")).unwrap();
     assert!(queue.contains(r#""closed":true"#),"fila sem o fechamento gravado: {queue}");
 }
 
@@ -1736,7 +1734,7 @@ async fn write_to_asleep_queues_text_and_wakes_once() {
     assert_eq!(registry.waking_key("s1"),Some(key.clone()));
     assert_eq!(post(server,"input",json!({"text":"dois"})).await,stored,"a segunda, no meio do acordar, também vai à fila");
     assert_eq!(registry.write_health("s1").await,Some(false),"acordando, o painel fica sem botões");
-    let queued:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let queued:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     let first = queued["rows"][0]["id"].as_str().unwrap().to_owned();
     assert_eq!(queue_panel(server,reqwest::Method::DELETE,&format!("queue/{first}?only_waiting=true"),Value::Null).await,409,"no meio do acordar: recusa, sem mexer");
     std::fs::remove_file(fx.state.with_extension("hold")).unwrap();
@@ -1749,14 +1747,13 @@ async fn write_to_asleep_queues_text_and_wakes_once() {
     assert_eq!(fx.spawns(),1,"um terminal só");
     assert!(command(&fx.args()).contains(&format!("claude --resume {SID}")),"a mesma conversa");
     assert!(!fx.sidecar_path("s1").exists(),"a marca saiu com o sidecar");
-    let raw = std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap();
-    let state:Value = serde_json::from_slice(&raw).unwrap();
+    let loaded = hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap();
+    let state:Value = serde_json::to_value(&loaded).unwrap();
     assert_eq!(state["generation"],2,"a vida nova é a geração seguinte");
     // Em linhas separadas ou no lote que a entrega junta: as duas, na ordem.
     let ours:Vec<&Value> = state["rows"].as_array().unwrap().iter()
         .filter(|r|r["text"].as_str().is_some_and(|text|text.lines().any(|line|line=="um" || line=="dois"))).collect();
     assert_eq!(ours.iter().map(|r|r["text"].as_str().unwrap()).collect::<Vec<_>>().join("\n"),"um\ndois","{state}");
-    let (loaded,_) = hangar_server::runtime::queue::State::load(&raw).unwrap();
     let born_later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()+60.0;
     let waiting = hangar_server::runtime::queue::waiting_ids(&loaded,born_later);
     for row in ours {
@@ -1787,7 +1784,7 @@ async fn write_after_the_new_life_took_the_queue_is_stored_not_refused() {
     std::fs::write(fx.state.with_extension("screen"),FOOTER).unwrap();
     until("acordou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
     assert!(registry.terminal_view("s1").await.is_some(),"acordou com terminal");
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     assert_eq!(state["generation"],2);
     let row = state["rows"].as_array().unwrap().iter().find(|r|r["text"]=="tres").cloned().unwrap_or(Value::Null);
     assert_eq!((row["pre_transcript"].as_bool(),row["desistiu"].as_bool()),(Some(true),None),"na fila da vida nova: {state}");
@@ -1807,18 +1804,18 @@ async fn text_stored_long_before_the_wake_is_still_delivered() {
     let registry = fx.registry().await;
     for text in ["antigo","antigo2"] { registry.queue_asleep("s1",&key,text).await.map_err(|e|e.code).unwrap(); }
     let path = fx.queue.join(format!("runtime/{key}.json"));
-    let mut queued:Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut queued:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&path).unwrap().unwrap()).unwrap();
     for row in queued["rows"].as_array_mut().unwrap() { row["ts"] = json!(now-3600.0); }
+    hangar_server::runtime::queue::discard(&path,&fx.queue,false).unwrap();
     std::fs::write(&path,queued.to_string()).unwrap();
     registry.clone().register_claude_headless().await;
     until("acordou",||{let registry=registry.clone();async move {
         registry.waking_key("s1").is_none() && registry.terminal_view("s1").await.is_some()}}).await;
-    let raw = std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap();
-    let state:Value = serde_json::from_slice(&raw).unwrap();
+    let loaded = hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap();
+    let state:Value = serde_json::to_value(&loaded).unwrap();
     // Em linhas separadas ou no lote que a entrega junta: uma de cada, na ordem.
     let ours:Vec<&Value> = state["rows"].as_array().unwrap().iter().filter(|r|r["text"].as_str().is_some_and(|text|text.contains("antigo"))).collect();
     assert_eq!(ours.iter().map(|r|r["text"].as_str().unwrap()).collect::<Vec<_>>().join("\n"),"antigo\nantigo2","{state}");
-    let (loaded,_) = hangar_server::runtime::queue::State::load(&raw).unwrap();
     let waiting = hangar_server::runtime::queue::waiting_ids(&loaded,now+60.0);
     for row in ours {
         assert!(row["ts"].as_f64().is_some_and(|ts|ts>=now),"com a hora do acordar: {row}");
@@ -1846,7 +1843,7 @@ async fn queue_panel_on_asleep_changes_the_queue_and_wakes_nothing() {
     for text in ["um","dois"] { registry.queue_asleep("s1",&key,text).await.map_err(|e|e.code).unwrap(); }
     assert_eq!(registry.write_health("s1").await,Some(true),"o painel da adormecida tem botões");
     let rows = || -> Vec<Value> {
-        let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+        let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
         state["rows"].as_array().unwrap().clone()
     };
     let texts = || rows().iter().map(|r|r["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -1897,7 +1894,7 @@ async fn text_stored_while_another_reopen_fails_wakes_the_session_again() {
     assert_eq!(fx.spawns(),2,"o terminal da troca, que falhou, e o do acordar");
     assert!(!fx.sidecar_path("s1").exists(),"acordada");
     let generation = generation(&fx,&key);
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     let row = state["rows"].as_array().unwrap().iter().find(|r|r["text"]=="oi").cloned().unwrap_or(Value::Null);
     assert_eq!((row["pre_transcript"].as_bool(),row["desistiu"].as_bool()),(Some(true),None),"na fila que a vida nova assume: {state}");
     registry.close(&key,generation).await.unwrap();

@@ -63,7 +63,8 @@ impl Fixture {
     }
     /// A `CP_SESSION_KEY` que o lançador põe no ambiente da sessão do multiplexador.
     fn pane_key(&self,key:&str) { std::fs::write(self.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap(); }
-    fn queue_json(&self,key:&str) -> Value { serde_json::from_slice(&std::fs::read(self.queue_state(key)).unwrap()).unwrap() }
+    fn queue_json(&self,key:&str) -> Value { serde_json::to_value(hangar_server::runtime::queue::load_state(&self.queue_state(key)).unwrap().unwrap()).unwrap() }
+    fn queue_exists(&self,key:&str) -> bool { hangar_server::runtime::queue::state_exists(&self.queue_state(key)) }
     fn queue_state(&self,key:&str) -> PathBuf { self.queue.join("runtime").join(format!("{key}.json")) }
     pub(crate) fn meta(&self,name:&str,endpoint:&str,app_pid:Option<u32>,tui:&Child) -> Value {
         json!({"name":name,"provider":"codex","thread_id":"thread-1","rollout_path":null,"cwd":self.root,"model":null,"effort":null,
@@ -103,7 +104,7 @@ async fn a_round_adopts_follows_a_new_app_server_and_buries_the_dead_pane() {
     assert!(registry.owns_codex_terminal("cx-proof"),"pane vivo e sidecar pronto: adotado sem o Python");
     first.wait_method(1,"initialize").await;
     let key = key_of(&fx.sidecar("cx-proof").unwrap());
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue_state(&key)).unwrap()).unwrap();
+    let state:Value = fx.queue_json(&key);
     assert_eq!(state["generation"],1);
     assert_eq!(state["runtime_state"]["codex_life"]["tui_pid"],tui.id());
     watcher.round(&registry).await;
@@ -131,7 +132,7 @@ async fn a_round_adopts_follows_a_new_app_server_and_buries_the_dead_pane() {
     assert!(!registry.owns_codex_terminal("cx-proof"));
     assert!(exited(&mut app2),"o app-server desta vida recebeu o SIGTERM");
     assert!(fx.sidecar("cx-proof").is_none(),"sidecar da vida apagado");
-    assert!(!fx.queue_state(&key).exists(),"fila da vida apagada");
+    assert!(!fx.queue_exists(&key),"fila da vida apagada");
     finish(&mut [&mut app1,&mut app2]);
 }
 
@@ -278,7 +279,7 @@ async fn post_owner(server:std::net::SocketAddr,name:&str,route:&str,body:&str) 
 }
 
 fn queued(fx:&Fixture,key:&str,text:&str) -> bool {
-    fx.queue_state(key).exists() && fx.queue_json(key)["rows"].as_array().unwrap().iter()
+    fx.queue_exists(key) && fx.queue_json(key)["rows"].as_array().unwrap().iter()
         .any(|row|row["text"] == text && row["delivered"] == false && row["pre_transcript"] == true)
 }
 
@@ -339,7 +340,7 @@ async fn a_codex_terminal_still_opening_refuses_what_is_not_text_and_reports_a_s
         let (status,reply) = post_owner(server,"cx-new",route,body).await;
         assert_eq!((status,reply["detail"]["code"].as_str()),(409,Some("codex_terminal_starting")),"{route}: {reply}");
     }
-    assert!(!fx.queue_state("k-new").exists(),"nada entrou na fila");
+    assert!(!fx.queue_exists("k-new"),"nada entrou na fila");
     let (status,reply) = post_owner(server,"cx-old","input",r#"{"text":"oi"}"#).await;
     assert_eq!((status,reply["detail"]["code"].as_str()),(503,Some("codex_terminal_launch_stuck")),"{reply}");
 }
@@ -648,7 +649,7 @@ async fn closing_from_the_app_kills_the_pane_first_then_the_whole_life() {
     assert!(!registry.owns_codex_terminal("cx-proof"));
     assert!(exited(&mut app));
     assert!(fx.sidecar("cx-proof").is_none());
-    assert!(!fx.queue_state(&key).exists());
+    assert!(!fx.queue_exists(&key));
     finish(&mut [&mut app,&mut tui]);
 }
 
@@ -675,7 +676,7 @@ async fn another_tui_with_an_inherited_key_gets_a_fresh_queue() {
     fx.watcher().round(&registry).await;
     let key = key_of(&fx.sidecar("cx-proof").unwrap());
     assert_ne!(key,"old-key","outra TUI gira a chave");
-    assert!(!fx.queue_state("old-key").exists(),"a fila da vida anterior não é entregue nesta");
+    assert!(!fx.queue_exists("old-key"),"a fila da vida anterior não é entregue nesta");
     assert!(registry.handle(&key,1).await.is_ok());
     finish(&mut [&mut app,&mut tui]);
 }
@@ -929,7 +930,7 @@ async fn an_app_server_that_outlives_the_kill_leaves_the_session_parked_not_buri
     tokio::time::sleep(DEATH_AFTER + Duration::from_millis(50)).await;
     watcher.round(&registry).await;
     assert!(fx.sidecar("cx-proof").is_some(),"sidecar segue no disco");
-    assert!(fx.queue_state(&key).exists(),"fila segue no disco");
+    assert!(fx.queue_exists(&key),"fila segue no disco");
     assert!(app.try_wait().unwrap().is_none(),"o app-server teimoso segue vivo (e a resposta disse isso)");
     assert!(registry.ingress().enter("cx-proof",Duration::ZERO).await.is_ok(),"a porta reabriu");
     finish(&mut [&mut app]);
@@ -1105,7 +1106,7 @@ async fn delete_r1_3_codex_headless_with_a_live_actor_closes_in_rust() {
     assert!(!registry.owns_codex_headless("cx-h").await,"o ator saiu");
     assert!(hangar_server::runtime::process::liveness(cano,"k-live")!=hangar_server::runtime::process::Liveness::Ours,"o cano morreu");
     assert!(fx.sidecar("cx-h").is_none());
-    assert!(!fx.queue.join("runtime/k-live.json").exists(),"a fila da chave saiu");
+    assert!(!fx.queue_exists("k-live"),"a fila da chave saiu");
 }
 
 /// R1-01 (decisões 1 e 3): o convidado com conta fecha o Codex sem terminal com ator vivo aqui pelo
@@ -1133,7 +1134,7 @@ async fn delete_r1_01_login_guest_closes_a_live_codex_headless() {
     assert!(!registry.owns_codex_headless("cx-h").await,"o ator saiu");
     assert!(hangar_server::runtime::process::liveness(cano,"k-guest")!=hangar_server::runtime::process::Liveness::Ours,"o cano morreu");
     assert!(fx.sidecar("cx-h").is_none());
-    assert!(!fx.queue.join("runtime/k-guest.json").exists(),"a fila da chave saiu");
+    assert!(!fx.queue_exists("k-guest"),"a fila da chave saiu");
 }
 
 #[tokio::test]
@@ -1467,7 +1468,7 @@ async fn a_new_pane_life_without_tui_pid_on_either_side_gets_a_fresh_queue() {
     fx.watcher().round(&registry).await;
     let key = key_of(&fx.sidecar("cx-proof").unwrap());
     assert_ne!(key,"old-key","outro nascimento do terminal gira a chave");
-    assert!(!fx.queue_state("old-key").exists());
+    assert!(!fx.queue_exists("old-key"));
     assert!(registry.handle(&key,1).await.is_ok());
     finish(&mut [&mut app,&mut tui]);
 }
@@ -1495,7 +1496,7 @@ async fn closing_by_a_name_that_is_no_longer_this_life_kills_nothing() {
     let refused = registry.kill_codex_terminal("cx-proof").await.expect("vida aberta aqui").unwrap_err();
     assert_eq!(refused.code,"close_kill_stale");
     assert!(app.try_wait().unwrap().is_none(),"o app-server da sessão renomeada segue vivo");
-    assert!(fx.queue_state(&key).exists(),"a fila dela segue");
+    assert!(fx.queue_exists(&key),"a fila dela segue");
     assert!(std::fs::read_to_string(&fx.panes).unwrap().starts_with("cx-renamed\t"));
 
     // Sidecar desta vida, mas o pane do nome é de outro nascimento (outra sessão com o mesmo nome).
@@ -1505,7 +1506,7 @@ async fn closing_by_a_name_that_is_no_longer_this_life_kills_nothing() {
     let refused = registry.kill_codex_terminal("cx-proof").await.expect("vida aberta aqui").unwrap_err();
     assert_eq!(refused.code,"close_kill_stale");
     assert!(app.try_wait().unwrap().is_none());
-    assert!(fx.sidecar("cx-proof").is_some() && fx.queue_state(&key).exists());
+    assert!(fx.sidecar("cx-proof").is_some() && fx.queue_exists(&key));
     finish(&mut [&mut app,&mut tui]);
 }
 
@@ -1884,6 +1885,7 @@ async fn codex_terminal_sleeps_and_wakes_in_terminal() {
     fx.put_sidecar("cx-proof",slept);
     let mut queued = fx.queue_json(&key);
     for row in queued["rows"].as_array_mut().unwrap() { if row["text"] == "acorda e responde" { row["ts"] = json!(hour_ago); } }
+    hangar_server::runtime::queue::discard(&fx.queue_state(&key),&fx.queue,false).unwrap();
     std::fs::write(fx.queue_state(&key),queued.to_string()).unwrap();
     assert_eq!(registry.adopt_now("cx-proof").await.map(|r|r.map_err(|e|e.code)),Some(Err(ASLEEP_WAKING.into())));
     let awake_until = Instant::now() + Duration::from_secs(20);
