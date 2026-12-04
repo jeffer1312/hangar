@@ -727,6 +727,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `SessionSpec` marca o nome genérico; o executor da organização do ditado gera a sugestão a pedido
   do cliente do dono; a faixa aplica a rota de renomear. Sem modelo de organização escolhido, o
   modelo sai do catálogo da conta (padrão marcado; no Codex, o do `config.toml`); vazio registra `rename_suggestion_no_model`.
+  Claude e Codex usam a conta da sessão; Kimi, Pi, omp e Antigravity usam a API externa da organização quando
+  ligada e, com ela desligada ou falhando (menos vaga ocupada), a conta Claude padrão e depois a Codex padrão.
   Sugestão `fraca` (pouco contexto) se refaz na próxima mensagem da pessoa; "Outra" (`?again=1`) refaz
   na hora. A vida da sessão é conferida pela mesma fonte da leitura inicial. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#sugestão-de-nome-para-sessão-com-nome-genérico-28102026).
@@ -744,7 +746,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
 - **Descrição da sessão: campo do spec, uma rota só do dono, sem busca em conector.** `SessionSpec::description`
   chega à linha como `description` e aparece só no cabeçalho do chat; sem ela, `pair_task`. Dono, tool MCP
   `session_description`, `hangar-send --descricao` e a CLI `ppc` gravam por `PUT /api/sessions/{name}/description`
-  (normaliza, 160 caracteres). A sugestão de nome traz `description_suggestion`, aplicada só se o dono aceitar.
+  (normaliza, 160 caracteres). Sem descrição, o servidor preenche sozinho, sem aceite: `POST` na mesma rota
+  (pedido pelo desktop) ou a sugestão de nome com veredito `boa`; só grava com veredito explícito. Todo `PUT`,
+  apagar inclusive, marca `description_auto_done` e o preenchimento não volta.
   [Decisão](docs/decisoes/plataforma.md#descrição-da-sessão-no-cabeçalho-01122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da

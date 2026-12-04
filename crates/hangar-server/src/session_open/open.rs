@@ -1197,7 +1197,7 @@ mod telemetry_tests {
             account_source: super::super::AccountSource::Default, model: Some("opus".into()), effort: Some("high".into()), service_tier: None,
             permission_mode: Some(PermissionMode::BypassPermissions), subagent_model: None, customizations: None, jev: false, code_mode: false,
             read_only: false, worktree: None, creator: None, created_at: 1.0, conversation: None,
-            name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, hooks_off: false,
+            name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
             auto_continue_off: false,
         }
     }

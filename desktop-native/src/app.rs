@@ -2845,7 +2845,7 @@ impl Hangar {
                         self.discover_plan();
                         // A primeira conta de subagentes espera a conversa chegar, como o `aoAquecer` do web.
                         if first || replaced { self.restart_subagent_count(cx); }
-                        if first { self.request_rename_suggestion(); }
+                        if first || replaced { self.request_name_and_description(first); }
                         // Primeira página cheia: a janela inteira vem por baixo, sem aviso de carregando e sem o
                         // "Carregar anteriores" de uma janela que já está crescendo.
                         if first && limit < HISTORY_PAGE && self.has_older {
@@ -3657,7 +3657,9 @@ impl Hangar {
                 // O primeiro pedido feito com a conversa aberta também vale para a sugestão de nome.
                 let asked = event.kind == "user_msg" && !event.queued();
                 self.chat.apply(event);
-                if asked && self.history_installed { self.request_rename_suggestion(); }
+                if asked && self.history_installed {
+                    self.request_name_and_description(true);
+                }
                 if self.chat.preview.text.is_empty() {
                     self.cancel_preview_drop();
                     self.clear_visible_preview();
