@@ -2,22 +2,19 @@ import { ScrollView, Pressable, Text, View } from 'react-native';
 import Svg from 'react-native-svg';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
-import { healthOf, providerName, type Provider, type StatusAttention, type StatusAttentionTarget, type StatusMachine, type StatusSnapshot } from '@hangar/core';
+import { healthOf, isCurrentProblem, providerName, type Provider, type StatusAttentionTarget, type StatusMachine, type StatusSnapshot } from '@hangar/core';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { Composition } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
-import { ActionButton, Legend, MiniSpark, RingArcs, useBandColors } from './StatusParts';
-import { attentionText, BANDS, bandName, bytes, duration, num, pct, since, topSessions } from './format';
+import { ActionButton, Legend, MiniSpark, RingArcs, useBandColors, useGlowColors } from './StatusParts';
+import { attentionText, BANDS, bandName, bytes, duration, healthTitle, num, pct, since, topSessions } from './format';
 import type { StatusView } from './useStatus';
 import * as m from '../../paraglide/messages';
 
 const STATUS = '/config/status';
-
-/** Problema sério de agora: a queda do servidor que já passou fica só na tela de Status. */
-const current = (a: StatusAttention) => a.severity === 'bad' && a.code !== 'exits_crash';
 
 /** Anel de nota do cabeçalho, com o número, o visto ou o "!" no meio. */
 function Score({ value, color, mark }: { value: number; color: string; mark: string }) {
@@ -77,13 +74,14 @@ function Summary({ snap, serverId, go }: { snap: StatusSnapshot; serverId?: stri
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const colors = useBandColors();
+  const glowColors = useGlowColors();
   const health = healthOf(snap);
   const { host, pc, server } = snap;
-  const serious = snap.attention.filter(current);
+  // A queda do servidor que já passou fica só na tela de Status.
+  const serious = snap.attention.filter(isCurrentProblem);
   const hot = health.glow === 'warn';
-  const tone = health.bad > 0 ? theme.tokens.status.error : hot ? theme.tokens.status.warning : theme.tokens.status.success;
-  const title = health.bad === 1 ? m.status_pop_bad_one() : health.bad > 1 ? m.status_pop_bad({ count: String(health.bad) })
-    : hot ? m.status_pop_hot() : m.status_health_ok();
+  const tone = glowColors[health.glow];
+  const title = healthTitle(health);
   const open = snap.sessions?.items?.filter((s) => !s.asleep).length ?? snap.sessions?.open;
   const sessions = open !== undefined ? m.status_pop_sessions({ count: String(open) }) : undefined;
   const sub = server ? [m.status_pop_up({ uptime: since(server.started_at) }), sessions].filter(Boolean).join(' · ') : sessions;

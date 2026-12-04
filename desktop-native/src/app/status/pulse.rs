@@ -4,14 +4,11 @@
 use hangar_api::status::{Attention, HostBlock, MachineState, PcBlock, Severity, StatusSnapshot};
 
 use crate::i18n::tr;
-use super::model::fill;
+use super::model::{GIB, MIB, fill};
 use super::super::costs::dec;
 
 /// Memória usada ou CPU da máquina a partir daqui acendem o brilho amarelo (`HEALTH_WARN_PCT` do core).
 pub(crate) const WARN_PCT: f64 = 85.;
-
-const GIB: f64 = (1u64 << 30) as f64;
-const MIB: f64 = (1u64 << 20) as f64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Glow { Ok, Warn, Bad }
@@ -57,6 +54,11 @@ fn clamp_bands(raw: [f64; 3]) -> Bands {
 fn memory_bands(pc: &PcBlock, host: &HostBlock) -> Bands {
     let total = host.mem_total.max(1) as f64;
     clamp_bands([pc.hangar, pc.agents, pc.rest].map(|share| share.rss_bytes as f64 / total))
+}
+
+/// CPU usada da máquina; sem a leitura dela, a soma das faixas.
+pub(super) fn cpu_used(pc: &PcBlock, host: Option<&HostBlock>) -> Option<f64> {
+    host.and_then(|h| h.cpu_pct).or_else(|| [pc.hangar, pc.agents, pc.rest].iter().map(|s| s.cpu_pct).sum::<Option<f64>>())
 }
 
 /// CPU das faixas já vem em porcentagem da máquina.
@@ -111,9 +113,8 @@ pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
     });
     let cpu = pc.map(|pc| {
         let shares = [pc.hangar, pc.agents, pc.rest];
-        let used = host.and_then(|h| h.cpu_pct).or_else(|| shares.iter().map(|s| s.cpu_pct).sum::<Option<f64>>());
         Tile {
-            value: used.map_or_else(|| "—".to_owned(), pct),
+            value: cpu_used(pc, host).map_or_else(|| "—".to_owned(), pct),
             note: tr("status_pulse_cpu_now"),
             total: host.map(|h| fill(tr("status_pulse_cores"), &[("n", &h.cpus.to_string())])).unwrap_or_default(),
             bands: cpu_bands(pc),
@@ -126,13 +127,18 @@ pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
         memory,
         cpu,
         top: top_sessions(snapshot),
-        machines: snapshot.machines.iter().flatten().map(|m| Pill {
-            label: m.label.clone(),
-            this: m.this_machine,
-            state: m.state,
-            latency: m.latency_ms.filter(|_| m.state == MachineState::Ok).map(|ms| format!("{ms} ms")),
-        }).collect(),
+        machines: pills(snapshot),
     }
+}
+
+/// As máquinas do popover, na ordem do retrato; fora do ar não mostra latência.
+pub(crate) fn pills(snapshot: &StatusSnapshot) -> Vec<Pill> {
+    snapshot.machines.iter().flatten().map(|m| Pill {
+        label: m.label.clone(),
+        this: m.this_machine,
+        state: m.state,
+        latency: m.latency_ms.filter(|_| m.state == MachineState::Ok).map(|ms| format!("{ms} ms")),
+    }).collect()
 }
 
 /// As três que mais gastam CPU agora; dormindo e sem leitura ficam fora.

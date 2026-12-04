@@ -1,16 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Text, View, useWindowDimensions } from 'react-native';
+import { AppState, View, useWindowDimensions } from 'react-native';
 import { useIsFocused } from 'expo-router/react-navigation';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
-import Svg from 'react-native-svg';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 import { healthOf, type StatusAttention, type StatusPart, type StatusSnapshot } from '@hangar/core';
-import { HangarMark } from '../../ui/HangarMark';
-import { withAlpha } from '../config/colors';
-import { INK, RADIUS, SPACE } from '../../theme/scale';
 import { HangarPartsCard, HealthCard } from '../status/StatusBlocks';
-import { RingArcs, useBandColors } from '../status/StatusParts';
-import { BANDS, bandsOf } from '../status/format';
+import { HealthGlyph, type GlyphDims } from '../status/StatusParts';
+import { bandsOf } from '../status/format';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
 
@@ -61,28 +57,14 @@ export function sample(memory: number): StatusSnapshot {
   };
 }
 
-/** A marca do Hangar no tamanho da animação, com os mesmos anéis, brilho e número do `HealthIcon`, sem o toque. */
+const DIMS: GlyphDims = { size: SIZE, glow: SIZE - 14, blur: 16, outer: 29.5, inner: 21.5, stroke: 4.6, mark: 26,
+  badge: { top: -2, right: -4, side: 22, text: 'xxs' } };
+
+/** A marca do Hangar no tamanho da animação: o mesmo desenho do `HealthIcon`, sem o toque. */
 function Glyph({ snap }: { snap: StatusSnapshot }) {
-  const { theme } = useUnistyles();
-  const colors = useBandColors();
   const health = healthOf(snap);
-  const bands = bandsOf(snap);
-  const glow = health.glow === 'bad' ? theme.tokens.status.error : health.glow === 'warn' ? theme.tokens.status.warning : theme.tokens.status.success;
-  const ring = (values: number[] | undefined) => BANDS.map((b, i) => ({ value: values?.[i] ?? 0, color: colors[b] }));
   return <View style={{ width: SIZE, height: SIZE, alignItems: 'center', justifyContent: 'center' }}>
-    <View style={{ position: 'absolute', width: SIZE - 14, height: SIZE - 14, borderRadius: RADIUS.full,
-      backgroundColor: withAlpha(glow, 0.16), boxShadow: `0 0 16px ${withAlpha(glow, 0.55)}` }} />
-    <View style={{ position: 'absolute', width: SIZE, height: SIZE }}>
-      <Svg width={SIZE} height={SIZE}>
-        <RingArcs cx={SIZE / 2} r={29.5} width={4.6} parts={ring(bands?.mem)} />
-        <RingArcs cx={SIZE / 2} r={21.5} width={4.6} parts={ring(bands?.cpu)} />
-      </Svg>
-    </View>
-    <HangarMark size={26} color={theme.tokens.text.primary} />
-    {health.bad > 0 ? <View style={{ position: 'absolute', top: -2, right: -4, minWidth: 22, height: 22, borderRadius: RADIUS.full,
-      paddingHorizontal: SPACE[1], alignItems: 'center', justifyContent: 'center', backgroundColor: theme.tokens.status.error }}>
-      <Text style={{ color: INK.onAccent, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.bold }}>{health.bad}</Text>
-    </View> : null}
+    <HealthGlyph dims={DIMS} glow={health.glow} bands={bandsOf(snap)} badge={health.bad > 0 ? String(health.bad) : null} />
   </View>;
 }
 

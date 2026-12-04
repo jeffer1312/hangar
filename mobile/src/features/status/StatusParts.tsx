@@ -7,9 +7,10 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { GrowFill, Panel } from '../usage/CostsVisuals';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import { hexParaRgb, type StatusPoint } from '@hangar/core';
+import { hexParaRgb, type StatusGlow, type StatusPoint } from '@hangar/core';
+import { HangarMark } from '../../ui/HangarMark';
 import { INK, MONO, RADIUS, SPACE } from '../../theme/scale';
-import { bytes, num } from './format';
+import { BANDS, bytes, num } from './format';
 import * as m from '../../paraglide/messages';
 
 /** Cartão de um bloco: título, a linha de resumo embaixo dele (como no celular do mock) e o realce de quem veio da lista de atenção. */
@@ -267,6 +268,16 @@ export function useBandColors(): { hangar: string; agents: string; rest: string 
   return { hangar: c.accent, agents: c.dark ? AGENTS_BAND.dark : AGENTS_BAND.light, rest: withAlpha(c.text, 0.28) };
 }
 
+/** As faixas na ordem dos anéis, prontas para o `RingArcs`; sem valor, a faixa fica vazia. */
+export const bandParts = (values: readonly number[] | undefined, colors: ReturnType<typeof useBandColors>) =>
+  BANDS.map((b, i) => ({ value: values?.[i] ?? 0, color: colors[b] }));
+
+/** Cor de cada estado do brilho: o ícone, a animação e o painel. */
+export function useGlowColors(): Record<StatusGlow, string> {
+  const { theme } = useUnistyles();
+  return { bad: theme.tokens.status.error, warn: theme.tokens.status.warning, ok: theme.tokens.status.success };
+}
+
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 // O mesmo tempo do RING_FILL do nativo: anda só quando o dado muda.
 const RING_FILL = { duration: 500, easing: Easing.out(Easing.cubic) };
@@ -307,3 +318,39 @@ export const MiniSpark = memo(function MiniSpark({ values, color, width, height,
     <Polyline points={line} fill="none" stroke={color} strokeWidth={1.5} strokeLinejoin="round" />
   </Svg>;
 });
+
+/** Medidas do desenho do ícone; o da barra (36) e o da animação da novidade (64) não são proporcionais. */
+export interface GlyphDims {
+  size: number; glow: number; blur: number; outer: number; inner: number; stroke: number; mark: number;
+  badge: { top: number; right: number; side: number; text: 'xxxs' | 'xxs' };
+}
+
+/**
+ * O desenho do ícone, sem o toque: brilho na cor do estado, memória no anel de fora e CPU no de dentro, a marca e o
+ * número. Peças soltas, centradas pelo pai; `children` fica entre o brilho e os anéis (o choque do servidor fora).
+ */
+export function HealthGlyph({ dims, glow, bands, badge, markColor, children }: {
+  dims: GlyphDims; glow: StatusGlow | null; bands: { mem: number[]; cpu: number[] } | null; badge: string | null; markColor?: string; children?: ReactNode;
+}) {
+  const { theme } = useUnistyles();
+  const colors = useBandColors();
+  const tone = useGlowColors();
+  const { size } = dims;
+  return <>
+    {glow ? <View pointerEvents="none" style={{ position: 'absolute', width: dims.glow, height: dims.glow, borderRadius: RADIUS.full,
+      backgroundColor: withAlpha(tone[glow], 0.16), boxShadow: `0 0 ${dims.blur}px ${withAlpha(tone[glow], 0.55)}` }} /> : null}
+    {children}
+    <View pointerEvents="none" style={{ position: 'absolute', width: size, height: size }}>
+      <Svg width={size} height={size}>
+        <RingArcs cx={size / 2} r={dims.outer} width={dims.stroke} parts={bandParts(bands?.mem, colors)} />
+        <RingArcs cx={size / 2} r={dims.inner} width={dims.stroke} parts={bandParts(bands?.cpu, colors)} />
+      </Svg>
+    </View>
+    <HangarMark size={dims.mark} color={markColor ?? theme.tokens.text.primary} />
+    {badge ? <View pointerEvents="none" style={{ position: 'absolute', top: dims.badge.top, right: dims.badge.right, minWidth: dims.badge.side,
+      height: dims.badge.side, borderRadius: RADIUS.full, paddingHorizontal: SPACE[1], alignItems: 'center', justifyContent: 'center',
+      backgroundColor: theme.tokens.status.error }}>
+      <Text style={{ color: INK.onAccent, fontSize: theme.base.text[dims.badge.text], fontWeight: theme.base.weight.bold }}>{badge}</Text>
+    </View> : null}
+  </>;
+}

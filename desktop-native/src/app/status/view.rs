@@ -105,9 +105,7 @@ fn chip_row(chips: &[Chip]) -> Div {
 
 
 /// Cor de cada faixa, a mesma do ícone e do mock.
-fn band_color(band: Band) -> Hsla {
-    match band { Band::Hangar => series(1), Band::Agents => series(2), Band::Rest => theme::text().opacity(0.28) }
-}
+fn band_color(band: Band) -> Hsla { super::pulse_view::band_colors()[band as usize] }
 
 /// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
 fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
@@ -119,15 +117,9 @@ fn pill(text: String) -> Div {
 
 fn slice(values: &[f32], range: std::ops::Range<usize>) -> &[f32] { values.get(range).unwrap_or(&[]) }
 
-/// Os arcos das três faixas, um depois do outro a partir do topo.
-fn band_arcs(shares: &[f32]) -> Vec<(f32, f32, Hsla)> {
-    let mut start = 0.;
-    BANDS.iter().zip(shares).map(|(band, share)| { let arc = (start, *share, band_color(*band)); start += share; arc }).collect()
-}
-
 /// Memória por fora e CPU por dentro, no mesmo canvas; `values` são os de `model::ring_values`.
 fn pc_rings(values: &[f32]) -> Div {
-    let (memory, cpu) = (band_arcs(slice(values, 0..3)), band_arcs(slice(values, 3..6)));
+    let (memory, cpu) = (super::pulse_view::arcs(slice(values, 0..3)), super::pulse_view::arcs(slice(values, 3..6)));
     div().size(px(RING_SIDE)).flex_shrink_0().child(canvas(|_, _, _| (), move |bounds, _, window, _| {
         let outer = RING_SIDE - 4.;
         chrome::paint_ring(bounds, outer, RING_STROKE, &memory, window);

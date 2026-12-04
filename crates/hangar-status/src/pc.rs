@@ -16,9 +16,12 @@ const HANGAR_EXECUTABLES: [&str; 5] = ["hangar-native", "hangar", "hangar-cano",
 /// O app nativo: a memória dele já vem na parte `app`.
 const APP_EXECUTABLES: [&str; 2] = ["hangar-native", "hangar"];
 
+/// O nome sem o `.exe` do Windows.
+fn exe_base(name: &str) -> &str { name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name) }
+
 /// O processo é do Hangar pelo nome. `Some(false)`: o app nativo, que já tem parte própria.
 pub fn hangar_process(name: &str) -> Option<bool> {
-    let base = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
+    let base = exe_base(name);
     let is = |list: &[&str]| list.iter().any(|own| base.eq_ignore_ascii_case(own));
     is(&HANGAR_EXECUTABLES).then(|| !is(&APP_EXECUTABLES))
 }
@@ -104,8 +107,7 @@ pub fn rest_top<'a>(procs: impl IntoIterator<Item = (u32, &'a str, u64)>, taken:
     let mut by_name: HashMap<&str, u64> = HashMap::new();
     for (pid, name, rss) in procs {
         if rss == 0 || pid == server_pid || taken.contains(&pid) || hangar_process(name).is_some() { continue; }
-        let base = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
-        *by_name.entry(base).or_default() += rss;
+        *by_name.entry(exe_base(name)).or_default() += rss;
     }
     let mut top: Vec<NamedUse> = by_name.into_iter().map(|(name, rss_bytes)| NamedUse { name: name.to_owned(), rss_bytes }).collect();
     // Empate pelo nome: a ordem não pula entre rodadas.

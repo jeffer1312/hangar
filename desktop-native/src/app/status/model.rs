@@ -12,8 +12,8 @@ use crate::i18n::{tr, tr_shared, tr_web};
 use super::super::costs::dec;
 use super::super::side::ago;
 
-const MIB: f64 = (1u64 << 20) as f64;
-const GIB: f64 = (1u64 << 30) as f64;
+pub(super) const MIB: f64 = (1u64 << 20) as f64;
+pub(super) const GIB: f64 = (1u64 << 30) as f64;
 const WEEK_SECS: f64 = 7. * 86_400.;
 
 /// Papel da cor; a vista troca pelo token do tema.
@@ -217,7 +217,7 @@ pub(crate) fn ring_values(blocks: &[Block]) -> Vec<f32> {
 pub(crate) fn view_model(snapshot: &StatusSnapshot) -> Vec<Block> { view_model_in(snapshot, &chrono::Local) }
 
 pub(crate) fn view_model_in<Tz: TimeZone>(snapshot: &StatusSnapshot, tz: &Tz) -> Vec<Block> {
-    let now = parse(&snapshot.generated_at).unwrap_or_else(Utc::now);
+    let now = snapshot_now(snapshot);
     let items = snapshot.sessions.as_ref().and_then(|s| s.items.as_deref());
     let mut blocks = vec![Block::Health(health(snapshot, now))];
     if let Some(pc) = pc_block(snapshot, now, tz) { blocks.push(Block::Pc(pc)); }
@@ -320,6 +320,15 @@ pub(super) fn attention_text(item: &Attention, now: DateTime<Utc>) -> String {
     if text == key { item.code.clone() } else { text }
 }
 
+/// O "agora" do retrato: os tempos relativos contam dele, não do relógio deste computador.
+pub(super) fn snapshot_now(snapshot: &StatusSnapshot) -> DateTime<Utc> { parse(&snapshot.generated_at).unwrap_or_else(Utc::now) }
+
+/// "De pé há …", pelo início do servidor.
+pub(super) fn uptime(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Option<String> {
+    let at = parse(&snapshot.server.as_ref()?.started_at)?;
+    Some(fill(tr("status_uptime"), &[("span", &span((now - at).num_seconds()))]))
+}
+
 fn health(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Health {
     let items: Vec<AttentionItem> = snapshot.attention.iter().map(|item| AttentionItem {
         tone: if item.severity == Severity::Bad { Tone::Bad } else { Tone::Warn },
@@ -327,11 +336,10 @@ fn health(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Health {
         target: item.target,
     }).collect();
     let title = if items.is_empty() { tr("status_all_ok") } else { count(items.len() as u64, tr("status_points_one"), tr("status_points_many")) };
-    let server = snapshot.server.as_ref();
     Health {
         title,
-        uptime: server.and_then(|s| parse(&s.started_at)).map(|at| fill(tr("status_uptime"), &[("span", &span((now - at).num_seconds()))])),
-        version: server.map(|s| s.version.clone()),
+        uptime: uptime(snapshot, now),
+        version: snapshot.server.as_ref().map(|s| s.version.clone()),
         items,
     }
 }
@@ -360,7 +368,7 @@ fn pc_now(pc: &PcBlock, host: &HostBlock) -> PcNow {
     let rows = BANDS.into_iter().zip(shares).map(|(band, s)| BandRow {
         band, name: band_name(band), memory: mb(s.rss_bytes as f64), cpu: s.cpu_pct.map(pct_text).unwrap_or_else(dash),
     }).collect();
-    let cpu_used = host.cpu_pct.or_else(|| shares.iter().map(|s| s.cpu_pct).sum::<Option<f64>>());
+    let cpu_used = super::pulse::cpu_used(pc, Some(host));
     PcNow {
         mem: fit(shares.map(|s| s.rss_bytes as f64 / total)),
         cpu: fit(shares.map(|s| s.cpu_pct.unwrap_or(0.) / 100.)),
@@ -378,7 +386,7 @@ fn pc_block<Tz: TimeZone>(snapshot: &StatusSnapshot, now: DateTime<Utc>, tz: &Tz
     if live.is_none() && days.is_none() { return None; }
     let mut chips = Vec::new();
     // Os leves como o resumo do ícone conta: a queda já passada é aviso, não problema sério.
-    let soft = snapshot.attention.iter().filter(|a| a.severity == Severity::Warn || a.code == "exits_crash").count();
+    let soft = super::pulse::health(snapshot).warn;
     if soft == 1 { chips.push(tr_shared("status_pop_soft_one", &[])); }
     if soft > 1 { chips.push(tr_shared("status_pop_soft", &[("count", &soft.to_string())])); }
     if let Some(server) = &snapshot.server { chips.push(server.version.clone()); }

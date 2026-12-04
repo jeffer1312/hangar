@@ -10,7 +10,7 @@ use hangar_api::status::{AttentionTarget, MachineState, StatusSnapshot};
 use super::*;
 use super::agent_view::fix_button;
 use super::down::{silent_for, start_button};
-use super::model::{Block, view_model};
+use super::model;
 use super::pulse::{self, Badge, Glow, Pill, Tile, Top};
 use super::super::settings::Page;
 use super::super::sidebar::Target;
@@ -153,7 +153,7 @@ pub(crate) fn band_colors() -> [Hsla; 3] { [super::super::costs::chart(1), super
 
 fn band_names() -> [String; 3] { [tr("status_pulse_band_hangar"), tr("status_pulse_band_agents"), tr("status_pulse_band_rest")] }
 
-fn arcs(bands: &[f32]) -> Vec<(f32, f32, Hsla)> {
+pub(crate) fn arcs(bands: &[f32]) -> Vec<(f32, f32, Hsla)> {
     let mut start = 0.;
     bands.iter().zip(band_colors()).map(|(&share, color)| {
         let arc = (start, share, color);
@@ -164,6 +164,24 @@ fn arcs(bands: &[f32]) -> Vec<(f32, f32, Hsla)> {
 
 fn glow_color(glow: Glow) -> Hsla {
     match glow { Glow::Ok => theme::success(), Glow::Warn => theme::warning(), Glow::Bad => theme::danger() }
+}
+
+/// O desenho do ícone, sem clique nem selo: o brilho na cor do estado, a memória no anel de fora, a CPU no de dentro e a
+/// marca. O ícone da barra e a animação da novidade desenham por aqui.
+pub(crate) fn health_glyph(side: f32, glow: Glow, memory: &[f32], cpu: &[f32]) -> Div {
+    let glow = glow_color(glow);
+    let (memory, cpu) = (arcs(memory), arcs(cpu));
+    let (stroke, outer, inner, inset) = (side * 0.074, side * 0.968, side * 0.726, side * 0.1);
+    div().relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
+        // O brilho do mock: um círculo apagado na cor do estado, desfocado em volta.
+        .child(div().absolute().left(px(inset)).top(px(inset)).size(px(side - 2. * inset)).rounded_full().bg(glow.opacity(0.1))
+            .shadow(vec![BoxShadow { color: glow.opacity(0.45), offset: point(px(0.), px(0.)), blur_radius: px(side * 0.27),
+                spread_radius: px(0.), inset: false }]))
+        .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
+            chrome::paint_ring(bounds, outer, stroke, &memory, window);
+            chrome::paint_ring(bounds, inner, stroke, &cpu, window);
+        }).absolute().inset_0())
+        .child(chrome::hangar_mark(side * 0.47, theme::text()))
 }
 
 fn bad_text(n: usize) -> String {
@@ -260,12 +278,11 @@ fn tile(key: &'static str, title: String, tile: &Tile, still: bool) -> (AnyEleme
 
 /// Os avisos sérios de agora, com o texto da página e o bloco para onde levam, e o "de pé há".
 fn serious(snapshot: &StatusSnapshot) -> (Vec<(String, AttentionTarget)>, Option<String>) {
-    let Some(health) = view_model(snapshot).into_iter().find_map(|block| match block { Block::Health(health) => Some(health), _ => None })
-    else { return (Vec::new(), None) };
-    // Os itens do bloco são os avisos do retrato, na mesma ordem.
-    let items = snapshot.attention.iter().zip(health.items).filter(|(item, _)| pulse::is_current(item))
-        .map(|(_, item)| (item.text, item.target)).collect();
-    (items, health.uptime)
+    // Os mesmos textos do bloco de saúde da página, sem montar a página.
+    let now = model::snapshot_now(snapshot);
+    let items = snapshot.attention.iter().filter(|item| pulse::is_current(item))
+        .map(|item| (model::attention_text(item, now), item.target)).collect();
+    (items, model::uptime(snapshot, now))
 }
 
 impl Hangar {
@@ -283,9 +300,6 @@ impl Hangar {
         let (_, popping, pop) = eased("health-badge", &[code], still);
         let down = model.badge == Badge::Down;
         let shock = down.then(|| if still || !chrome::window_active() { 0.35 } else { phase(SHOCK) });
-        let stroke = side * 0.074;
-        let (outer, inner) = (side * 0.968, side * 0.726);
-        let glow = glow_color(model.glow);
         let title = tr("status_pulse_title");
         let label = match model.badge {
             Badge::None => title,
@@ -293,23 +307,12 @@ impl Hangar {
             Badge::Count(n) => format!("{title}: {}", bad_text(n)),
         };
         let badge = match model.badge { Badge::None => None, Badge::Down => Some("!".to_owned()), Badge::Count(n) => Some(n.to_string()) };
-        let (memory, cpu) = (arcs(&rings[..3]), arcs(&rings[3..]));
         let open = self.health_open;
-        let inset = side * 0.1;
         let tip = label.clone();
-        let icon = div().id("hangar-health-icon").relative().size(px(side)).m(px((slot - side) / 2.)).flex_shrink_0().flex().items_center().justify_center()
+        let icon = health_glyph(side, model.glow, &rings[..3], &rings[3..]).id("hangar-health-icon").m(px((slot - side) / 2.))
             .rounded_full().cursor_pointer().hover(|el| el.bg(theme::hover())).when(open, |el| el.bg(theme::selected_row()))
             .role(Role::Button).aria_label(label)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            // O brilho do mock: um círculo apagado na cor do estado, desfocado em volta.
-            .child(div().absolute().left(px(inset)).top(px(inset)).size(px(side - 2. * inset)).rounded_full().bg(glow.opacity(0.1))
-                .shadow(vec![BoxShadow { color: glow.opacity(0.45), offset: point(px(0.), px(0.)), blur_radius: px(side * 0.27),
-                    spread_radius: px(0.), inset: false }]))
-            .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
-                chrome::paint_ring(bounds, outer, stroke, &memory, window);
-                chrome::paint_ring(bounds, inner, stroke, &cpu, window);
-            }).absolute().inset_0())
-            .child(chrome::hangar_mark(side * 0.47, theme::text()))
             .children(shock.map(|t| {
                 let ring = side * (0.9 + 0.7 * t) + 6.;
                 let at = (side - ring) / 2.;
@@ -432,7 +435,7 @@ impl Hangar {
         let line = if wave.is_some() { phase(FLATLINE) } else { 1. };
         let mut out = vec![head(score(1., theme::danger(), bang), tr("status_pulse_down_title"), silent), flatline(line),
             alert(tr("status_pulse_down_note"), None)];
-        let machines = self.status_snapshot().map(|s| pulse::panel(s).machines).unwrap_or_default();
+        let machines = self.status_snapshot().map(pulse::pills).unwrap_or_default();
         out.extend(pills(&machines, true, wave));
         let buttons = if local {
             let choices = self.agent_choices();

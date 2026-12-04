@@ -231,14 +231,16 @@ export type StatusGlow = 'ok' | 'warn' | 'bad';
 
 export interface StatusHealth { bad: number; warn: number; glow: StatusGlow }
 
+/** Problema sério que acontece agora: a queda do servidor que já passou (`exits_crash`) é aviso. */
+export const isCurrentProblem = (a: StatusAttention) => a.severity === 'bad' && a.code !== 'exits_crash';
+
 /**
  * Resumo do ícone: `bad` conta só problema sério que acontece agora. A queda do servidor que já
  * passou (`exits_crash`) nunca acende o número e conta como aviso. O nativo tem a mesma regra em Rust,
  * presa aos mesmos casos (`statusHealth.fixtures.json`).
  */
 export function healthOf(snapshot: StatusSnapshot): StatusHealth {
-  const current = (a: StatusAttention) => a.severity === 'bad' && a.code !== 'exits_crash';
-  const bad = snapshot.attention.filter(current).length;
+  const bad = snapshot.attention.filter(isCurrentProblem).length;
   const warn = snapshot.attention.length - bad;
   const host = snapshot.host;
   const memory = host && host.mem_total > 0 ? ((host.mem_total - host.mem_available) * 100) / host.mem_total : 0;

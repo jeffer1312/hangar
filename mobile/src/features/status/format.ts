@@ -1,4 +1,4 @@
-import { intlLocale, type StatusAttention, type StatusExit, type StatusPart, type StatusSessionUse, type StatusSnapshot, type StatusUpdateBlock } from '@hangar/core';
+import { intlLocale, type StatusAttention, type StatusHealth, type StatusExit, type StatusPart, type StatusSessionUse, type StatusSnapshot, type StatusUpdateBlock } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 
 const MIB = 1024 * 1024;
@@ -13,6 +13,10 @@ export function bytes(n: number | undefined): string {
 }
 
 export const pct = (value: number | undefined) => value === undefined ? '—' : `${num(value, 1)} %`;
+
+/** O estado do resumo em uma frase: problemas sérios, PC sobrecarregado ou tudo certo. */
+export const healthTitle = (h: StatusHealth) => h.bad === 1 ? m.status_pop_bad_one() : h.bad > 1 ? m.status_pop_bad({ count: String(h.bad) })
+  : h.glow === 'warn' ? m.status_pop_hot() : m.status_health_ok();
 
 /** Tempo decorrido em minutos, horas ou dias com horas ("3 d 4 h"). */
 export function duration(ms: number): string {

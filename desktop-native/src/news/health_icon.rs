@@ -6,7 +6,7 @@ use chrono::{Duration as Span, Utc};
 use gpui_kit::*;
 use hangar_api::status::StatusSnapshot;
 use serde_json::{Value, json};
-use crate::{app::{chrome, status_parts as parts}, theme};
+use crate::{app::status_parts as parts, theme};
 
 const CYCLE: f32 = 7.;
 /// Memória usada do PC em cada degrau: tudo certo, subindo, o aviso amarelo (85 %) e o problema sério (93 %).
@@ -66,28 +66,11 @@ fn snapshot(pct: f64) -> Option<StatusSnapshot> {
     })).ok()
 }
 
-/// Os arcos das três faixas, um depois do outro a partir do topo, nas cores do ícone.
-fn arcs(bands: &[f32; 3]) -> Vec<(f32, f32, Hsla)> {
-    let mut start = 0.;
-    bands.iter().zip(parts::band_colors()).map(|(&share, color)| { let arc = (start, share, color); start += share; arc }).collect()
-}
-
-/// O ícone da barra no tamanho da animação: os mesmos anéis, brilho, marca e selo do `render_health_icon`, sem o clique.
+/// O ícone da barra no tamanho da animação: o mesmo desenho do `render_health_icon` e o selo, sem o clique.
 fn health_icon(snapshot: Option<&StatusSnapshot>) -> Div {
     let icon = parts::icon(snapshot, false);
-    let glow = match icon.glow { parts::Glow::Ok => theme::success(), parts::Glow::Warn => theme::warning(), parts::Glow::Bad => theme::danger() };
     let badge = match icon.badge { parts::Badge::Count(n) => Some(n.to_string()), parts::Badge::Down => Some("!".to_owned()), parts::Badge::None => None };
-    let (memory, cpu) = (arcs(&icon.memory), arcs(&icon.cpu));
-    let (stroke, outer, inner, inset) = (ICON * 0.074, ICON * 0.968, ICON * 0.726, ICON * 0.1);
-    div().relative().size(px(ICON)).flex_shrink_0().flex().items_center().justify_center()
-        .child(div().absolute().left(px(inset)).top(px(inset)).size(px(ICON - 2. * inset)).rounded_full().bg(glow.opacity(0.1))
-            .shadow(vec![BoxShadow { color: glow.opacity(0.45), offset: point(px(0.), px(0.)), blur_radius: px(ICON * 0.27),
-                spread_radius: px(0.), inset: false }]))
-        .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
-            chrome::paint_ring(bounds, outer, stroke, &memory, window);
-            chrome::paint_ring(bounds, inner, stroke, &cpu, window);
-        }).absolute().inset_0())
-        .child(chrome::hangar_mark(ICON * 0.47, theme::text()))
+    parts::health_glyph(ICON, icon.glow, &icon.memory, &icon.cpu)
         .children(badge.map(|text| div().absolute().top(px(-4.)).right(px(-6.)).min_w(px(20.)).h(px(20.)).px(px(5.)).rounded(px(10.))
             .bg(theme::danger()).border_2().border_color(theme::background()).flex().items_center().justify_center()
             .text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(hsla(0., 0., 1., 1.)).child(text)))

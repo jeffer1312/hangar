@@ -12,7 +12,7 @@ import { Segmented } from '../usage/CostsVisuals';
 import { Composition, useChartColors } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { INK, RADIUS, SPACE } from '../../theme/scale';
-import { Block, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, useBandColors, type HourColumn } from './StatusParts';
+import { Block, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, bandParts, useBandColors, type HourColumn } from './StatusParts';
 import { attentionText, BANDS, bandName, bandsOf, bytes, duration, exitDetail, exitKindText, isHot, num, partName, pct, platformName, processName,
   sessionRows, since, stateText, updateLines, when, type MemoryGroup, type SessionFilter, type SessionSort } from './format';
 import * as m from '../../paraglide/messages';
@@ -456,15 +456,14 @@ export const PcCard = memo(function PcCard({ host, pc, exits, update, today, fla
   const shares = { hangar: pc.hangar, agents: pc.agents, rest: pc.rest };
   const used = host.mem_total - host.mem_available;
   const memPct = host.mem_total > 0 ? used / host.mem_total * 100 : 0;
-  const ring = (values: number[]) => BANDS.map((b, i) => ({ value: values[i], color: colors[b] }));
   const label = BANDS.map((b) => `${bandName(b)}: ${bytes(shares[b].rss_bytes)}, ${pct(shares[b].cpu_pct)}`).join(' · ');
   return <Block title={m.status_pc_title()} hint={m.status_pc_live()} flash={flash} onLayout={onLayout}>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: SPACE[4] }}>
       <View accessible accessibilityRole="image" accessibilityLabel={`${m.status_pc_title()}: ${num(memPct)} % ${m.status_pc_memory()} · ${label}`}
         style={{ width: 150, height: 150, alignSelf: 'center' }}>
         <Svg width={150} height={150}>
-          <RingArcs cx={75} r={66} width={13} parts={ring(bands.mem)} />
-          <RingArcs cx={75} r={48} width={13} parts={ring(bands.cpu)} />
+          <RingArcs cx={75} r={66} width={13} parts={bandParts(bands.mem, colors)} />
+          <RingArcs cx={75} r={48} width={13} parts={bandParts(bands.cpu, colors)} />
         </Svg>
         <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center' }}>
           <Text style={{ color: c.text, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] }}>{`${num(memPct)} %`}</Text>
