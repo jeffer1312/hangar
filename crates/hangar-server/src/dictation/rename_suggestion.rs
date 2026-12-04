@@ -361,7 +361,7 @@ async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
         if requests.count <= at { return suggestion_body(suggestion, true, spec.description_suggestion.as_deref().filter(|_| spec.description.is_none())); }
     }
     let previous = spec.rename_suggestion.as_deref();
-    let generated = match generate(st, &t.row, &config, &requests, previous).await {
+    let generated = match generate(st, &t.row, &config, &requests, previous, again).await {
         Ok(generated) => generated.and_then(|(s, weak, strong, description)| free(&s, &t.taken).map(|s| (s, weak, strong, description))),
         Err(code) => return failed(code),
     };
@@ -503,8 +503,10 @@ pub(crate) async fn run_light_prompt(
     system_prompt: &str,
     input: &str,
     timeout: Duration,
+    background: bool,
 ) -> Result<String, &'static str> {
-    let _bg_slot = BACKGROUND_LIGHT_SLOTS.try_acquire().map_err(|_| "dictation_busy")?;
+    // O clique do dono ("Outra") fica fora do teto: só o pedido automático cede a vez ao ditado.
+    let _bg_slot = if background { Some(BACKGROUND_LIGHT_SLOTS.try_acquire().map_err(|_| "dictation_busy")?) } else { None };
     if has_executor(&row.provider) {
         let request = OrganizationRequest { session: Some(row.name.clone()), harness_allowed: true, ..Default::default() };
         let context = context::for_row(st, row, &request)?;
@@ -568,10 +570,11 @@ async fn generate(
     config: &super::model::OrganizationConfig,
     requests: &Requests,
     previous: Option<&str>,
+    again: bool,
 ) -> Result<Option<(String, bool, bool, Option<String>)>, &'static str> {
     let name = row.name.as_str();
     let input = prompt_input(row.branch.as_deref(), requests, previous);
-    let output = run_light_prompt(st, row, config, PROMPT, &input, TIMEOUT).await?;
+    let output = run_light_prompt(st, row, config, PROMPT, &input, TIMEOUT, !again).await?;
     // Mesma fonte da leitura inicial: o retrato publicado reescreve a vida do Claude com terminal
     // (`k:<chave>` no lugar de `t:<nascimento>`) e nunca bateria com a descoberta.
     let rows = st.list.discover(Some(crate::state::monitor::wall_now())).await.map_err(|_| "dictation_target_missing")?;

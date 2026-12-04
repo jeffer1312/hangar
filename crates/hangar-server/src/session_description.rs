@@ -190,7 +190,7 @@ async fn auto_generate(st: &AppState, name: &str) -> Response {
         return StatusCode::NO_CONTENT.into_response();
     };
     let Ok(rows) = st.list.discover(Some(crate::state::monitor::wall_now())).await else {
-        return StatusCode::NO_CONTENT.into_response();
+        return quiet_auto(st, name, "dictation_target_missing");
     };
     let Some(row) = rows.iter().find(|row| row.name == name).cloned() else {
         return StatusCode::NO_CONTENT.into_response();
@@ -245,12 +245,12 @@ async fn generate_and_store_auto(st: &AppState, home: &Path, key: &str, name: &s
         return StatusCode::NO_CONTENT.into_response();
     }
     let input = crate::dictation::rename_suggestion::prompt_input(row.branch.as_deref(), &requests, None);
-    let output = match crate::dictation::rename_suggestion::run_light_prompt(st, row, &config, AUTO_PROMPT, &input, AUTO_TIMEOUT).await {
+    let output = match crate::dictation::rename_suggestion::run_light_prompt(st, row, &config, AUTO_PROMPT, &input, AUTO_TIMEOUT, true).await {
         Ok(output) => output,
         Err(code) => return quiet_auto(st, name, code),
     };
     let Ok(current_rows) = st.list.discover(Some(crate::state::monitor::wall_now())).await else {
-        return StatusCode::NO_CONTENT.into_response();
+        return quiet_auto(st, name, "dictation_target_missing");
     };
     let Some(current) = current_rows.iter().find(|r| r.name == name) else {
         return StatusCode::NO_CONTENT.into_response();
@@ -287,15 +287,12 @@ fn quiet_auto(st: &AppState, name: &str, code: &str) -> Response {
 /// terminada na palavra "fraca" nem promover resposta sem veredito reconhecido).
 fn parse_auto_reply(output: &str) -> Option<(bool, String)> {
     let lines: Vec<&str> = output.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let (first, rest) = lines.split_first()?;
-    let (weak, raw_line) = if let Some(weak) = standalone_verdict(first) {
-        let text = rest.iter().copied().find(|l| !is_standalone_verdict(l))?;
-        (weak, text)
-    } else {
-        // Ordem invertida (descrição na 1.ª linha, veredito explícito numa linha própria depois).
-        let weak = rest.iter().copied().find_map(standalone_verdict)?;
-        (weak, *first)
-    };
+    let at = lines.iter().position(|l| is_standalone_verdict(l))?;
+    let weak = standalone_verdict(lines[at])?;
+    // A frase vem depois do veredito; sem nada depois, é a ordem invertida e vale a linha logo antes dele.
+    // Assim um preâmbulo do modelo antes do veredito nunca vira a descrição.
+    let raw_line = lines[at + 1..].iter().copied().find(|l| !is_standalone_verdict(l))
+        .or_else(|| at.checked_sub(1).map(|i| lines[i]))?;
     let stripped = strip_description_label(raw_line).trim().trim_matches(['`', '"', '\'', '*']);
     let fitted = hangar_session_open_policy::fit_description_suggestion(stripped)?;
     Some((weak, fitted))
@@ -454,6 +451,7 @@ mod tests {
         assert_eq!(parse_auto_reply("Corrige a validação fraca\nboa"), Some((false, "Corrige a validação fraca".into())));
         assert_eq!(parse_auto_reply("Corrige a validação fraca do login\nfraca"), Some((true, "Corrige a validação fraca do login".into())));
         assert_eq!(parse_auto_reply("Descrição sem veredito explícito"), None, "ausência de veredito nunca vira forte");
+        assert_eq!(parse_auto_reply("Aqui está:\nboa\nCorrige o login do app"), Some((false, "Corrige o login do app".into())), "preâmbulo não vira descrição");
         assert_eq!(parse_auto_reply("boa"), None);
         assert_eq!(parse_auto_reply(""), None);
     }
