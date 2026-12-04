@@ -76,6 +76,10 @@ pub trait TerminalServices: Send + Sync {
     fn transcript_mark<'a>(&'a self) -> ServiceFuture<'a, Option<u64>> { Box::pin(async { Ok(None) }) }
     /// O Claude pôs `text` na fila dele depois de `mark`, ou seja, aceitou o Enter.
     fn transcript_enqueued<'a>(&'a self, _mark: u64, _text: &'a str) -> ServiceFuture<'a, bool> { Box::pin(async { Ok(false) }) }
+    /// Como `transcript_enqueued`, mas exigindo timestamp da linha >= `since` (epoch s do handoff da publicação).
+    fn transcript_enqueued_after<'a>(&'a self, mark: u64, _since: f64, text: &'a str) -> ServiceFuture<'a, bool> {
+        self.transcript_enqueued(mark, text)
+    }
     /// Os hooks `UserPromptSubmit` começaram para `text` depois de `since` (epoch): o Claude passou da
     /// recusa dele e só um hook ainda pode barrar, o que o transcript mostra como erro.
     fn prompt_started<'a>(&'a self, _since: f64, _text: &'a str) -> ServiceFuture<'a, bool> { Box::pin(async { Ok(false) }) }
@@ -106,15 +110,26 @@ pub(crate) fn prompt_sha1(text: &str) -> String { sha1_smol::Sha1::from(text.tri
 /// só esvazia depois deles. Com turno em curso é o `enqueue` com `content`; parado, o `enqueue` vem sem
 /// texto e a prova é a linha `user` com o texto, gravada logo em seguida.
 pub(crate) fn enqueued_since(path: &std::path::Path, mark: u64, text: &str) -> bool {
+    enqueued_since_after(path, mark, None, text)
+}
+
+/// Como `enqueued_since`, mas quando `min_ts` é `Some`, exige timestamp ISO da linha >= `min_ts` (handoff),
+/// impedindo que um envio manual do dono gravado antes do handoff prove a publicação do plugin.
+pub(crate) fn enqueued_since_after(path: &std::path::Path, mark: u64, min_ts: Option<f64>, text: &str) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else { return false };
     if file.seek(SeekFrom::Start(mark)).is_err() { return false; }
     let mut tail = Vec::new();
     if file.take(4 << 20).read_to_end(&mut tail).is_err() { return false; }
     let want = compact(text);
+    let min_ms = min_ts.map(|ts| (ts * 1000.0).floor() / 1000.0);
     String::from_utf8_lossy(&tail).lines().any(|line| {
         if !line.contains("\"enqueue\"") && !line.contains("\"user\"") { return false; }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return false };
+        if let Some(min_s) = min_ms {
+            let Some(ts) = v["timestamp"].as_str().and_then(hangar_transcript::ts_of_iso) else { return false };
+            if ts < min_s { return false; }
+        }
         let written = match v["type"].as_str() {
             Some("queue-operation") if v["operation"] == "enqueue" => v["content"].as_str().map(str::to_owned),
             Some("user") => match &v["message"]["content"] {
@@ -1190,7 +1205,7 @@ impl TerminalDriver {
                         continue;
                     };
                     let proof_since = dispatched_at.max(since);
-                    let code = if let Some(mark) = mark && self.services.transcript_enqueued(mark, text).await.unwrap_or(false) { "plugin_enqueued" }
+                    let code = if let Some(mark) = mark && self.services.transcript_enqueued_after(mark, proof_since, text).await.unwrap_or(false) { "plugin_enqueued" }
                         else if self.services.prompt_started(proof_since, text).await.unwrap_or(false) { "prompt_started" }
                         else { continue };
                     drop(publish);
@@ -1919,6 +1934,23 @@ mod enqueued_tests {
     fn a_tool_result_with_the_same_text_proves_nothing() {
         let file = transcript(&[r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"oi"}]}}"#]);
         assert!(!enqueued_since(file.path(), 0, "oi"));
+    }
+
+    #[test]
+    fn enqueued_since_after_rejects_owner_entry_before_handoff_and_accepts_after() {
+        let handoff = hangar_transcript::ts_of_iso("2026-10-14T22:13:09.600Z").unwrap();
+        let before_only = transcript(&[
+            r#"{"type":"user","timestamp":"2026-10-14T22:13:09.570Z","message":{"role":"user","content":"mesmo texto"}}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"mesmo texto"}"#,
+        ]);
+        assert!(!super::enqueued_since_after(before_only.path(), 0, Some(handoff), "mesmo texto"),
+            "linha anterior ao handoff ou sem timestamp não prova entrega");
+        let after = transcript(&[
+            r#"{"type":"user","timestamp":"2026-10-14T22:13:09.570Z","message":{"role":"user","content":"mesmo texto"}}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","timestamp":"2026-10-14T22:13:09.600Z","content":"mesmo texto"}"#,
+        ]);
+        assert!(super::enqueued_since_after(after.path(), 0, Some(handoff), "mesmo texto"),
+            "linha gravada no instante do handoff ou depois prova entrega");
     }
 }
 #[cfg(all(test, windows))]

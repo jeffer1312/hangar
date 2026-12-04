@@ -544,7 +544,9 @@ impl Store {
                     let (result, rx) = watch::channel(None);
                     let waiter = s.waiter.as_mut().ok_or_else(unavailable)?;
                     if !waiter.send(payload) { return Ok(PluginReply::NotWritten); }
-                    let dispatched_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                    let dispatched_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |d| (d.as_millis() as f64) / 1000.0);
                     s.publication = Some(Publication { receipt, mode: request.mode, result, deadline, handed: false, poll_id: waiter.id, dispatched_at });
                     break (rx, deadline);
                 }

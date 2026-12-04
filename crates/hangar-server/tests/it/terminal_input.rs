@@ -462,6 +462,51 @@ async fn terminal_input_plugin_user_never_accepts_owner_prompt_before_handoff() 
  assert!(matches!(outcome,NoKeysOutcome::Fallback { allow_plugin: false }),"não aceita antes do handoff");
  assert!(io.writes().is_empty());
 }
+#[tokio::test(start_paused = true)]
+async fn terminal_input_plugin_user_transcript_proof_ignores_entry_written_between_mark_and_handoff() {
+ // Mesmo depois de o handoff acontecer (`publication_dispatched_at = Some(handoff)`), uma entrada
+ // gravada pelo dono no intervalo entre `mark` e `handoff` não pode satisfazer `transcript_enqueued_after`.
+ struct BetweenMarkAndHandoff { inner: Services, release: Arc<tokio::sync::Notify>, handoff: f64, owner_entry_ts: f64, seen_since: Mutex<Vec<f64>> }
+ impl TerminalServices for BetweenMarkAndHandoff {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn publish<'a>(&'a self, _: &'a TerminalBinding, _: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+   let release = self.release.clone();
+   Box::pin(async move { release.notified().await; Ok(PluginReply::Unavailable) })
+  }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+  fn transcript_mark<'a>(&'a self) -> ServiceFuture<'a, Option<u64>> { Box::pin(async { Ok(Some(10)) }) }
+  fn publication_dispatched_at<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, Option<f64>> {
+   let handoff = self.handoff;
+   Box::pin(async move { Ok(Some(handoff)) })
+  }
+  fn transcript_enqueued_after<'a>(&'a self, _mark: u64, since: f64, _text: &'a str) -> ServiceFuture<'a, bool> {
+   self.seen_since.lock().unwrap().push(since);
+   let ok = self.owner_entry_ts >= since;
+   Box::pin(async move { Ok(ok) })
+  }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let release=Arc::new(tokio::sync::Notify::new());
+ let handoff = 4_000_000_000.600;
+ let services=Arc::new(BetweenMarkAndHandoff { inner: Services::new(), release: release.clone(), handoff, owner_entry_ts: 4_000_000_000.570, seen_since: Mutex::new(vec![]) });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ let initial=services.inner.facts.lock().unwrap().clone();
+ let drv=driver(io.clone(),services.clone());
+ let mut fut=Box::pin(drv.prompt_without_keys("mesmo texto","op-between",initial));
+ let (outcome, _) = tokio::join!(
+  &mut fut,
+  async {
+   tokio::task::yield_now().await;
+   tokio::time::advance(Duration::from_millis(30)).await;
+   tokio::task::yield_now().await;
+   release.notify_one();
+  }
+ );
+ let seen = services.seen_since.lock().unwrap().clone();
+ assert!(!seen.is_empty() && seen.iter().all(|&s| s >= handoff), "transcript_enqueued_after recebeu o timestamp do handoff");
+ assert!(matches!(outcome,NoKeysOutcome::Fallback { allow_plugin: false }),"entrada anterior ao handoff não aceita a publicação");
+}
 #[test]
 fn terminal_input_review_matches_per_question_not_cross_question_substrings() {
  let a=vec![option_answer(0,"first"),option_answer(1,"second")];
