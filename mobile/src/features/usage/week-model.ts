@@ -63,7 +63,8 @@ export function weekPace(account: CostsWeekAccount, now: number): WeekPace {
   const elapsed = read - account.inicio_ts;
   if (elapsed < 3600 || account.pct <= 0) return { rate: null, full: null, final: null };
   const rate = account.pct / (elapsed / DAY);
-  const full = read + Math.max(0, 100 - account.pct) / rate * DAY;
+  // Leitura velha com ritmo alto daria uma data já passada: o mais cedo é agora.
+  const full = Math.max(now, read + Math.max(0, 100 - account.pct) / rate * DAY);
   if (full < account.reset_ts) return { rate, full, final: null };
   return { rate, full: null, final: Math.round(account.pct + rate * Math.max(0, account.reset_ts - read) / DAY) };
 }

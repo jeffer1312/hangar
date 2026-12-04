@@ -57,10 +57,11 @@ struct Pace {
 
 /// Sem ritmo com a % zerada ou com menos de 1 h de semana: a divisão daria qualquer coisa. A previsão parte da leitura,
 /// não de agora: a % é a daquele instante, e uma leitura velha deslocaria a data.
-fn pace(pct: f64, start: f64, read: f64, reset: f64) -> Option<Pace> {
+fn pace(pct: f64, start: f64, read: f64, now: f64, reset: f64) -> Option<Pace> {
     if pct <= 0. || read - start < 3600. { return None; }
     let per_day = pct / ((read - start) / 86400.);
-    let full = read + (100. - pct).max(0.) / per_day * 86400.;
+    // Leitura velha com ritmo alto daria uma data já passada: o mais cedo é agora.
+    let full = (read + (100. - pct).max(0.) / per_day * 86400.).max(now);
     Some(Pace { per_day, full: (full < reset).then_some(full), at_reset: (pct + per_day * (reset - read).max(0.) / 86400.).round() })
 }
 
@@ -87,7 +88,7 @@ impl Week {
         let history = a["historico"].as_array().into_iter().flatten()
             .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect();
         let color = if pct >= 80. { theme::danger() } else if pct >= 50. { theme::warning() } else { theme::success() };
-        Week { key, pct, start, reset, read, now, history, pace: pace(pct, start, read, reset), color }
+        Week { key, pct, start, reset, read, now, history, pace: pace(pct, start, read, now, reset), color }
     }
 }
 
@@ -449,13 +450,15 @@ mod tests {
     fn the_pace_says_when_it_runs_out_or_where_it_ends() {
         let day = 86400.;
         // 70% em 2,6 dias: ~27%/dia chega a 100% ~1,1 dia depois, antes da renovação.
-        let p = pace(70., 0., 2.6 * day, 7. * day).unwrap();
+        let p = pace(70., 0., 2.6 * day, 2.6 * day, 7. * day).unwrap();
         assert!((p.per_day - 26.9).abs() < 0.1);
         assert!(p.full.is_some_and(|t| (t / day - 3.71).abs() < 0.01));
         // 20% em 3 dias não chega a 100%: termina perto de 47%.
-        let p = pace(20., 0., 3. * day, 7. * day).unwrap();
+        let p = pace(20., 0., 3. * day, 3. * day, 7. * day).unwrap();
         assert_eq!((p.full, p.at_reset), (None, 47.));
-        assert_eq!(pace(0., 0., 3. * day, 7. * day), None);
-        assert_eq!(pace(10., 0., 1800., 7. * day), None);
+        assert_eq!(pace(0., 0., 3. * day, 3. * day, 7. * day), None);
+        assert_eq!(pace(10., 0., 1800., 1800., 7. * day), None);
+        // Leitura de 2 dias com a previsão já vencida: nunca antes de agora.
+        assert_eq!(pace(90., 0., 3. * day, 5. * day, 7. * day).and_then(|p| p.full), Some(5. * day));
     }
 }

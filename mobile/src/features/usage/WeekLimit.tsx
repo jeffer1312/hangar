@@ -139,7 +139,8 @@ export function WeekSummary({ account, now, machines }: { account: CostsWeekAcco
   const source = sourceName(account.provedor);
   const rate = pace.rate === null ? '' : number(pace.rate);
   // Dia e hora saem do mesmo horário arredondado: 23h40 de sábado vira "dom, ~00h", nunca "sáb, ~00h".
-  const fullAt = pace.full === null ? 0 : Math.round(pace.full / 3600) * 3600;
+  const rounded = pace.full === null ? 0 : Math.round(pace.full / 3600) * 3600;
+  const fullAt = pace.full !== null && rounded >= account.reset_ts ? pace.full : rounded;
   return <Panel title={m.custos_limite_conta({ conta: account.label || source })} icon="Gauge">
     <View style={{ alignSelf: 'flex-start', paddingHorizontal: SPACE[2], paddingVertical: SPACE[0.5], borderRadius: RADIUS.full, backgroundColor: c.hover }}>
       <Small>{`${source} · ${machines}`}</Small>
@@ -269,6 +270,7 @@ export function WeekWorth({ account, cash, now }: { account: CostsWeekAccount; c
   const { pct } = account;
   const { total, rows } = spendRows(account.uso);
   const pace = weekPace(account, now);
+  if (rows.length === 0) return null;
   const one = total / pct;
   const free = Math.max(0, 100 - pct);
   const perPoint = pace.rate === null ? null : DAY / pace.rate;

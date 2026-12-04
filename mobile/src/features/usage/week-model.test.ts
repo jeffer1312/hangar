@@ -43,6 +43,8 @@ describe('limite semanal', () => {
     // Leitura de 6 h atrás: a data sai da leitura, não de agora.
     const stale = weekPace(account({ lido_ts: now - 0.25 * DAY, inicio_ts: now - 2.75 * DAY }), now);
     expect(stale.full! - (now - 0.25 * DAY)).toBeCloseTo(30 / 28 * DAY);
+    // Leitura de 2 dias com a previsão já vencida: nunca antes de agora.
+    expect(weekPace(account({ pct: 90, lido_ts: now - 2 * DAY, inicio_ts: now - 5 * DAY }), now).full).toBe(now);
   });
   it('curva começa em 0 no início da semana e termina no ponto atual', () => {
     const start = now - 2.5 * DAY;
