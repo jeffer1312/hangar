@@ -91,9 +91,9 @@ pub fn onboarding_complete(account: &Account, home: &Path) -> bool {
 }
 
 /// Encerra o login da conta pelo método logout do ACP. Ok(false) quando o agy recusou ou não respondeu.
-pub fn logout(program: &Path, cwd: &Path, env: &ProcessEnv, limit: Duration) -> std::io::Result<bool> {
+pub fn logout(program: &Path, cwd: &Path, account: &Account, env: &ProcessEnv, limit: Duration) -> std::io::Result<bool> {
     let mut cmd = command(program, cwd, env);
-    cmd.arg("acp").stdin(Stdio::piped()).stderr(Stdio::null());
+    cmd.arg("acp").args(account.acp_args()).stdin(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.spawn()?;
     let mut stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("stdout"))?;

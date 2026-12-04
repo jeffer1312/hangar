@@ -301,12 +301,20 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                         "não consegui confirmar a conta da sessão '{creator}' — escolha a conta (`conta` no MCP, `--conta` no hangar-send)")))?;
                     source = AccountSource::Inherited;
                 }
+                // Para o Antigravity: a conta Google da criadora Antigravity.
+                if config_dir.is_none() && provider == AgentProvider::Antigravity && info.provider == AgentProvider::Antigravity {
+                    config_dir = info.config_dir.clone().map_err(|()| OpenError::new(409, "erro_conta_criadora", format!(
+                        "não consegui confirmar a conta da sessão '{creator}' — escolha a conta (`conta` no MCP, `--conta` no hangar-send)")))?;
+                    source = AccountSource::Inherited;
+                }
                 // Para o Codex: a conta Codex da criadora Codex.
                 if provider == AgentProvider::Codex && codex_account.is_none() && info.provider == AgentProvider::Codex {
                     codex_account = Some(info.codex_account.clone().unwrap_or_else(|| "default".into()));
                     source = AccountSource::Inherited;
                 }
-                if headless.is_none() && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && !request.read_only {
+                // A conta adicional do Antigravity já decide sem terminal: a superfície da criadora não conta.
+                let agy_extra = provider == AgentProvider::Antigravity && config_dir.is_some();
+                if headless.is_none() && !agy_extra && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && !request.read_only {
                     headless = Some(info.headless);
                 }
                 // O 1º recado de uma criadora em bypass para uma irmã em Manual fica retido no receptor.
@@ -395,8 +403,10 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         }
     }
 
+    // A conta adicional do Antigravity só existe sem terminal: escolher a conta já decide a superfície.
     let headless = headless.unwrap_or_else(|| {
-        !request.read_only && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && facts.defaults().headless
+        !request.read_only && ((provider == AgentProvider::Antigravity && config_dir.is_some())
+            || (matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && facts.defaults().headless))
     });
     // Pedido explícito de `manual` no Antigravity com terminal: ele abriria em `auto`, que roda comando sem perguntar.
     if asked_manual && !headless {
@@ -739,10 +749,10 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
     };
     // No Antigravity a pasta é a conta Google (`GEMINI_HOME`), não uma conta Claude.
     if provider == AgentProvider::Antigravity {
-        // O `agy` grava os dados em `~/.gemini` mesmo com o `GEMINI_HOME` de outra pasta (com e sem terminal): só a conta padrão.
-        if config_dir.is_some() {
+        // O `agy` com terminal só lê `~/.gemini`; a pasta de outra conta só chega ao `agy acp` (`--gemini-dir`).
+        if config_dir.is_some() && !headless {
             return Err(OpenError::new(409, "erro_conta_antigravity_adicional",
-                "o Antigravity só usa a conta padrão (a do ~/.gemini); abra sem escolher conta"));
+                "a conta adicional do Antigravity só abre sem terminal; com terminal, abra sem escolher conta"));
         }
         if let Some(dir) = config_dir && !hangar_antigravity::paths::is_account_dir(std::path::Path::new(dir)) {
             return Err(OpenError::new(400, "erro_config_dir_invalido", "config_dir invalido"));

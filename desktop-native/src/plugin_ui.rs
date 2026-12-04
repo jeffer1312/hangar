@@ -12,6 +12,10 @@ use serde_json::{json, Value};
 use crate::{conversation::{Task, TaskStatus}, theme};
 
 mod btw;
+mod panel;
+mod strip;
+mod style;
+
 pub mod presentation;
 
 /// Medidas dos mods são em células de terminal; estas são as da fonte mono de 12 px.
@@ -452,6 +456,8 @@ fn tracks_hover(v: &Value) -> bool {
 
 /// Ids de trecho que a árvore desenhada no lugar pode ter no conjunto de hover.
 fn tracked(site: &str, path: &mut String, v: &Value, out: &mut HashSet<String>) {
+    if site == BAND_SITE && strip::parse_direct(v).is_some() { return; }
+    if site != BAND_SITE && path.is_empty() && panel::parse(v).is_some() { return; }
     if tracks_hover(v) { out.insert(format!("{site}{path}")); }
     for (i, k) in children(v).iter().enumerate() {
         let len = path.len();
@@ -724,14 +730,20 @@ fn tabs(panes: &[Value], active: &str, view: &View) -> AnyElement {
     let row = div().id("plg-tabs").flex().flex_row().items_center().gap_1().flex_1().min_w_0().overflow_x_scroll().track_scroll(view.tabs_scroll)
         .children(panes.iter().map(|p| {
             let id = p["id"].as_str().unwrap_or("").to_owned();
-            let title = p["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&id).to_owned();
+            let meta = panel::tab_meta(&p["tree"]);
+            let title = meta.as_ref().and_then(|m| m.label.clone())
+                .or_else(|| p["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
+                .unwrap_or_else(|| id.clone());
+            let badge = meta.and_then(|m| m.badge).map(|b| panel::render_tab_badge(&b));
             let on = id == active;
             let tab = div().id(SharedString::from(format!("plg-tab-{id}"))).flex_shrink_0().max_w(px(TAB_MAX_CELLS * CELL_W))
+                .flex().flex_row().items_center().gap(px(6.))
                 .font_family(theme::SANS).text_sm().px_3().py_2().border_b_2()
                 .border_color(if on { theme::accent() } else { transparent_black() })
                 .when(on, |el| el.text_color(theme::text()).font_weight(FontWeight::SEMIBOLD))
                 .when(!on, |el| el.text_color(theme::muted()).cursor_pointer().hover(|el| el.text_color(theme::text()).bg(theme::raised())))
-                .child(div().min_w_0().truncate().child(title));
+                .child(div().min_w_0().truncate().child(title))
+                .children(badge);
             match (!on).then(|| view.show.clone()) {
                 Some(show) => tab.on_click(move |_, window, cx| show(&id, window, cx)).into_any_element(),
                 None => tab.into_any_element(),
@@ -749,13 +761,25 @@ pub fn panes(panes: &[Value], active: Option<&str>, view: &View, max_h: f32) -> 
     if id == btw::SITE && pane["data"].is_object() {
         return btw::panel(pane, view, max_h, (panes.len() > 1).then(|| tabs(panes, &id, view)));
     }
+    let parsed_panel = panel::parse(&pane["tree"]);
     let header = if panes.len() > 1 { tabs(panes, &id, view) } else {
-        let title = pane["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(&id).to_owned();
+        let fallback_meta = parsed_panel.is_none().then(|| panel::tab_meta(&pane["tree"])).flatten();
+        let meta = parsed_panel.as_ref().map(|spec| &spec.tab).or(fallback_meta.as_ref());
+        let title = meta.and_then(|m| m.label.clone())
+            .or_else(|| pane["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
+            .unwrap_or_else(|| id.clone());
+        let badge = meta.and_then(|m| m.badge.as_ref()).map(panel::render_tab_badge);
         div().h(px(44.)).flex_shrink_0().px_3().border_b_1().border_color(theme::border()).flex().items_center().justify_between().gap_2()
-            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().min_w_0().flex().flex_row().items_center().gap(px(6.))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(badge))
             .children(minimize_control(&id, view)).into_any_element()
     };
     let c = Ctx { site: &id, view, place: pane["columns"].as_f64(), links: Default::default() };
+    let body = match &parsed_panel {
+        Some(spec) => panel::render(spec, &id, &pane["tree"], pane["plugin"].as_str(), view),
+        None => node(&pane["tree"], &c, &Spot::root()),
+    };
     // Recorta o que passa da largura: no gpui, filho maior que a coluna desenha por cima do vizinho.
     Some(div().font_family(theme::SANS).text_size(px(13.)).line_height(px(20.)).text_color(theme::text())
         .rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::inset())
@@ -763,7 +787,7 @@ pub fn panes(panes: &[Value], active: Option<&str>, view: &View, max_h: f32) -> 
         .child(header)
         .child(div().id(SharedString::from(format!("plg-body-{id}"))).relative().flex_1().min_h_0().p_4().overflow_y_scroll()
             .when_some(view.body_scrolls.and_then(|scrolls| scrolls.get(&id)), |el, scroll| el.track_scroll(scroll))
-            .child(node(&pane["tree"], &c, &Spot::root())))
+            .child(body))
         .into_any_element())
 }
 
@@ -1016,6 +1040,9 @@ fn box_background(p: &Value, place: Hsla) -> Option<Hsla> {
 /// `Box` do Ink em flexbox do gpui. O padrão do Ink é linha, não coluna.
 fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if p["display"] == "none" { return div().into_any_element(); }
+    if c.site == BAND_SITE && let Some(spec) = strip::parse_direct(v) {
+        return strip::render(&spec, v, c.view, &c.spot(at));
+    }
     let kids = children(v);
     let has_raster = raster_row(v).is_some();
     let mut el = div().flex().min_w_0()
@@ -1050,8 +1077,17 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
         el = if fills_place(p["width"].as_f64(), c.place) { el.w_full() } else { el.w_full().max_w(px(w)) };
     }
     if let Some(w) = cols(&p["minWidth"]) { el = el.min_w(px(w)); }
+    let strip_column = c.site == BAND_SITE
+        && matches!(p["flexDirection"].as_str(), Some("column" | "column-reverse"))
+        && kids.iter().any(|k| strip::parse_direct(k).is_some());
+    let static_hidden = |k: &Value| k["type"] == "engine" || (k["props"]["display"] == "none" && own_hover(k).is_none());
+    let visible_kids = kids.iter().filter(|k| !static_hidden(k)).count();
     if let Some(g) = cols(&first(p, &["columnGap", "gap"])) { el = el.gap_x(px(g)); }
-    if let Some(g) = lines(&first(p, &["rowGap", "gap"])) { el = el.gap_y(px(g)); }
+    if let Some(g) = lines(&first(p, &["rowGap", "gap"])) {
+        el = el.gap_y(px(g));
+    } else if strip_column && visible_kids > 1 {
+        el = el.gap_y(px(8.));
+    }
     if let Some(v) = lines(&first(p, &["paddingTop", "paddingY", "padding"])) { el = el.pt(px(v)); }
     if let Some(v) = lines(&first(p, &["paddingBottom", "paddingY", "padding"])) { el = el.pb(px(v)); }
     if let Some(v) = cols(&first(p, &["paddingLeft", "paddingX", "padding"])) { el = el.pl(px(v)); }
@@ -1080,16 +1116,19 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     // Linha de texto logo abaixo de um Raster (os rótulos sob os traços da barra de progresso)
     // segue a escala dele; sem isso o Raster cabe na coluna estreita e os rótulos saem do lugar.
     // Linha com hover fica no desenho comum, o único que aplica o hover.
-    let el = el.children(kids.iter().enumerate().map(|(i, k)| {
+    let el = el.children(kids.iter().enumerate().filter_map(|(i, k)| {
+        if strip_column && static_hidden(k) {
+            return None;
+        }
         let at = at.child(i, lit);
         let child = match i.checked_sub(1).filter(|_| text_row(k) && !wants_hover(k)).and_then(|j| raster_row(&kids[j])) {
             Some(frame) => aligned_row(k, frame, c, &at),
             None => node(k, c, &at),
         };
         let row = matches!(p["flexDirection"].as_str(), None | Some("row"));
-        if c.site == BAND_SITE && row && i > 0 && contains_settings_button(k) {
+        Some(if c.site == BAND_SITE && row && i > 0 && contains_settings_button(k) {
             div().ml_auto().flex().flex_shrink_0().child(child).into_any_element()
-        } else { child }
+        } else { child })
     }));
     // Escopo e cartão absoluto avisam o app do ponteiro: o cartão conta como parte do escopo que o contém.
     let id = c.spot(at);
@@ -1959,5 +1998,191 @@ mod tests {
         assert_eq!(input_kind(&InputEvent::PressEnter { secondary: false, shift: false }), Some("submit"));
         assert_eq!(input_kind(&InputEvent::Focus), None);
         assert_eq!(input_kind(&InputEvent::Blur), None);
+    }
+
+    #[test]
+    fn strip_contract_parses_row_and_alert_and_falls_back_on_invalid_or_empty() {
+        let strip_payload = json!({
+            "lead": { "label": "ITEM-42", "mono": true, "button_key": "mod-open", "pane_prefix": "mod-" },
+            "groups": [{
+                "label": "repo-a",
+                "badges": [
+                    { "text": "2 threads", "tone": "warn", "icon": "dot", "pane_id": "mod-review", "button_key": "mod-open" },
+                    { "text": "Testes 3/6", "tone": "info", "icon": "spinner", "pane_id": "mod-ci" }
+                ]
+            }],
+            "badges": [{ "text": "1 build", "tone": "warn", "icon": "dot" }],
+            "note": "dados salvos",
+            "actions": [
+                { "label": "Novidade", "tone": "info", "icon": "sparkle", "button_key": "mod-news" },
+                { "label": "Configuração", "icon": "settings", "icon_only": true, "button_key": "mod-settings" },
+                { "label": "Atualizar", "icon": "desconhecido", "icon_only": true, "button_key": "mod-refresh" }
+            ]
+        });
+        let host = json!({
+            "type": "Box",
+            "props": { "flexDirection": "row" },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::strip::STRIP_META_PREFIX, strip_payload), "display": "none" } },
+                { "type": "Button", "props": { "key": "mod-open", "plain": true, "label": "▸ ITEM-42" }, "press": { "plugin": "mod-a" } }
+            ]
+        });
+
+        let parsed = super::strip::parse_direct(&host).expect("marcador válido deve ser lido");
+        assert_eq!(parsed.lead.as_ref().map(|l| l.label.as_str()), Some("ITEM-42"));
+        assert_eq!(parsed.groups.len(), 1);
+        assert_eq!(parsed.groups[0].badges.len(), 2);
+        assert_eq!(parsed.badges.len(), 1);
+        assert_eq!(parsed.note.as_deref(), Some("dados salvos"));
+        assert_eq!(parsed.actions.len(), 3);
+        assert!(parsed.actions[1].icon_only);
+        assert!(!parsed.actions[2].icon_only, "ícone desconhecido degrada para mostrar rótulo");
+
+        // Wrapper que contém nó `engine` (`{next}`) não pode ser engolido pelo strip.
+        let wrapper_with_engine = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::strip::STRIP_META_PREFIX, strip_payload), "display": "none" } },
+                { "type": "engine", "ref": 1 }
+            ]
+        });
+        assert!(super::strip::parse_direct(&wrapper_with_engine).is_none());
+
+        let alert_host = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::strip::STRIP_META_PREFIX, json!({
+                    "alert": {
+                        "tone": "err",
+                        "title": "Login expirado",
+                        "subtitle": "Renove no navegador",
+                        "actions": [{ "label": "Fazer login", "variant": "primary", "button_key": "auth-login" }]
+                    }
+                })), "display": "none" } }
+            ]
+        });
+        let parsed_alert = super::strip::parse_direct(&alert_host).expect("alerta válido deve ser lido");
+        let alert = parsed_alert.alert.expect("alerta presente");
+        assert_eq!(alert.title, "Login expirado");
+        assert_eq!(alert.actions.len(), 1);
+
+        // Marcador inválido ou vazio volta para o fallback Ink.
+        let invalid = json!({
+            "type": "Box",
+            "children": [{ "type": "Box", "props": { "key": format!("{}not-json", super::strip::STRIP_META_PREFIX), "display": "none" } }]
+        });
+        assert!(super::strip::parse_direct(&invalid).is_none());
+
+        let empty = json!({
+            "type": "Box",
+            "children": [{ "type": "Box", "props": { "key": format!("{}{}", super::strip::STRIP_META_PREFIX, json!({})), "display": "none" } }]
+        });
+        assert!(super::strip::parse_direct(&empty).is_none());
+
+        // strip_task_hosts preserva irmãos com hangar:strip:v1:.
+        let tasks = json!({
+            "type": "Box",
+            "children": [{
+                "type": "Box",
+                "props": { "key": format!("{}{}", super::TASKS_META_PREFIX, json!({
+                    "id": "t", "steps": [{ "id": "1", "title": "Passo", "status": "in_progress" }]
+                })), "display": "none" }
+            }]
+        });
+        let combined = json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": [tasks, host.clone()] });
+        let stripped = super::strip_task_hosts(&combined).expect("irmão com strip deve permanecer");
+        assert_eq!(stripped["children"], json!([host]));
+    }
+
+    #[test]
+    fn panel_contract_parses_blocks_tab_meta_and_depth_limit() {
+        let mut nested = json!({ "type": "text", "text": "profundo demais" });
+        for level in (0..=5).rev() {
+            nested = json!({ "type": "section", "title": format!("Nível {level}"), "open": true, "blocks": [nested] });
+        }
+        let payload = json!({
+            "tab_label": "Review",
+            "tab_badge": { "text": "2", "tone": "warn" },
+            "blocks": [
+                { "type": "header", "id": "PR #418", "id_mono": true, "kind": "org/repo-a", "title": "Expõe porta", "badge": { "text": "2 threads", "tone": "warn", "icon": "dot" } },
+                { "type": "kv", "items": [{ "label": "Pipeline", "badge": { "text": "rodando", "tone": "info", "icon": "spinner" } }] },
+                { "type": "section", "title": "Detalhes", "open": true, "button_key": "sec-1", "blocks": [
+                    { "type": "list", "items": [{ "prefix": "#1", "prefix_tone": "warn", "title": "Ajustar link", "meta": "tela inicial" }] },
+                    { "type": "steps", "items": [{ "label": "Testes", "state": "running", "duration": "1m 04s" }] }
+                ] },
+                nested,
+                { "type": "thread", "title": "src/a.ts:10", "title_mono": true, "open": true, "button_key": "th-1", "body": "Conferir nulo", "replies": [{ "author": "alice", "text": "Feito" }] },
+                { "type": "alert", "tone": "err", "title": "Teste falhou", "items": ["TestA"], "items_mono": true },
+                { "type": "actions", "items": [{ "label": "Abrir review", "variant": "primary", "icon": "external", "button_key": "open-review-0" }] },
+                { "type": "divider" },
+                { "type": "text", "text": "Observação", "muted": true }
+            ]
+        });
+        let tree = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::panel::PANEL_META_PREFIX, payload), "display": "none" } },
+                { "type": "Button", "props": { "key": "open-review-0", "label": "Abrir review" }, "press": { "plugin": "mod-a" } }
+            ]
+        });
+
+        let meta = super::panel::tab_meta(&tree).expect("metadados de aba presentes");
+        assert_eq!(meta.label.as_deref(), Some("Review"));
+        assert_eq!(meta.badge.as_ref().map(|b| b.text.as_str()), Some("2"));
+
+        let spec = super::panel::parse(&tree).expect("painel válido deve ser lido");
+        assert_eq!(spec.blocks.len(), 9);
+        // Profundidade acima do limite é cortada sem recursão infinita.
+        let mut cursor = &spec.blocks[3];
+        let mut depth = 0usize;
+        while let super::panel::PanelBlock::Section(sec) = cursor {
+            depth += 1;
+            if let Some(first) = sec.blocks.first() { cursor = first; } else { break; }
+        }
+        assert_eq!(depth, 5, "seção de nível 5 ainda entra sem filhos além do teto");
+
+        // Painel sem blocos cai de volta no fallback Ink.
+        let empty = json!({
+            "type": "Box",
+            "children": [{ "type": "Box", "props": { "key": format!("{}{}", super::panel::PANEL_META_PREFIX, json!({ "blocks": [] })), "display": "none" } }]
+        });
+        assert!(super::panel::parse(&empty).is_none());
+
+        // Botões ocultos, chaves duplicadas e subárvores misturando mods não resolvem controle.
+        let buttons_tree = json!({
+            "type": "Box",
+            "children": [
+                { "type": "Button", "props": { "key": "unico", "label": "Ok" }, "press": { "plugin": "mod-a" } },
+                { "type": "Button", "props": { "key": "dup", "label": "A" }, "press": { "plugin": "mod-a" } },
+                { "type": "Button", "props": { "key": "dup", "label": "B" }, "press": { "plugin": "mod-a" } },
+                { "type": "Button", "props": { "key": "outro", "label": "Z" }, "press": { "plugin": "mod-b" } },
+                { "type": "Box", "props": { "display": "none" }, "children": [
+                    { "type": "Button", "props": { "key": "oculto", "label": "X" }, "press": { "plugin": "mod-a" } }
+                ] }
+            ]
+        });
+        let scoped = super::style::ButtonIndex::collect(&buttons_tree, Some("mod-a"));
+        assert_eq!(scoped.control("unico"), Some(&Control { plugin: "mod-a".into(), key: "unico".into() }));
+        assert_eq!(scoped.control("dup"), None);
+        assert_eq!(scoped.control("outro"), None);
+        assert_eq!(scoped.control("oculto"), None);
+        let unscoped_mixed = super::style::ButtonIndex::collect(&buttons_tree, None);
+        assert_eq!(unscoped_mixed.control("unico"), None, "subárvore sem dono declarado misturando dois mods não aciona botões");
+
+        // Hover não fica retido em subárvore substituída por contrato estruturado.
+        let hovered_host = json!({
+            "type": "Box",
+            "props": { "key": "scope" },
+            "hover": { "bold": true },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::strip::STRIP_META_PREFIX, json!({ "note": "ok" })), "display": "none" } }
+            ]
+        });
+        let mut hovered = HashSet::from([super::BAND_SITE.to_owned()]);
+        keep_hovered(&mut hovered, &[(super::BAND_SITE, &hovered_host)]);
+        assert!(hovered.is_empty());
     }
 }

@@ -214,3 +214,11 @@ async fn a_refusal_is_an_error_with_the_stderr_tail() {
     let error = spawn(&mux, &machine(), &claude(Vec::new(), None)).await.unwrap_err();
     assert_eq!(error, SpawnError { code: "terminal_nao_criado", stderr: "duplicate session: s1".into() });
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn free_space_is_read_from_an_existing_dir_and_absent_for_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(crate::scope::free_mib(dir.path()).is_some_and(|mb| mb > 0), "{:?}", crate::scope::free_mib(dir.path()));
+    assert_eq!(crate::scope::free_mib(&dir.path().join("ausente")), None);
+}

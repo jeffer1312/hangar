@@ -30,13 +30,17 @@ struct Attempt {
     #[serde(rename = "saida")] tail: Option<Vec<String>>,
 }
 
-/// O painel do Antigravity, no lugar da lista enquanto existe (como o do Codex). Só a conta padrão entra: o `agy` com
-/// terminal ignora o `GEMINI_HOME` e grava o login de qualquer conta na pasta da padrão.
+/// O painel do Antigravity, no lugar da lista enquanto existe (como o do Codex): a padrão e as adicionais, que só abrem
+/// sessão sem terminal.
 pub(super) struct AgyFlow {
     /// A conta do login (`default`, ou a da linha que pediu); `None` = ainda em "Qual conta".
     account: Option<String>,
     code: Entity<InputState>,
     has_code: bool,
+    /// O nome da conta adicional nova, já no formato da pasta.
+    name: Entity<InputState>,
+    slug: String,
+    creating: bool,
     attempt: Option<Attempt>,
     /// O link da tentativa, só https e sem usuário.
     url: Option<String>,
@@ -77,6 +81,8 @@ pub(in crate::app) enum AgyReply {
     /// A resposta do código, pela tentativa a que ele foi.
     Code(String, Result<Value, Failure>),
     Cancelled(u64, Result<Value, Failure>),
+    /// A conta adicional criada: o login dela começa em seguida.
+    Created(u64, Result<Value, Failure>),
 }
 
 /// O id da rota de uma linha de `/api/credenciais` sem a lista do Antigravity: o nome da pasta adicional, senão a padrão.
@@ -182,6 +188,16 @@ impl Hangar {
     pub(super) fn start_agy(&mut self, account: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.accounts_busy() || self.api.is_none() { return; }
         let code = cx.new(|cx| InputState::new(window, cx).placeholder(tr("accounts_agy_code_placeholder")));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("accounts_agy_name_placeholder")));
+        let named = cx.subscribe_in(&name, window, |this: &mut Hangar, input, event: &InputEvent, _, cx| match event {
+            InputEvent::Change => {
+                let slug = super::actions::account_slug(&input.read(cx).value());
+                if let Some(flow) = this.accounts.antigravity.as_mut() { flow.slug = slug; }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.agy_create(cx),
+            _ => {}
+        });
         let coded = cx.subscribe_in(&code, window, |this: &mut Hangar, input, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 let filled = !input.read(cx).value().trim().is_empty();
@@ -192,21 +208,35 @@ impl Hangar {
             _ => {}
         });
         self.accounts.outcome = None;
-        self.accounts.antigravity = Some(AgyFlow { account: None, code, has_code: false, attempt: None, url: None,
+        self.accounts.antigravity = Some(AgyFlow { account: None, code, has_code: false, name, slug: String::new(), creating: false, attempt: None, url: None,
             busy: false, sending: false, sent: false, cancelling: false, failed: None, read_failed: false, error: None, copied: false, turn: 0, task: None,
-            _subscriptions: vec![coded] });
+            _subscriptions: vec![coded, named] });
         match account {
             Some(id) => self.agy_begin(id, cx),
-            // "Qual conta" mostra se a padrão já tem login.
+            // "Qual conta" mostra se cada conta já tem login.
             None if !self.accounts.agy.loading && self.accounts.agy.ok().is_none() => self.load_agy_accounts(cx),
             None => {}
         }
         cx.notify();
     }
 
+    /// "Criar e entrar": a pasta da conta adicional nasce no servidor e o login dela começa na resposta.
+    fn agy_create(&mut self, cx: &mut Context<Self>) {
+        if self.accounts.antigravity.as_ref().is_none_or(|f| f.busy || f.creating || f.cancelling || f.slug.is_empty()) { return; }
+        let Some((turn, api)) = self.agy_turn() else { return };
+        let done = self.agy_send();
+        let Some(flow) = self.accounts.antigravity.as_mut() else { return };
+        (flow.creating, flow.error) = (true, None);
+        let body = json!({"name": flow.slug.clone()});
+        flow.task = Some(self.runtime.spawn(async move {
+            done(AgyReply::Created(turn, api.server_send(reqwest::Method::POST, &["antigravity-contas"], Some(body), 30).await)).await
+        }));
+        cx.notify();
+    }
+
     /// Entrar: pede ao agy o login da conta.
     fn agy_begin(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.accounts.antigravity.as_ref().is_none_or(|f| f.busy || f.sending || f.cancelling || f.open_attempt().is_some()) { return; }
+        if self.accounts.antigravity.as_ref().is_none_or(|f| f.busy || f.creating || f.sending || f.cancelling || f.open_attempt().is_some()) { return; }
         let Some((turn, api)) = self.agy_turn() else { return };
         let done = self.agy_send();
         let Some(flow) = self.accounts.antigravity.as_mut() else { return };
@@ -256,7 +286,7 @@ impl Hangar {
 
     /// Cancelar: fecha a tentativa aberta no servidor antes de sair; sem tentativa, só fecha o painel.
     fn agy_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(flow) = self.accounts.antigravity.as_ref().filter(|f| !f.busy && !f.cancelling) else { return };
+        let Some(flow) = self.accounts.antigravity.as_ref().filter(|f| !f.busy && !f.creating && !f.cancelling) else { return };
         let Some((id, attempt)) = flow.open_attempt() else { return self.agy_close(window, cx) };
         let Some((turn, api)) = self.agy_turn() else { return };
         let done = self.agy_send();
@@ -270,7 +300,7 @@ impl Hangar {
 
     /// Fechar: o painel sai e a lista relida mostra a conta como o servidor a vê.
     fn agy_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.accounts.antigravity.as_ref().is_some_and(|f| f.busy || f.cancelling) { return; }
+        if self.accounts.antigravity.as_ref().is_some_and(|f| f.busy || f.creating || f.cancelling) { return; }
         self.accounts.antigravity = None;
         self.load_accounts(false, cx);
         self.root_focus.focus(window, cx);
@@ -372,6 +402,19 @@ impl Hangar {
                     Err(error) => flow.error = Some(if error.uncertain { tr("accounts_login_stop_uncertain") } else { agy_failure(&error) }),
                 }
             }
+            AgyReply::Created(turn, result) => {
+                let Some(flow) = self.agy_flow(turn) else { return };
+                (flow.creating, flow.task) = (false, None);
+                match result.map(|v| v.get("id").and_then(Value::as_str).map(str::to_owned)) {
+                    Ok(Some(id)) => self.agy_begin(id, cx),
+                    Ok(None) => flow.error = Some(tr("invalid_response")),
+                    // Sem resposta a pasta pode ter nascido: a lista relida mostra, e criar de novo responde "já existe".
+                    Err(error) => {
+                        flow.error = Some(if error.uncertain { tr("delivery_uncertain") } else { agy_failure(&error) });
+                        if error.uncertain { self.load_agy_accounts(cx); }
+                    }
+                }
+            }
         }
     }
 
@@ -443,25 +486,49 @@ impl Hangar {
                 .child(footer().when(f.read_failed, |el| el.child(Button::new("accounts-agy-reread").outline().small()
                         .label(tr("accounts_retry")).on_click(cx.listener(|this, _, _, cx| this.agy_poll(cx)))))
                     .child(cancel).child(send))
-                .child(terms));
+                .when(f.account.as_deref().is_none_or(|id| id == "default"), |el| el.child(terms)));
         }
 
-        // "Qual conta": só a padrão, a que o agy já usa nesta máquina.
+        // "Qual conta": a padrão, a que o agy já usa nesta máquina, as adicionais e uma nova.
         let list = self.accounts.agy.ok();
         let default = list.and_then(|l| l.accounts.iter().find(|a| a.default));
+        let extras: Vec<AgyAccount> = list.map(|l| l.accounts.iter().filter(|a| !a.default).cloned().collect()).unwrap_or_default();
         let missing = list.is_some_and(|l| !l.installed);
+        let locked = f.busy || f.creating || missing;
         let dot = |on: bool| div().size(px(8.)).flex_shrink_0().rounded_full().bg(if on { theme::success() } else { theme::faint() });
         let choice = |content: Div| div().px(px(12.)).py(px(10.)).rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::inset())
             .flex().items_center().gap(px(10.)).child(content);
         let default_signed = default.and_then(|a| a.signed_in) == Some(true);
         let default_row = choice(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).child(dot(default_signed)).child(agy_logo(22.))
                 .child(div().min_w_0().whitespace_normal().text_size(px(13.)).child(tr("accounts_agy_default_choice"))))
-            .child(Button::new("accounts-agy-default").outline().small().label(tr("accounts_agy_sign_in")).disabled(f.busy || missing)
+            .child(Button::new("accounts-agy-default").outline().small().label(tr("accounts_agy_sign_in")).disabled(locked)
                 .on_click(cx.listener(|this, _, _, cx| this.agy_begin("default".into(), cx))));
+        let extra_rows = extras.into_iter().map(|account| {
+            let id = account.id.clone();
+            choice(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).child(dot(account.signed_in == Some(true))).child(agy_logo(22.))
+                    .child(div().min_w_0().truncate().text_size(px(13.)).child(account.id.clone())))
+                .child(Button::new(SharedString::from(format!("accounts-agy-extra-{}", account.id))).outline().small()
+                    .label(tr("accounts_agy_sign_in")).disabled(locked)
+                    .on_click(cx.listener(move |this, _, _, cx| this.agy_begin(id.clone(), cx))))
+        });
+        let hint = if f.slug.is_empty() { tr("agy_extra_headless_only") } else {
+            format!("{} {}", tr("accounts_agy_folder").replace("{slug}", &f.slug), tr("agy_extra_headless_only"))
+        };
+        let create = div().flex().flex_col().gap(px(8.))
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr("accounts_agy_new_choice")))
+            .child(div().flex().items_center().gap(px(8.))
+                .child(div().flex_1().min_w_0().max_w(px(320.)).child(Input::new(&f.name).disabled(locked).aria_label(tr("accounts_agy_new_choice"))))
+                .child(Button::new("accounts-agy-create").outline().small()
+                    .label(tr(if f.creating { "accounts_agy_creating" } else { "accounts_agy_create" }))
+                    .disabled(locked || f.slug.is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| this.agy_create(cx)))))
+            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(hint));
         Some(panel
             .child(div().flex().flex_col().gap(px(8.))
                 .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr("accounts_agy_which")))
-                .child(default_row))
+                .child(default_row)
+                .children(extra_rows))
+            .child(create)
             .when(missing, |el| el.child(line(tr("accounts_agy_missing"), theme::warning_text())))
             .children(f.error.clone().map(|e| line(e, theme::danger_text())))
             .child(footer().child(cancel))
