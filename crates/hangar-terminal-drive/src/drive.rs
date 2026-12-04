@@ -446,6 +446,10 @@ async fn prompt_inner(
             );
         };
         frame = fresh;
+        // Antes do bloqueio genérico: o menu do Codex sai com o código dele (`codex_menu_open`).
+        if let Some(refused) = codex_busy(target, &frame) {
+            return refused;
+        }
         if blocked(target, &frame) {
             return result(
                 Disposition::Deferred,

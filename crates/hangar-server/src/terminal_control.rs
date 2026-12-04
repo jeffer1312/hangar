@@ -437,10 +437,11 @@ fn validate(r: &CaptureRequest) -> Result<()> {
     Ok(())
 }
 /// Política única de seleção de ator usada por `peek_shadow` e `subscribe_by_session`,
-/// garantindo que a leitura em RAM e a assinatura do `watch` acompanhem o mesmo observador.
+/// garantindo que a leitura em RAM e a assinatura do `watch` acompanhem sempre o mesmo observador.
 fn select_actor<'a>(actors: &'a HashMap<Key, ActorEntry>, name: &str, target: &str) -> Option<&'a ActorEntry> {
     if let Some((_, entry)) = actors.iter()
-        .find(|(k, e)| !e.tx.is_closed() && k.name == name && k.target == target)
+        .filter(|(k, e)| !e.tx.is_closed() && k.name == name && k.target == target)
+        .min_by_key(|(k, _)| (&k.binding, &k.provider))
     {
         return Some(entry);
     }
@@ -733,7 +734,9 @@ impl Observer {
         }
         let Some(info) = self.pane.as_ref() else { return Ok(None); };
         let pane_matches = if pane_id(pane) { info.id == pane } else { key.target == pane };
-        let life_matches = expected_created != 0 && info.life.is_some_and(|(created, _)| created == expected_created);
+        let life_matches = expected_created != 0
+            && self.shadow_life == info.life
+            && info.life.is_some_and(|(created, _)| created == expected_created);
         if !pane_matches || !life_matches {
             return Ok(None);
         }
@@ -753,11 +756,12 @@ impl Observer {
             && within_budget
             && !self.paused_pane
             && !self.shadow_dirty
-            && self.pane.is_some()
+            && let Some(info) = self.pane.as_ref()
+            && self.shadow_life == info.life
             && let Some(shadow) = self.shadow.as_ref()
             && !shadow.missing_alt_history(request.lines)
         {
-            let pane = self.pane.as_ref().and_then(PaneInfo::identity);
+            let pane = info.identity();
             let text = shadow.render(request.lines, request.colors, request.join);
             let analysis = terminal_state::analyze(&text);
             let shadow_revision = *self.changes.borrow();
@@ -783,15 +787,25 @@ impl Observer {
         let pane = info.identity();
         let within_budget = request.lines as usize <= DEFAULT_SCROLLBACK;
         let alt_needs_direct = info.alternate && request.lines > 0 && info.history_size.is_some_and(|h| h > 0);
-        let shadow_matches = self.shadow.as_ref().is_some_and(|s| {
+        let shadow_state_valid = self.shadow.as_ref().is_some_and(|s| {
                 s.dimensions() == (info.columns, info.rows)
-                    && !s.missing_alt_history(request.lines)
                     && info.history_size.is_none_or(|h| h >= s.history_size())
             })
             && self.shadow_life == info.life
             && prev_alternate == Some(info.alternate)
             && prev_modes == Some(info.modes);
-        if within_budget && !self.shadow_disabled && !self.shadow_dirty && !alt_needs_direct && shadow_matches {
+        if !shadow_state_valid {
+            // Invalida a sombra antes de decidir se re-semeia ou cai na captura direta,
+            // impedindo que uma sombra de PID/histórico/modos antigos continue marcada como limpa.
+            self.shadow_dirty = true;
+        }
+        let shadow_can_serve = shadow_state_valid
+            && !self.shadow_dirty
+            && !self.shadow_disabled
+            && within_budget
+            && !alt_needs_direct
+            && self.shadow.as_ref().is_some_and(|s| !s.missing_alt_history(request.lines));
+        if shadow_can_serve {
             let shadow = self.shadow.as_ref().unwrap();
             let text = shadow.render(request.lines, request.colors, request.join);
             let analysis = terminal_state::analyze(&text);

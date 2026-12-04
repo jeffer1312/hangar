@@ -81,6 +81,10 @@ pub struct ShadowScreen {
     /// Tela alternativa ativa enquanto o tmux ainda mantém linhas no scrollback da tela principal
     /// (a grade alternativa do Alacritty não guarda esse histórico).
     alt_screen_has_history: bool,
+    /// Verdadeiro quando algum byte `>= 0x80` já entrou na grade desde a última semeadura.
+    has_non_ascii: bool,
+    /// Verdadeiro quando o delta anterior terminou dentro de um introdutor/parâmetro CSI incompleto.
+    trailing_csi: bool,
 }
 
 impl ShadowScreen {
@@ -101,6 +105,8 @@ impl ShadowScreen {
             revision: 0,
             seeded_in_alternate: false,
             alt_screen_has_history: false,
+            has_non_ascii: false,
+            trailing_csi: false,
         }
     }
 
@@ -131,6 +137,8 @@ impl ShadowScreen {
         self.cols = cols;
         self.rows = rows;
         self.seeded_in_alternate = alternate;
+        self.has_non_ascii = history_styled.bytes().any(|b| b >= 0x80);
+        self.trailing_csi = false;
 
         if alternate {
             self.parser.advance(&mut self.term, b"\x1b[?1049h");
@@ -197,63 +205,69 @@ impl ShadowScreen {
             };
         }
         let was_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        let prev_history = self.term.grid().history_size();
-        // Verifica também em ASCII puro quando aparece `b` (`CSI Ps b` / `REP` pode repetir a marca combinante anterior),
-        // antes de qualquer sequência `CSI ?` no mesmo delta (para inspecionar a grade principal antes de trocar para
-        // a tela alternativa) e ao sair da tela alternativa de volta para a grade principal.
-        let may_add_zerowidth = bytes.iter().any(|&b| b >= 0x80 || b == b'b');
-        let mut budget_exceeded = false;
-        if may_add_zerowidth {
-            let mut start = 0;
-            let mut i = 0;
-            while i < bytes.len() {
-                let is_private_csi = (bytes[i] == 0x1b && i + 2 < bytes.len() && bytes[i + 1] == b'[' && bytes[i + 2] == b'?')
-                    || (bytes[i] == 0x9b && i + 1 < bytes.len() && bytes[i + 1] == b'?');
-                if is_private_csi && i > start {
-                    self.parser.advance(&mut self.term, &bytes[start..i]);
-                    if exceeds_zerowidth_budget(&self.term) {
-                        self.revision = self.revision.saturating_add(1);
-                        return FeedOutcome {
-                            changed: true,
-                            needs_resync: false,
-                            budget_exceeded: true,
-                        };
+        let mut last_primary_history = if was_alt { 0 } else { self.term.grid().history_size() };
+        if bytes.iter().any(|&b| b >= 0x80) {
+            self.has_non_ascii = true;
+        }
+        let trailing_csi = self.trailing_csi;
+        self.trailing_csi = ends_with_open_csi(bytes, trailing_csi);
+        let mut dirty_zw = false;
+        let mut start = 0;
+        let mut i = 0;
+        while i < bytes.len() {
+            if is_alt_screen_csi(bytes, i) {
+                if i > start {
+                    let slice = &bytes[start..i];
+                    if slice.iter().any(|&b| b >= 0x80) {
+                        dirty_zw = true;
+                    }
+                    self.parser.advance(&mut self.term, slice);
+                    if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+                        last_primary_history = self.term.grid().history_size();
+                    }
+                    if dirty_zw {
+                        if exceeds_zerowidth_budget(&self.term) {
+                            self.revision = self.revision.saturating_add(1);
+                            return FeedOutcome {
+                                changed: true,
+                                needs_resync: false,
+                                budget_exceeded: true,
+                            };
+                        }
+                        dirty_zw = false;
                     }
                     start = i;
                 }
-                let is_rep_end = bytes[i] == b'b'
-                    && (i == 0 || matches!(bytes[i - 1], b'0'..=b'9' | b';' | b'[' | 0x9b));
-                if is_rep_end {
-                    self.parser.advance(&mut self.term, &bytes[start..=i]);
-                    if exceeds_zerowidth_budget(&self.term) {
-                        self.revision = self.revision.saturating_add(1);
-                        return FeedOutcome {
-                            changed: true,
-                            needs_resync: false,
-                            budget_exceeded: true,
-                        };
-                    }
-                    start = i + 1;
+            } else if self.has_non_ascii && is_csi_rep_end(bytes, i, trailing_csi) {
+                self.parser.advance(&mut self.term, &bytes[start..=i]);
+                if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+                    last_primary_history = self.term.grid().history_size();
                 }
-                i += 1;
+                if exceeds_zerowidth_budget(&self.term) {
+                    self.revision = self.revision.saturating_add(1);
+                    return FeedOutcome {
+                        changed: true,
+                        needs_resync: false,
+                        budget_exceeded: true,
+                    };
+                }
+                dirty_zw = false;
+                start = i + 1;
             }
-            if start < bytes.len() {
-                self.parser.advance(&mut self.term, &bytes[start..]);
+            i += 1;
+        }
+        if start < bytes.len() {
+            let tail = &bytes[start..];
+            if tail.iter().any(|&b| b >= 0x80) {
+                dirty_zw = true;
             }
-            budget_exceeded = exceeds_zerowidth_budget(&self.term);
-        } else {
-            self.parser.advance(&mut self.term, bytes);
+            self.parser.advance(&mut self.term, tail);
         }
         let now_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        if !budget_exceeded && was_alt && !now_alt {
-            budget_exceeded = exceeds_zerowidth_budget(&self.term);
-        }
+        let budget_exceeded = (dirty_zw || (self.has_non_ascii && was_alt && !now_alt))
+            && exceeds_zerowidth_budget(&self.term);
         if !was_alt && now_alt {
-            let scrolled_before_alt = bytes
-                .windows(3)
-                .position(|w| w == b"\x1b[?")
-                .is_some_and(|i| bytes[..i].contains(&b'\n'));
-            self.alt_screen_has_history = prev_history > 0 || scrolled_before_alt;
+            self.alt_screen_has_history = last_primary_history > 0;
         } else if was_alt && !now_alt {
             self.alt_screen_has_history = false;
         }
@@ -444,6 +458,59 @@ pub fn unescape_tmux_output(raw: &[u8]) -> Vec<u8> {
         i += 1;
     }
     out
+}
+
+fn is_alt_screen_csi(bytes: &[u8], i: usize) -> bool {
+    let p = if bytes[i] == 0x1b && i + 2 < bytes.len() && bytes[i + 1] == b'[' && bytes[i + 2] == b'?' {
+        i + 3
+    } else if bytes[i] == 0x9b && i + 1 < bytes.len() && bytes[i + 1] == b'?' {
+        i + 2
+    } else {
+        return false;
+    };
+    let mut end = p;
+    while end < bytes.len() && matches!(bytes[end], b'0'..=b'9' | b';' | b':') {
+        end += 1;
+    }
+    if end == bytes.len() {
+        return true;
+    }
+    if !matches!(bytes[end], b'h' | b'l') {
+        return false;
+    }
+    bytes[p..end].split(|&b| b == b';').any(|param| {
+        let primary = param.split(|&b| b == b':').next().unwrap_or(param);
+        matches!(primary, b"47" | b"1047" | b"1049")
+    })
+}
+
+fn is_csi_rep_end(bytes: &[u8], i: usize, trailing_csi: bool) -> bool {
+    if bytes[i] != b'b' {
+        return false;
+    }
+    let mut j = i;
+    while j > 0 && matches!(bytes[j - 1], b'0'..=b'9' | b';' | b':') {
+        j -= 1;
+    }
+    (j >= 2 && bytes[j - 2] == 0x1b && bytes[j - 1] == b'[')
+        || (j >= 1 && bytes[j - 1] == 0x9b)
+        || (j == 0 && trailing_csi)
+}
+
+fn ends_with_open_csi(bytes: &[u8], prev_trailing_csi: bool) -> bool {
+    if bytes.is_empty() {
+        return prev_trailing_csi;
+    }
+    if bytes.ends_with(&[0x1b]) {
+        return true;
+    }
+    let mut j = bytes.len();
+    while j > 0 && matches!(bytes[j - 1], b'0'..=b'9' | b';' | b':' | b'?') {
+        j -= 1;
+    }
+    (j >= 2 && bytes[j - 2] == 0x1b && bytes[j - 1] == b'[')
+        || (j >= 1 && bytes[j - 1] == 0x9b)
+        || (j == 0 && prev_trailing_csi)
 }
 
 fn exceeds_zerowidth_budget(term: &Term<VoidListener>) -> bool {
@@ -759,16 +826,18 @@ mod tests {
         let rep_cmd = format!("\x1b[{}b", MAX_ZEROWIDTH_PER_CELL + 4);
         assert!(rep.feed(rep_cmd.as_bytes()).budget_exceeded);
 
-        // Vários `CSI Ps b` no mesmo delta interrompem no primeiro estouro sem processar o restante.
-        let mut multi_rep = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
-        assert!(multi_rep.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
-        let mut storm = String::from("a\u{0301}");
-        for _ in 0..1_000 {
-            storm.push_str("\x1b[100b");
+        // Vários `CSI Ps b` (inclusive com subparâmetro `:`) interrompem no primeiro estouro.
+        for seq in ["\x1b[100b", "\x1b[100:b"] {
+            let mut multi_rep = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+            assert!(multi_rep.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+            let mut storm = String::from("a\u{0301}");
+            for _ in 0..1_000 {
+                storm.push_str(seq);
+            }
+            storm.push_str("TAIL_NEVER_REACHED");
+            assert!(multi_rep.feed(storm.as_bytes()).budget_exceeded, "seq={seq:?}");
+            assert!(!multi_rep.render(0, false, false).contains("TAIL_NEVER_REACHED"), "seq={seq:?}");
         }
-        storm.push_str("TAIL_NEVER_REACHED");
-        assert!(multi_rep.feed(storm.as_bytes()).budget_exceeded);
-        assert!(!multi_rep.render(0, false, false).contains("TAIL_NEVER_REACHED"));
 
         // Excesso seguido de entrada na tela alternativa no mesmo delta e saída em delta ASCII separado.
         let mut alt_bomb = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
@@ -809,5 +878,18 @@ mod tests {
         assert!(!delta_alt.missing_alt_history(0));
         delta_alt.feed(b"\x1b[?1049l");
         assert!(!delta_alt.missing_alt_history(200));
+
+        // Rolagem por quebra automática (sem `\n`) antes de `\x1b[?1049h` no mesmo delta.
+        let mut wrap_alt = ShadowScreen::new(4, 2, DEFAULT_SCROLLBACK);
+        assert!(wrap_alt.seed(4, 2, 0, 0, false, SeedModes::default(), "\n"));
+        wrap_alt.feed(b"abcdefghijklmnopq\x1b[?1049hALT");
+        assert!(wrap_alt.missing_alt_history(200));
+        assert!(!wrap_alt.missing_alt_history(0));
+
+        // Outro `CSI ?` (ex.: bracketed paste `\x1b[?2004l`) antes das linhas e `\x1b[?1049h` no mesmo delta.
+        let mut csi_before_alt = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(csi_before_alt.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+        csi_before_alt.feed(b"\x1b[?2004ll1\r\nl2\r\nl3\r\nl4\x1b[?1049hALT");
+        assert!(csi_before_alt.missing_alt_history(200));
     }
 }
