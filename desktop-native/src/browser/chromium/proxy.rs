@@ -51,7 +51,7 @@ pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: a
     if requests.send(Request::Pipe { key: key.clone(), reply: tx }).await.is_err() {
         return respond(&mut stream, 500, "erro: o app nativo esta fechando").await;
     }
-    let (port, target) = match tokio::time::timeout(Duration::from_secs(10), rx).await {
+    let (port, target, _lease) = match tokio::time::timeout(Duration::from_secs(10), rx).await {
         Ok(Ok(Ok(found))) => found,
         Ok(Ok(Err(text))) => return respond(&mut stream, 404, &text).await,
         _ => return respond(&mut stream, 500, "erro: o app nao respondeu").await,

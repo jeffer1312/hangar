@@ -832,7 +832,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   lança) e `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
   vermelha do `orq advance`). Precedência única: runtime-config acima do ambiente. O modelo auxiliar (texto e
   imagem) também é um só, `jev_aux_*`, lido pelo navegador e pelo Computer Use; com
-  `jev_aux_mode=session` nenhum dos dois o chama e a dúvida volta à sessão que chamou o Jev. O hangar-preview
+  `jev_aux_mode=session` (ou vazio sem auxiliar gravado) nenhum dos dois o chama e a dúvida volta à sessão que chamou o
+  Jev; no hangar-preview, a API que recusa por crédito ou chave (400 a 403) também devolve a dúvida e o texto cai no comando local. O hangar-preview
   manda o print ao Jev só quando a decisão sem ele sai fraca (o `confere`, só na faixa de dúvida); o
   Computer Use manda em todo passo; o print vai ao provedor do Jev sem exceção. Pelo OpenRouter a
   imagem só vale como parte `image_url` no `state` (o `assets` da Typesafe é ignorado calado); o
@@ -951,8 +952,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `hangar-server` desce antes para o `hangar-core`, ou vira trait no core que o servidor
   implementa. Nenhum crate depende do `hangar-server`. Motivo e plano da divisão em
   [plataforma.md](docs/decisoes/plataforma.md#módulo-novo-nasce-como-crate-próprio-06112026).
-  Exceção: `hangar-connect-client`, crate folha compartilhado com o `desktop-native`, que não pode
-  depender do `hangar-core` ([motivo](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026)).
+  Exceções: `hangar-connect-client`, crate folha compartilhado com o `desktop-native`, que não pode
+  depender do `hangar-core` ([motivo](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026));
+  `hangar-local-server` (compartilhado com o `desktop-native`); e `hangar-terminal-shadow`, crate folha
+  que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`.
 - **Motores, login de convidados e peers são do Rust.** Catálogo, CLIProxy, espelhos e instalação
   ficam em `engines/`, `harness_setup/` e `codex_setup/`; identidade, permissões, raízes e lista do
   convidado em `login_guests/`; configuração, descoberta e canal dos peers em `machine_peers/`.
@@ -1229,8 +1232,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#sessão-filha-ligada-a-quem-a-abriu) e
   [plataforma.md](docs/decisoes/plataforma.md#filhas-ligadas-pergunta-ao-pai-parar-só-na-sessão-e-pai-que-fecha-27112026).
 - **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
-  endereço; o segredo é gerado na subida e nunca sai dele. Uma captura canônica
-  por rodada, sem grade auxiliar: quem captura o pane de Claude com terminal para o
+  endereço; o segredo é gerado na subida e nunca sai dele. O pane é lido da tela-sombra do
+  `TerminalPool` (`hangar-terminal-shadow`, alimentada pelo `%output` do observador `-C`), com
+  `capture-pane` só quando ela não pode responder: quem lê o pane de Claude com terminal para o
   estado ao vivo é o `Monitor` (abaixo; modo de permissão, entrega e captura avulsa do push também
   são do Rust); o Python não observa pane para estado nem prévia. Pi, omp e Kimi compartilham a captura
   e o estado temporal no ator Rust; Codex conserva estado e prévia nativos. `/clear` ou troca do filho

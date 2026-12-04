@@ -1,0 +1,7 @@
+[package]
+name = "hangar-terminal-shadow"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+alacritty_terminal.workspace = true

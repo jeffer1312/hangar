@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 mod activity;
 mod session_tabs;
+mod manual_order;
 mod row_pieces;
 pub(crate) use row_pieces::flash_look;
 mod tab_preview;
@@ -36,6 +37,7 @@ mod landing;
 mod edits;
 mod terminal_look;
 mod desktop_look;
+mod footer_bar;
 mod git;
 mod grouping;
 mod group_sheet;
@@ -198,7 +200,7 @@ pub(crate) mod setup;
 /// Variável do ambiente do script com o código de uso único do askpass (`setup::askpass`).
 pub(crate) const ASKPASS_CODE_ENV: &str = "HANGAR_ASKPASS_CODE";
 
-actions!(hangar, [FocusComposer, OpenSettings, CopyLastReply, FocusSettingsSearch, FindProjectFile, FindProjectText, NextSession, PreviousSession, ToggleDictation, NewChat, NewChatNoProject, OpenNewSession, CloseSession, RenameSession, OpenCosts, OpenMission, OpenSearch,
+actions!(hangar, [FocusComposer, OpenSettings, CopyLastReply, FocusSettingsSearch, FindProjectFile, FindProjectText, NextSession, PreviousSession, MoveSessionUp, MoveSessionDown, ToggleDictation, NewChat, NewChatNoProject, OpenNewSession, CloseSession, RenameSession, OpenCosts, OpenMission, OpenSearch,
     ToggleSidebar, CyclePermission, OpenWorktrees, OpenReviews, CycleToolLook, CycleNavigation]);
 
 const LIVE_THINKING: &str = "__thinking__";
@@ -206,10 +208,8 @@ const LIVE_TOOL: &str = "__tool__";
 const PREVIEW: &str = "__preview__";
 /// Linha da página publicada que o transcript ainda não trouxe (evento `page`), seguida do id da página.
 const PENDING_PAGE: &str = "pending-page:";
-/// Lista de tarefas em aberto da conversa, sempre colada acima do "Trabalhando" (depois de prévias e pensamentos ao vivo).
-const ACTIVE_TASKS: &str = "__active_tasks__";
-/// Prefixo de cartão de tarefas publicado por um mod via contrato genérico `hangar:tasks:v1:`, seguido do id da lista.
-/// Sem `:`, para `ConversationSlot::owns` e `row_of` casarem o prefixo antes de `#` direto em `row_ids`.
+/// Prefixo de chave de lista de tarefas publicada por um mod via contrato genérico `hangar:tasks:v1:`, seguido do id.
+/// Sem `:`, para `ConversationSlot::owns` e `expanded` casarem o prefixo antes de `#`.
 const PLUGIN_TASKS: &str = "plg-tasks-";
 const WORKING: &str = "__working__";
 /// Entrada da linha "trabalhando"; a marca, desenhada fora da conversa, entra no mesmo tempo.
@@ -224,8 +224,6 @@ const LIVE_REVEAL_WINDOW: f64 = 30.;
 const LOADING_SWEEP: Duration = Duration::from_millis(1400);
 /// Quanto "Enviando…" espera o turno começar depois da entrega; passou disso, a sessão não vai trabalhar.
 const SENT_BRIDGE: Duration = Duration::from_secs(5);
-/// Prefixo da linha do cartão fixo de um agente rodando, seguido do id do tool_use.
-const PINNED: &str = "pin:";
 const COLUMN: f32 = 780.;
 /// Abrir a sessão pede só a cauda que enche a tela: o backend lê o transcript de trás para a frente, e a janela
 /// inteira (`HISTORY_PAGE`) custa muito mais em transcript grande. Ela vem logo depois, por baixo.
@@ -1035,6 +1033,14 @@ pub struct Hangar {
     plugin_local_tab: Option<String>,
     /// Escolhas locais por sessão, sem alterar o estado do mod no terminal.
     plugin_presentations: HashMap<SessionKey, crate::plugin_ui::presentation::Presentation>,
+    /// Gaveta aberta na barra única do rodapé por sessão (Passos, Agentes ou fechada).
+    footer_drawer: HashMap<SessionKey, footer_bar::FooterDrawer>,
+    /// Gaveta isolada da prévia de aba ou conversa incorporada (trocada pelo `ConversationSlot`).
+    footer_drawer_preview: footer_bar::FooterDrawer,
+    /// Último retrato desenhado na barra única do rodapé, para invalidar `Area::Bottom` só quando muda.
+    footer_dock_hash: u64,
+    /// A lista de tarefas aberta do fim sai da conversa para a barra do rodapé; a prévia da busca não tem rodapé e a mantém na conversa.
+    tasks_in_footer: bool,
     /// Conversas com a linha "N subagentes" aberta; fora daqui ela fica fechada.
     linked_children_open: HashSet<sidebar::Target>,
     plugin_body_scrolls: HashMap<SessionKey, HashMap<String, ScrollHandle>>,
@@ -1491,7 +1497,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_presentations: HashMap::new(), linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -2030,6 +2036,7 @@ impl Hangar {
         self.terminal_suggestion.clear();
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
+        self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
         self.plugin_columns = None;
@@ -3268,6 +3275,7 @@ impl Hangar {
         self.rekey_context_refs(&from, &to);
         if let Some(batch) = self.uploading.remove(&from) { self.uploading.entry(to.clone()).or_default().extend(batch); }
         if let Some((on, _)) = self.sidebar.grouping.send_to_group.as_mut().filter(|(on, _)| *on == from) { *on = to.clone(); }
+        if let Some(drawer) = self.footer_drawer.remove(&from) { self.footer_drawer.insert(to.clone(), drawer); }
         self.drafts.remove(&from);
         let draft = self.composer_draft(cx);
         self.drafts.insert(to, draft);
@@ -3305,6 +3313,7 @@ impl Hangar {
             self.answering.remove(&key);
             self.plugin_presentations.remove(&key);
             self.plugin_body_scrolls.remove(&key);
+            self.footer_drawer.remove(&key);
         }
         self.selection += 1;
         self.revision += 1;
@@ -3325,6 +3334,7 @@ impl Hangar {
         self.terminal_suggestion.clear();
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
+        self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
         self.plugin_columns = None;
@@ -3512,9 +3522,7 @@ impl Hangar {
                 self.plugin_local_tab = crate::plugin_ui::follow_local(&old_ids, &crate::plugin_ui::pane_ids(&s.panes),
                     self.plugin_local_tab.as_deref());
                 self.plugin_band = s.above;
-                let next_tasks = crate::plugin_ui::extract_task_lists(&self.plugin_band);
-                let tasks_changed = self.plugin_tasks != next_tasks;
-                self.plugin_tasks = next_tasks;
+                self.plugin_tasks = crate::plugin_ui::extract_task_lists(&self.plugin_band);
                 self.plugin_panes = s.panes;
                 if let Some(key) = self.selected_key() {
                     let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
@@ -3529,10 +3537,7 @@ impl Hangar {
                 self.plugin_caps = s.caps;
                 self.plugin_draws += 1;
                 self.keep_plugin_hovered();
-                if tasks_changed {
-                    self.sync_tail_rows(cx);
-                    self.redraw(panes::Area::Conversation, cx);
-                }
+                self.sync_working_row(cx);
                 return (true, Changed::Screen);
             }
             "queue" => {
@@ -3754,6 +3759,7 @@ impl Hangar {
                     self.answering.remove(&key);
                     self.plugin_presentations.remove(&key);
                     self.plugin_body_scrolls.remove(&key);
+                    self.footer_drawer.remove(&key);
                 }
                 self.revision += 1;
                 self.held_history = None;
@@ -3761,6 +3767,7 @@ impl Hangar {
                 self.terminal_suggestion.clear();
                 self.plugin_band = Value::Null;
                 self.plugin_tasks.clear();
+                self.footer_dock_hash = 0;
                 self.plugin_panes.clear();
                 self.plugin_shown = None;
                 self.plugin_columns = None;
@@ -3892,7 +3899,7 @@ impl Hangar {
     /// A linha da conversa que mostra a chave: a dela, a do grupo de ferramentas ou do pensamento que a contém, ou a linha
     /// de que ela é uma parte.
     fn row_of(&self, key: &str) -> Option<usize> {
-        self.row_ids.iter().position(|id| id == key || id.strip_prefix(PINNED) == Some(key)).or_else(|| {
+        self.row_ids.iter().position(|id| id == key).or_else(|| {
             let events = &self.chat.events;
             self.conversation.items.iter().position(|item| match item {
                 Item::Group { tools, .. } => tools.iter().any(|t| events[t.call].id == key),
@@ -3901,10 +3908,6 @@ impl Hangar {
             })
         // Chave de uma parte da linha ("<linha>#…"): passo da lista de tarefas, tabela da resposta.
         }).or_else(|| self.row_ids.iter().position(|id| key.strip_prefix(id.as_str()).is_some_and(|rest| rest.starts_with('#'))))
-        // Lista de tarefas aberta movida para a cauda (`ACTIVE_TASKS`) mantém o id original nas chaves `<id>#...`.
-        .or_else(|| self.trailing_active_tasks()
-            .filter(|(task_id, _)| key == *task_id || key.strip_prefix(*task_id).is_some_and(|rest| rest.starts_with('#')))
-            .and_then(|_| self.row_ids.iter().position(|id| id == ACTIVE_TASKS)))
     }
 
     fn cancel_preview_drop(&mut self) {
@@ -5150,9 +5153,10 @@ impl Hangar {
         false
     }
 
-    /// Último item da conversa é a lista de tarefas em aberto: ela é movida para a cauda (logo acima de `WORKING`),
-    /// de modo que prévias, pensamentos e ferramentas ao vivo apareçam sempre acima dela.
+    /// Último item da conversa é a lista de tarefas em aberto: ela é movida para a barra única do rodapé,
+    /// de modo que prévias, pensamentos e ferramentas ao vivo sigam acima dela sem poluir o fim da conversa.
     fn trailing_active_tasks(&self) -> Option<(&str, &[conversation::Task])> {
+        if !self.tasks_in_footer { return None; }
         match self.conversation.items.last() {
             Some(Item::Tasks { id, tasks }) if conversation::has_open_tasks(tasks) => Some((id.as_str(), tasks.as_slice())),
             _ => None,
@@ -5165,8 +5169,8 @@ impl Hangar {
         &self.conversation.items[..len]
     }
 
-    /// Só as linhas do fim (pensamento, ferramenta e prévia ao vivo, tarefas abertas, trabalhando, agentes fixos)
-    /// mudaram: os eventos são os mesmos, e os itens, o texto preparado e as assinaturas da última reconstrução continuam valendo.
+    /// Só as linhas do fim (pensamento, ferramenta e prévia ao vivo, trabalhando) mudaram:
+    /// os eventos são os mesmos, e os itens, o texto preparado e as assinaturas da última reconstrução continuam valendo.
     fn sync_tail_rows(&mut self, cx: &mut Context<Self>) {
         let prefix_items = self.prefix_items().len();
         // Lista zerada (troca de sessão, reset) ainda sem os itens: só a reconstrução inteira sabe as linhas.
@@ -5214,21 +5218,7 @@ impl Hangar {
         if let Some(tool) = &self.chat.live_tool { ids.push(LIVE_TOOL.into()); signatures.push(format!("{}{}", tool.name, tool.input)); }
         if !self.visible_preview.text.is_empty() { ids.push(PREVIEW.into()); signatures.push(String::new()); }
         if opening { ids.push(landing::OPENING.into()); signatures.push(String::new()); }
-        if let Some((id, tasks)) = self.trailing_active_tasks() {
-            ids.push(ACTIVE_TASKS.into());
-            signatures.push(format!("{id}:{tasks:?}"));
-        }
-        if appearance::get().task_list {
-            for list in &self.plugin_tasks {
-                ids.push(format!("{PLUGIN_TASKS}{}", list.id));
-                signatures.push(format!("{list:?}"));
-            }
-        }
         if self.working_row_shown() { ids.push(WORKING.into()); signatures.push(String::new()); }
-        for agent in self.conversation.running_agents().filter(|agent| self.subagent_pin_running(agent)) {
-            ids.push(format!("{PINNED}{}", events[agent.call].id));
-            signatures.push(if agent.waiting { "waiting".into() } else { String::new() });
-        }
         let patch = row_patch::RowPatch::between(from, &self.row_ids[from..], &self.row_signatures[from..],
             &ids, &signatures, if rebuilt.is_some() { items - from } else { 0 });
         let prefix = patch.remove.start;
@@ -5384,6 +5374,7 @@ impl Hangar {
         self.row_ids.extend(ids);
         self.row_signatures.truncate(from);
         self.row_signatures.extend(signatures);
+        self.sync_footer_dock(cx);
     }
 
     /// Passo do streaming com a linha da prévia já na lista: só ela muda, e o resto da conversa não é refeito
@@ -5588,17 +5579,6 @@ impl Hangar {
             (PREVIEW, _) => self.render_message(index, &id, cx),
             (LIVE_THINKING, _) => self.render_live_thinking(cx),
             (LIVE_TOOL, _) => self.render_live_tool(),
-            (ACTIVE_TASKS, _) => match self.trailing_active_tasks().map(|(task_id, tasks)| (task_id.to_owned(), tasks.to_vec())) {
-                Some((task_id, tasks)) => self.render_tasks(&task_id, &tasks, window, cx),
-                None => div().into_any_element(),
-            },
-            (plg, _) if plg.starts_with(PLUGIN_TASKS) => {
-                let list_id = &plg[PLUGIN_TASKS.len()..];
-                match self.plugin_tasks.iter().find(|list| list.id == list_id).cloned() {
-                    Some(list) => self.render_plugin_tasks(&list, window, cx),
-                    None => div().into_any_element(),
-                }
-            }
             (WORKING, _) => self.render_working(cx),
             (landing::OPENING, _) => self.render_opening_bubble(cx),
             (send_flight::LOCAL_SEND, _) => self.render_local_send(cx),
@@ -5606,11 +5586,6 @@ impl Hangar {
                 let page = self.chat.pending_pages.iter().find(|(page, _)| page.id == pending[PENDING_PAGE.len()..]).map(|(page, _)| page.clone());
                 match page { Some(page) => self.render_page_card(id.clone(), page, cx), None => div().into_any_element() }
             }
-            (pin, _) if pin.starts_with(PINNED) => match self.pinned_call(&pin[PINNED.len()..]) {
-                // Sem resultado: o do lançamento em segundo plano não é o fim.
-                Some(call) => self.render_tool(Tool { call, result: None }, &id, cx),
-                None => div().into_any_element(),
-            },
             (_, Some(Item::Event(_))) => match notice {
                 Some((event, _)) => self.render_notice_line(event, &id, cx),
                 None => self.render_message(index, &id, cx),
@@ -5666,8 +5641,8 @@ impl Hangar {
     fn rail_dot(&self, index: usize) -> Option<Option<f32>> {
         if !appearance::conversation_beta() || appearance::get().tool_look != appearance::ToolLook::Terminal { return None; }
         let id = self.row_ids.get(index)?;
-        if id.starts_with("queued-") || id.starts_with(PINNED) || id.starts_with(PLUGIN_TASKS)
-            || [PREVIEW, LIVE_THINKING, LIVE_TOOL, ACTIVE_TASKS, WORKING, landing::OPENING, send_flight::LOCAL_SEND].contains(&id.as_str()) {
+        if id.starts_with("queued-")
+            || [PREVIEW, LIVE_THINKING, LIVE_TOOL, WORKING, landing::OPENING, send_flight::LOCAL_SEND].contains(&id.as_str()) {
             return None;
         }
         // Medido dentro da coluna, sem o respiro da linha: o meio da linha de 19 px do cabeçalho.
@@ -5718,13 +5693,13 @@ impl Hangar {
         self.conversation.pinned.contains(&call) || self.chat.state.state == "working" && self.last_message.is_none_or(|last| call > last)
     }
 
-    fn pinned_call(&self, event_id: &str) -> Option<usize> {
-        self.conversation.running_agents().map(|agent| agent.call).find(|&call| self.chat.events[call].id == event_id)
+    /// A linha de trabalhando fica sob a última linha quando não absorvida pela barra única do rodapé,
+    /// e também durante o envio e no resumo de turno encerrado.
+    fn working_row_shown(&self) -> bool {
+        (self.chat.state.state == "working" && !self.working_in_footer_bar())
+            || self.sending_shown()
+            || self.chat.turn_done.is_some()
     }
-
-    /// A linha de trabalhando fica sob a última linha durante todo o turno, com pensamento, ferramenta ou texto chegando,
-    /// e já no envio.
-    fn working_row_shown(&self) -> bool { self.chat.state.state == "working" || self.sending_shown() || self.chat.turn_done.is_some() }
 
     /// Envio pendente, ou entregue há pouco e ainda sem o turno: sem esta ponte a linha sairia e voltaria no meio.
     fn sending_shown(&self) -> bool {
@@ -5753,8 +5728,9 @@ impl Hangar {
         match (sent, self.turn_seen) { (Some(sent), Some(seen)) => Some(sent.max(seen)), (sent, seen) => sent.or(seen) }
     }
 
-    /// Estado que chega pelo SSE não refaz a conversa: a linha de trabalhando entra ou sai por um splice, antes dos cartões fixos.
+    /// Estado que chega pelo SSE não refaz a conversa: a linha de trabalhando entra ou sai por um splice, e o rodapé acompanha.
     fn sync_working_row(&mut self, cx: &mut Context<Self>) {
+        self.sync_footer_dock(cx);
         let at = self.row_ids.iter().position(|id| id == WORKING);
         if at.is_some() == self.working_row_shown() { return; }
         self.follow_content_changed(cx);
@@ -5765,7 +5741,7 @@ impl Hangar {
                 self.row_signatures.remove(at);
             }
             None => {
-                let at = self.row_ids.iter().position(|id| id.starts_with(PINNED)).unwrap_or(self.row_ids.len());
+                let at = self.row_ids.len();
                 self.splice_rows(at..at, &[WORKING.into()]);
                 self.row_ids.insert(at, WORKING.into());
                 self.row_signatures.insert(at, String::new());
@@ -10301,12 +10277,9 @@ impl Hangar {
             Display::None => None,
         };
         let children = self.render_linked_children(window, cx).map(|el| in_column(el).into_any_element());
-        // Sem espaço, a faixa rola por dentro e fica com uma linha à vista, em vez de sumir.
-        let promote_tasks = appearance::get().task_list;
-        let band = readable.then(|| crate::plugin_ui::band(&self.plugin_band, &self.plugin_view(cx), height, promote_tasks)).flatten()
-            .map(|band| in_column_with(band, true).min_h(px(BAND_MIN_HEIGHT)).into_any_element());
+        let dock = self.render_footer_dock(readable, height, window, cx);
         let back = docked.then(|| self.render_question_docked(cx));
-        space.into_iter().chain(back).chain(children).chain(band).collect()
+        space.into_iter().chain(back).chain(children).chain(dock).collect()
     }
 
     /// O painel direito abrindo ou fechando na mesma conversa: a largura dele e quanto está à vista (0 a 1), pedindo
@@ -10893,6 +10866,8 @@ impl Render for Hangar {
             .on_action(cx.listener(|this, _: &FindProjectText, window, cx| this.find_project_files(true, window, cx)))
             .on_action(cx.listener(|this, _: &NextSession, window, cx| this.step_session(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousSession, window, cx| this.step_session(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveSessionUp, window, cx| this.move_session(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveSessionDown, window, cx| this.move_session(1, window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.go_home(window, cx)))
             .on_action(cx.listener(|this, _: &NewChatNoProject, window, cx| this.new_chat_no_project(window, cx)))
             .on_action(cx.listener(|this, _: &OpenNewSession, window, cx| {

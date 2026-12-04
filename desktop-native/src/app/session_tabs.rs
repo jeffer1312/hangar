@@ -290,20 +290,26 @@ impl Hangar {
     /// Recalculado só quando muda o que `groups` lê: as abas, os campos de grupo delas e os identificadores.
     pub(super) fn tab_groups(&self) -> std::rc::Rc<Vec<TabGroup>> {
         use std::hash::{DefaultHasher, Hash, Hasher};
-        let entries: Vec<(Target, &SessionInfo)> = self.ungrouped_tab_targets().into_iter()
+        let mut entries: Vec<(Target, &SessionInfo)> = self.ungrouped_tab_targets().into_iter()
             .filter_map(|target| self.target_session(&target).map(|session| (target, session))).collect();
+        // Ordem manual: a mesma da barra lateral, com o grupo no lugar do primeiro membro e sem separar quem trabalha.
+        let rank = self.order_ranks();
+        if let Some(rank) = &rank {
+            entries.sort_by_cached_key(|(t, s)| (rank.get(t).copied().unwrap_or(usize::MAX), super::sidebar::text_key(&s.name)));
+        }
         let order = appearance::get();
-        let recent_first = order.tabs_recent_first;
+        let recent_first = order.tabs_recent_first && rank.is_none();
         // A ordem por data também separa as que trabalham: assim a aba só muda de lugar quando o turno acaba.
-        let split = order.tabs_working_first || recent_first;
+        let split = (order.tabs_working_first || recent_first) && rank.is_none();
         let mut hasher = DefaultHasher::new();
         self.hash_identities(&mut hasher);
-        (split, recent_first).hash(&mut hasher);
+        (split, recent_first, rank.is_some()).hash(&mut hasher);
         let mut chosen: Vec<_> = self.sidebar.group_leads.iter().collect();
         chosen.sort_by(|a, b| a.0.cmp(b.0));
         chosen.hash(&mut hasher);
         for (t, s) in &entries {
             (t, &s.pair_gid, &s.pair_owner, s.peers(), &s.pair_task, &s.pair_tag, s.orq(), &s.linked_by, &s.pair_lead).hash(&mut hasher);
+            rank.as_ref().map(|r| r.get(t)).hash(&mut hasher);
             let busy = super::sidebar::working(s);
             if split { (busy, waits(s)).hash(&mut hasher); }
             // A data de quem trabalha não entra: resposta nova no meio do turno não mexe na barra.
@@ -313,7 +319,9 @@ impl Hangar {
             let busy: std::collections::HashSet<Target> = entries.iter().filter(|(_, s)| super::sidebar::working(s)).map(|(t, _)| t.clone()).collect();
             let waiting: std::collections::HashSet<Target> = entries.iter().filter(|(_, s)| waits(s)).map(|(t, _)| t.clone()).collect();
             let at: HashMap<Target, f64> = entries.iter().map(|(t, s)| (t.clone(), s.last_reply_at.unwrap_or(0.))).collect();
+            let place: HashMap<Target, usize> = entries.iter().enumerate().map(|(i, (t, _))| (t.clone(), i)).collect();
             let mut out = groups(entries, &self.identities(), &self.sidebar.group_leads);
+            if rank.is_some() { out.sort_by_key(|g| g.members.iter().filter_map(|t| place.get(t)).min().copied()); }
             if split {
                 // Como a lista lateral: grupos, as que esperam a pessoa, as que trabalham, depois as paradas; sem a ordem
                 // por data, cada parte fica como estava.

@@ -11,6 +11,10 @@ fn status(value: crate::terminal_input::Disposition) -> Status {
 }
 /// Prazo curto para a observação pós-controle: confirma a entrega e mostra o estado novo sem esperar o ciclo ocioso.
 const POST_CONTROL_TICK: Duration = Duration::from_millis(50);
+/// Assentamento da tela-sombra antes de antecipar o tick do ator.
+const SHADOW_SETTLE_TICK: Duration = Duration::from_millis(80);
+/// Intervalo mínimo entre rodadas disparadas por streaming de `%output` em segundo plano.
+const SHADOW_MIN_GAP: Duration = Duration::from_millis(150);
 
 pub(super) fn hurry_tick(tick: &mut std::pin::Pin<Box<tokio::time::Sleep>>, configured: Duration) {
     if configured >= Duration::from_secs(60) {
@@ -19,6 +23,24 @@ pub(super) fn hurry_tick(tick: &mut std::pin::Pin<Box<tokio::time::Sleep>>, conf
     let soon = tokio::time::Instant::now() + POST_CONTROL_TICK;
     if tick.deadline() > soon {
         tick.as_mut().reset(soon);
+    }
+}
+
+pub(super) fn coalesce_shadow_tick(
+    tick: &mut std::pin::Pin<Box<tokio::time::Sleep>>,
+    observed_at: Option<tokio::time::Instant>,
+    configured: Duration,
+) {
+    if configured >= Duration::from_secs(60) {
+        return;
+    }
+    let now = tokio::time::Instant::now();
+    let target_at = observed_at
+        .map(|at| at + SHADOW_MIN_GAP)
+        .unwrap_or(now)
+        .max(now + SHADOW_SETTLE_TICK);
+    if tick.deadline() > target_at {
+        tick.as_mut().reset(target_at);
     }
 }
 
@@ -297,6 +319,24 @@ impl OtherIo for EditorAwareOtherIo {
             frame.editor = editor;
             Ok(frame)
         })
+    }
+    fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+        Box::pin(async move {
+            let editor = self.unproved_editor().await;
+            let captured = self.base.capture_shadow().await;
+            if !self.base.prove(&self.target).await? {
+                return Err(failed("other_terminal_life_changed"));
+            }
+            let mut frame = captured?;
+            frame.editor = editor;
+            Ok(frame)
+        })
+    }
+    fn wait_change<'a>(&'a self, max_wait: Duration) -> BoxFuture<'a, ()> {
+        self.base.wait_change(max_wait)
+    }
+    fn screen_changes<'a>(&'a self) -> BoxFuture<'a, Option<tokio::sync::watch::Receiver<u64>>> {
+        self.base.screen_changes()
     }
     fn write<'a>(
         &'a self,

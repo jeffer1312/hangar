@@ -908,7 +908,7 @@ impl Hangar {
         self.search.chat_seq += 1;
         let seq = self.search.chat_seq;
         self.search.chat = Some(SearchChat { key, focus: hit.event_id.clone(), focus_row: None, seq,
-            slot: Some(ConversationSlot::new(session, api, composer, window)), loaded: false, error: None, hit,
+            slot: Some(ConversationSlot::new(session, api, composer, window).without_footer()), loaded: false, error: None, hit,
             events: Vec::new(), shown: 0..0, top_armed: false, bottom_armed: false });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PREVIEW_DELAY).await;
