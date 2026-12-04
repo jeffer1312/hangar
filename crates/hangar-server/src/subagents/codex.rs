@@ -74,6 +74,8 @@ fn header(path: &Path) -> std::io::Result<Option<Identity>> {
     Ok(match first_line(path)? { Header::Session(identity) => Some(identity), Header::Unborn | Header::Broken => None })
 }
 
+const FIRST_LINE_MAX: u64 = 1024 * 1024;
+
 fn first_line(path: &Path) -> std::io::Result<Header> {
     let seen = checked_stamp(path)?;
     if let Some((old, header)) = HEADERS.lock().unwrap_or_else(PoisonError::into_inner).get(path)
@@ -81,7 +83,7 @@ fn first_line(path: &Path) -> std::io::Result<Header> {
     // O cabeçalho é pequeno; um arquivo que não termina a primeira linha não prende a consulta.
     let mut first = Vec::new();
     let file = std::fs::File::open(path)?;
-    BufReader::new(file.take(1024 * 1024)).read_until(b'\n', &mut first)?;
+    BufReader::new(file.take(FIRST_LINE_MAX)).read_until(b'\n', &mut first)?;
     let record = decode_line(&first).unwrap_or(Value::Null);
     let value = &record["payload"];
     let identity = (|| {
@@ -102,7 +104,8 @@ fn first_line(path: &Path) -> std::io::Result<Header> {
     })();
     let header = match identity {
         Some(identity) => Header::Session(identity),
-        None if first.ends_with(b"\n") => Header::Broken,
+        // Linha que encheu o limite sem terminar não vai terminar como cabeçalho.
+        None if first.ends_with(b"\n") || first.len() as u64 >= FIRST_LINE_MAX => Header::Broken,
         None => Header::Unborn,
     };
     HEADERS.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), (seen, header.clone()));
@@ -376,6 +379,7 @@ mod tests {
         assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-vazio.jsonl", "")), Ok(None));
         assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-meio.jsonl", r#"{"type":"session_me"#)), Ok(None));
         assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-ruim.jsonl", "lixo\n")), Err("codex_subagents_source_unavailable"));
+        assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-grande.jsonl", &"x".repeat(1024 * 1024 + 1))), Err("codex_subagents_source_unavailable"));
         assert_eq!(parent_thread(&write(root.path(), "parent", None, &[])), Ok(Some("parent".into())));
     }
 
