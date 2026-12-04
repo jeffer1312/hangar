@@ -240,12 +240,15 @@ async fn headless_native_message_goes_to_the_claude_socket_without_python() {
     stream.shutdown().await.unwrap();
     let state = dir.path().join("s.queue-state.json");
     for _ in 0..250 {
-        let raw = std::fs::read(&state).unwrap_or_default();
-        if serde_json::from_slice::<Value>(&raw).is_ok_and(|state| state["operations"].as_object().is_some_and(|ops| ops.values()
-            .any(|op| op["status"] == "rejected" && op["result"]["payload"]["native_status"] == "refused"))) { return; }
+        let loaded = hangar_server::runtime::queue::load_state(&state).ok().flatten();
+        if loaded.as_ref().is_some_and(|state| state.operations.values()
+            .any(|op| op.status == hangar_server::runtime::queue::Status::Rejected && op.result["payload"]["native_status"] == "refused")) { return; }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("o recibo de recusa não encerrou a operação do recado: {}", String::from_utf8_lossy(&std::fs::read(&state).unwrap_or_default()));
+    let last = hangar_server::runtime::queue::load_state(&state).ok().flatten()
+        .map(|s| serde_json::to_string(&s).unwrap_or_default())
+        .unwrap_or_default();
+    panic!("o recibo de recusa não encerrou a operação do recado: {last}");
 }
 
 /// A classe do recado não se lê (sem memória de modo): nada foi escrito no socket, então o recado sai pelo cano

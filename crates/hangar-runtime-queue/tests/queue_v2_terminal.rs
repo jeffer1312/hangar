@@ -1,4 +1,4 @@
-use hangar_runtime_queue::{Action, ClockSample, ReceiptIndex, State, Status, Store, acquire_lease};
+use hangar_runtime_queue::{Action, ClockSample, ReceiptIndex, State, Status, Store, acquire_lease, load_state};
 use serde_json::{json,Value};
 
 fn clock()->ClockSample {ClockSample {monotonic_s:10.0,epoch_s:1_800_000_000.0}}
@@ -19,7 +19,8 @@ fn terminal_v2_keeps_native_metadata_without_bulk() {
     let mut expected=payload();expected.as_object_mut().unwrap().remove("tool_result");
     assert_eq!(store.state().operations["root"].result["payload"],expected);
     assert!(store.state().operations["root"].entry_materialized);
-    assert!(!std::fs::read_to_string(path).unwrap().contains(&"x".repeat(1000)));
+    let persisted = serde_json::to_string(&load_state(&path).unwrap().unwrap()).unwrap();
+    assert!(!persisted.contains(&"x".repeat(1000)));
     assert_eq!(store.state().operations.keys().filter(|id|id.starts_with("call::")).count(),256);
 }
 

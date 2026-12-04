@@ -147,7 +147,7 @@ impl Fixture {
                 let mut modes=vec!["fill".into(),"user".into(),"receipt_v2".into()];if focus.load(std::sync::atomic::Ordering::Acquire) {modes.push("focus".into());}
                 let payload=plugin.begin_pull(&binding,Pull {instance:instance.clone(),modos:modes,estado:Some("idle".into()),session_id:Some(binding.conversation.clone())},std::time::Instant::now()).unwrap().wait().await;
                 if !payload["publication_id"].is_string() {continue;}
-                let state:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();let publication=payload["publication_id"].as_str().unwrap();let operation=publication.strip_prefix("key:1:").unwrap_or(publication);
+                let state:Value=serde_json::to_value(queue::load_state(&path).unwrap().unwrap()).unwrap();let publication=payload["publication_id"].as_str().unwrap();let operation=publication.strip_prefix("key:1:").unwrap_or(publication);
                 let mut recorded=payload.clone();recorded["_writing"]=state["operations"][operation]["wire_attempts"][format!("terminal:{}:{operation}",binding.generation)]["status"].clone();requests.lock().unwrap().push(recorded);
                 let receipt=Receipt {publication_id:publication.into(),generation:payload["generation"].as_u64().unwrap(),session_id:payload["session_id"].as_str().unwrap().into()};
                 let mode:PluginMode=serde_json::from_value(payload["modo"].clone()).unwrap();let ok=!unknown.load(std::sync::atomic::Ordering::Acquire) || mode==PluginMode::Focus;
@@ -198,7 +198,7 @@ impl Fixture {
     fn turn_start_wait(&self)->Duration {Duration::from_millis(self.turn_start_ms.load(std::sync::atomic::Ordering::Acquire))}
     fn command(&self,id:&str,text:&str)->RuntimeCommand { RuntimeCommand {operation_id:id.into(),kind:OperationKind::Input,payload:json!({"text":text,"pre_transcript":false})} }
     fn state(&self)->Value {
-        serde_json::from_slice(&queue::read_replaced(&self.target.state_path).unwrap_or_else(|error|panic!("estado ilegível: {error}"))).unwrap()
+        serde_json::to_value(queue::load_state(&self.target.state_path).unwrap_or_else(|error|panic!("estado ilegível: {error}")).expect("estado ausente")).unwrap()
     }
     fn sent_prompts(&self)->Vec<String> {
         self.io.calls.lock().unwrap().iter().filter_map(|call| {
@@ -452,6 +452,7 @@ async fn unknown_fill_blocks_second_input_after_detach_restart_and_same_sid_gene
     h.queue("append-B".into(),Action::Append {text:"B".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("B".into())}).await.unwrap();
     h.stop().await.unwrap();
     let mut state=f.state();state["generation"]=json!(2);
+    queue::discard(&f.target.state_path, &f.target.projection_dir, false).unwrap();
     std::fs::write(&f.target.state_path,serde_json::to_vec(&state).unwrap()).unwrap();
     f.target.generation=2;f.target.binding.generation=2;f.generation.store(2,std::sync::atomic::Ordering::Release);
     let effects=f.io.calls.lock().unwrap().len();

@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::executor::{Args, Origin, StartError, Task};
 use super::{Layout, Release};
@@ -89,12 +89,11 @@ fn queue_hold(path: &std::path::Path, created: f64) -> Option<Busy> {
         }
         Some(Busy::Queue)
     };
-    let bytes = match crate::runtime::queue::read_replaced(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+    let state = match crate::runtime::queue::load_state(path) {
+        Ok(Some(state)) => state,
+        Ok(None) => return None,
         Err(error) => return unreadable(error.to_string()),
     };
-    let state = match crate::runtime::queue::State::load(&bytes) { Ok((state, _)) => state, Err(error) => return unreadable(error.to_string()) };
     if state.delivery_uncertain() { return Some(Busy::Uncertain); }
     (!crate::runtime::queue::waiting_ids(&state, created).is_empty()).then_some(Busy::Queue)
 }

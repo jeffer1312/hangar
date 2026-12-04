@@ -27,7 +27,8 @@ fn phase_receipts_do_not_copy_a_large_intent() {
         assert!(serde_json::to_vec(&store.state().operations[call].result).unwrap().len() < 1_000, "{call}");
     }
     // Sobra a intenção na operação e no recibo do Prepare (que confere reuso do identificador).
-    assert!(std::fs::metadata(&path).unwrap().len() < 250_000);
+    let persisted = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
+    assert!(serde_json::to_vec(&persisted).unwrap().len() < 250_000);
     let replay = store.exec(1,"finish",clock(),finish).unwrap();
     for field in ["id","status","entry_id"] { assert_eq!(replay[field],first[field]); }
     assert_eq!(replay["result"]["disposition"],"accepted");

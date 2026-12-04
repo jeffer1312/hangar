@@ -209,7 +209,7 @@ async fn stop_parked(dir:&Path,name:&str,queue_dir:&Path) -> Result<bool,Runtime
         let queue_dir = queue_dir.to_owned();
         let discarded = tokio::task::spawn_blocking(move || {
             let (state,lease) = super::codex_terminal::queue_files(&queue_dir,&key);
-            if !state.exists() { return Ok(()); }
+            if !super::queue::try_state_exists(&state)? { return Ok(()); }
             super::codex_terminal::lease_blocking(&lease).and_then(|_lease|super::queue::discard(&state,&queue_dir,true))
         }).await;
         if !matches!(discarded,Ok(Ok(()))) {

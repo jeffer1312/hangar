@@ -396,7 +396,7 @@ async fn agy_open_question_defers_without_claiming_or_churning_queue() {
         .await
         .unwrap();
     let before_disk: Value =
-        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+        serde_json::to_value(crate::runtime::queue::load_state(&state_path).unwrap().unwrap()).unwrap();
     let mut snapshot_rx = handle.snapshot.clone();
     let _ = snapshot_rx.borrow_and_update();
 
@@ -409,7 +409,7 @@ async fn agy_open_question_defers_without_claiming_or_churning_queue() {
         "drain com pergunta aberta no agy não pode republicar nem alternar a fila"
     );
     let after_disk: Value =
-        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+        serde_json::to_value(crate::runtime::queue::load_state(&state_path).unwrap().unwrap()).unwrap();
     assert_eq!(
         after_disk["next_seq"], before_disk["next_seq"],
         "pergunta aberta no agy não pode reivindicar nem regravar a fila"

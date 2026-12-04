@@ -98,7 +98,7 @@ async fn other_terminal_empty_transport_keeps_input_durably_in_the_common_queue(
     let snapshot=snapshot.unwrap();
     assert_eq!(snapshot["queue"][0]["text"],"seguir com a tarefa");
     assert_eq!(snapshot["queue"][0]["delivered"],false);
-    let durable:serde_json::Value=serde_json::from_slice(&std::fs::read(state_path).unwrap()).unwrap();
+    let durable:serde_json::Value=serde_json::to_value(hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap()).unwrap();
     assert_eq!(durable["rows"][0]["text"],"seguir com a tarefa");
 }
 
@@ -281,7 +281,7 @@ async fn other_terminal_receipt_failure_before_writing_keeps_the_entry_waiting_f
     let waiting = handle.snapshot().await.unwrap();
     assert_eq!(waiting["queue"][0]["delivered"], false);
     assert!(io.writes.lock().unwrap().is_empty());
-    let durable: serde_json::Value = serde_json::from_slice(&std::fs::read(root.path().join("state.json")).unwrap()).unwrap();
+    let durable: serde_json::Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&root.path().join("state.json")).unwrap().unwrap()).unwrap();
     assert_eq!(durable["rows"][0]["delivered"], false);
     std::fs::remove_dir(&path).unwrap();
     std::fs::write(&path, b"").unwrap();
@@ -510,7 +510,7 @@ async fn other_terminal_legacy_import_never_overwrites_runtime_and_never_treats_
     let bad=tempfile::tempdir().unwrap();let target=adoption_target(bad.path());std::fs::create_dir(&target.projection_dir).unwrap();
     let projection=target.projection_dir.join("pi-a.jsonl");std::fs::write(&projection,b"{invalid\n").unwrap();
     let rejected=open_queue(&target).await.is_err();
-    assert!(rejected);assert!(!target.state_path.exists());
+    assert!(rejected);assert!(!hangar_server::runtime::queue::state_exists(&target.state_path));
     assert_eq!(std::fs::read(projection).unwrap(),b"{invalid\n");
 }
 
