@@ -295,7 +295,10 @@ fn week_local(state: &AppState, asks: &[(String, f64)]) -> Result<WeekLocal, Fai
     let rows = state.costs.read_costs(Some(&since)).map_err(|error| error_reason(&error))?;
     let codex = codex_keys(state)?;
     let pricing = state.costs.pricing();
-    let spent: Vec<_> = asks.iter().map(|(id, start)| (id.clone(), week::spent(&rows, &week::local_keys(id, &codex), *start, &pricing))).collect();
+    let spent = asks.iter().map(|(id, start)| {
+        let keys = week::local_keys(id, &codex).map_err(|_| FailureReason::Accounts)?;
+        Ok((id.clone(), week::spent(&rows, &keys, *start, &pricing)))
+    }).collect::<Result<Vec<_>, FailureReason>>()?;
     if spent.iter().any(|(_, s)| !s.finite()) { return Err(FailureReason::NonFinite); }
     Ok(WeekLocal::Ready(spent))
 }
@@ -343,9 +346,8 @@ pub async fn week(
     let worker = state.clone();
     let local = tokio::task::spawn_blocking(move || {
         let home = worker.accounts.env.home.clone();
-        let codex = codex_keys(&worker)?;
         let now = chrono::Utc::now().timestamp() as f64;
-        let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home), |id| week::local_keys(id, &codex));
+        let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home));
         let asks: Vec<_> = windows.iter().map(|w| (w.identity.clone(), w.start())).collect();
         week_local(&worker, &asks).map(|local| (windows, local))
     }).await.map_err(|_| FailureReason::WorkerJoin).and_then(|r| r);

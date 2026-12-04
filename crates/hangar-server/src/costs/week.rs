@@ -53,7 +53,6 @@ pub struct Window {
     pub pct: f64,
     pub reset_ts: f64,
     pub read_ts: Option<f64>,
-    pub keys: Vec<String>,
 }
 
 impl Window {
@@ -65,11 +64,18 @@ pub fn claude_identity(config: &Path, home: &Path) -> Option<String> {
     (!uuid.is_empty()).then(|| format!("anthropic:{uuid}"))
 }
 
-pub fn codex_identity(home: &Path) -> Option<String> {
-    let raw: Value = serde_json::from_slice(&std::fs::read(home.join("auth.json")).ok()?).ok()?;
-    let id = raw["tokens"]["account_id"].as_str().filter(|s| !s.is_empty())?;
-    Some(format!("chatgpt:{id}"))
+/// `Ok(None)`: pasta sem login. Erro: o `auth.json` existe e não foi lido, e a conta dele é desconhecida.
+fn read_codex_identity(home: &Path) -> std::io::Result<Option<String>> {
+    let bytes = match std::fs::read(home.join("auth.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let raw: Value = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
+    Ok(raw["tokens"]["account_id"].as_str().filter(|s| !s.is_empty()).map(|id| format!("chatgpt:{id}")))
 }
+
+pub fn codex_identity(home: &Path) -> Option<String> { read_codex_identity(home).ok().flatten() }
 
 /// A identidade da linha de cota (`claude:<pasta>`, `codex:<pasta>`); outros provedores não têm janela semanal aqui.
 pub fn quota_identity(id: &str, home: &Path) -> Option<String> {
@@ -78,15 +84,19 @@ pub fn quota_identity(id: &str, home: &Path) -> Option<String> {
 }
 
 /// As chaves de provedor das linhas de uma identidade nesta máquina. As do Claude são a própria identidade; as do
-/// Codex, `codex:<pasta>` de cada conta logada nela.
-pub fn local_keys(identity: &str, codex: &[(String, std::path::PathBuf)]) -> Vec<String> {
-    if identity.starts_with("anthropic:") { return vec![identity.to_owned()]; }
-    codex.iter().filter(|(_, home)| codex_identity(home).as_deref() == Some(identity)).map(|(key, _)| key.clone()).collect()
+/// Codex, `codex:<pasta>` de cada conta logada nela. Um `auth.json` ilegível é erro: a pasta pode ser desta conta.
+pub fn local_keys(identity: &str, codex: &[(String, std::path::PathBuf)]) -> std::io::Result<Vec<String>> {
+    if identity.starts_with("anthropic:") { return Ok(vec![identity.to_owned()]); }
+    let mut keys = Vec::new();
+    for (key, home) in codex {
+        if read_codex_identity(home)?.as_deref() == Some(identity) { keys.push(key.clone()); }
+    }
+    Ok(keys)
 }
 
 /// Uma por identidade, da leitura mais nova: duas pastas na mesma conta trazem a mesma janela. Leitura guardada de uma
 /// semana que já renovou fica fora: o uso dela não é o da janela atual.
-pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> Option<String>, keys: impl Fn(&str) -> Vec<String>) -> Vec<Window> {
+pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> Option<String>) -> Vec<Window> {
     let mut out: Vec<Window> = Vec::new();
     for row in quotas.as_array().into_iter().flatten() {
         let Some(week) = row["janelas"].as_array().into_iter().flatten()
@@ -95,7 +105,7 @@ pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> Option<Strin
         let Some(id) = row["id"].as_str().and_then(&identity) else { continue };
         let read_ts = row["ts"].as_f64();
         let window = Window { label: row["label"].as_str().unwrap_or_default().to_owned(),
-            provider: row["provedor"].as_str().unwrap_or_default().to_owned(), pct, reset_ts, read_ts, keys: keys(&id), identity: id };
+            provider: row["provedor"].as_str().unwrap_or_default().to_owned(), pct, reset_ts, read_ts, identity: id };
         match out.iter_mut().find(|w| w.identity == window.identity) {
             Some(seen) if seen.read_ts.unwrap_or(0.0) < window.read_ts.unwrap_or(0.0) => *seen = window,
             Some(_) => {}
@@ -149,7 +159,7 @@ mod tests {
             {"id":"codex:/c","label":"C","provedor":"codex","ts":5.0,"janelas":[{"rotulo":"Fable","pct":9.0,"reset_ts":7.0,"por_modelo":true}]},
             {"id":"codex:/d","label":"D","provedor":"codex","ts":30.0,"janelas":[{"rotulo":"7d","pct":100.0,"reset_ts":400.0,"por_modelo":false}]},
         ]);
-        let got = windows(&quotas, 500.0, |id| Some(if id == "codex:/c" { "chatgpt:c".into() } else { "anthropic:x".into() }), |id| vec![id.to_owned()]);
+        let got = windows(&quotas, 500.0, |id| Some(if id == "codex:/c" { "chatgpt:c".into() } else { "anthropic:x".into() }));
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].label.as_str(), got[0].pct, got[0].start()), ("B", 31.0, 1000.0 - WEEK_SECS));
     }

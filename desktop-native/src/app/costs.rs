@@ -1173,7 +1173,7 @@ impl Hangar {
             page = page.child(hint_text(web_with("custos_carregando_maquinas", &[("n", self.costs.pending.to_string())])));
         }
         if report.totals.sessions == 0. {
-            return page.child(empty_state(web("custos_sem_dados_periodo")));
+            return page.child(empty_state(web("custos_sem_dados_periodo"))).child(self.render_week(rate, cx));
         }
         page.child(self.render_source_tabs(&report, &d, cx))
             .children(self.unknown_note(&report, &d))
@@ -1492,7 +1492,6 @@ impl Hangar {
         self.server_get(vec!["costs".into(), "week".into()], Vec::new(), 60, cx, |this, result, cx| {
             this.costs.week_loading = false;
             this.costs.week = Some(match result {
-                Ok(v) if v.get("aquecendo") == Some(&Value::Bool(true)) => Err(web("custos_limite_aquecendo")),
                 Ok(v) => Ok(v),
                 Err(error) => Err(Self::failure(&error)),
             });
@@ -1508,6 +1507,7 @@ impl Hangar {
             Some(Err(error)) => return card.child(error_state(error.clone(), cx.listener(|this, _, _, cx| this.load_week(cx)))),
             Some(Ok(value)) => value,
         };
+        if value.get("aquecendo") == Some(&Value::Bool(true)) { return card.child(hint_text(web("custos_limite_aquecendo"))); }
         let accounts = value["contas"].as_array().cloned().unwrap_or_default();
         if accounts.is_empty() { return card.child(empty_state(web("custos_limite_vazio"))); }
         let now = chrono::Utc::now().timestamp() as f64;
@@ -1522,8 +1522,7 @@ impl Hangar {
             }
         }
         card.child(hint_text(web_with("custos_limite_somado", &[("maquinas", summed.join(", "))])))
-            .when(!left.is_empty(), |el| el.child(div().text_size(px(12.5)).text_color(theme::warning()).whitespace_normal()
-                .child(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))))
+            .when(!left.is_empty(), |el| el.child(hint_text(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))))
             .child(div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(web("custos_limite_nota")))
     }
 

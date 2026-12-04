@@ -9,7 +9,7 @@ import { useTourAnchor } from '../tour/TourAnchor';
 import { Panel } from './CostsVisuals';
 import { Action, Copy, compactNumber, number } from './ReportUI';
 
-type Load = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek };
+type Load = { status: 'loading' } | { status: 'warming' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek };
 
 const DAY = 86400;
 
@@ -74,7 +74,7 @@ export function WeekAccount({ account, money, now }: { account: CostsWeekAccount
 }
 
 const machineState = (estado: string) => ({ fora: m.custos_limite_estado_fora(), sem_versao: m.custos_limite_estado_sem_versao(),
-  aquecendo: m.custos_limite_estado_aquecendo() })[estado] ?? m.custos_limite_estado_falhou();
+  aquecendo: m.custos_limite_estado_aquecendo() } as Record<string, string | undefined>)[estado] ?? m.custos_limite_estado_falhou();
 
 /** O limite semanal vem da máquina ativa, que soma as outras do peers.json dela. */
 export function WeekLimit({ server, money, focused }: { server: Server | undefined; money: (value: number) => string; focused: boolean }) {
@@ -89,7 +89,7 @@ export function WeekLimit({ server, money, focused }: { server: Server | undefin
     setLoad({ status: 'loading' });
     fetchCostsWeekForServer(server).then(
       (data) => { if (alive) setLoad({ status: 'ok', data }); },
-      (error: unknown) => { if (alive) setLoad({ status: 'error', message: error instanceof Aquecendo ? m.custos_limite_aquecendo() : motivoDoServidor(error) ?? m.native_network_error() }); },
+      (error: unknown) => { if (alive) setLoad(error instanceof Aquecendo ? { status: 'warming' } : { status: 'error', message: motivoDoServidor(error) ?? m.native_network_error() }); },
     );
     return () => { alive = false; };
   }, [server, focused, attempt]);
@@ -100,11 +100,12 @@ export function WeekLimit({ server, money, focused }: { server: Server | undefin
   return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}><Panel title={m.custos_limite_titulo()} icon="Gauge">
     <Copy muted>{m.custos_limite_pe()}</Copy>
     {load.status === 'loading' && <Copy muted>{m.custos_limite_carregando()}</Copy>}
+    {load.status === 'warming' && <><Copy muted>{m.custos_limite_aquecendo()}</Copy><Action label={m.config_server_tentar_de_novo()} onPress={() => setAttempt((n) => n + 1)} /></>}
     {load.status === 'error' && <><Text style={{ color: theme.tokens.status.warning, fontSize: theme.base.text.sm }}>{load.message}</Text><Action label={m.config_server_tentar_de_novo()} onPress={() => setAttempt((n) => n + 1)} /></>}
     {load.status === 'ok' && !load.data.contas.length && <Copy muted>{m.custos_limite_vazio()}</Copy>}
     {load.status === 'ok' && load.data.contas.map((account) => <WeekAccount key={account.id} account={account} money={money} now={now} />)}
     {summed.length > 0 && <Copy muted>{m.custos_limite_somado({ maquinas: summed.join(', ') })}</Copy>}
-    {left.length > 0 && <Text style={{ color: theme.tokens.status.warning, fontSize: theme.base.text.sm }}>{m.custos_limite_fora({ maquinas: left.join(', ') })}</Text>}
+    {left.length > 0 && <Copy muted>{m.custos_limite_fora({ maquinas: left.join(', ') })}</Copy>}
     {load.status === 'ok' && load.data.contas.length > 0 && <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{m.custos_limite_nota()}</Text>}
   </Panel></View>;
 }
