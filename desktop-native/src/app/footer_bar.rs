@@ -211,7 +211,7 @@ impl Hangar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let drawer_cap = (max_height * 0.65).max(160.);
+        let drawer_cap = (max_height * 0.65).max(160.).min(max_height);
         let mut sections = Vec::with_capacity(lists.len());
         for (idx, list) in lists.iter().enumerate() {
             let header = self.render_steps_section_header(idx, list, cx);
@@ -284,7 +284,7 @@ impl Hangar {
         max_height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let drawer_cap = (max_height * 0.65).max(160.);
+        let drawer_cap = (max_height * 0.65).max(160.).min(max_height);
         let header = div()
             .flex()
             .items_center()
@@ -304,8 +304,7 @@ impl Hangar {
 
         let rows = agents
             .iter()
-            .enumerate()
-            .map(|(idx, agent)| self.render_agent_drawer_row(idx, agent, cx));
+            .map(|agent| self.render_agent_drawer_row(agent, cx));
 
         drawer_frame(drawer_cap)
             .child(header)
@@ -315,7 +314,6 @@ impl Hangar {
 
     fn render_agent_drawer_row(
         &self,
-        idx: usize,
         agent: &RunningAgentEntry,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -374,7 +372,10 @@ impl Hangar {
             });
 
         let base = div()
-            .id(SharedString::from(format!("footer-agent-row-{idx}")))
+            .id(SharedString::from(format!(
+                "footer-agent-row-{}",
+                agent.event_id
+            )))
             .w_full()
             .flex()
             .items_center()
@@ -902,7 +903,8 @@ fn summarize_steps(lists: &[FooterTaskList]) -> Option<StepsSummary> {
     let mut first_title: Option<&str> = None;
 
     for list in lists {
-        if first_title.is_none() {
+        // Com várias listas os números são a soma delas: o título de uma só não as descreve.
+        if lists.len() == 1 {
             first_title = list.title.as_deref().filter(|t| !t.is_empty());
         }
         has_error |= list.status_error;
@@ -1197,5 +1199,19 @@ mod tests {
         assert_eq!(summary.left, 1);
         assert!(!summary.has_error);
         assert_eq!(summary.label, "Entrega principal");
+    }
+
+    #[test]
+    fn summarize_steps_ignores_a_single_list_title_when_counts_span_several_lists() {
+        let lists = vec![
+            list(None, vec![task("1", "Passo A", "", TaskStatus::Pending)]),
+            list(
+                Some("Deploy"),
+                vec![task("a", "Publicar", "", TaskStatus::Completed)],
+            ),
+        ];
+        let summary = summarize_steps(&lists).expect("summary present");
+        assert_eq!((summary.done, summary.total), (1, 2));
+        assert_ne!(summary.label, "Deploy");
     }
 }

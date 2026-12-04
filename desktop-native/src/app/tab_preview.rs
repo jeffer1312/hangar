@@ -84,6 +84,7 @@ conversation_slot! {
     plugin_band: Value,
     plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
     footer_drawer_preview: footer_bar::FooterDrawer,
+    tasks_in_footer: bool,
     plugin_panes: Vec<Value>,
     plugin_shown: Option<Option<String>>,
     plugin_columns: Option<f64>,
@@ -111,11 +112,17 @@ impl ConversationSlot {
             stats: None, composer, composer_placeholder: String::new(), ask_form: AskForm::default(), ask_scroll: Default::default(),
             plan_scroll: Default::default(), plan_view: None, plan_review: Default::default(), suggest_pick: 0, slash_open: false,
             suggest_dismissed: None, mention: Default::default(), command_panel: false, context_card: false, confirm: None,
-            confirm_no_ask: false, terminal_suggestion: String::new(), recent: None, plugin_band: Value::Null, plugin_tasks: Vec::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, plugin_panes: Vec::new(),
+            confirm_no_ask: false, terminal_suggestion: String::new(), recent: None, plugin_band: Value::Null, plugin_tasks: Vec::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, tasks_in_footer: true, plugin_panes: Vec::new(),
             plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None,
             plugin_question_seen: None, plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(),
             plugin_fields: HashMap::new(),
         }
+    }
+
+    /// Conversa desenhada sem a faixa de baixo (prévia da busca): a lista de tarefas aberta fica na conversa.
+    pub(super) fn without_footer(mut self) -> Self {
+        self.tasks_in_footer = false;
+        self
     }
 
     /// A chave de um clique é desta conversa: id de linha ou de evento, com ou sem o sufixo da parte.
