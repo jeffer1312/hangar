@@ -25,7 +25,7 @@ use std::{
     os::fd::AsRawFd,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     thread_local,
@@ -115,7 +115,6 @@ enum ManagerHandoverState {
     InProgress {
         last_activity: Instant,
         active_incr: usize,
-        manager_window: Window,
         generation: u64,
     },
     Finished,
@@ -149,7 +148,6 @@ struct Inner {
     handover_cv: Condvar,
 
     generation: AtomicU64,
-    active_incr: AtomicUsize,
     serve_stopped: AtomicBool,
 }
 
@@ -249,7 +247,6 @@ impl Inner {
             handover_state: Mutex::new(ManagerHandoverState::Idle),
             handover_cv: Condvar::new(),
             generation: AtomicU64::new(0),
-            active_incr: AtomicUsize::new(0),
             serve_stopped: AtomicBool::new(false),
         })
     }
@@ -924,8 +921,7 @@ impl Inner {
         let generation = self.generation.load(Ordering::Acquire);
         *handover_state = ManagerHandoverState::InProgress {
             last_activity: started,
-            active_incr: self.active_incr.load(Ordering::Acquire),
-            manager_window,
+            active_incr: 0,
             generation,
         };
 
@@ -1041,7 +1037,6 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     .values()
                     .filter(|t| t.for_handover && t.generation == *generation)
                     .count();
-                context.active_incr.store(handover_active, Ordering::Release);
                 *active_incr = handover_active;
                 if written && notified && handover_active == 0 {
                     handover_finished(&context, handover_state);
@@ -1049,8 +1044,6 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     drop(handover_state);
                     context.handover_cv.notify_all();
                 }
-            } else {
-                context.active_incr.store(0, Ordering::Release);
             }
         }
     };
@@ -1093,15 +1086,13 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     context.atom_name(event.target),
                 );
                 let current_gen = context.generation.load(Ordering::Acquire);
-                let is_handover_request = {
+                // Gerenciadores de clipboard podem usar janela auxiliar distinta da dona de CLIPBOARD_MANAGER;
+                // escopamos o repasse por seleção CLIPBOARD + geração atual durante o handover.
+                let is_handover_request = event.selection == context.atoms.CLIPBOARD && {
                     let handover_state = context.handover_state.lock();
                     matches!(
                         *handover_state,
-                        ManagerHandoverState::InProgress {
-                            manager_window,
-                            generation,
-                            ..
-                        } if event.requestor == manager_window && current_gen == generation
+                        ManagerHandoverState::InProgress { generation, .. } if current_gen == generation
                     )
                 };
                 // Someone is requesting the clipboard content from us.
@@ -1119,27 +1110,26 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     }
                 };
 
-                // Só pedidos do gerenciador para a geração atual renovam ou concluem o handover.
-                if is_handover_request {
+                // Só entrega real de dados (ou início de INCR) na geração atual renova ou conclui o handover;
+                // consultas TARGETS não renovam o prazo de 100 ms.
+                if is_handover_request && (started_incr || event.target != context.atoms.TARGETS) {
                     let mut handover_state = context.handover_state.lock();
                     if let ManagerHandoverState::InProgress {
                         last_activity,
                         active_incr,
                         generation,
-                        ..
                     } = &mut *handover_state
                     {
                         let handover_active = incr_transfers
                             .values()
                             .filter(|t| t.for_handover && t.generation == *generation)
                             .count();
-                        context.active_incr.store(handover_active, Ordering::Release);
                         *last_activity = Instant::now();
                         *active_incr = handover_active;
                         if started_incr {
                             drop(handover_state);
                             context.handover_cv.notify_all();
-                        } else if event.target != context.atoms.TARGETS {
+                        } else {
                             log::trace!("The contents were written to the clipboard manager.");
                             written = true;
                             if notified && handover_active == 0 {
@@ -1148,9 +1138,6 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                                 drop(handover_state);
                                 context.handover_cv.notify_all();
                             }
-                        } else {
-                            drop(handover_state);
-                            context.handover_cv.notify_all();
                         }
                     }
                 }
@@ -1185,7 +1172,6 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                         .values()
                         .filter(|t| t.for_handover && t.generation == *generation)
                         .count();
-                    context.active_incr.store(handover_active, Ordering::Release);
                     *last_activity = Instant::now();
                     *active_incr = handover_active;
                     notified = true;
@@ -1291,7 +1277,6 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                                     .values()
                                     .filter(|t| t.for_handover && t.generation == *generation)
                                     .count();
-                                context.active_incr.store(handover_active, Ordering::Release);
                                 *last_activity = Instant::now();
                                 *active_incr = handover_active;
                                 if completed_incr {

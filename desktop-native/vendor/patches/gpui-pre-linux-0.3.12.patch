@@ -799,7 +799,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      sync::{
          Arc,
 -        atomic::{AtomicBool, Ordering},
-+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
++        atomic::{AtomicBool, AtomicU64, Ordering},
      },
      thread::JoinHandle,
      thread_local,
@@ -838,7 +838,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
          JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
-@@ -103,11 +105,19 @@
+@@ -103,11 +105,18 @@
  // `SelectionNotify`. Multiple seconds long.
  const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
  const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
@@ -853,22 +853,20 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +    InProgress {
 +        last_activity: Instant,
 +        active_incr: usize,
-+        manager_window: Window,
 +        generation: u64,
 +    },
      Finished,
  }
  
-@@ -138,6 +148,8 @@
+@@ -138,6 +147,7 @@
      handover_state: Mutex<ManagerHandoverState>,
      handover_cv: Condvar,
  
 +    generation: AtomicU64,
-+    active_incr: AtomicUsize,
      serve_stopped: AtomicBool,
  }
  
-@@ -195,6 +207,16 @@
+@@ -195,6 +205,16 @@
      data_changed: Condvar,
  }
  
@@ -885,16 +883,15 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  #[derive(Debug, Clone)]
  struct ClipboardData {
      bytes: Vec<u8>,
-@@ -226,6 +248,8 @@
+@@ -226,6 +246,7 @@
              secondary: Selection::default(),
              handover_state: Mutex::new(ManagerHandoverState::Idle),
              handover_cv: Condvar::new(),
 +            generation: AtomicU64::new(0),
-+            active_incr: AtomicUsize::new(0),
              serve_stopped: AtomicBool::new(false),
          })
      }
-@@ -254,6 +278,9 @@
+@@ -254,6 +275,9 @@
          self.server.conn.flush().map_err(into_unknown)?;
  
          // Just setting the data, and the `serve_requests` will take care of the rest.
@@ -904,7 +901,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let selection = self.selection_of(selection);
          let mut data_guard = selection.data.write();
          *data_guard = Some(data);
-@@ -301,31 +328,43 @@
+@@ -301,31 +325,43 @@
              return Err(Error::ContentNotAvailable);
          }
          let reader = XContext::new(&self.display)?;
@@ -968,7 +965,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              if !formats.contains(&data.format) {
                  // This shouldn't happen since the format is from the TARGETS list.
                  log::trace!(
-@@ -340,7 +379,7 @@
+@@ -340,7 +376,7 @@
  
          log::trace!("Falling back on attempting to convert clipboard to each format.");
          for format in formats {
@@ -977,7 +974,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  Ok(data) => {
                      if formats.contains(&data.format) {
                          return Ok(data);
-@@ -668,17 +707,24 @@
+@@ -668,17 +704,24 @@
          Ok(false)
      }
  
@@ -1004,7 +1001,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let success;
          // we are asked for a list of supported conversion targets
          if event.target == self.atoms.TARGETS {
-@@ -720,7 +766,55 @@
+@@ -720,7 +763,55 @@
              if let Some(data_list) = &*data {
                  success = match data_list.iter().find(|d| d.format == event.target) {
                      Some(data) => {
@@ -1061,7 +1058,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                              .conn
                              .change_property8(
                                  PropMode::REPLACE,
-@@ -729,9 +823,13 @@
+@@ -729,9 +820,13 @@
                                  event.target,
                                  &data.bytes,
                              )
@@ -1078,7 +1075,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      }
                      None => false,
                  };
-@@ -767,7 +865,8 @@
+@@ -767,7 +862,8 @@
              )
              .map_err(into_unknown)?;
  
@@ -1088,7 +1085,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  
      fn ask_clipboard_manager_to_request_our_data(&self) -> Result<()> {
-@@ -791,6 +890,18 @@
+@@ -791,6 +887,18 @@
              return Ok(());
          }
  
@@ -1107,7 +1104,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          // It's important that we lock the state before sending the request
          // because we don't want the request server thread to lock the state
          // after the request but before we can lock it here.
-@@ -809,29 +920,83 @@
+@@ -809,29 +917,82 @@
              .map_err(into_unknown)?;
          self.server.conn.flush().map_err(into_unknown)?;
  
@@ -1123,8 +1120,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +        let generation = self.generation.load(Ordering::Acquire);
 +        *handover_state = ManagerHandoverState::InProgress {
 +            last_activity: started,
-+            active_incr: self.active_incr.load(Ordering::Acquire),
-+            manager_window,
++            active_incr: 0,
 +            generation,
 +        };
  
@@ -1210,7 +1206,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  }
  
  fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>> {
-@@ -853,9 +1018,49 @@
+@@ -853,9 +1014,46 @@
  
      let mut written = false;
      let mut notified = false;
@@ -1237,7 +1233,6 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                    .values()
 +                    .filter(|t| t.for_handover && t.generation == *generation)
 +                    .count();
-+                context.active_incr.store(handover_active, Ordering::Release);
 +                *active_incr = handover_active;
 +                if written && notified && handover_active == 0 {
 +                    handover_finished(&context, handover_state);
@@ -1245,8 +1240,6 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                    drop(handover_state);
 +                    context.handover_cv.notify_all();
 +                }
-+            } else {
-+                context.active_incr.store(0, Ordering::Release);
 +            }
 +        }
 +    };
@@ -1261,20 +1254,18 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              Event::DestroyNotify(_) => {
                  // This window is being destroyed.
                  log::trace!("Clipboard server window is being destroyed x_x");
-@@ -887,23 +1092,65 @@
+@@ -887,23 +1085,59 @@
                      context.atom_name(event.selection),
                      context.atom_name(event.target),
                  );
 +                let current_gen = context.generation.load(Ordering::Acquire);
-+                let is_handover_request = {
++                // Gerenciadores de clipboard podem usar janela auxiliar distinta da dona de CLIPBOARD_MANAGER;
++                // escopamos o repasse por seleção CLIPBOARD + geração atual durante o handover.
++                let is_handover_request = event.selection == context.atoms.CLIPBOARD && {
 +                    let handover_state = context.handover_state.lock();
 +                    matches!(
 +                        *handover_state,
-+                        ManagerHandoverState::InProgress {
-+                            manager_window,
-+                            generation,
-+                            ..
-+                        } if event.requestor == manager_window && current_gen == generation
++                        ManagerHandoverState::InProgress { generation, .. } if current_gen == generation
 +                    )
 +                };
                  // Someone is requesting the clipboard content from us.
@@ -1308,27 +1299,26 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                    }
 +                };
 +
-+                // Só pedidos do gerenciador para a geração atual renovam ou concluem o handover.
-+                if is_handover_request {
++                // Só entrega real de dados (ou início de INCR) na geração atual renova ou conclui o handover;
++                // consultas TARGETS não renovam o prazo de 100 ms.
++                if is_handover_request && (started_incr || event.target != context.atoms.TARGETS) {
 +                    let mut handover_state = context.handover_state.lock();
 +                    if let ManagerHandoverState::InProgress {
 +                        last_activity,
 +                        active_incr,
 +                        generation,
-+                        ..
 +                    } = &mut *handover_state
 +                    {
 +                        let handover_active = incr_transfers
 +                            .values()
 +                            .filter(|t| t.for_handover && t.generation == *generation)
 +                            .count();
-+                        context.active_incr.store(handover_active, Ordering::Release);
 +                        *last_activity = Instant::now();
 +                        *active_incr = handover_active;
 +                        if started_incr {
 +                            drop(handover_state);
 +                            context.handover_cv.notify_all();
-+                        } else if event.target != context.atoms.TARGETS {
++                        } else {
 +                            log::trace!("The contents were written to the clipboard manager.");
 +                            written = true;
 +                            if notified && handover_active == 0 {
@@ -1337,13 +1327,10 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                                drop(handover_state);
 +                                context.handover_cv.notify_all();
 +                            }
-+                        } else {
-+                            drop(handover_state);
-+                            context.handover_cv.notify_all();
                          }
                      }
                  }
-@@ -917,16 +1164,30 @@
+@@ -917,16 +1151,29 @@
                      log::error!(
                          "Received a `SelectionNotify` from a selection other than the CLIPBOARD_MANAGER. This is unexpected in this thread."
                      );
@@ -1370,13 +1357,12 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                        .values()
 +                        .filter(|t| t.for_handover && t.generation == *generation)
 +                        .count();
-+                    context.active_incr.store(handover_active, Ordering::Release);
 +                    *last_activity = Instant::now();
 +                    *active_incr = handover_active;
                      notified = true;
  
                      // One would think that we could also finish if the property
-@@ -935,8 +1196,115 @@
+@@ -935,8 +1182,114 @@
                      // immediately get a SelectionNotify with property set to 0,
                      // but following that, we also get a valid SelectionRequest
                      // from the clipboard manager.
@@ -1476,7 +1462,6 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                                    .values()
 +                                    .filter(|t| t.for_handover && t.generation == *generation)
 +                                    .count();
-+                                context.active_incr.store(handover_active, Ordering::Release);
 +                                *last_activity = Instant::now();
 +                                *active_incr = handover_active;
 +                                if completed_incr {
@@ -1493,7 +1478,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      }
                  }
              }
-@@ -945,6 +1313,7 @@
+@@ -945,6 +1298,7 @@
                  //log::trace!("Received unwanted event: {:?}", event);
              }
          }
@@ -1501,7 +1486,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  }
  
-@@ -1008,7 +1377,6 @@
+@@ -1008,7 +1362,6 @@
          }
      }
  
@@ -1509,7 +1494,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      pub(crate) fn set_image(
          &self,
          image: Image,
-@@ -1018,7 +1386,7 @@
+@@ -1018,7 +1371,7 @@
          let format = self.image_format_atom(image.format);
          let data = vec![ClipboardData {
              bytes: image.bytes,
@@ -1518,7 +1503,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          }];
          self.inner.write(data, selection, wait)
      }
-@@ -1043,7 +1411,23 @@
+@@ -1043,7 +1396,23 @@
          format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
          format_atoms.extend_from_slice(text_format_atoms);
  
@@ -1543,7 +1528,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          log::trace!(
              "read clipboard as format {:?}",
-@@ -1062,14 +1446,34 @@
+@@ -1062,14 +1431,34 @@
              }
          }
  

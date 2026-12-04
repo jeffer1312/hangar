@@ -158,10 +158,13 @@ pub(super) fn split_thought_headline(raw: &str) -> (Option<String>, String) {
     (None, trimmed.to_owned())
 }
 
-/// Remove delimitadores Markdown crus de uma linha/trecho para a prévia textual recolhida.
+/// Remove delimitadores Markdown crus do trecho inicial para a prévia textual recolhida.
 fn strip_markdown_inline(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for raw_line in input.lines() {
+    // Limita o scan à janela útil da prévia (evita percorrer blocos gigantes em cada quadro).
+    let end = input.char_indices().nth(1200).map_or(input.len(), |(i, _)| i);
+    let slice = &input[..end];
+    let mut out = String::with_capacity(slice.len());
+    for raw_line in slice.lines() {
         let mut line = raw_line.trim();
         if line.starts_with("```") || line.starts_with("~~~") { continue; }
         line = line.trim_start_matches('#').trim_start();
@@ -179,7 +182,7 @@ fn strip_markdown_inline(input: &str) -> String {
                     if chars.get(close_br + 1) == Some(&'(') {
                         if let Some(close_par) = chars[close_br + 2..].iter().position(|&c| c == ')').map(|p| close_br + 2 + p) {
                             for &c in &chars[start..close_br] {
-                                if !matches!(c, '`' | '*') { out.push(c); }
+                                if c != '`' { out.push(c); }
                             }
                             i = close_par + 1;
                             continue;
@@ -188,7 +191,9 @@ fn strip_markdown_inline(input: &str) -> String {
                 }
             }
             match chars[i] {
-                '`' | '*' | '~' => { i += 1; }
+                '`' => { i += 1; }
+                '*' if chars.get(i + 1) == Some(&'*') => { i += 2; }
+                '~' if chars.get(i + 1) == Some(&'~') => { i += 2; }
                 '_' if chars.get(i + 1) == Some(&'_') => { i += 2; }
                 c => { out.push(c); i += 1; }
             }

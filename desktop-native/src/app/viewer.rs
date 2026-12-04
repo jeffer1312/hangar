@@ -578,16 +578,16 @@ impl Viewer {
     /// Lê a original, grava os traços e entrega o PNG a `done`, na janela.
     fn burned(&mut self, window: &mut Window, cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Vec<u8>, String, &mut Window, &mut Context<Self>) + 'static) {
-        self.burn_when_measured(0, None, window, cx, done);
+        self.burn_when_measured(0, false, window, cx, done);
     }
 
     /// A caixa da nota é medida na tela depois de desenhada: espera alguns quadros até todas terem a medida do texto final.
-    fn burn_when_measured(&mut self, tries: u8, extra: Option<Mark>, window: &mut Window, cx: &mut Context<Self>,
+    fn burn_when_measured(&mut self, tries: u8, include_drawing: bool, window: &mut Window, cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Vec<u8>, String, &mut Window, &mut Context<Self>) + 'static) {
         self.finish_note(cx);
         let unmeasured = self.marks.iter().any(|m| matches!(m, Mark::Note { size: None, .. }));
         if unmeasured && tries < 10 {
-            cx.on_next_frame(window, move |this, window, cx| this.burn_when_measured(tries + 1, extra, window, cx, done));
+            cx.on_next_frame(window, move |this, window, cx| this.burn_when_measured(tries + 1, include_drawing, window, cx, done));
             cx.notify();
             return;
         }
@@ -599,7 +599,7 @@ impl Viewer {
         }
         let Some(shown) = self.image_size() else { return };
         let mut marks = self.marks.clone();
-        if let Some(mark) = extra { marks.push(mark); }
+        if include_drawing && let Some(mark) = self.active_drawing() { marks.push(mark); }
         if marks.is_empty() || self.burning { return; }
         self.burning = true;
         self.problem = None;
@@ -629,10 +629,10 @@ impl Viewer {
     /// Copia a imagem à vista para a área de transferência em PNG (com as marcações gravadas se houver traços).
     fn copy_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.shown, Shown::Image(_)) || self.burning || self.copying { return; }
-        let extra = self.active_drawing();
+        let has_drawing = self.active_drawing().is_some();
         self.finish_note(cx);
-        if !self.marks.is_empty() || extra.is_some() {
-            self.burn_when_measured(0, extra, window, cx, |this, bytes, _, _, cx| this.write_image_clipboard(bytes, cx));
+        if !self.marks.is_empty() || has_drawing {
+            self.burn_when_measured(0, true, window, cx, |this, bytes, _, _, cx| this.write_image_clipboard(bytes, cx));
             return;
         }
         self.copying = true;
