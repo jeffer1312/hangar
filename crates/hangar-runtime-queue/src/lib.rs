@@ -15,7 +15,7 @@ pub use queue::{
     try_state_exists, waiting_ids, waiting_in,
 };
 pub use receipt::{DispatchCursor, Occurrence, ReceiptIndex, ReceiptProof, image_receipt};
-pub use wal::{WalStats, wal_db_path, wal_stats};
+pub use wal::{CommitLatencyBuckets, WalDiagnostics, WalStats, wal_db_path, wal_diagnostics, wal_stats};
 
 pub fn queue_problem(state: &mut hangar_api::state::StateEvent, detail: Option<String>) -> bool {
     if state.problema.as_deref().is_some_and(|code| code != BATCH_TOO_LARGE) { return false; }

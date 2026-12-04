@@ -17,14 +17,22 @@ pub use hangar_core::diag::*;
 
 use crate::routes::AppState;
 
-const ROUTES: &[(&str, &str)] = &[("/api/diag", "GET"), ("/api/diag", "POST"), ("/api/diag/arquivo", "GET")];
+const ROUTES: &[(&str, &str)] = &[
+    ("/api/diag", "GET"),
+    ("/api/diag", "POST"),
+    ("/api/diag/arquivo", "GET"),
+    ("/api/diag/queue", "GET"),
+];
 const SERVER_OS: &str = if cfg!(windows) { "nt/win32" } else if cfg!(target_os = "macos") { "posix/darwin" } else { "posix/linux" };
 static MUX_VERSION: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^(?:psmux|tmux|pmux) [0-9][0-9A-Za-z.+_-]*$").unwrap());
 
 /// O diário da tela é do Rust: nenhum destes caminhos vai ao Python.
 pub fn owns_path(path: &str) -> bool {
-    matches!(crate::workspace_http::decoded(path).as_ref(), "/api/diag" | "/api/diag/" | "/api/diag/arquivo" | "/api/diag/arquivo/")
+    matches!(
+        crate::workspace_http::decoded(path).as_ref(),
+        "/api/diag" | "/api/diag/" | "/api/diag/arquivo" | "/api/diag/arquivo/" | "/api/diag/queue" | "/api/diag/queue/"
+    )
 }
 
 pub async fn route(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Response {
@@ -52,7 +60,7 @@ async fn reply(st: &AppState, peer: SocketAddr, req: Request, base: Option<PathB
     }
     // Convidado que um porteiro deixou chegar aqui grava como na rota antiga (o login só alcança o POST).
     let guest = matches!(crate::share::caller::caller(&req), Some(crate::share::caller::Caller::Guest(_)));
-    if !guest && let Err(response) = crate::routes::owner_gate(st, peer, &req).await {
+    if (!guest || req.method() != Method::POST) && let Err(response) = crate::routes::owner_gate(st, peer, &req).await {
         return response;
     }
     if req.method() == Method::POST {
@@ -65,8 +73,11 @@ async fn reply(st: &AppState, peer: SocketAddr, req: Request, base: Option<PathB
     // O pedido não atravessa a espera: `&Request` tiraria o `Send` do handler.
     let (headers, query) = (req.headers().clone(), req.uri().query().map(str::to_owned));
     drop(req);
-    if path == "/api/diag" {
+    let normalized = path.trim_end_matches('/');
+    if normalized == "/api/diag" {
         summary(base, query.as_deref(), &headers).await
+    } else if normalized == "/api/diag/queue" {
+        queue_wal(st).await
     } else {
         download(st, base, &headers).await
     }
@@ -145,6 +156,22 @@ async fn summary(base: Option<PathBuf>, query: Option<&str>, headers: &HeaderMap
         }
     };
     gzipped(headers, hangar_core::http_cors::json_guarded(StatusCode::OK, value)).await
+}
+
+/// Retrato operacional do SQLite WAL da fila (`GET /api/diag/queue`), só para o dono.
+async fn queue_wal(st: &AppState) -> Response {
+    let runtime_dir = st.accounts.env.claude_base.join(".hangar-queue/runtime");
+    let snapshot = tokio::task::spawn_blocking(move || {
+        crate::runtime::queue::wal_diagnostics(&runtime_dir)
+    })
+    .await;
+    match snapshot {
+        Ok(diag) => hangar_core::http_cors::json_guarded(StatusCode::OK, json!(diag)),
+        Err(error) => {
+            tracing::warn!(code = "diag_task_failed", error = &error as &dyn std::error::Error, "tarefa de diagnóstico da fila falhou");
+            hangar_core::http_cors::internal_error()
+        }
+    }
 }
 
 /// O diário sai em fluxo: lido arquivo a arquivo e comprimido enquanto sai, sem montar a semana em memória.

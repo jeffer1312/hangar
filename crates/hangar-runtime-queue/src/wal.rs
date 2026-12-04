@@ -15,6 +15,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
 use serde_json::Value;
 
 use hangar_core::fs::invalid;
@@ -205,14 +206,50 @@ pub(crate) enum Urgency {
     Coalesced,
 }
 
+/// Histograma leve de latência de commit SQLite WAL (em milissegundos).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct CommitLatencyBuckets {
+    pub lt_1ms: u64,
+    pub ms_1_to_5: u64,
+    pub ms_5_to_20: u64,
+    pub ms_20_to_50: u64,
+    pub ms_50_to_200: u64,
+    pub ge_200ms: u64,
+}
+
 /// Contadores de observabilidade do group commit de um banco WAL.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct WalStats {
     pub transactions: u64,
     pub immediate_commits: u64,
     pub coalesced_commits: u64,
     pub writes_enqueued: u64,
     pub writes_coalesced: u64,
+    pub slots_written: u64,
+    pub max_batch_slots: u64,
+    pub failed_batches: u64,
+    pub commit_us_total: u64,
+    pub commit_us_max: u64,
+    pub immediate_us_total: u64,
+    pub immediate_us_max: u64,
+    pub commit_buckets: CommitLatencyBuckets,
+}
+
+/// Retrato operacional do banco WAL da fila (usado em diagnóstico).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct WalDiagnostics {
+    pub active_writer: bool,
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub shm_bytes: u64,
+    pub sessions: u64,
+    pub legacy_json_count: u64,
+    pub stats: Option<WalStats>,
+    pub avg_slots_per_tx: Option<f64>,
+    pub commit_ms_avg: Option<f64>,
+    pub commit_ms_max: Option<f64>,
+    pub immediate_ms_avg: Option<f64>,
+    pub immediate_ms_max: Option<f64>,
 }
 
 /// Quais colunas JSON mudaram nesta mutação (evita re-serializar `runtime_state` grande sem mudança).
@@ -295,6 +332,14 @@ struct WalCounters {
     coalesced_commits: AtomicU64,
     writes_enqueued: AtomicU64,
     writes_coalesced: AtomicU64,
+    slots_written: AtomicU64,
+    max_batch_slots: AtomicU64,
+    failed_batches: AtomicU64,
+    commit_us_total: AtomicU64,
+    commit_us_max: AtomicU64,
+    immediate_us_total: AtomicU64,
+    immediate_us_max: AtomicU64,
+    commit_buckets: [AtomicU64; 6],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,6 +403,40 @@ impl WalCounters {
             coalesced_commits: AtomicU64::new(0),
             writes_enqueued: AtomicU64::new(0),
             writes_coalesced: AtomicU64::new(0),
+            slots_written: AtomicU64::new(0),
+            max_batch_slots: AtomicU64::new(0),
+            failed_batches: AtomicU64::new(0),
+            commit_us_total: AtomicU64::new(0),
+            commit_us_max: AtomicU64::new(0),
+            immediate_us_total: AtomicU64::new(0),
+            immediate_us_max: AtomicU64::new(0),
+            commit_buckets: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+
+    fn record_commit(&self, batch_slots: usize, immediate: bool, elapsed: Duration) {
+        let slots = batch_slots as u64;
+        let us = elapsed.as_micros().min(u128::from(u64::MAX)) as u64;
+        self.transactions.fetch_add(1, Ordering::Relaxed);
+        self.slots_written.fetch_add(slots, Ordering::Relaxed);
+        self.max_batch_slots.fetch_max(slots, Ordering::Relaxed);
+        self.commit_us_total.fetch_add(us, Ordering::Relaxed);
+        self.commit_us_max.fetch_max(us, Ordering::Relaxed);
+        let bucket = match us {
+            0..1_000 => 0,
+            1_000..5_000 => 1,
+            5_000..20_000 => 2,
+            20_000..50_000 => 3,
+            50_000..200_000 => 4,
+            _ => 5,
+        };
+        self.commit_buckets[bucket].fetch_add(1, Ordering::Relaxed);
+        if immediate {
+            self.immediate_commits.fetch_add(1, Ordering::Relaxed);
+            self.immediate_us_total.fetch_add(us, Ordering::Relaxed);
+            self.immediate_us_max.fetch_max(us, Ordering::Relaxed);
+        } else {
+            self.coalesced_commits.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -368,6 +447,21 @@ impl WalCounters {
             coalesced_commits: self.coalesced_commits.load(Ordering::Relaxed),
             writes_enqueued: self.writes_enqueued.load(Ordering::Relaxed),
             writes_coalesced: self.writes_coalesced.load(Ordering::Relaxed),
+            slots_written: self.slots_written.load(Ordering::Relaxed),
+            max_batch_slots: self.max_batch_slots.load(Ordering::Relaxed),
+            failed_batches: self.failed_batches.load(Ordering::Relaxed),
+            commit_us_total: self.commit_us_total.load(Ordering::Relaxed),
+            commit_us_max: self.commit_us_max.load(Ordering::Relaxed),
+            immediate_us_total: self.immediate_us_total.load(Ordering::Relaxed),
+            immediate_us_max: self.immediate_us_max.load(Ordering::Relaxed),
+            commit_buckets: CommitLatencyBuckets {
+                lt_1ms: self.commit_buckets[0].load(Ordering::Relaxed),
+                ms_1_to_5: self.commit_buckets[1].load(Ordering::Relaxed),
+                ms_5_to_20: self.commit_buckets[2].load(Ordering::Relaxed),
+                ms_20_to_50: self.commit_buckets[3].load(Ordering::Relaxed),
+                ms_50_to_200: self.commit_buckets[4].load(Ordering::Relaxed),
+                ge_200ms: self.commit_buckets[5].load(Ordering::Relaxed),
+            },
         }
     }
 }
@@ -632,6 +726,73 @@ pub fn wal_db_path(state_path: &Path) -> PathBuf {
 /// Estatísticas do writer WAL ativo da pasta de `state_path`, se houver `Store` aberto.
 pub fn wal_stats(state_path: &Path) -> Option<WalStats> {
     WalLease::existing_for(state_path).map(|handle| handle.stats())
+}
+
+/// Retrato operacional do banco WAL na pasta `runtime_dir` (tamanhos, sessões, legados e métricas do writer).
+pub fn wal_diagnostics(runtime_dir: &Path) -> WalDiagnostics {
+    let probe = runtime_dir.join("_");
+    let stats = WalLease::existing_for(&probe).map(|handle| handle.stats());
+    let db_path = runtime_dir.join(DB_FILE_NAME);
+    let wal_path = wal_sidecar_path(&db_path);
+    let shm_path = shm_sidecar_path(&db_path);
+    let db_bytes = std::fs::metadata(&db_path).map_or(0, |m| m.len());
+    let wal_bytes = std::fs::metadata(&wal_path).map_or(0, |m| m.len());
+    let shm_bytes = std::fs::metadata(&shm_path).map_or(0, |m| m.len());
+    let sessions = if db_path.exists() {
+        open_sqlite_readonly(&db_path)
+            .ok()
+            .and_then(|db| match db {
+                ReadDb::Ready(conn) => conn
+                    .query_row("SELECT COUNT(*) FROM queue_sessions", [], |row| {
+                        row.get::<_, i64>(0)
+                    })
+                    .ok()
+                    .map(|n| n.max(0) as u64),
+                ReadDb::Uninitialized => Some(0),
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let legacy_json_count = std::fs::read_dir(runtime_dir)
+        .ok()
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                .count() as u64
+        })
+        .unwrap_or(0);
+    let round2 = |v: f64| (v * 100.0).round() / 100.0;
+    let avg_slots_per_tx = stats
+        .filter(|s| s.transactions > 0)
+        .map(|s| round2(s.slots_written as f64 / s.transactions as f64));
+    let commit_ms_avg = stats
+        .filter(|s| s.transactions > 0)
+        .map(|s| round2(s.commit_us_total as f64 / s.transactions as f64 / 1000.0));
+    let commit_ms_max = stats
+        .filter(|s| s.transactions > 0)
+        .map(|s| round2(s.commit_us_max as f64 / 1000.0));
+    let immediate_ms_avg = stats
+        .filter(|s| s.immediate_commits > 0)
+        .map(|s| round2(s.immediate_us_total as f64 / s.immediate_commits as f64 / 1000.0));
+    let immediate_ms_max = stats
+        .filter(|s| s.immediate_commits > 0)
+        .map(|s| round2(s.immediate_us_max as f64 / 1000.0));
+    WalDiagnostics {
+        active_writer: stats.is_some(),
+        db_bytes,
+        wal_bytes,
+        shm_bytes,
+        sessions,
+        legacy_json_count,
+        stats,
+        avg_slots_per_tx,
+        commit_ms_avg,
+        commit_ms_max,
+        immediate_ms_avg,
+        immediate_ms_max,
+    }
 }
 
 /// Chave do slot dentro do banco WAL (nome do arquivo de `state_path`).
@@ -1116,6 +1277,12 @@ fn wal_sidecar_path(db_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn shm_sidecar_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push("-shm");
+    PathBuf::from(os)
+}
+
 fn apply_batch(
     db_path: &Path,
     conn_slot: &mut Option<WriterConn>,
@@ -1146,20 +1313,17 @@ fn apply_batch(
         writer.sync_mode = target_sync;
     }
 
+    let batch_slots = batch.len();
+    let started = Instant::now();
     let exec_result = execute_transaction(&mut writer.conn, &batch);
     match exec_result {
         Ok(()) => {
-            counters.transactions.fetch_add(1, Ordering::Relaxed);
-            if immediate {
-                counters.immediate_commits.fetch_add(1, Ordering::Relaxed);
-                writer.dirty_normal_since_full = false;
-            } else {
-                counters.coalesced_commits.fetch_add(1, Ordering::Relaxed);
-                writer.dirty_normal_since_full = true;
-            }
+            counters.record_commit(batch_slots, immediate, started.elapsed());
+            writer.dirty_normal_since_full = !immediate;
             Ok(())
         }
         Err(err) => {
+            counters.failed_batches.fetch_add(1, Ordering::Relaxed);
             if is_connection_broken(&err) {
                 *conn_slot = None;
             }
