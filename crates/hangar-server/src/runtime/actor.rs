@@ -1201,22 +1201,39 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         let result = async {
                             let authoritative = queue.snapshot().await.map_err(io_failure)?;
                             let entry_id = authoritative.operations.get(&logical_id).and_then(|op|op.entry_id.clone());
+                            let mut prep = Vec::with_capacity(3);
                             if !authoritative.operations.contains_key(&logical_id) {
-                                queue.exec(target.generation,&format!("prepare-logical:{wire}"),sample,Action::Prepare { id:logical_id.clone(),
-                                    payload:json!({"kind":"phase","frame":frame}),entry_id:None }).await.map_err(io_failure)?;
+                                prep.push((format!("prepare-logical:{wire}"), Action::Prepare { id:logical_id.clone(),
+                                    payload:json!({"kind":"phase","frame":frame}),entry_id:None }));
                             }
-                            queue.exec(target.generation,&format!("prepare:{wire}"),sample,Action::Prepare {
+                            prep.push((format!("prepare:{wire}"), Action::Prepare {
                                 id:wire.clone(),payload:json!({"logical_id":logical_id,"frame":frame,"request_id":frame.get("id").or_else(||frame.get("request_id")),
                                     "generation":target.generation,"conversation":view["conversation"],
-                                    "state_revision":view["state_revision"],"settings_revision":view["settings_revision"]}),entry_id }).await.map_err(io_failure)?;
-                            // Antes de cada escrita no fio a vista vai inteira: o contador dos IDs tem que estar salvo.
-                            save_view(&queue,target.generation,sample,&state_gate,state_version,&view,true).await?;
+                                    "state_revision":view["state_revision"],"settings_revision":view["settings_revision"]}),entry_id }));
+                            // Antes de cada escrita no fio a vista vai inteira no mesmo persist do preparo: o contador dos IDs fica salvo.
+                            {
+                                let mut saved = state_gate.lock().await;
+                                if state_version >= saved.version {
+                                    saved.version = state_version;
+                                    saved.latest = view.clone();
+                                }
+                                let latest = saved.latest.clone();
+                                prep.push((format!("state:{}", unique()), Action::AdvanceLifecycle {
+                                    generation: target.generation,
+                                    state: json!({"view": latest}),
+                                }));
+                                queue.exec_batch(target.generation, sample, prep).await.map_err(io_failure)?;
+                                saved.durable = Some(saved.latest.clone());
+                                saved.written_at = sample.monotonic_s;
+                            }
                             let cursor = capture_cursor(&target,&view).await?;
                             if !gate_dispatch(&gate) { return Err(RuntimeError::new(WRITE_CANCELLED,"prazo venceu no preparo; a entrada voltou para a fila")); }
-                            queue.exec(target.generation,&format!("cursor:{wire}"),sample,Action::BindDispatch { id:wire.clone(),cursor:cursor.clone() }).await.map_err(io_failure)?;
-                            queue.exec(target.generation,&format!("logical-cursor:{wire}"),sample,Action::BindDispatchIfPrepared { id:logical_id.clone(),cursor }).await.map_err(io_failure)?;
-                            queue.exec(target.generation,&format!("dispatch:{wire}"),sample,Action::BeginDispatch { id:wire.clone(),wire_id:wire.clone(),staged:false }).await.map_err(io_failure)?;
-                            queue.exec(target.generation,&format!("logical-dispatch:{wire}"),sample,Action::BeginDispatch { id:logical_id.clone(),wire_id:wire.clone(),staged:false }).await.map_err(io_failure)?;
+                            queue.exec_batch(target.generation, sample, vec![
+                                (format!("cursor:{wire}"), Action::BindDispatch { id:wire.clone(),cursor:cursor.clone() }),
+                                (format!("logical-cursor:{wire}"), Action::BindDispatchIfPrepared { id:logical_id.clone(),cursor }),
+                                (format!("dispatch:{wire}"), Action::BeginDispatch { id:wire.clone(),wire_id:wire.clone(),staged:false }),
+                                (format!("logical-dispatch:{wire}"), Action::BeginDispatch { id:logical_id.clone(),wire_id:wire.clone(),staged:false }),
+                            ]).await.map_err(io_failure)?;
                             Ok(())
                         }.await;
                         Job::Write { wire,generation:target.generation,result }
@@ -1263,12 +1280,18 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     jobs.spawn(async move {
                         let result = async {
                             if volatile { return Ok(()); }
+                            let reply_json = serde_json::to_value(&reply).unwrap();
+                            let reply_status = status(disposition);
+                            let mut actions = Vec::with_capacity(related.len() + 1);
                             for attempt in related {
-                                queue.exec(generation,&format!("finish:{}:{}",attempt.phase_id,unique()),sample,Action::Finish {
-                                    id:attempt.phase_id,status:status(disposition),result:serde_json::to_value(&reply).unwrap() }).await.map_err(io_failure)?;
+                                actions.push((format!("finish:{}:{}", attempt.phase_id, unique()), Action::Finish {
+                                    id: attempt.phase_id, status: reply_status, result: reply_json.clone(),
+                                }));
                             }
-                            queue.exec(generation,&format!("finish:{operation_id}:{}",unique()),sample,Action::Finish {
-                                id:operation_id,status:status(disposition),result:serde_json::to_value(&reply).unwrap() }).await.map_err(io_failure)?;
+                            actions.push((format!("finish:{operation_id}:{}", unique()), Action::Finish {
+                                id: operation_id, status: reply_status, result: reply_json,
+                            }));
+                            queue.exec_batch(generation, sample, actions).await.map_err(io_failure)?;
                             Ok(())
                         }.await;
                         Job::Finished { generation,reply,result }
@@ -1411,6 +1434,16 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         // A "Na conversa" guardada na CLI não chega aqui: o motor deixa o recibo do transcript confirmá-la.
                         if !state.rows.iter().any(|row|row["id"] == entry.as_str() && row["confirmed"] != true) { return Ok(()); }
                         queue.exec(generation,&format!("echo-confirm:{}",unique()),sample,Action::Confirm { entry_ids:vec![entry] }).await.map(|_|()).map_err(io_failure)
+                    }.await) });
+                },
+                Effect::InputConsumed { operation_id } => {
+                    // Aceite antecipado pelo protocolo (Codex/Antigravity): limpa o aviso de espera antes do transcript.
+                    let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
+                    jobs.spawn(async move { Job::Saved(async {
+                        let state = queue.snapshot().await.map_err(io_failure)?;
+                        let Some(entry) = state.operations.get(&operation_id).and_then(|op|op.entry_id.clone()) else { return Ok(()) };
+                        if !state.rows.iter().any(|row|row["id"] == entry.as_str() && row["delivered"] == true && row["confirmed"] != true && row["consumed"] != true) { return Ok(()); }
+                        queue.exec(generation,&format!("input-consumed:{}",unique()),sample,Action::MarkConsumed { entry_ids:vec![entry] }).await.map(|_|()).map_err(io_failure)
                     }.await) });
                 },
                 Effect::ConfirmLocalCommands => {
@@ -1664,16 +1697,17 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 next.await;
                             }
                             let result = async {
+                                let mut actions = Vec::with_capacity(2);
                                 if matches!(command.kind,OperationKind::Input | OperationKind::Steer) && !rowless(&target.provider,&command) {
                                     let entry_id = command.payload["entry_id"].as_str().unwrap_or(&id);
-                                    let rows = queue.exec(target.generation,&format!("load:{id}"),sample,Action::Load).await.map_err(io_failure)?;
-                                    if !rows.as_array().is_some_and(|rows|rows.iter().any(|row|row["id"] == entry_id)) {
+                                    let state = queue.snapshot().await.map_err(io_failure)?;
+                                    if !state.rows.iter().any(|row|row["id"] == entry_id) {
                                         let text:String = command.payload["text"].as_str().ok_or_else(||failure("input_text"))?.into();
                                         let pre_transcript = command.payload["pre_transcript"] == true;
                                         let entry_id = Some(entry_id.to_owned());
                                         let row = if command.payload["conversation"] == true { Action::AppendConversation { text,pre_transcript,entry_id } }
                                             else { Action::Append { text,delivered:false,ts:None,pre_transcript,entry_id } };
-                                        queue.exec(target.generation,&format!("append:{id}"),sample,row).await.map_err(io_failure)?;
+                                        actions.push((format!("append:{id}"), row));
                                     }
                                 }
                                 // A reservada já existe com a própria entrada: a mesma intenção, nunca outra.
@@ -1682,8 +1716,13 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                     OperationKind::DispatchAsyncAnswer => command.payload["entry_id"].as_str().map(str::to_owned),
                                     _ => None,
                                 };
-                                let prepared = queue.exec(target.generation,&format!("prepare:{id}:{}",unique()),sample,Action::Prepare { id:id.clone(),payload:serde_json::to_value(&command).unwrap(),
-                                    entry_id }).await.map_err(io_failure)?;
+                                actions.push((format!("prepare:{id}:{}", unique()), Action::Prepare {
+                                    id: id.clone(),
+                                    payload: serde_json::to_value(&command).unwrap(),
+                                    entry_id,
+                                }));
+                                let mut results = queue.exec_batch(target.generation, sample, actions).await.map_err(io_failure)?;
+                                let prepared = results.pop().unwrap_or(Value::Null);
                                 Ok(stored_reply(&id,&prepared))
                             }.await;
                             *preparation.0.lock().await += 1;
@@ -2445,7 +2484,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     Job::Confirmed { response,result } => {
                         if response.is_none() { confirming = false; }
                         // Sem terminal a conferência volta sozinha até cada entrada confirmar ou desistir; falha tenta de novo.
-                        if target.provider == "claude" {
+                        if target.provider == "claude" || result.is_err() {
                             confirm_recheck = match &result {
                                 Ok((_,_,due)) => due.map(|due|Instant::now() + Duration::from_secs_f64((due - clock(start).epoch_s).max(0.0) + 0.5)),
                                 Err(_) => Some(Instant::now() + CONFIRM_RETRY),

@@ -119,9 +119,9 @@ pub(super) async fn drain(
     }
     let op = format!("other-send:{id}");
     let wire = format!("terminal:{}:{id}:{}", target.generation, state.next_seq);
-    for (suffix, action) in [
+    let actions = vec![
         (
-            "prepare",
+            format!("physical:{id}:prepare:{}", state.next_seq),
             Action::Prepare {
                 id: op.clone(),
                 entry_id: Some(id.clone()),
@@ -129,14 +129,14 @@ pub(super) async fn drain(
             },
         ),
         (
-            "bind",
+            format!("physical:{id}:bind:{}", state.next_seq),
             Action::BindDispatch {
                 id: op.clone(),
                 cursor: serde_json::to_value(cursor).map_err(|_| failed("receipt_cursor"))?,
             },
         ),
         (
-            "begin",
+            format!("physical:{id}:begin:{}", state.next_seq),
             Action::BeginDispatch {
                 id: op.clone(),
                 wire_id: wire.clone(),
@@ -144,23 +144,17 @@ pub(super) async fn drain(
             },
         ),
         (
-            "writing",
+            format!("physical:{id}:writing:{}", state.next_seq),
             Action::MarkWriting {
                 id: op.clone(),
                 wire_id: wire,
             },
         ),
-    ] {
-        queue
-            .exec(
-                target.generation,
-                &format!("physical:{id}:{suffix}:{}", state.next_seq),
-                clock(),
-                action,
-            )
-            .await
-            .map_err(|_| failed("queue_io"))?;
-    }
+    ];
+    queue
+        .exec_batch(target.generation, clock(), actions)
+        .await
+        .map_err(|_| failed("queue_io"))?;
     let mut composer_checked = |empty| episode.composer_checked(empty);
     let result = if matches!(
         target.provider,

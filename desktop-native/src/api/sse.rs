@@ -1,7 +1,7 @@
 use std::time::Duration;
 use async_channel::Sender;
 use eventsource_stream::Eventsource;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::oneshot;
 use super::{Api, Failure, diary, dto::{ChatEvent, ChatEventExt}};
@@ -12,9 +12,16 @@ pub struct Frame {
     pub applied: oneshot::Sender<bool>,
 }
 
+pub struct FrameBatch {
+    pub frames: Vec<(String, Value)>,
+    pub applied: oneshot::Sender<bool>,
+}
+
 pub enum Update {
     Online,
     Frame(Frame),
+    /// Rajada de eventos da conversa entregues juntos num único ciclo da interface.
+    Frames(FrameBatch),
     /// Entrega inicial concluída: o que o servidor guardou já chegou.
     CaughtUp,
     Offline(Failure),
@@ -22,6 +29,37 @@ pub enum Update {
 
 /// O servidor escreve o que guardou de uma vez; o silêncio depois disso marca o fim da entrega inicial.
 const QUIET: Duration = Duration::from_millis(30);
+/// Teto de eventos agrupados num único ciclo da UI durante rajadas (abertura da conversa ou várias ferramentas).
+const BATCH_MAX: usize = 64;
+/// Micro-janela só durante a carga inicial (`!caught_up`) para juntar pacotes TCP consecutivos num mesmo lote.
+const BATCH_COALESCE: Duration = Duration::from_millis(4);
+
+fn parse_item(
+    api: &Api,
+    name: Option<&str>,
+    item: &eventsource_stream::Event,
+    wire_id: &mut String,
+    pinged: &mut bool,
+    started: &mut bool,
+) -> Result<(Value, Option<String>), Failure> {
+    let Ok(data) = serde_json::from_str::<Value>(&item.data) else {
+        if name.is_none() && item.event == "sessions" { diary::list_failed(api, diary::LIST_EVENTS, "json_invalido"); }
+        return Err(Failure::local("invalid_response"));
+    };
+    let chat_event = if item.event == "message" || item.event == "queue_confirmed" {
+        Some(serde_json::from_value::<ChatEvent>(data.clone()).map_err(|_| Failure::local("invalid_response"))?)
+    } else { None };
+    let candidate = if name.is_some() && item.event == "message" && item.id != *wire_id
+        && valid_cursor(&item.id) && chat_event.as_ref().is_some_and(|event| !event.queued()) {
+        Some(item.id.clone())
+    } else { None };
+    *wire_id = item.id.clone();
+    *started |= *pinged && item.event != "ping";
+    *pinged |= item.event == "ping";
+    // Rodada da lista que o servidor não montou: o app mantém a anterior, e o diário fica sabendo.
+    if name.is_none() && item.event == "list_error" { diary::list_failed(api, diary::LIST_EVENTS, "produtor_falhou"); }
+    Ok((data, candidate))
+}
 
 pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
     let mut cursor = String::new();
@@ -38,22 +76,29 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
             let mut wire_id = cursor.clone();
             // Só o que vem depois do primeiro ping é a conversa: o ping sai antes de o servidor lê-la, e o `nav` antes do ping.
             let (mut pinged, mut started, mut caught_up) = (false, false, name.is_none());
+            let mut pending_next = None;
             loop {
-                let waited = if started && !caught_up {
-                    match tokio::time::timeout(QUIET, events.next()).await {
-                        Ok(next) => Ok(next),
-                        Err(_) => {
-                            caught_up = true;
-                            if tx.send(Update::CaughtUp).await.is_err() { return Ok(()); }
+                let next = match pending_next.take() {
+                    Some(next) => next,
+                    None => {
+                        let waited = if started && !caught_up {
+                            match tokio::time::timeout(QUIET, events.next()).await {
+                                Ok(next) => Ok(next),
+                                Err(_) => {
+                                    caught_up = true;
+                                    if tx.send(Update::CaughtUp).await.is_err() { return Ok(()); }
+                                    tokio::time::timeout(Duration::from_secs(25), events.next()).await
+                                }
+                            }
+                        } else {
                             tokio::time::timeout(Duration::from_secs(25), events.next()).await
-                        }
+                        };
+                        let Ok(next) = waited else {
+                            dropped = Some("silencio");
+                            return Err(Failure::local("network_error"));
+                        };
+                        next
                     }
-                } else {
-                    tokio::time::timeout(Duration::from_secs(25), events.next()).await
-                };
-                let Ok(next) = waited else {
-                    dropped = Some("silencio");
-                    return Err(Failure::local("network_error"));
                 };
                 let item = match next {
                     Some(Ok(item)) => item,
@@ -68,30 +113,45 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                         return Err(Failure::local("network_error"));
                     }
                 };
-                let Ok(data) = serde_json::from_str::<Value>(&item.data) else {
-                    if name.is_none() && item.event == "sessions" { diary::list_failed(&api, diary::LIST_EVENTS, "json_invalido"); }
-                    return Err(Failure::local("invalid_response"));
-                };
-                let chat_event = if item.event == "message" || item.event == "queue_confirmed" {
-                    Some(serde_json::from_value::<ChatEvent>(data.clone()).map_err(|_| Failure::local("invalid_response"))?)
-                } else { None };
-                let candidate = if name.is_some() && item.event == "message" && item.id != wire_id
-                    && valid_cursor(&item.id) && chat_event.as_ref().is_some_and(|event| !event.queued()) {
-                    Some(item.id.clone())
-                } else { None };
-                wire_id = item.id;
-                started |= pinged && item.event != "ping";
-                pinged |= item.event == "ping";
+                let first_event = item.event.clone();
+                let (data, mut batch_cursor) = parse_item(&api, name.as_deref(), &item, &mut wire_id, &mut pinged, &mut started)?;
+                let mut frames = vec![(first_event.clone(), data)];
+                // Na conversa, agrupa eventos já prontos no stream num único roundtrip GPUI; `reset` sempre vai só.
+                if name.is_some() && first_event != "reset" {
+                    while frames.len() < BATCH_MAX {
+                        let polled = if !caught_up {
+                            tokio::time::timeout(BATCH_COALESCE, events.next()).await.ok()
+                        } else {
+                            events.next().now_or_never()
+                        };
+                        let Some(next_res) = polled else { break };
+                        match next_res {
+                            Some(Ok(next_item)) if next_item.event != "reset" => {
+                                let (next_data, next_cursor) = parse_item(&api, name.as_deref(), &next_item, &mut wire_id, &mut pinged, &mut started)?;
+                                if next_cursor.is_some() { batch_cursor = next_cursor; }
+                                frames.push((next_item.event, next_data));
+                            }
+                            other => {
+                                pending_next = Some(other);
+                                break;
+                            }
+                        }
+                    }
+                }
                 let (applied, received) = oneshot::channel();
-                // Rodada da lista que o servidor não montou: o app mantém a anterior, e o diário fica sabendo.
-                if name.is_none() && item.event == "list_error" { diary::list_failed(&api, diary::LIST_EVENTS, "produtor_falhou"); }
-                if tx.send(Update::Frame(Frame { event: item.event.clone(), data, applied })).await.is_err() { return Ok(()); }
+                let update = if frames.len() == 1 {
+                    let (event, data) = frames.pop().unwrap();
+                    Update::Frame(Frame { event, data, applied })
+                } else {
+                    Update::Frames(FrameBatch { frames, applied })
+                };
+                if tx.send(update).await.is_err() { return Ok(()); }
                 if !received.await.unwrap_or(false) {
-                    if name.is_none() && item.event == "sessions" && !tx.is_closed() { diary::list_failed(&api, diary::LIST_EVENTS, "json_invalido"); }
+                    if name.is_none() && first_event == "sessions" && !tx.is_closed() { diary::list_failed(&api, diary::LIST_EVENTS, "json_invalido"); }
                     return Err(Failure::local("invalid_response"));
                 }
-                if item.event == "reset" { cursor.clear(); }
-                else if let Some(next) = candidate { cursor = next; }
+                if first_event == "reset" { cursor.clear(); }
+                else if let Some(next) = batch_cursor { cursor = next; }
             }
         }.await;
         if tx.is_closed() { return; }
@@ -148,5 +208,37 @@ mod tests {
         assert_eq!(second.id, "abc:40");
         assert_eq!(second.data, "{}");
         assert!(events.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn chat_burst_coalesces_consecutive_frames_and_keeps_reset_isolated() {
+        let payload = concat!(
+            "event: message\ndata: {\"id\":\"1\",\"kind\":\"user_msg\",\"text\":\"a\"}\nid: s:10\n\n",
+            "event: message\ndata: {\"id\":\"2\",\"kind\":\"assistant_msg\",\"text\":\"b\"}\nid: s:20\n\n",
+            "event: reset\ndata: {}\n\n",
+            "event: message\ndata: {\"id\":\"3\",\"kind\":\"assistant_msg\",\"text\":\"c\"}\nid: s:30\n\n",
+        );
+        let chunks: Vec<Result<Vec<u8>, std::io::Error>> = vec![Ok(payload.as_bytes().to_vec())];
+        let mut events = futures::stream::iter(chunks).eventsource();
+        let api = Api::new("http://127.0.0.1:1", "").unwrap();
+        let (mut wire_id, mut pinged, mut started) = (String::new(), true, true);
+        let first = events.next().await.unwrap().unwrap();
+        let (data, mut batch_cursor) = parse_item(&api, Some("s"), &first, &mut wire_id, &mut pinged, &mut started).unwrap();
+        let mut frames = vec![(first.event, data)];
+        let mut pending = None;
+        while frames.len() < BATCH_MAX {
+            let Some(next_res) = events.next().now_or_never() else { break };
+            match next_res {
+                Some(Ok(next_item)) if next_item.event != "reset" => {
+                    let (next_data, next_cursor) = parse_item(&api, Some("s"), &next_item, &mut wire_id, &mut pinged, &mut started).unwrap();
+                    if next_cursor.is_some() { batch_cursor = next_cursor; }
+                    frames.push((next_item.event, next_data));
+                }
+                other => { pending = Some(other); break; }
+            }
+        }
+        assert_eq!(frames.len(), 2, "duas mensagens consecutivas vão num lote só");
+        assert_eq!(batch_cursor.as_deref(), Some("s:20"));
+        assert!(matches!(pending, Some(Some(Ok(ev))) if ev.event == "reset"), "reset fica isolado na próxima rodada");
     }
 }

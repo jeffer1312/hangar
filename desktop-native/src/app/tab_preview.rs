@@ -565,6 +565,14 @@ impl Hangar {
                         if let Some(preview)=self.tab_preview.as_mut().filter(|p|!p.loaded) {preview.error=Some(Hangar::fetch_failure(&error));}
                         self.with_tab_preview_slot(cx,|this,_|this.chat_online=false);
                     }
+                    Update::Frames(batch)=>{
+                        let applied=self.with_tab_preview_slot(cx,|this,cx|{
+                            let mut ok=true;
+                            for (event,data) in batch.frames { if !this.accept_chat_frame(&event,data,window,cx).0 {ok=false; break;} }
+                            ok
+                        }).unwrap_or(false);
+                        let _=batch.applied.send(applied);
+                    }
                     Update::Frame(frame)=>{
                         if frame.event=="reset" {self.reset_preview_history(window,cx);let _=frame.applied.send(true);}
                         else {

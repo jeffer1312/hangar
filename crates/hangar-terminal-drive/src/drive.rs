@@ -25,6 +25,11 @@ use tokio::time::Instant;
 const SETTLE: Duration = Duration::from_millis(300);
 const OPEN_SETTLE: Duration = Duration::from_millis(700);
 const INPUT_SETTLE: Duration = Duration::from_millis(200);
+const MULTILINE_SETTLE: Duration = Duration::from_millis(500);
+/// Espera curta do prompt antes da prova; sem prova da caixa, o Enter ainda espera a cheia acima.
+const PROMPT_SETTLE: Duration = Duration::from_millis(40);
+const PROMPT_MULTILINE_SETTLE: Duration = Duration::from_millis(100);
+const READY_POLL: Duration = Duration::from_millis(100);
 const PROOF_INTERVAL: Duration = Duration::from_millis(50);
 static READY_WARNED: LazyLock<Mutex<HashSet<(String, u64, String)>>> =
     LazyLock::new(Default::default);
@@ -350,7 +355,7 @@ async fn prompt_inner(
     }
     let deadline = Instant::now() + if codex(target) { CODEX_READY_WAIT } else { Duration::from_secs(8) };
     while !ready(target, &frame) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(READY_POLL).await;
         if life(target, io).await.is_err() {
             return result(
                 Disposition::Deferred,
@@ -395,8 +400,10 @@ async fn prompt_inner(
         return refused;
     }
     let before = composer(target, &frame);
-    // Tela que nunca ficou pronta ou sem caixa de digitar: recusa em vez de digitar às cegas.
-    if codex(target) && (!ready(target, &frame) || before.is_none()) {
+    // Tela que nunca ficou pronta (ou sem caixa de digitar no Codex): recusa em vez de digitar às cegas.
+    if codex(target) && (!ready(target, &frame) || before.is_none())
+        || target.provider == hangar_transcript::Provider::Antigravity && !ready(target, &frame)
+    {
         return result(Disposition::Deferred, DeliveryStage::Ready, Cleanup::NotNeeded, "input_unavailable");
     }
     if let Some(composer_checked) = composer_checked {
@@ -443,12 +450,15 @@ async fn prompt_inner(
         );
     }
     let slash = text.trim_start().starts_with('/');
+    let multiline = text.contains('\n');
+    let typed_at = Instant::now();
+    let full_settle = if slash { SETTLE } else if multiline { MULTILINE_SETTLE } else { INPUT_SETTLE };
     tokio::time::sleep(if slash {
         SETTLE
-    } else if text.contains('\n') {
-        Duration::from_millis(500)
+    } else if multiline {
+        PROMPT_MULTILINE_SETTLE
     } else {
-        INPUT_SETTLE
+        PROMPT_SETTLE
     })
     .await;
     if life(target, io).await.is_err() {
@@ -506,6 +516,9 @@ async fn prompt_inner(
                 "other_terminal_life_changed",
             );
         }
+    }
+    if !positive {
+        tokio::time::sleep_until(typed_at + full_settle).await;
     }
     for submit in 0..if slash { 2 } else { 1 } {
         if !pending(target, io)

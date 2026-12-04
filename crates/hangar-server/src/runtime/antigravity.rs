@@ -168,6 +168,8 @@ pub struct Engine {
     turn_failure:Option<(String,f64)>,
     /// A abertura já pediu o modo uma vez nesta vida: recusado, segue sem ele (com nota).
     boot_mode_tried:bool,
+    /// Prompt inicial escrito no fio (`!steer` após `WriteOutcome::Written`) aguardando a primeira saída do turno para marcar `consumed`.
+    active_prompt_op:Option<String>,
     last_event:f64,
     decoder:acp::Session,
 }
@@ -190,7 +192,7 @@ impl Engine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool:None,current_tool:None,
             rpc:BTreeMap::new(),server_requests:Vec::new(),request_epochs:BTreeMap::new(),answering:BTreeSet::new(),
             wires:BTreeMap::new(),policies:BTreeMap::new(),cancel_due:None,open_tools:BTreeMap::new(),held:false,reply_open:false,settle_at:None,progress_at:clock.monotonic_s,turn_output:false,commands:Vec::new(),resumed:false,stopping:false,
-            turn_failure:None,boot_mode_tried:false,last_event:clock.monotonic_s,
+            turn_failure:None,boot_mode_tried:false,active_prompt_op:None,last_event:clock.monotonic_s,
             decoder:acp::Session::new(String::new(),None),conversation }
     }
 
@@ -531,7 +533,7 @@ impl Engine {
                 let params = json!({"sessionId":self.conversation,"prompt":prompt});
                 let id = self.send(Some(operation_id.clone()),None,Call::Prompt,"session/prompt",params,&mut effects);
                 if let Some(wire) = self.wires.get_mut(&operation_id) { wire.kind = WireKind::Prompt { steer }; }
-                if !steer { self.turn_id = Some(id); self.turn_failure = None; self.turn_output = false; self.resumed = false; self.stopping = false; }
+                if !steer { self.turn_id = Some(id); self.turn_failure = None; self.turn_output = false; self.active_prompt_op = None; self.resumed = false; self.stopping = false; }
                 self.in_progress = true;
                 self.settle_at = None;
                 self.last_event = clock.monotonic_s;
@@ -656,7 +658,7 @@ impl Engine {
                     // A ferramenta que segue depois do fim do prompt (`held`) é trabalho em curso, como a tela mostra.
                     super::actor::report_crash("headless_caiu",&self.state.session,&line,self.in_progress || self.held);
                     self.alive = false; self.in_progress = false; self.ready = false; self.initialized = false; self.turn_id = None;
-                    self.open_tools.clear(); self.held = false; self.reply_open = false; self.settle_at = None;
+                    self.open_tools.clear(); self.active_prompt_op = None; self.held = false; self.reply_open = false; self.settle_at = None;
                     self.clear_live(&mut effects);
                     self.state.problema = Some("headless_caiu".into());
                     effects.push(Effect::StateChanged);
@@ -740,7 +742,12 @@ impl Engine {
                 | acp::Event::ToolStarted { .. } | acp::Event::ToolUpdated { .. } | acp::Event::PermissionAsked { .. }) {
                 self.progress_at = now;
                 self.settle_at = None;
-                if self.in_progress && matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::ToolStarted { .. }) { self.turn_output = true; }
+                if self.in_progress && matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::ToolStarted { .. } | acp::Event::PermissionAsked { .. }) {
+                    if !matches!(event,acp::Event::PermissionAsked { .. }) { self.turn_output = true; }
+                    if let Some(operation_id) = self.active_prompt_op.take() {
+                        effects.push(Effect::InputConsumed { operation_id });
+                    }
+                }
                 // Fim atrasado de uma ferramenta que já saiu (Parar, turno encerrado) não é o agy acordando.
                 let late = matches!(event,acp::Event::ToolUpdated { id,.. } if !self.open_tools.contains_key(id));
                 // Saída sem prompt aberto: o agy acordou sozinho (tarefa de fundo, recado de subagente).
@@ -942,6 +949,9 @@ impl Engine {
         for (id,_) in std::mem::take(&mut self.server_requests) { self.request_epochs.remove(&id); self.answering.remove(&id); }
         let failure = line.get("error").filter(|e|!e.is_null()).map(|e|(e["message"].as_str().unwrap_or("o turno falhou").to_owned(),self.clock.epoch_s));
         let failure = failure.or_else(||self.turn_failure.take());
+        if let Some(operation_id) = self.active_prompt_op.take() && failure.is_none() && !stopped {
+            effects.push(Effect::InputConsumed { operation_id });
+        }
         // 404 depois que o modelo já respondeu é falha passageira do Google: o agy segue com um "continue", uma vez por pedido.
         if failure.as_ref().is_some_and(|(detail,_)|not_found(detail)) && self.turn_output && !self.resumed && !self.held && !stopped {
             self.resumed = true; self.turn_output = false;
@@ -1000,9 +1010,19 @@ impl Engine {
             WireKind::Prompt { steer } => {
                 self.finalize(operation_id,outcome != WriteOutcome::Unknown);
                 match outcome {
-                    WriteOutcome::Written => effects.push(reply(Disposition::Accepted,json!({"write_outcome":outcome}))),
+                    WriteOutcome::Written => {
+                        if !steer {
+                            if self.turn_output {
+                                effects.push(Effect::InputConsumed { operation_id: operation_id.into() });
+                            } else {
+                                self.active_prompt_op = Some(operation_id.into());
+                            }
+                        }
+                        effects.push(reply(Disposition::Accepted,json!({"write_outcome":outcome})));
+                    }
                     WriteOutcome::NotWritten => {
                         if let Some(id) = request_id { self.rpc.remove(&id); }
+                        if self.active_prompt_op.as_deref() == Some(operation_id) { self.active_prompt_op = None; }
                         if !self.prompt_open() { self.in_progress = false; self.turn_id = None; }
                         effects.push(reply(if steer { Disposition::Rejected } else { Disposition::Deferred },json!({"write_outcome":outcome})));
                         effects.push(Effect::StateChanged);
@@ -1888,5 +1908,27 @@ mod tests {
             !net_end.iter().any(|e| matches!(e, Effect::UsageLimit { .. })),
             "erro de rede não deve emitir Effect::UsageLimit: {net_end:?}"
         );
+    }
+
+    #[test]
+    fn first_turn_activity_marks_active_prompt_consumed_immediately() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "in-fast", OperationKind::Input, json!({"text": "olá"})).unwrap();
+        written(&mut engine, "in-fast");
+        let thought = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"pensando"}}}});
+        let first = feed(&mut engine, thought, 2.0);
+        assert!(
+            first.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "in-fast")),
+            "primeira atividade do turno deve emitir InputConsumed: {first:?}"
+        );
+        // Próximo delta não duplica InputConsumed, e um Steer durante turno ativo não é consumido por deltas anteriores.
+        command(&mut engine, "steer-mid", OperationKind::Steer, json!({"text": "ajuste"})).unwrap();
+        let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"oi"}}}});
+        let second = feed(&mut engine, chunk, 3.0);
+        assert!(!second.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "não deve duplicar nem consumir steer por delta anterior: {second:?}");
+        written(&mut engine, "steer-mid");
+        let chunk2 = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"mais"}}}});
+        let third = feed(&mut engine, chunk2, 4.0);
+        assert!(!third.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "steer não infere consumo de deltas do turno aberto: {third:?}");
     }
 }
