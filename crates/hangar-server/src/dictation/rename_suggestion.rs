@@ -85,7 +85,7 @@ pub fn clean_suggestion(output: &str) -> String {
 
 /// A linha do veredito: até quatro palavras terminando em `boa` ou `fraca` (`fraca`, `Qualidade: fraca`,
 /// `Pouco contexto, fraca`). `Some(true)` = fraca. Uma frase que só começa com "boa" não é veredito.
-pub(crate) fn verdict(line: &str) -> Option<bool> {
+fn verdict(line: &str) -> Option<bool> {
     let words: Vec<String> = line.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
     match words.as_slice() {
         [.., last] if words.len() <= 4 && last == "fraca" => Some(true),
@@ -408,10 +408,22 @@ fn store(home: &Path, key: &str, suggestion: &str, weak_at: Option<u32>, descrip
     let description = description.filter(|_| spec.description.is_none() && !spec.description_auto_done).map(str::to_owned);
     (spec.rename_suggestion, spec.rename_weak_at, spec.description_suggestion) = (Some(suggestion.to_owned()), weak_at, description);
     record::write(home, &spec)?;
-    // Relê o que `record::write` preservou/limpou sob `WRITING` para manter `OPEN` e a resposta fiéis ao disco.
-    let persisted = read_spec(home, key)?.and_then(|s| s.description_suggestion);
-    with_open(home, |open| open.insert(key.to_owned(), (suggestion.to_owned(), weak_at.is_some(), persisted.clone())));
-    Ok(Some(persisted))
+    // Relê e publica em `OPEN` sob a mesma trava para evitar corrida com `clear_description_suggestion` ou `forget`.
+    with_open(home, |open| {
+        let Some(current) = read_spec(home, key)? else {
+            open.remove(key);
+            return Ok(None);
+        };
+        if current.rename_dismissed || current.name_auto == Some(false) {
+            open.remove(key);
+            return Ok(None);
+        }
+        let persisted = current
+            .description_suggestion
+            .filter(|_| current.description.is_none() && !current.description_auto_done);
+        open.insert(key.to_owned(), (suggestion.to_owned(), weak_at.is_some(), persisted.clone()));
+        Ok(Some(persisted))
+    })
 }
 
 /// Só Claude e Codex têm executor próprio na conta da sessão; os outros usam a API externa de
@@ -478,6 +490,10 @@ pub(crate) fn prompt_input(branch: Option<&str>, requests: &Requests, previous: 
     input
 }
 
+/// Limita chamadas automáticas em segundo plano (nome/descrição) a no máximo 2 vagas simultâneas
+/// para nunca esgotar as 4 vagas de `dictation_slots` reservadas à organização interativa.
+static BACKGROUND_LIGHT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 /// Executa um prompt leve na conta da sessão (Claude/Codex), na API externa (quando ativa) ou nas contas
 /// padrão locais (Claude, depois Codex) para os demais provedores (Antigravity, Kimi, Pi, omp).
 pub(crate) async fn run_light_prompt(
@@ -488,6 +504,7 @@ pub(crate) async fn run_light_prompt(
     input: &str,
     timeout: Duration,
 ) -> Result<String, &'static str> {
+    let _bg_slot = BACKGROUND_LIGHT_SLOTS.try_acquire().map_err(|_| "dictation_busy")?;
     if has_executor(&row.provider) {
         let request = OrganizationRequest { session: Some(row.name.clone()), harness_allowed: true, ..Default::default() };
         let context = context::for_row(st, row, &request)?;
@@ -497,6 +514,7 @@ pub(crate) async fn run_light_prompt(
     if external_api_enabled(config) {
         match super::service::run_external_prompt(st, config, system_prompt, input, timeout).await {
             Ok(output) => return Ok(output),
+            Err("dictation_busy") => return Err("dictation_busy"),
             Err(code) => last_err = code,
         }
     }
@@ -558,7 +576,7 @@ async fn generate(
     // (`k:<chave>` no lugar de `t:<nascimento>`) e nunca bateria com a descoberta.
     let rows = st.list.discover(Some(crate::state::monitor::wall_now())).await.map_err(|_| "dictation_target_missing")?;
     let current = rows.iter().find(|r| r.name == name).ok_or("dictation_target_missing")?;
-    if !same_life(row, current) {
+    if !same_life(row, current) || row.jsonl != current.jsonl {
         return Err("dictation_target_changed");
     }
     let suggestion = clean_suggestion(&output);
@@ -708,6 +726,13 @@ mod tests {
         record::write(home.path(), &described).unwrap();
         assert_eq!(store(home.path(), &described.key, "login", None, Some("Outra")).unwrap(), Some(None));
         assert_eq!(record::read(home.path(), &described.key).unwrap().unwrap().description_suggestion, None);
+        // Limpeza manual da descrição apaga `description_suggestion` no disco e impede `store` de ressuscitá-la.
+        record::write_description(home.path(), &generic.key, None).unwrap();
+        clear_description_suggestion(home.path(), &generic.key);
+        let after_clear = record::read(home.path(), &generic.key).unwrap().unwrap();
+        assert_eq!((after_clear.description, after_clear.description_suggestion, after_clear.description_auto_done), (None, None, true));
+        assert_eq!(store(home.path(), &generic.key, "login-2", None, Some("Tenta voltar")).unwrap(), Some(None));
+        assert_eq!(record::read(home.path(), &generic.key).unwrap().unwrap().description_suggestion, None);
     }
 
     #[test]

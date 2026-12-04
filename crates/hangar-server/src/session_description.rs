@@ -207,9 +207,6 @@ async fn auto_generate(st: &AppState, name: &str) -> Response {
     if spec.description.is_some() || spec.description_auto_done {
         return StatusCode::NO_CONTENT.into_response();
     }
-    if let Some(promoted) = promote_suggested_description(st, &home, &key, name, &spec).await {
-        return promoted;
-    }
     generate_and_store_auto(st, &home, &key, name, &row).await
 }
 
@@ -224,26 +221,6 @@ async fn read_spec_for_auto(st: &AppState, home: &Path, key: &str, name: &str) -
             tracing::warn!(session = %name, %error, "descrição automática: registro ilegível");
             st.diag.report("rust.session_description", name, "session_spec_read", "registro da sessao ilegivel");
             None
-        }
-    }
-}
-
-async fn promote_suggested_description(st: &AppState, home: &Path, key: &str, name: &str, spec: &SessionSpec) -> Option<Response> {
-    if spec.rename_weak_at.is_some() {
-        return None;
-    }
-    let existing = spec.description_suggestion.as_deref().and_then(hangar_session_open_policy::fit_description_suggestion)?;
-    let (home_store, key_store, text) = (home.to_owned(), key.to_owned(), existing.clone());
-    match crate::groups::link_state::blocking(move || store_auto(&home_store, &key_store, &text)).await {
-        Ok(true) => {
-            crate::session_visibility::fill::forget(name);
-            st.list.invalidate();
-            Some(json_response(StatusCode::OK, json!({"description": existing})))
-        }
-        Ok(false) => Some(StatusCode::NO_CONTENT.into_response()),
-        Err(error) => {
-            tracing::warn!(session = %name, %error, "descrição automática (promoção) não gravada");
-            Some(quiet_auto(st, name, "description_store_failed"))
         }
     }
 }

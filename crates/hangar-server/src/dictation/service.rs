@@ -1,12 +1,5 @@
-use std::sync::{Arc, LazyLock};
-
 use super::{guards, model::*, prompts};
 use serde_json::{Value, json};
-
-/// Limita chamadas automáticas em segundo plano (nome/descrição) a no máximo 2 vagas simultâneas
-/// para nunca esgotar as 4 vagas de `dictation_slots` reservadas à organização interativa.
-static BACKGROUND_EXTERNAL_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
-    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 
 pub async fn organize(
     state: &crate::routes::AppState,
@@ -151,10 +144,6 @@ pub(crate) async fn run_external_prompt(
     } else {
         config.llm_model.trim()
     };
-    let _bg_slot = BACKGROUND_EXTERNAL_SLOTS
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| "dictation_busy")?;
     let deadline = tokio::time::Instant::now() + timeout;
     send_external_chat(state, config, endpoint, key, model, system_prompt, input, deadline)
         .await

@@ -62,9 +62,10 @@ pub(crate) fn write_description(home: &Path, key: &str, description: Option<&str
     };
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(mut spec) = read(home, key)? else { return Ok(false) };
-    if spec.description.as_deref() != description || !spec.description_auto_done {
+    if spec.description.as_deref() != description || !spec.description_auto_done || spec.description_suggestion.is_some() {
         spec.description = description.map(str::to_owned);
         spec.description_auto_done = true;
+        spec.description_suggestion = None;
         write_at(home, &path, &spec)?;
     }
     Ok(true)
