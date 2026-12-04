@@ -2411,8 +2411,11 @@ impl Hangar {
                     let (changed, gone) = self.receive_remote(generation, key.clone(), update, cx);
                     if self.window_tray.hidden {
                         if changed { self.window_tray.list_dirty = true; }
+                        self.window_tray.remote_dirty.insert(key.clone());
+                        if !gone.is_empty() {
+                            self.window_tray.remote_closed.entry(key.clone()).or_default().extend(gone);
+                        }
                         if live { self.window_tray.live_dirty.insert(key.clone()); }
-                        self.forget_closed(&key, &gone, cx);
                         if let Some(locked) = keyring { let _ = self.set_keyring(&key, locked, window, cx); }
                         if let Some(data) = vault { let _ = self.set_vault_requests(&key, data.as_ref(), window, cx); }
                         if let Some(data) = integrations { let _ = self.set_integration_requests(&key, data.as_ref(), cx); }
@@ -2429,6 +2432,9 @@ impl Hangar {
                         self.resolve_local_dirs(cx);
                     }
                     self.remote_changed(&key, window, cx);
+                    if changed {
+                        self.notify_areas(panes::AreaSet::NAV, cx);
+                    }
                     // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção.
                     self.forget_closed(&key, &gone, cx);
                     if live { self.live_changed(&key, window, cx); }
@@ -2459,9 +2465,18 @@ impl Hangar {
         let mut notify_areas: Option<panes::AreaSet> = None;
         match payload {
             Payload::Terminal(reply) => {
-                // Bytes do terminal repintam por conta própria (`receive_terminal`), sem o `notify` da janela inteira.
+                // Bytes do terminal repintam por conta própria (`receive_terminal`), sem acordar as áreas guardadas.
                 visible = !matches!(reply, terminal::Reply::Socket(_, _, _, Ok(crate::ws::Event::Data(_))));
-                notify_areas = Some(panes::AreaSet::NONE);
+                notify_areas = match &reply {
+                    terminal::Reply::Probe(..)
+                    | terminal::Reply::Shell(..)
+                    | terminal::Reply::Socket(..)
+                    | terminal::Reply::HangarClosed(..) => Some(panes::AreaSet::NONE),
+                    terminal::Reply::List(..)
+                    | terminal::Reply::CodeList(..)
+                    | terminal::Reply::Closed(..) => Some(panes::AreaSet::SIDE | panes::AreaSet::BOTTOM),
+                    terminal::Reply::Hangar(..) => None,
+                };
                 self.receive_terminal(reply, window, cx);
             }
             Payload::Mentions(seq, result) => {
@@ -2470,6 +2485,7 @@ impl Hangar {
             }
             Payload::Sessions(Ok(sessions)) => {
                 notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
+                let selected_before = self.selected.clone();
                 self.list_error = None;
                 self.list_down_since = None;
                 self.first_list_arrived(true, window);
@@ -2485,6 +2501,9 @@ impl Hangar {
                     self.sync_updater(cx);
                 }
                 self.replace_sessions(sessions, window, cx);
+                if self.selected != selected_before {
+                    notify_areas = None;
+                }
                 // Primeira lista desta conexão: liga a troca de servidor e a abertura do app.
                 self.refresh_voice_gate(cx);
                 if self.voice.open && self.voice.settings_open { self.refresh_voice_memory(); }
@@ -2630,9 +2649,9 @@ impl Hangar {
                                     }
                                     if self.tour_planner.list_read() { self.tour_dirty = true; }
                                 }
-                                // Se a sessão aberta mudou (ex.: contadores Git do compositor), invalida BOTTOM também.
+                                // Se a sessão aberta mudou (pré-thread, estado/problema, contadores Git, conta, rótulo), invalida todas as áreas.
                                 if self.selected != selected_before {
-                                    notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::BOTTOM);
+                                    notify_areas = None;
                                 }
                                 true
                             }
@@ -3152,6 +3171,16 @@ impl Hangar {
         }
     }
 
+    /// Sincroniza alças de foco das abas/linhas da lista ativa com `self.sessions`.
+    pub(super) fn sync_tab_focus(&mut self, cx: &mut Context<Self>) {
+        self.tab_focus.retain(|name, _| self.sessions.iter().any(|s| &s.name == name));
+        for session in &self.sessions {
+            if !self.tab_focus.contains_key(&session.name) {
+                self.tab_focus.insert(session.name.clone(), cx.focus_handle().tab_stop(true));
+            }
+        }
+    }
+
     fn replace_sessions(&mut self, sessions: Vec<SessionInfo>, window: &mut Window, cx: &mut Context<Self>) {
         self.mission_sessions_changed(&sessions,window,cx);
         let old = self.selected.clone();
@@ -3165,11 +3194,7 @@ impl Hangar {
         self.migrate_opening_sessions();
         self.recents_sessions_changed(closed, cx);
         self.resolve_local_dirs(cx);
-        // Cada aba guarda o próprio foco pela vida da sessão; aba de sessão que sumiu leva o dela junto.
-        self.tab_focus.retain(|name, _| self.sessions.iter().any(|s| &s.name == name));
-        for session in &self.sessions {
-            if !self.tab_focus.contains_key(&session.name) { self.tab_focus.insert(session.name.clone(), cx.focus_handle().tab_stop(true)); }
-        }
+        self.sync_tab_focus(cx);
         // O foco passa para a aba que ficou naquela posição; sem abas, volta à raiz para os atalhos seguirem valendo.
         if let Some((ix, _)) = focused_tab.filter(|(_, target)| !self.tab_focus.contains_key(&target.name)) {
             let targets = self.visible_order(cx);
@@ -5056,8 +5081,14 @@ impl Hangar {
         let stable = self.chat.take_unsynced();
         self.conversation.require_agent_states(self.provider().0 == "codex");
         self.conversation.set_agent_states(self.codex_agent_states());
+        let had_activity = self.has_activity();
         let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look(a.tool_look, a.thinking_tools, a.task_list));
-        if delta.activity_changed { self.sync_activity(cx); }
+        if delta.activity_changed {
+            self.sync_activity(cx);
+            self.redraw(panes::Area::Side, cx);
+        } else if had_activity != self.has_activity() {
+            self.redraw(panes::Area::Side, cx);
+        }
         self.orq_days = if self.selected.as_ref().is_some_and(SessionInfo::orq) { orq_timeline::day_starts(self.chat.events.iter().filter(|event| event.orq.is_some())) } else { HashSet::new() };
         api::open_trace(|| format!("sync_rows built {} items, {} rows unchanged", self.conversation.items.len(), delta.from));
         self.sync_row_ids(Some(delta), cx);
@@ -7875,9 +7906,9 @@ enum SidebarItem {
 }
 
 /// Calcula o menor intervalo alterado (`old_range`, `new_count`) entre chaves consecutivas da barra lateral para `ListState::splice`.
-fn diff_list_keys(old: &[String], new: &[String]) -> Option<(std::ops::Range<usize>, usize)> {
+fn diff_list_keys<S: AsRef<str>>(old: &[S], new: &[S]) -> Option<(std::ops::Range<usize>, usize)> {
     let min_len = old.len().min(new.len());
-    let prefix = (0..min_len).take_while(|&i| old[i] == new[i]).count();
+    let prefix = (0..min_len).take_while(|&i| old[i].as_ref() == new[i].as_ref()).count();
     if prefix == old.len() && prefix == new.len() {
         return None;
     }
@@ -7885,12 +7916,100 @@ fn diff_list_keys(old: &[String], new: &[String]) -> Option<(std::ops::Range<usi
     let rem_new = new.len() - prefix;
     let max_suffix = rem_old.min(rem_new);
     let suffix = (0..max_suffix)
-        .take_while(|&i| old[old.len() - 1 - i] == new[new.len() - 1 - i])
+        .take_while(|&i| old[old.len() - 1 - i].as_ref() == new[new.len() - 1 - i].as_ref())
         .count();
     Some((prefix..(old.len() - suffix), new.len() - prefix - suffix))
 }
 
+/// Agrupa índices ordenados contíguos em intervalos fechados-abertos para minimizar chamadas a `remeasure_items`.
+fn coalesce_indices(indices: &[usize]) -> Vec<std::ops::Range<usize>> {
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for &ix in indices {
+        if let Some(last) = ranges.last_mut() && last.end == ix {
+            last.end = ix + 1;
+        } else {
+            ranges.push(ix..ix + 1);
+        }
+    }
+    ranges
+}
+
 impl Hangar {
+    /// Assinatura leve dos campos que podem alterar a altura do item na barra lateral (evita `remeasure_items` durante rolagem pura).
+    fn sidebar_item_height_sig(&self, item: &SidebarItem, active: &str, conversations: bool, sidebar_width_px: i32) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        conversations.hash(&mut h);
+        sidebar_width_px.hash(&mut h);
+        match item {
+            SidebarItem::Empty(msg) => { 0u8.hash(&mut h); msg.hash(&mut h); }
+            SidebarItem::ChipsEmpty => { 1u8.hash(&mut h); }
+            SidebarItem::TopHead { .. } => { 2u8.hash(&mut h); }
+            SidebarItem::Section { .. } => { 3u8.hash(&mut h); }
+            SidebarItem::ServerHead { label, invite, error, .. } => {
+                4u8.hash(&mut h);
+                label.hash(&mut h);
+                invite.hash(&mut h);
+                error.hash(&mut h);
+            }
+            SidebarItem::KeyringNotice { key } => { 5u8.hash(&mut h); key.hash(&mut h); }
+            SidebarItem::GroupHead { .. } => { 6u8.hash(&mut h); }
+            SidebarItem::PairHead { label, .. } => { 7u8.hash(&mut h); label.hash(&mut h); }
+            SidebarItem::Session { session, selected, remote, show_server, seal, hidden } => {
+                8u8.hash(&mut h);
+                let target = sidebar::Target::new(remote.as_deref().unwrap_or(active), &session.name);
+                let editing = self.sidebar.editing.as_ref().is_some_and(|e| e.target == target);
+                selected.hash(&mut h);
+                show_server.hash(&mut h);
+                seal.is_some().hash(&mut h);
+                hidden.hash(&mut h);
+                editing.hash(&mut h);
+                self.sidebar.moving.contains_key(&target).hash(&mut h);
+                self.sidebar.renaming.contains(&target).hash(&mut h);
+                self.sidebar.reopening.contains(&target).hash(&mut h);
+                session.state.hash(&mut h);
+                session.problema.hash(&mut h);
+                session.label.hash(&mut h);
+                session.name.hash(&mut h);
+                session.branch.hash(&mut h);
+                session.cwd.hash(&mut h);
+                session.question.is_some().hash(&mut h);
+                session.pending_questions.hash(&mut h);
+                session.queue_waiting.hash(&mut h);
+            }
+            SidebarItem::ExternalPair { alias, session, .. } => {
+                9u8.hash(&mut h);
+                alias.hash(&mut h);
+                session.hash(&mut h);
+            }
+            SidebarItem::HiddenHead { .. } => { 10u8.hash(&mut h); }
+            SidebarItem::Recent(recent_item) => {
+                11u8.hash(&mut h);
+                match recent_item {
+                    recent::RecentItem::Header => 0u8.hash(&mut h),
+                    recent::RecentItem::Loading => 1u8.hash(&mut h),
+                    recent::RecentItem::Error(err) => { 2u8.hash(&mut h); err.hash(&mut h); }
+                    recent::RecentItem::Entry(_) => 3u8.hash(&mut h),
+                }
+            }
+        }
+        h.finish()
+    }
+
+    /// Alça de foco do item para `ListState::splice_focusable`: mantém a linha focada montada mesmo fora da faixa visível.
+    fn sidebar_item_focus(&self, item: &SidebarItem, active: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        match item {
+            SidebarItem::Session { session, remote, .. } => {
+                let target = sidebar::Target::new(remote.as_deref().unwrap_or(active), &session.name);
+                self.row_focus(&target).cloned()
+            }
+            SidebarItem::GroupHead { key, .. } => Some(Self::group_focus_handle(key, window, cx)),
+            SidebarItem::HiddenHead { .. } => Some(Self::group_focus_handle(&format!("{}/sidebar", sidebar::HIDDEN_GROUP), window, cx)),
+            SidebarItem::Recent(recent::RecentItem::Entry(entry)) => self.recents.focus.get(&entry.session_id).cloned(),
+            _ => None,
+        }
+    }
+
     /// A lista cheia: marca, nova conversa, escopo, seções "Aguardando você" e "Sessões", rodapé com a conexão.
     /// Virtualizada por `gpui::list` para montar apenas as linhas visíveis (mais a margem de overdraw).
     fn render_sidebar_full(&self, selected_name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -8071,21 +8190,76 @@ impl Hangar {
             let flip_order: Vec<String> = items.iter().map(|(flip_key, _, _)| flip_key.clone()).collect();
             self.sidebar.flip.borrow_mut().order(&flip_order);
         }
-        let new_keys: Vec<String> = items.iter().map(|(_, list_key, _)| list_key.clone()).collect();
+        let sidebar_width_px = a.full_sidebar_width().round() as i32;
+        let new_entries: Vec<sidebar::SidebarListKey> = items.iter().map(|(_, list_key, item)| {
+            sidebar::SidebarListKey {
+                key: list_key.clone(),
+                height_sig: self.sidebar_item_height_sig(item, &active, conversations, sidebar_width_px),
+                focus: self.sidebar_item_focus(item, &active, window, cx),
+            }
+        }).collect();
+        let list_state = self.sidebar.list_state(fit_content);
         {
-            let mut old_keys = self.sidebar.list_keys.borrow_mut();
-            let list_state = &self.sidebar.list;
-            if list_state.item_count() != old_keys.len() {
-                list_state.reset(new_keys.len());
-                *old_keys = new_keys;
-            } else if let Some((old_range, new_count)) = diff_list_keys(&old_keys, &new_keys) {
-                list_state.splice(old_range, new_count);
-                *old_keys = new_keys;
-                if !old_keys.is_empty() {
-                    list_state.remeasure_items(0..old_keys.len());
+            let mut old_entries = self.sidebar.list_keys(fit_content).borrow_mut();
+            if list_state.item_count() != old_entries.len() {
+                list_state.splice_focusable(
+                    0..list_state.item_count(),
+                    new_entries.iter().map(|e| e.focus.clone()),
+                );
+                *old_entries = new_entries;
+            } else {
+                let old_keys: Vec<&str> = old_entries.iter().map(|e| e.key.as_str()).collect();
+                let new_keys: Vec<&str> = new_entries.iter().map(|e| e.key.as_str()).collect();
+                if let Some((old_range, new_count)) = diff_list_keys(&old_keys, &new_keys) {
+                    let prefix = old_range.start;
+                    let old_suffix_start = old_range.end;
+                    let new_suffix_start = prefix + new_count;
+                    // Re-mede apenas itens mantidos fora do trecho do `splice` cuja altura ou foco mudou.
+                    let mut changed_height = Vec::new();
+                    let mut changed_focus = Vec::new();
+                    for ix in 0..prefix {
+                        if old_entries[ix].focus != new_entries[ix].focus {
+                            changed_focus.push(ix);
+                        } else if old_entries[ix].height_sig != new_entries[ix].height_sig {
+                            changed_height.push(ix);
+                        }
+                    }
+                    let suffix_len = old_entries.len() - old_suffix_start;
+                    for offset in 0..suffix_len {
+                        let old_ix = old_suffix_start + offset;
+                        let new_ix = new_suffix_start + offset;
+                        if old_entries[old_ix].focus != new_entries[new_ix].focus {
+                            changed_focus.push(new_ix);
+                        } else if old_entries[old_ix].height_sig != new_entries[new_ix].height_sig {
+                            changed_height.push(new_ix);
+                        }
+                    }
+                    list_state.splice_focusable(
+                        old_range,
+                        new_entries[prefix..new_suffix_start].iter().map(|e| e.focus.clone()),
+                    );
+                    for ix in changed_focus {
+                        list_state.splice_focusable(ix..ix + 1, std::iter::once(new_entries[ix].focus.clone()));
+                    }
+                    for range in coalesce_indices(&changed_height) {
+                        list_state.remeasure_items(range);
+                    }
+                    *old_entries = new_entries;
+                } else {
+                    // Mesmas chaves (ex.: rolagem pura): só toca nos itens cuja assinatura de altura ou foco mudou.
+                    let mut changed_height = Vec::new();
+                    for (ix, (old_e, new_e)) in old_entries.iter().zip(&new_entries).enumerate() {
+                        if old_e.focus != new_e.focus {
+                            list_state.splice_focusable(ix..ix + 1, std::iter::once(new_e.focus.clone()));
+                        } else if old_e.height_sig != new_e.height_sig {
+                            changed_height.push(ix);
+                        }
+                    }
+                    for range in coalesce_indices(&changed_height) {
+                        list_state.remeasure_items(range);
+                    }
+                    *old_entries = new_entries;
                 }
-            } else if !old_keys.is_empty() {
-                list_state.remeasure_items(0..old_keys.len());
             }
         }
         let items = std::rc::Rc::new(items);
@@ -8161,7 +8335,7 @@ impl Hangar {
             // 1 px em cima e 1 px embaixo preservam o vão de 2 px entre linhas e a emenda da faixa contínua de grupo.
             div().w_full().py(px(1.)).child(el).into_any_element()
         };
-        let list_view = list(self.sidebar.list.clone(), render_item)
+        let list_view = list(list_state.clone(), render_item)
             .w_full()
             .map(|el| if fit_content { el.with_sizing_behavior(ListSizingBehavior::Infer) } else { el.flex_1().min_h_0() });
         let list = div().id("session-list").min_h_0().px(px(8.)).flex().flex_col()
@@ -10223,10 +10397,12 @@ impl Hangar {
             return popup::anchor_bounds(anchor).filter(|b| view.contains(&b.center())).map(|_| anchor.to_owned());
         }
         if anchor != anchors::SESSION_ROW { return Some(anchor.to_owned()); }
+        let a = appearance::get();
+        let fit_content = a.panels == appearance::Panels::Floating && a.sidebar_height == appearance::SidebarHeight::Content;
         // À vista = desenhada e com o meio dentro da faixa rolável da lista (linha rolada para fora ainda tem posição).
-        let view = if appearance::get().navigation.tabs() { self.tabs_scroll.bounds() }
+        let view = if a.navigation.tabs() { self.tabs_scroll.bounds() }
             else if self.rail() { self.rows_scroll.bounds() }
-            else { self.sidebar.list.viewport_bounds() };
+            else { self.sidebar.list_state(fit_content).viewport_bounds() };
         // Sem virar leitor: rolar a lista não redesenha a janela por linha; a escolhida é lida no `render_tour`.
         let shown = |row: &str| popup::anchor_peek(row).filter(|b| view.contains(&b.center()));
         // Fica na mesma linha enquanto ela seguir à vista; senão a aberta; senão a de cima. Na comemoração, a última
@@ -11513,5 +11689,7 @@ mod tests {
         assert_eq!(super::diff_list_keys(&s(&["a", "b", "c"]), &s(&["a", "x", "c"])), Some((1..2, 1)));
         assert_eq!(super::diff_list_keys(&s(&["a", "b"]), &s(&["a", "b", "c"])), Some((2..2, 1)));
         assert_eq!(super::diff_list_keys(&s(&["a", "b", "c"]), &s(&["b", "c"])), Some((0..1, 0)));
+        assert_eq!(super::coalesce_indices(&[]), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(super::coalesce_indices(&[1, 2, 3, 7, 9, 10]), vec![1..4, 7..8, 9..11]);
     }
 }

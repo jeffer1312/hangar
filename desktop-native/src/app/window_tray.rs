@@ -22,6 +22,10 @@ pub(super) struct WindowTray {
     pub(super) closed_sessions: Vec<String>,
     /// Servidores cujo `live_terms` (`shortcut_terminals` ou queda) mudou na bandeja; reconcilia `live_changed` ao voltar.
     pub(super) live_dirty: HashSet<String>,
+    /// Servidores remotos loopback que receberam atualização na bandeja; reconcilia `remote_changed` ao voltar.
+    pub(super) remote_dirty: HashSet<String>,
+    /// Sessões encerradas em servidores remotos loopback enquanto a janela estava oculta.
+    pub(super) remote_closed: HashMap<String, Vec<String>>,
     last_toggle: Option<Instant>,
 }
 
@@ -31,6 +35,7 @@ impl WindowTray {
             events, icon: None, starting: false, error: None, hidden: false,
             list_paused: false, remote_paused: false, session_paused: false, list_dirty: false,
             closed_sessions: Vec::new(), live_dirty: HashSet::new(),
+            remote_dirty: HashSet::new(), remote_closed: HashMap::new(),
             last_toggle: None,
         }
     }
@@ -42,6 +47,8 @@ impl WindowTray {
         self.list_dirty = false;
         self.closed_sessions.clear();
         self.live_dirty.clear();
+        self.remote_dirty.clear();
+        self.remote_closed.clear();
     }
 }
 
@@ -174,7 +181,7 @@ impl Hangar {
             self.redraw(panes::Area::Conversation, cx);
             self.redraw(panes::Area::Side, cx);
         }
-        cx.notify();
+        self.notify_all(cx);
     }
 
     /// Pausa streams e timers de UI enquanto a janela está oculta na bandeja.
@@ -229,9 +236,15 @@ impl Hangar {
         }
         if std::mem::take(&mut self.window_tray.list_dirty) {
             let list = self.sessions.clone();
-            let gone = std::mem::take(&mut self.window_tray.closed_sessions);
-            self.recents_sessions_changed(!gone.is_empty(), cx);
-            self.mission_sessions_changed(&list, window, cx);
+            let mut gone = std::mem::take(&mut self.window_tray.closed_sessions);
+            let had_closed = !gone.is_empty();
+            // Sessão encerrada e recriada com o mesmo nome na bandeja já está viva: não limpar estado dela.
+            gone.retain(|name| !self.sessions.iter().any(|s| &s.name == name));
+            gone.sort();
+            gone.dedup();
+            self.sync_tab_focus(cx);
+            self.recents_sessions_changed(had_closed, cx);
+            self.reload_missions_if_open(window, cx);
             if self.selected.is_some() && self.open_api.is_none() {
                 self.follow_open(&list, window, cx);
             }
@@ -243,6 +256,30 @@ impl Hangar {
             self.sidebar_sessions_changed(window, cx);
             self.resolve_local_dirs(cx);
             self.tour_dirty = true;
+        }
+        let remote_dirty = std::mem::take(&mut self.window_tray.remote_dirty);
+        let mut remote_closed = std::mem::take(&mut self.window_tray.remote_closed);
+        if !remote_dirty.is_empty() {
+            self.sync_updater_offline(cx);
+            for key in remote_dirty {
+                self.remote_changed(&key, window, cx);
+                if let Some(mut gone) = remote_closed.remove(&key) {
+                    if let Some(list) = self.remote.get(&key) {
+                        gone.retain(|name| !list.sessions.iter().any(|s| &s.name == name));
+                    }
+                    gone.sort();
+                    gone.dedup();
+                    self.forget_closed(&key, &gone, cx);
+                }
+            }
+        }
+        for (key, mut gone) in remote_closed {
+            if let Some(list) = self.remote.get(&key) {
+                gone.retain(|name| !list.sessions.iter().any(|s| &s.name == name));
+            }
+            gone.sort();
+            gone.dedup();
+            self.forget_closed(&key, &gone, cx);
         }
         for server in std::mem::take(&mut self.window_tray.live_dirty) {
             self.live_changed(&server, window, cx);

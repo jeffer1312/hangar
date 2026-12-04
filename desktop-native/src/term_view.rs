@@ -566,6 +566,7 @@ impl Element for TerminalGrid {
 
         let prev_snapshot = cache.prev_snapshot.clone();
         let prev_block_cursor = cache.prev_block_cursor;
+        let same_snapshot = prev_snapshot.as_ref().is_some_and(|prev| Rc::ptr_eq(prev, &self.snapshot));
         let mut lines = Vec::with_capacity(self.snapshot.rows);
 
         for (row, cells) in self.snapshot.cells.chunks(cols).enumerate() {
@@ -573,11 +574,12 @@ impl Element for TerminalGrid {
             let row_cursor = block_cursor.filter(|(r, _)| *r == row_i32).map(|(_, c)| c);
             let prev_row_cursor = prev_block_cursor.filter(|(r, _)| *r == row_i32).map(|(_, c)| c);
             let unchanged = row_cursor == prev_row_cursor
-                && prev_snapshot.as_ref().is_some_and(|prev| {
-                    prev.cols == cols && prev.cells.get(row * cols..(row + 1) * cols)
-                        .is_some_and(|prev_cells| prev_cells.len() == cells.len()
-                            && prev_cells.iter().zip(cells).all(|(a, b)| painted_cell_eq(a, b)))
-                });
+                && (same_snapshot
+                    || prev_snapshot.as_ref().is_some_and(|prev| {
+                        prev.cols == cols && prev.cells.get(row * cols..(row + 1) * cols)
+                            .is_some_and(|prev_cells| prev_cells.len() == cells.len()
+                                && prev_cells.iter().zip(cells).all(|(a, b)| painted_cell_eq(a, b)))
+                    }));
             if unchanged && let Some(cached) = cache.rows.get(row).and_then(|slot| slot.as_ref()) {
                 lines.push(cached.clone());
                 continue;

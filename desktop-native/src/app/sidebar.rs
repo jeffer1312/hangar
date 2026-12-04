@@ -349,10 +349,21 @@ pub(super) struct Sidebar {
     pub(super) still_avatar: std::cell::Cell<bool>,
     /// Estado virtualizado da lista da barra lateral cheia (`gpui::list`) e as chaves do último quadro para `splice`.
     pub(super) list: ListState,
-    pub(super) list_keys: RefCell<Vec<String>>,
+    pub(super) list_keys: RefCell<Vec<SidebarListKey>>,
+    /// Lista para o modo flutuante "Só o conteúdo" (`ListSizingBehavior::Infer`): margem maior impede truncamento ao
+    /// expandir a partir de poucos itens (ex.: ao limpar o filtro), mantendo virtualização para listas muito longas.
+    pub(super) fit_list: ListState,
+    pub(super) fit_list_keys: RefCell<Vec<SidebarListKey>>,
     /// Desde quando cada sessão está no estado de agora (trabalhando ou esperando você), pela primeira vez que este app
     /// a viu nele: a lista não traz o início do turno.
     pub(super) state_since: std::cell::RefCell<HashMap<String, (String, Instant)>>,
+}
+
+/// Identidade e assinatura de altura/foco de cada linha da lista virtualizada da barra lateral.
+pub(super) struct SidebarListKey {
+    pub(super) key: String,
+    pub(super) height_sig: u64,
+    pub(super) focus: Option<FocusHandle>,
 }
 
 impl Sidebar {
@@ -362,7 +373,17 @@ impl Sidebar {
         Self { filter, chip: None, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
             menu: None, menu_seq: 0, rename_seq: 0, chain: None, chain_seq: 0, focus_tab: None, remote_focus: HashMap::new(), collapse_gen: 0, button_menu: None, hover: None, last_sub: Default::default(), press_seq: 0,
             long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), still_avatar: Default::default(),
-            list: ListState::new(0, ListAlignment::Top, px(160.)), list_keys: RefCell::new(Vec::new()), state_since: Default::default() }
+            list: ListState::new(0, ListAlignment::Top, px(160.)), list_keys: RefCell::new(Vec::new()),
+            fit_list: ListState::new(0, ListAlignment::Top, px(2400.)), fit_list_keys: RefCell::new(Vec::new()),
+            state_since: Default::default() }
+    }
+
+    pub(super) fn list_state(&self, fit_content: bool) -> &ListState {
+        if fit_content { &self.fit_list } else { &self.list }
+    }
+
+    pub(super) fn list_keys(&self, fit_content: bool) -> &RefCell<Vec<SidebarListKey>> {
+        if fit_content { &self.fit_list_keys } else { &self.list_keys }
     }
 
     /// Troca de servidor: o que é da conexão anterior sai; filtro e grupos recolhidos são deste computador e ficam.
@@ -1933,11 +1954,16 @@ impl Hangar {
         self.group_trigger(HIDDEN_GROUP, &format!("{HIDDEN_GROUP}/{place}"), label, self.hidden_open(), None, 0, window, cx)
     }
 
+    /// Alça de foco compartilhada entre o gatilho do grupo e o `splice_focusable` da lista virtualizada.
+    pub(super) fn group_focus_handle(id_key: &str, window: &mut Window, cx: &mut App) -> FocusHandle {
+        window.use_keyed_state(SharedString::from(format!("group-{id_key}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone()
+    }
+
     /// `count` ausente: o rótulo já leva a contagem. `id_key` é o id do elemento; `key`, o interruptor.
     #[allow(clippy::too_many_arguments)]
     fn group_trigger(&self, key: &str, id_key: &str, label: String, open: bool, count: Option<usize>, awaiting: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = SharedString::from(format!("group-{id_key}"));
-        let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+        let focus = Self::group_focus_handle(id_key, window, cx);
         let (key, weak) = (key.to_owned(), cx.entity().downgrade());
         let trigger = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(count.map_or_else(|| label.clone(), |n| format!("{label} · {n}")));
         group_header_look(trigger, label, open, count, awaiting)

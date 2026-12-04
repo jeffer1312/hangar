@@ -284,9 +284,6 @@ impl Hangar {
             }
         }
         if !changed { return (false, gone); }
-        if !self.window_tray.hidden {
-            self.notify_areas(panes::AreaSet::NAV, cx);
-        }
         (true, gone)
     }
 
@@ -362,12 +359,18 @@ impl Hangar {
             if waiting && let Some(error) = self.remote.get(key).and_then(|l| l.error.clone())
                 && let Some((_, name)) = self.pending_remote.take() {
                 self.remote_open_failed(&name, Some(error), window, cx);
+                self.notify_all(cx);
             }
             return;
         };
         if self.open_key().as_deref() == Some(key) {
+            let selected_before = self.selected.clone();
+            let selection_before = self.selection;
             self.follow_open(&list, window, cx);
             self.refresh_group_sheet(window, cx);
+            if self.selected != selected_before || self.selection != selection_before {
+                self.notify_all(cx);
+            }
         }
         // Lista lida sem a sessão esperada: desiste, em vez de esperar a próxima para sempre.
         if waiting && let Some((_, name)) = self.pending_remote.take() {
@@ -377,6 +380,7 @@ impl Hangar {
                 }
                 None => self.remote_open_failed(&name, None, window, cx),
             }
+            self.notify_all(cx);
         }
     }
 

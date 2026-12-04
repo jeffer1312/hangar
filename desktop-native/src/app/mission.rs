@@ -253,6 +253,10 @@ impl Hangar {
         if groups(&self.sessions)!=groups(incoming) {self.reload_work(window,cx);}
     }
 
+    pub(super) fn reload_missions_if_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mission.open { self.reload_work(window, cx); }
+    }
+
     pub(super) fn receive_tickets(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
         match reply {
             Reply::Launch {server,dialog,options} => {

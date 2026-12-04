@@ -79,7 +79,7 @@ pub(super) struct Recents {
     connection: Option<u64>,
     list: Remote<Vec<ArchiveEntry>>,
     /// Cada linha entra no Tab pela vida da entrada.
-    focus: HashMap<String, FocusHandle>,
+    pub(super) focus: HashMap<String, FocusHandle>,
     history: Remote<Vec<PreviewLine>>,
     scroll: ScrollHandle,
     sending: bool,

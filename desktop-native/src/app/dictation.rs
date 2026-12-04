@@ -1191,20 +1191,27 @@ impl Hangar {
                     }
                     this.dictation.countdown = None;
                     let key = this.selected_key();
+                    let mut submitted = false;
                     // Sem sessão, enviar é criar: deu certo quando a abertura começou.
                     if this.selected.is_none() {
+                        submitted = true;
                         this.submit(false, false, window, cx);
                         if this.opening.is_none() { this.dictation.error = Some(tr("dictation_auto_send_failed")); }
                     } else if !this.can_send() || key.as_ref().is_none_or(|key| this.delivery.pending(key)
                         || this.uploading.contains_key(key) || this.attachments.get(key).is_some_and(|files| !files.is_empty())) {
                         this.dictation.error = Some(tr("dictation_auto_send_failed"));
                     } else {
+                        submitted = true;
                         this.submit(false, false, window, cx);
                         if key.as_ref().is_some_and(|key| !this.delivery.pending(key)) {
                             this.dictation.error = Some(tr("dictation_auto_send_failed"));
                         }
                     }
-                    this.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx);
+                    if submitted {
+                        this.notify_all(cx);
+                    } else {
+                        this.notify_areas(panes::AreaSet::BOTTOM | panes::AreaSet::DICTATION, cx);
+                    }
                     false
                 });
                 if !matches!(keep, Ok(true)) { break; }
