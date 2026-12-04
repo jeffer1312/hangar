@@ -286,7 +286,8 @@ fn top_sessions(rows: &[UsageRow], costs: &[Option<[f64; 4]>], pricing: &Pricing
         session.end = session.end.max(row.ts);
         match cost {
             Some(parts) => for (total, part) in session.costs.iter_mut().zip(parts) { *total += part; },
-            None => session.unpriced = true,
+            None if tokens(row).iter().any(|t| *t != 0) => session.unpriced = true,
+            None => {}
         }
         let cost = cost.map_or(0.0, cost_sum);
         *session.models.entry(pricing.canonizar(&row.model)).or_default() += cost;
