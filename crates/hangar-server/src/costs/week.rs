@@ -75,12 +75,10 @@ fn read_codex_identity(home: &Path) -> std::io::Result<Option<String>> {
     Ok(raw["tokens"]["account_id"].as_str().filter(|s| !s.is_empty()).map(|id| format!("chatgpt:{id}")))
 }
 
-pub fn codex_identity(home: &Path) -> Option<String> { read_codex_identity(home).ok().flatten() }
-
 /// A identidade da linha de cota (`claude:<pasta>`, `codex:<pasta>`); outros provedores não têm janela semanal aqui.
-pub fn quota_identity(id: &str, home: &Path) -> Option<String> {
-    if let Some(path) = id.strip_prefix("claude:") { return claude_identity(Path::new(path), home); }
-    id.strip_prefix("codex:").and_then(|path| codex_identity(Path::new(path)))
+pub fn quota_identity(id: &str, home: &Path) -> std::io::Result<Option<String>> {
+    if let Some(path) = id.strip_prefix("claude:") { return Ok(claude_identity(Path::new(path), home)); }
+    id.strip_prefix("codex:").map_or(Ok(None), |path| read_codex_identity(Path::new(path)))
 }
 
 /// As chaves de provedor das linhas de uma identidade nesta máquina. As do Claude são a própria identidade; as do
@@ -96,13 +94,13 @@ pub fn local_keys(identity: &str, codex: &[(String, std::path::PathBuf)]) -> std
 
 /// Uma por identidade, da leitura mais nova: duas pastas na mesma conta trazem a mesma janela. Leitura guardada de uma
 /// semana que já renovou fica fora: o uso dela não é o da janela atual.
-pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> Option<String>) -> Vec<Window> {
+pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> std::io::Result<Option<String>>) -> std::io::Result<Vec<Window>> {
     let mut out: Vec<Window> = Vec::new();
     for row in quotas.as_array().into_iter().flatten() {
         let Some(week) = row["janelas"].as_array().into_iter().flatten()
             .find(|w| w["rotulo"] == "7d" && !w["por_modelo"].as_bool().unwrap_or(false)) else { continue };
         let (Some(pct), Some(reset_ts)) = (week["pct"].as_f64(), week["reset_ts"].as_f64().filter(|ts| *ts > now)) else { continue };
-        let Some(id) = row["id"].as_str().and_then(&identity) else { continue };
+        let Some(id) = row["id"].as_str().map(&identity).transpose()?.flatten() else { continue };
         let read_ts = row["ts"].as_f64();
         let window = Window { label: row["label"].as_str().unwrap_or_default().to_owned(),
             provider: row["provedor"].as_str().unwrap_or_default().to_owned(), pct, reset_ts, read_ts, identity: id };
@@ -112,7 +110,7 @@ pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> Option<Strin
             None => out.push(window),
         }
     }
-    out
+    Ok(out)
 }
 
 /// O que as linhas das `keys` gastaram a partir de `start` (segundos). Linha de motor tem outro provedor e fica fora:
@@ -159,7 +157,7 @@ mod tests {
             {"id":"codex:/c","label":"C","provedor":"codex","ts":5.0,"janelas":[{"rotulo":"Fable","pct":9.0,"reset_ts":7.0,"por_modelo":true}]},
             {"id":"codex:/d","label":"D","provedor":"codex","ts":30.0,"janelas":[{"rotulo":"7d","pct":100.0,"reset_ts":400.0,"por_modelo":false}]},
         ]);
-        let got = windows(&quotas, 500.0, |id| Some(if id == "codex:/c" { "chatgpt:c".into() } else { "anthropic:x".into() }));
+        let got = windows(&quotas, 500.0, |id| Ok(Some(if id == "codex:/c" { "chatgpt:c".into() } else { "anthropic:x".into() }))).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].label.as_str(), got[0].pct, got[0].start()), ("B", 31.0, 1000.0 - WEEK_SECS));
     }

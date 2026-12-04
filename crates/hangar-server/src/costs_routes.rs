@@ -347,7 +347,7 @@ pub async fn week(
     let local = tokio::task::spawn_blocking(move || {
         let home = worker.accounts.env.home.clone();
         let now = chrono::Utc::now().timestamp() as f64;
-        let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home));
+        let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home)).map_err(|_| FailureReason::Accounts)?;
         let asks: Vec<_> = windows.iter().map(|w| (w.identity.clone(), w.start())).collect();
         week_local(&worker, &asks).map(|local| (windows, local))
     }).await.map_err(|_| FailureReason::WorkerJoin).and_then(|r| r);
