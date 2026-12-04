@@ -53,6 +53,7 @@ vi.mock('./DesktopToolLookAnimation', () => ({ DesktopToolLookAnimation: () => n
 vi.mock('./ClaudeNoticesAnimation', () => ({ ClaudeNoticesAnimation: () => null }));
 vi.mock('./NoticeActionsAnimation', () => ({ NoticeActionsAnimation: () => null }));
 vi.mock('./StatusAnimation', () => ({ StatusAnimation: () => null }));
+vi.mock('./HealthIconAnimation', () => ({ HealthIconAnimation: () => null }));
 vi.mock('./WhatsAppReadonlyAnimation', () => ({ WhatsAppReadonlyAnimation: () => null }));
 vi.mock('./AntigravityTermsAnimation', () => ({ AntigravityTermsAnimation: () => null }));
 vi.mock('./AutoContinueAnimation', () => ({ AutoContinueAnimation: () => null }));

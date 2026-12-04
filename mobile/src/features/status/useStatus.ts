@@ -44,7 +44,8 @@ export function keepUnchanged(prev: StatusSnapshot | undefined, next: StatusSnap
   if (out.sessions !== prev.sessions && items && before) {
     const old = new Map(before.map((it) => [it.name, it]));
     const same = items.map((it) => { const was = old.get(it.name); return was && JSON.stringify(was) === JSON.stringify(it) ? was : it; });
-    out.sessions = { ...next.sessions, items: same };
+    // Nenhuma linha trocada de referência: o bloco novo já serve, sem outro objeto.
+    if (same.some((it, i) => it !== items[i])) out.sessions = { ...next.sessions, items: same };
   }
   return out as unknown as StatusSnapshot;
 }

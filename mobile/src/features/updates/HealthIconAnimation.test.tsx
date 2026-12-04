@@ -1,10 +1,22 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { healthOf } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { HealthIconAnimation, memoryAt, sample } from './HealthIconAnimation';
+
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+// Os painéis de custos puxam stores com módulo nativo; aqui basta o título e o conteúdo.
+vi.mock('../usage/CostsVisuals', () => ({
+  Panel: ({ title, children }: { title: string; children: ReactNode }) => createElement('section', null, createElement('h3', null, title), children),
+  GrowFill: () => null,
+  Segmented: () => null,
+}));
+(HTMLElement.prototype as HTMLElement & { measureInWindow?: unknown }).measureInWindow =
+  (done: (x: number, y: number, w: number, h: number) => void) => done(0, 0, 340, 560);
+vi.mock('../usage/ReportUI', () => ({ useChartColors: () => ['#1', '#2', '#3', '#4', '#5', '#6', '#7'], Composition: () => null }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
