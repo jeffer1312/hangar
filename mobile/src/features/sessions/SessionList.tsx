@@ -448,17 +448,22 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     return edges;
   }, [sections, ranks]);
   // Em ref: a função fica a mesma entre rodadas da lista e não redesenha as linhas.
-  const moveView = useRef({ sections, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks });
-  moveView.current = { sections, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks };
+  const moveView = useRef({ sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks });
+  moveView.current = { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks };
   const mover = useCallback((s: AggSession, step: -1 | 1) => {
-    const { sections, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks } = moveView.current;
+    const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks } = moveView.current;
     const ap = useAparencia.getState();
     const manual = ap.sessionOrder === 'manual';
-    // Passando para a manual, a ordem parte da que está na tela, e o passo vale na lista já sem as seções do topo.
-    const order = manual ? ap.manualOrder : seededOrder(ap.manualOrder, sectionBlocks(sections).flat(2));
+    // Passando para a manual, a ordem parte da lista inteira (sem busca, chip nem grupo recolhido), e o passo vale na
+    // lista já sem as seções do topo.
+    const full = () => buildSessionSections(rows, 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks);
+    const order = manual ? ap.manualOrder : seededOrder(ap.manualOrder, sectionBlocks(full()).flat(2));
     const view = manual ? sections
       : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));
-    ap.setManualOrder(movedOrder(order, sectionBlocks(view), pickKey(s.serverId, s.name), step) ?? order);
+    const next = movedOrder(order, sectionBlocks(view), pickKey(s.serverId, s.name), step);
+    // Nada andou: a lista fica como estava, sem trocar de modo.
+    if (!next) return;
+    ap.setManualOrder(next);
     if (!manual) ap.setSessionOrder('manual');
     haptic.selection();
   }, []);

@@ -80,11 +80,30 @@ impl Hangar {
         }).collect()
     }
 
+    /// Todas as sessões da barra na ordem automática, sem filtro nem chip.
+    fn auto_targets(&self) -> Vec<Target> {
+        let active = self.active_key();
+        let keys: Vec<String> = if self.multi_server() {
+            self.servers.iter().filter(|s| servers::has_section(s)).map(|s| servers::norm(&s.address)).collect()
+        } else { vec![active.clone()] };
+        let mut out = Vec::new();
+        for key in keys {
+            let sessions = if key == active { &self.sessions[..] } else { match self.remote.get(&key) { Some(list) => &list.sessions[..], None => continue } };
+            let l = super::sidebar::layout(sessions, "", Self::by_project(), &self.sidebar.hidden_on(&key), None);
+            out.extend(l.waiting.iter().chain(l.groups.iter().flat_map(|g| g.sessions.iter())).map(|s| Target::new(&key, &s.name)));
+        }
+        out
+    }
+
     /// Liga ou desliga a ordem manual; ligando, ela parte da ordem que está na tela.
     pub(super) fn set_manual_order(&mut self, on: bool, cx: &mut Context<Self>) {
         if on == appearance::get().manual_order { return; }
         if on {
-            let shown: Vec<Target> = self.order_sections(cx).into_iter().flatten().flatten().collect();
+            // Com filtro ou chip, a tela mostra só parte: a ordem parte da lista inteira, senão as escondidas iriam para o fim.
+            let filtering = !appearance::get().navigation.tabs()
+                && (!self.sidebar.filter.read(cx).value().trim().is_empty() || self.sidebar.chip.is_some());
+            let shown: Vec<Target> = if filtering { self.auto_targets() }
+                else { self.order_sections(cx).into_iter().flatten().flatten().collect() };
             let order = seeded(&self.sidebar.order, &shown);
             self.save_order(order);
         }
@@ -95,8 +114,13 @@ impl Hangar {
     pub(super) fn move_session(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_keys_blocked(window, cx) { return; }
         let Some(selected) = self.selected_target() else { return };
+        let was_manual = appearance::get().manual_order;
         self.set_manual_order(true, cx);
-        let Some(order) = moved(&self.sidebar.order, &self.order_sections(cx), &selected, step) else { return };
+        let Some(order) = moved(&self.sidebar.order, &self.order_sections(cx), &selected, step) else {
+            // Nada andou: a lista volta à ordem automática em vez de mudar de jeito sem motivo.
+            if !was_manual { self.set_manual_order(false, cx); }
+            return;
+        };
         self.save_order(order);
         self.notify_areas(panes::AreaSet::NAV, cx);
         if appearance::get().navigation.tabs() { self.scroll_target_tab(&selected); return; }
