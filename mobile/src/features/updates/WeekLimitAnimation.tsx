@@ -23,7 +23,7 @@ function sample(days: number, pct: number, now: number): CostsWeekAccount {
     const share = (index + 1) / (count + 1);
     return [start + days * DAY * share, Math.round(pct * share ** 1.2)];
   });
-  return { id: 'sample', label: 'Felizardo', provedor: 'claude', pct, inicio_ts: start, reset_ts: start + 7 * DAY, lido_ts: now, history,
+  return { id: 'sample', label: '', provedor: 'claude', pct, inicio_ts: start, reset_ts: start + 7 * DAY, lido_ts: now, history,
     uso: { input: 30e3 * k, output: 12.9e6 * k, cache_write: 123.7e6 * k, cache_read: 3.1e9 * k,
       cost_input: 0.19 * k, cost_output: 263.8 * k, cost_cache_write: 921.3 * k, cost_cache_read: 655.3 * k } };
 }
