@@ -1,8 +1,9 @@
 //! Ponte entre o canal IPC externo (`hangar-ext-channel`) e o estado do `hangar-server`
 //! (`Mods` e `ListHub`). Contrato 100% genérico: sem acoplamento a nenhum serviço consumidor.
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -50,6 +51,9 @@ impl Running {
         let cache = Arc::new(SnapshotCache::default());
         let sink = Arc::new(ServerSink {
             hub: deps.hub.clone(),
+            list: deps.list.clone(),
+            devices: deps.devices.clone(),
+            diag: deps.diag.clone(),
             mods: deps.mods.clone(),
             cache: cache.clone(),
         });
@@ -68,36 +72,60 @@ impl Running {
     }
 }
 
+const COLD_SNAPSHOT_WAIT: Duration = Duration::from_secs(3);
+
 #[derive(Default)]
 struct SnapshotCache {
     /// Último snapshot válido observado pelo bridge ou pelo sink; evita tratar erro do `ListHub` como lista vazia.
     last_valid: Mutex<Option<(Vec<SessionSummary>, Vec<GroupSummary>)>>,
-    /// `true` enquanto o bridge mantém assinatura interna ativa no `ListHub`.
-    bridge_active: AtomicBool,
 }
 
 struct ServerSink {
     hub: Arc<ListHub>,
+    list: Arc<ListBridge>,
+    devices: Arc<Registry>,
+    diag: DiagClient,
     mods: Mods,
     cache: Arc<SnapshotCache>,
 }
 
 impl ExtSink for ServerSink {
+    fn prime_snapshot(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if self.hub.observe().rows().is_some()
+                || self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+            {
+                return;
+            }
+            // Partida fria: desperta o `ListHub` e aguarda um snapshot real antes de responder `Registered` (ou erro).
+            let _internal = self.hub.subscribe_internal(&self.list, &self.devices, &self.diag);
+            let mut observer = self.hub.observe();
+            let deadline = tokio::time::sleep(COLD_SNAPSHOT_WAIT);
+            tokio::pin!(deadline);
+            loop {
+                if let Some(rows) = observer.rows_and_update() {
+                    let snap = build_snapshot(&rows, &self.mods);
+                    *self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some(snap);
+                    return;
+                }
+                tokio::select! {
+                    biased;
+                    _ = &mut deadline => return,
+                    changed = observer.changed() => {
+                        if changed.is_err() { return; }
+                    }
+                }
+            }
+        })
+    }
+
     fn snapshot(&self) -> Option<(Vec<SessionSummary>, Vec<GroupSummary>)> {
         if let Some(rows) = self.hub.observe().rows() {
             let snap = build_snapshot(&rows, &self.mods);
             *self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some(snap.clone());
             return Some(snap);
         }
-        if let Some(cached) = self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-            return Some(cached);
-        }
-        // Bridge já ativo mas ainda sem snapshot válido: `ListHub` está em erro, não vazio.
-        if self.cache.bridge_active.load(Ordering::Acquire) {
-            return None;
-        }
-        // Partida fria (bridge ocioso): `run_event_bridge` acordará agora e difundirá `session.opened` para todas.
-        Some((Vec::new(), Vec::new()))
+        self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn publish_ui(
@@ -233,7 +261,6 @@ async fn run_event_bridge(
         // Sem assinante conectado: ocioso, sem manter o produtor da lista acordado.
         prev_sessions.clear();
         prev_groups.clear();
-        cache.bridge_active.store(false, Ordering::Release);
         *cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = None;
         while *subs.borrow_and_update() == 0 {
             tokio::select! {
@@ -248,7 +275,6 @@ async fn run_event_bridge(
         }
 
         // Enquanto houver pelo menos um assinante externo, acompanha o `ListHub` por assinatura interna.
-        cache.bridge_active.store(true, Ordering::Release);
         let _internal = deps.hub.subscribe_internal(&deps.list, &deps.devices, &deps.diag);
         let mut observer = deps.hub.observe();
         if let Some(rows) = observer.rows_and_update() {

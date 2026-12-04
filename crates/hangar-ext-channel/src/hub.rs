@@ -1,6 +1,8 @@
 //! Hub de assinantes, handshake `register` -> `registered`, difusão de eventos e limpeza no EOF.
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -28,6 +30,11 @@ const MAX_ID_CHARS: usize = 64;
 
 /// Ponte entre o canal IPC e o estado do servidor (`Mods`, sessões e grupos).
 pub trait ExtSink: Send + Sync + 'static {
+    /// Aquece a origem do snapshot quando ociosa antes de `snapshot()` ser chamado no handshake.
+    fn prime_snapshot(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+
     /// Snapshot atual de sessões e grupos vivos (sem texto de conversa).
     /// `None` indica que a lista está temporariamente indisponível (não deve ser tratada como vazia).
     fn snapshot(&self) -> Option<(Vec<SessionSummary>, Vec<GroupSummary>)>;
@@ -152,6 +159,14 @@ impl ChannelHub {
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let (tx, mut rx) = mpsc::channel::<ServerMessage>(CLIENT_QUEUE_CAPACITY);
         let cancel = Arc::new(Notify::new());
+        let primed = tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => false,
+            () = self.sink.prime_snapshot() => true,
+        };
+        if !primed || *shutdown_rx.borrow() {
+            return;
+        }
         let (registered_msg, missed) = match self.register_subscriber(conn_id, &registration, tx.clone(), cancel.clone()) {
             Ok(pair) => pair,
             Err((code, message)) => {
@@ -347,8 +362,12 @@ impl ChannelHub {
                 })
                 .collect()
         };
+        let mut force_resync = false;
         for _ in 0..SNAPSHOT_RESYNC_RETRIES {
             let seq_before = self.inner.lock().unwrap_or_else(PoisonError::into_inner).seq;
+            if reg.last_seq.is_some_and(|last| last > seq_before) {
+                force_resync = true;
+            }
             let Some((sessions, groups)) = self.sink.snapshot() else {
                 return Err(("snapshot_unavailable", "lista de sessões temporariamente indisponível".into()));
             };
@@ -356,18 +375,25 @@ impl ChannelHub {
             let current_seq = inner.seq;
             let oldest = inner.history.front().map(|(s, _, _)| *s);
             let covers_seq_before = current_seq == seq_before || oldest.is_some_and(|first| seq_before + 1 >= first);
-            let incremental = match reg.last_seq {
-                Some(last) if last == current_seq => Some((false, Vec::new())),
-                Some(last) if last < current_seq && oldest.is_some_and(|first| last + 1 >= first) => {
-                    Some((false, collect_since(&inner.history, last)))
+            let incremental = if force_resync {
+                None
+            } else {
+                match reg.last_seq {
+                    Some(last) if last <= seq_before && last == current_seq => Some((false, Vec::new())),
+                    Some(last) if last <= seq_before && last < current_seq && oldest.is_some_and(|first| last + 1 >= first) => {
+                        Some((false, collect_since(&inner.history, last)))
+                    }
+                    _ => None,
                 }
-                _ => None,
             };
             let (resync, missed) = match incremental {
                 Some(pair) => pair,
                 None if covers_seq_before => (true, collect_since(&inner.history, seq_before)),
                 // Mais de 256 eventos giraram o histórico durante o snapshot: refaz para não omitir sessões.
-                None => continue,
+                None => {
+                    force_resync = true;
+                    continue;
+                }
             };
             inner.subscribers.insert(
                 conn_id,
@@ -691,5 +717,61 @@ mod tests {
         handle.shutdown().await;
         assert_eq!(crate::discovery::read_discovery(home.path()).unwrap(), None);
         assert!(!Path::new(&discovery.address).exists());
+    }
+
+    #[tokio::test]
+    async fn stale_last_seq_after_restart_forces_resync_and_retries_on_burst() {
+        struct BurstSink {
+            hub_slot: Mutex<Option<ChannelHub>>,
+            calls: AtomicU64,
+        }
+        impl ExtSink for BurstSink {
+            fn snapshot(&self) -> Option<(Vec<SessionSummary>, Vec<GroupSummary>)> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 && let Some(hub) = self.hub_slot.lock().unwrap().clone() {
+                    // Simula rajada de 300 eventos durante o primeiro snapshot com `seq_before == 0`.
+                    for i in 1..=300 {
+                        hub.broadcast_event("session.updated", json!({"n": i}));
+                    }
+                }
+                Some((Vec::new(), Vec::new()))
+            }
+            fn publish_ui(&self, _: &str, _: UiPolicy, _: &str, _: Option<Value>, _: Option<Value>, _: Vec<ExternalPane>, _: Option<String>, _: Vec<String>) {}
+            fn clear_ui(&self, _: &str, _: &str) {}
+            fn clear_plugin(&self, _: &str) {}
+            fn toast(&self, _: &str, _: &str, _: &str, _: u64) {}
+        }
+
+        let sink = Arc::new(BurstSink { hub_slot: Mutex::new(None), calls: AtomicU64::new(0) });
+        let hub = ChannelHub::new("tok", sink.clone());
+        *sink.hub_slot.lock().unwrap() = Some(hub.clone());
+
+        let (mut cli, srv) = tokio::io::duplex(8192);
+        let task = {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.serve_stream(srv).await })
+        };
+        // Cliente traz `last_seq = 300` de antes de um reinício: não pode ser aceito como `resync: false`.
+        write_frame(&mut cli, &ClientMessage::Register {
+            protocol: PROTOCOL_VERSION,
+            token: "tok".into(),
+            client_id: "c1".into(),
+            plugin_id: "demo".into(),
+            subscribe: vec![],
+            capabilities: vec![],
+            ui_policy: UiPolicy::FallbackWhenNoNative,
+            last_seq: Some(300),
+        }).await.unwrap();
+        let reply: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
+        match reply {
+            ServerMessage::Registered { resync, seq, .. } => {
+                assert!(resync, "last_seq > seq_before após reinício deve exigir resync");
+                assert_eq!(seq, 300);
+            }
+            other => panic!("esperava Registered, veio {other:?}"),
+        }
+        assert_eq!(sink.calls.load(Ordering::SeqCst), 2, "deve refazer snapshot após estouro de histórico");
+        drop(cli);
+        task.await.unwrap();
     }
 }
