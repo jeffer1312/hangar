@@ -25,7 +25,7 @@ use std::{
     os::fd::AsRawFd,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
     thread_local,
@@ -106,8 +106,8 @@ thread_local! {
 const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
 const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
 const INCR_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-const HANDOVER_IDLE_TIMEOUT: Duration = Duration::from_millis(500);
-const HANDOVER_MAX_DURATION: Duration = Duration::from_secs(10);
+const INCR_POLL_SLICE: Duration = Duration::from_millis(25);
+const HANDOVER_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
@@ -146,6 +146,7 @@ struct Inner {
     handover_state: Mutex<ManagerHandoverState>,
     handover_cv: Condvar,
 
+    active_incr: AtomicUsize,
     serve_stopped: AtomicBool,
 }
 
@@ -242,6 +243,7 @@ impl Inner {
             secondary: Selection::default(),
             handover_state: Mutex::new(ManagerHandoverState::Idle),
             handover_cv: Condvar::new(),
+            active_incr: AtomicUsize::new(0),
             serve_stopped: AtomicBool::new(false),
         })
     }
@@ -895,10 +897,10 @@ impl Inner {
         let started = Instant::now();
         *handover_state = ManagerHandoverState::InProgress {
             last_activity: started,
-            active_incr: 0,
+            active_incr: self.active_incr.load(Ordering::Acquire),
         };
 
-        // Mantém o handover vivo enquanto blocos INCR avançam, limitando ociosidade e tempo total.
+        // Mantém o handover vivo enquanto blocos INCR avançam; encerra apenas por inatividade do destinatário.
         loop {
             match *handover_state {
                 ManagerHandoverState::Finished => return Ok(()),
@@ -911,9 +913,7 @@ impl Inner {
                     } else {
                         Duration::from_millis(100)
                     };
-                    let idle_left = idle_limit.saturating_sub(last_activity.elapsed());
-                    let total_left = HANDOVER_MAX_DURATION.saturating_sub(started.elapsed());
-                    let wait = idle_left.min(total_left);
+                    let wait = idle_limit.saturating_sub(last_activity.elapsed());
                     if wait.is_zero() {
                         log::warn!(
                             "Could not hand the clipboard contents over to the clipboard manager. The request timed out."
@@ -933,7 +933,8 @@ impl Inner {
 }
 
 /// Aguarda o próximo evento X11 sem prender indefinidamente quando há transferências INCR pendentes,
-/// permitindo liberar buffers abandonados após `INCR_IDLE_TIMEOUT`.
+/// limitando cada fatia de `poll` a `INCR_POLL_SLICE` para rechecar a fila interna do `RustConnection`
+/// caso outra thread (ex.: `is_owner`) tenha drenado eventos junto com uma resposta síncrona.
 fn next_server_event(
     conn: &RustConnection,
     incr_transfers: &HashMap<(Window, Atom), IncrTransfer>,
@@ -953,7 +954,8 @@ fn next_server_event(
     if next_expiry.is_zero() {
         return Ok(None);
     }
-    let timeout_ms = next_expiry.as_millis().clamp(1, i32::MAX as u128) as i32;
+    let slice = next_expiry.min(INCR_POLL_SLICE);
+    let timeout_ms = slice.as_millis().clamp(1, i32::MAX as u128) as i32;
     let mut pfd = libc::pollfd {
         fd: conn.stream().as_raw_fd(),
         events: libc::POLLIN,
@@ -992,6 +994,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
         let Some(event) = next_server_event(&context.server.conn, &incr_transfers)? else {
             let now = Instant::now();
             incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
+            context.active_incr.store(incr_transfers.len(), Ordering::Release);
             let mut handover_state = context.handover_state.lock();
             if let ManagerHandoverState::InProgress { active_incr, .. } = &mut *handover_state {
                 *active_incr = incr_transfers.len();
@@ -1044,6 +1047,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                         continue;
                     }
                 };
+                context.active_incr.store(incr_transfers.len(), Ordering::Release);
 
                 // if we are in the progress of saving to the clipboard manager
                 // make sure we save that we have finished writing
@@ -1161,6 +1165,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                 };
                 if finished {
                     incr_transfers.remove(&key);
+                    context.active_incr.store(incr_transfers.len(), Ordering::Release);
                 }
                 if progressed_incr || finished {
                     let mut handover_state = context.handover_state.lock();

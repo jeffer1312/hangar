@@ -63,7 +63,7 @@ pub(super) fn summarize_capsule(
     failed_call: impl Fn(usize) -> bool,
 ) -> CapsuleSummary {
     let (mut thoughts, mut actions, mut searches, mut edits, mut commands, mut others, mut failed) = (0, 0, 0, 0, 0, 0, 0);
-    let mut read_files: HashSet<String> = HashSet::new();
+    let mut read_files: HashSet<&str> = HashSet::new();
     let mut pathless_reads = 0usize;
     let mut first_ts: Option<f64> = None;
     let mut last_ts: Option<f64> = None;
@@ -90,7 +90,7 @@ pub(super) fn summarize_capsule(
         if is_err { failed += 1; }
         match conversation::family(ev.tool_name.as_deref()) {
             Family::Read => match raw_read_path(ev) {
-                Some(path) => { read_files.insert(path.to_owned()); }
+                Some(path) => { read_files.insert(path); }
                 None => pathless_reads += 1,
             },
             Family::Search => searches += 1,

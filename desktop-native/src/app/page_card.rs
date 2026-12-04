@@ -62,29 +62,33 @@ fn result_value(result: &str) -> Option<Value> {
         serde_json::from_str::<Value>(&texts.concat()).ok()
             .or_else(|| texts.iter().find_map(|t| serde_json::from_str::<Value>(t).ok().filter(Value::is_object)))
     };
+    let unwrap = |value: Value| -> Option<Value> {
+        Some(match value {
+            Value::Array(blocks) => join(&blocks)?,
+            Value::Object(ref o) if o.get("hangar_page").is_none() && o.get("content").is_some_and(Value::is_array) => {
+                match o.get("structuredContent") {
+                    Some(s) if s.get("hangar_page").is_some() => s.clone(),
+                    _ => join(o["content"].as_array()?)?,
+                }
+            }
+            other => other,
+        })
+    };
     let stream_value = |s: &str| {
         serde_json::Deserializer::from_str(s).into_iter::<Value>().next()
             .and_then(Result::ok)
             .filter(|v| v.is_object() || v.is_array())
+            .and_then(unwrap)
     };
-    let value: Value = serde_json::from_str(result).ok()
+    serde_json::from_str::<Value>(result).ok().and_then(unwrap)
         // Resultados com texto antes ou depois do JSON (como `[Resource offloaded …]` ou prefixo de status).
         .or_else(|| stream_value(result.trim_start()))
         .or_else(|| {
             result.char_indices()
                 .filter(|&(_, ch)| ch == '{' || ch == '[')
+                .take(16)
                 .find_map(|(idx, _)| stream_value(&result[idx..]))
-        })?;
-    Some(match value {
-        Value::Array(blocks) => join(&blocks)?,
-        Value::Object(ref o) if o.get("hangar_page").is_none() && o.get("content").is_some_and(Value::is_array) => {
-            match o.get("structuredContent") {
-                Some(s) if s.get("hangar_page").is_some() => s.clone(),
-                _ => join(o["content"].as_array()?)?,
-            }
-        }
-        other => other,
-    })
+        })
 }
 
 /// Chamada de página que terminou sem `hangar_page` (erro da tool, formato desconhecido): o texto recebido,
@@ -1158,6 +1162,8 @@ mod tests {
         assert!(page_failure(name, multiline_prefixed).is_none(), "objeto multilinha após prefixo é reconhecido");
         let prefixed_array = "note\n[{\"type\":\"text\",\"text\":\"{\\\"draft\\\":{\\\"id\\\":\\\"f\\\"}}\"}]";
         assert!(page_failure(name, prefixed_array).is_none(), "array MCP após prefixo é reconhecido");
+        let bracketed_prefix = "[404] note\n{\"draft\":{\"id\":\"g\"}}";
+        assert!(page_failure(name, bracketed_prefix).is_none(), "prefixo entre colchetes não impede reconhecer o JSON seguinte");
         assert!(page_failure("Read", "erro").is_none());
     }
 

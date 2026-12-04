@@ -791,14 +791,18 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-linux-0.3.12/src/linux/x11/clipboard.rs gpui-pre-linux-0.3.12/src/linux/x11/clipboard.rs
 --- gpui-pre-linux-0.3.12/src/linux/x11/clipboard.rs
 +++ gpui-pre-linux-0.3.12/src/linux/x11/clipboard.rs
-@@ -22,6 +22,7 @@
+@@ -22,9 +22,10 @@
      borrow::Cow,
      cell::RefCell,
      collections::{HashMap, hash_map::Entry},
 +    os::fd::AsRawFd,
      sync::{
          Arc,
-         atomic::{AtomicBool, Ordering},
+-        atomic::{AtomicBool, Ordering},
++        atomic::{AtomicBool, AtomicUsize, Ordering},
+     },
+     thread::JoinHandle,
+     thread_local,
 @@ -34,13 +35,13 @@
  use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
  use x11rb::{
@@ -839,8 +843,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
  const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
 +const INCR_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-+const HANDOVER_IDLE_TIMEOUT: Duration = Duration::from_millis(500);
-+const HANDOVER_MAX_DURATION: Duration = Duration::from_secs(10);
++const INCR_POLL_SLICE: Duration = Duration::from_millis(25);
++const HANDOVER_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
  
  #[derive(Debug, PartialEq, Eq)]
  enum ManagerHandoverState {
@@ -853,7 +857,15 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      Finished,
  }
  
-@@ -195,6 +203,14 @@
+@@ -138,6 +146,7 @@
+     handover_state: Mutex<ManagerHandoverState>,
+     handover_cv: Condvar,
+ 
++    active_incr: AtomicUsize,
+     serve_stopped: AtomicBool,
+ }
+ 
+@@ -195,6 +204,14 @@
      data_changed: Condvar,
  }
  
@@ -868,7 +880,15 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  #[derive(Debug, Clone)]
  struct ClipboardData {
      bytes: Vec<u8>,
-@@ -301,31 +317,43 @@
+@@ -226,6 +243,7 @@
+             secondary: Selection::default(),
+             handover_state: Mutex::new(ManagerHandoverState::Idle),
+             handover_cv: Condvar::new(),
++            active_incr: AtomicUsize::new(0),
+             serve_stopped: AtomicBool::new(false),
+         })
+     }
+@@ -301,31 +319,43 @@
              return Err(Error::ContentNotAvailable);
          }
          let reader = XContext::new(&self.display)?;
@@ -932,7 +952,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              if !formats.contains(&data.format) {
                  // This shouldn't happen since the format is from the TARGETS list.
                  log::trace!(
-@@ -340,7 +368,7 @@
+@@ -340,7 +370,7 @@
  
          log::trace!("Falling back on attempting to convert clipboard to each format.");
          for format in formats {
@@ -941,7 +961,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  Ok(data) => {
                      if formats.contains(&data.format) {
                          return Ok(data);
-@@ -668,17 +696,22 @@
+@@ -668,17 +698,22 @@
          Ok(false)
      }
  
@@ -966,7 +986,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let success;
          // we are asked for a list of supported conversion targets
          if event.target == self.atoms.TARGETS {
-@@ -720,7 +753,52 @@
+@@ -720,7 +755,52 @@
              if let Some(data_list) = &*data {
                  success = match data_list.iter().find(|d| d.format == event.target) {
                      Some(data) => {
@@ -1020,7 +1040,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                              .conn
                              .change_property8(
                                  PropMode::REPLACE,
-@@ -729,9 +807,13 @@
+@@ -729,9 +809,13 @@
                                  event.target,
                                  &data.bytes,
                              )
@@ -1037,7 +1057,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      }
                      None => false,
                  };
-@@ -767,7 +849,8 @@
+@@ -767,7 +851,8 @@
              )
              .map_err(into_unknown)?;
  
@@ -1047,7 +1067,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  
      fn ask_clipboard_manager_to_request_our_data(&self) -> Result<()> {
-@@ -809,29 +892,79 @@
+@@ -809,29 +894,79 @@
              .map_err(into_unknown)?;
          self.server.conn.flush().map_err(into_unknown)?;
  
@@ -1062,7 +1082,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +        let started = Instant::now();
 +        *handover_state = ManagerHandoverState::InProgress {
 +            last_activity: started,
-+            active_incr: 0,
++            active_incr: self.active_incr.load(Ordering::Acquire),
 +        };
  
 -        if *handover_state == ManagerHandoverState::Finished {
@@ -1073,7 +1093,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 -                "Could not hand the clipboard contents over to the clipboard manager. The request timed out."
 -            );
 -            return Ok(());
-+        // Mantém o handover vivo enquanto blocos INCR avançam, limitando ociosidade e tempo total.
++        // Mantém o handover vivo enquanto blocos INCR avançam; encerra apenas por inatividade do destinatário.
 +        loop {
 +            match *handover_state {
 +                ManagerHandoverState::Finished => return Ok(()),
@@ -1086,9 +1106,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                    } else {
 +                        Duration::from_millis(100)
 +                    };
-+                    let idle_left = idle_limit.saturating_sub(last_activity.elapsed());
-+                    let total_left = HANDOVER_MAX_DURATION.saturating_sub(started.elapsed());
-+                    let wait = idle_left.min(total_left);
++                    let wait = idle_limit.saturating_sub(last_activity.elapsed());
 +                    if wait.is_zero() {
 +                        log::warn!(
 +                            "Could not hand the clipboard contents over to the clipboard manager. The request timed out."
@@ -1111,7 +1129,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 -            "The handover was not finished and the condvar didn't time out, yet the condvar wait ended. This should be unreachable.",
 -        ))
 +/// Aguarda o próximo evento X11 sem prender indefinidamente quando há transferências INCR pendentes,
-+/// permitindo liberar buffers abandonados após `INCR_IDLE_TIMEOUT`.
++/// limitando cada fatia de `poll` a `INCR_POLL_SLICE` para rechecar a fila interna do `RustConnection`
++/// caso outra thread (ex.: `is_owner`) tenha drenado eventos junto com uma resposta síncrona.
 +fn next_server_event(
 +    conn: &RustConnection,
 +    incr_transfers: &HashMap<(Window, Atom), IncrTransfer>,
@@ -1131,7 +1150,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +    if next_expiry.is_zero() {
 +        return Ok(None);
 +    }
-+    let timeout_ms = next_expiry.as_millis().clamp(1, i32::MAX as u128) as i32;
++    let slice = next_expiry.min(INCR_POLL_SLICE);
++    let timeout_ms = slice.as_millis().clamp(1, i32::MAX as u128) as i32;
 +    let mut pfd = libc::pollfd {
 +        fd: conn.stream().as_raw_fd(),
 +        events: libc::POLLIN,
@@ -1146,7 +1166,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  }
  
  fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>> {
-@@ -853,9 +986,25 @@
+@@ -853,9 +988,26 @@
  
      let mut written = false;
      let mut notified = false;
@@ -1157,6 +1177,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +        let Some(event) = next_server_event(&context.server.conn, &incr_transfers)? else {
 +            let now = Instant::now();
 +            incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
++            context.active_incr.store(incr_transfers.len(), Ordering::Release);
 +            let mut handover_state = context.handover_state.lock();
 +            if let ManagerHandoverState::InProgress { active_incr, .. } = &mut *handover_state {
 +                *active_incr = incr_transfers.len();
@@ -1173,7 +1194,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              Event::DestroyNotify(_) => {
                  // This window is being destroyed.
                  log::trace!("Clipboard server window is being destroyed x_x");
-@@ -888,23 +1037,39 @@
+@@ -888,23 +1040,40 @@
                      context.atom_name(event.target),
                  );
                  // Someone is requesting the clipboard content from us.
@@ -1187,6 +1208,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                        continue;
 +                    }
 +                };
++                context.active_incr.store(incr_transfers.len(), Ordering::Release);
  
                  // if we are in the progress of saving to the clipboard manager
                  // make sure we save that we have finished writing
@@ -1223,7 +1245,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      }
                  }
              }
-@@ -919,14 +1084,20 @@
+@@ -919,14 +1088,20 @@
                      );
                      continue;
                  }
@@ -1246,7 +1268,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      notified = true;
  
                      // One would think that we could also finish if the property
-@@ -935,8 +1106,80 @@
+@@ -935,8 +1110,81 @@
                      // immediately get a SelectionNotify with property set to 0,
                      // but following that, we also get a valid SelectionRequest
                      // from the clipboard manager.
@@ -1306,6 +1328,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                };
 +                if finished {
 +                    incr_transfers.remove(&key);
++                    context.active_incr.store(incr_transfers.len(), Ordering::Release);
 +                }
 +                if progressed_incr || finished {
 +                    let mut handover_state = context.handover_state.lock();
@@ -1328,7 +1351,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      }
                  }
              }
-@@ -1008,7 +1251,6 @@
+@@ -1008,7 +1256,6 @@
          }
      }
  
@@ -1336,7 +1359,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      pub(crate) fn set_image(
          &self,
          image: Image,
-@@ -1018,7 +1260,7 @@
+@@ -1018,7 +1265,7 @@
          let format = self.image_format_atom(image.format);
          let data = vec![ClipboardData {
              bytes: image.bytes,
@@ -1345,7 +1368,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          }];
          self.inner.write(data, selection, wait)
      }
-@@ -1043,7 +1285,23 @@
+@@ -1043,7 +1290,23 @@
          format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
          format_atoms.extend_from_slice(text_format_atoms);
  
@@ -1370,7 +1393,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          log::trace!(
              "read clipboard as format {:?}",
-@@ -1062,14 +1320,34 @@
+@@ -1062,14 +1325,34 @@
              }
          }
  
