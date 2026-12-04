@@ -145,7 +145,7 @@ async fn run_list(api: Api, key: String, generation: u64, tx: async_channel::Sen
 impl Hangar {
     /// Um SSE de lista por servidor ligado que não é o ativo. Refeito a cada conexão: o ativo muda de lugar com os outros.
     pub(super) fn start_remote_lists(&mut self, cx: &mut Context<Self>) {
-        for task in self.remote_tasks.drain(..) { task.abort(); }
+        for (_, task) in self.remote_tasks.drain(..) { task.abort(); }
         self.remote_gen += 1;
         let active = self.server.as_deref().map(norm).unwrap_or_default();
         let wanted: Vec<ServerEntry> = self.servers.iter().filter(|s| !s.disabled && norm(&s.address) != active).cloned().collect();
@@ -179,7 +179,12 @@ impl Hangar {
             };
             list.api = Some(api.clone());
             list.scope = Some(scope);
-            self.remote_tasks.push(self.runtime.spawn(run_list(api, key, self.remote_gen, self.tx.clone())));
+            let loopback = api.is_loopback();
+            if self.window_tray.hidden && !loopback {
+                self.window_tray.remote_paused = true;
+                continue;
+            }
+            self.remote_tasks.push((loopback, self.runtime.spawn(run_list(api, key, self.remote_gen, self.tx.clone()))));
         }
         // Máquina nova ou reconectada já conta como "No PC" sem esperar o próximo sinal.
         self.presence_beat();
@@ -279,8 +284,6 @@ impl Hangar {
             }
         }
         if !changed { return (false, gone); }
-        self.redraw(panes::Area::Nav, cx);
-        cx.notify();
         (true, gone)
     }
 
@@ -356,12 +359,18 @@ impl Hangar {
             if waiting && let Some(error) = self.remote.get(key).and_then(|l| l.error.clone())
                 && let Some((_, name)) = self.pending_remote.take() {
                 self.remote_open_failed(&name, Some(error), window, cx);
+                self.notify_all(cx);
             }
             return;
         };
         if self.open_key().as_deref() == Some(key) {
+            let selected_before = self.selected.clone();
+            let selection_before = self.selection;
             self.follow_open(&list, window, cx);
             self.refresh_group_sheet(window, cx);
+            if self.selected != selected_before || self.selection != selection_before {
+                self.notify_all(cx);
+            }
         }
         // Lista lida sem a sessão esperada: desiste, em vez de esperar a próxima para sempre.
         if waiting && let Some((_, name)) = self.pending_remote.take() {
@@ -371,6 +380,7 @@ impl Hangar {
                 }
                 None => self.remote_open_failed(&name, None, window, cx),
             }
+            self.notify_all(cx);
         }
     }
 

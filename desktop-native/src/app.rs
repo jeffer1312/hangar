@@ -1200,7 +1200,7 @@ pub struct Hangar {
     /// Todas as máquinas conhecidas, a ativa inclusive, e a lista ao vivo de cada outra.
     servers: Vec<servers::ServerEntry>,
     remote: HashMap<String, servers::RemoteList>,
-    remote_tasks: Vec<JoinHandle<()>>,
+    remote_tasks: Vec<(bool, JoinHandle<()>)>,
     remote_gen: u64,
     /// Sobe quando a lista de máquinas muda: a tela sem sessão refaz o seletor dela.
     servers_rev: u64,
@@ -1244,7 +1244,7 @@ pub struct Hangar {
 
 impl Drop for Hangar {
     fn drop(&mut self) {
-        for task in [&self.list_task, &self.session_task, &self.history_task].into_iter().flatten().chain(&self.remote_tasks) { task.abort(); }
+        for task in [&self.list_task, &self.session_task, &self.history_task].into_iter().flatten().chain(self.remote_tasks.iter().map(|(_, task)| task)) { task.abort(); }
     }
 }
 
@@ -1306,7 +1306,7 @@ impl Hangar {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(20)).await;
             let alive = this.update(cx, |this, cx| {
-                if this.selected.is_some() && crate::chat::last_cache(&this.chat.events).is_some() { this.redraw(panes::Area::Bottom, cx); }
+                if !this.window_tray.hidden && this.selected.is_some() && crate::chat::last_cache(&this.chat.events).is_some() { this.redraw(panes::Area::Bottom, cx); }
             });
             if alive.is_err() { break; }
         }).detach();
@@ -1885,6 +1885,7 @@ impl Hangar {
         self.selection += 1;
         self.revision += 1;
         self.media_panel.release();
+        self.window_tray.clear_paused();
         for slot in [&mut self.list_task, &mut self.session_task, &mut self.history_task] { if let Some(t) = slot.take() { t.abort(); } }
         self.leave_accounts();
         (self.selected, self.open_api, self.pending_remote) = (None, None, None);
@@ -1984,6 +1985,7 @@ impl Hangar {
         self.selection += 1;
         self.revision += 1;
         self.media_panel.release();
+        self.window_tray.session_paused = false;
         if let Some(t) = self.session_task.take() { t.abort(); }
         if let Some(t) = self.history_task.take() { t.abort(); }
         self.chat = Chat::default();
@@ -2061,20 +2063,24 @@ impl Hangar {
         }
         self.refresh_shortcut_terms(&session.name);
         if opens_chat {
-            if let Some(api) = self.session_api() {
-                let tx = self.tx.clone();
-                let connection = self.connection;
-                let selection = self.selection;
-                self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
+            if self.window_tray.hidden {
+                self.window_tray.session_paused = true;
+            } else {
+                if let Some(api) = self.session_api() {
+                    let tx = self.tx.clone();
+                    let connection = self.connection;
+                    let selection = self.selection;
+                    self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
+                }
+                // Junto com o stream, não depois dele: esperar o stream conectar somava uma ida e volta à abertura.
+                self.load_history(cx);
             }
-            // Junto com o stream, não depois dele: esperar o stream conectar somava uma ida e volta à abertura.
-            self.load_history(cx);
         }
         self.conversation = Default::default();
         self.sync_activity(cx);
         self.load_run_state();
         self.load_project_shortcuts();
-        cx.notify();
+        self.notify_all(cx);
     }
 
     /// Nova conversa e Nova sessão não abrem sem servidor nem por cima de um diálogo.
@@ -2125,6 +2131,7 @@ impl Hangar {
         self.keep_expanded();
         self.selection += 1;
         self.media_panel.release();
+        self.window_tray.session_paused = false;
         if let Some(task) = self.session_task.take() { task.abort(); }
         if let Some(task) = self.history_task.take() { task.abort(); }
         let remote = self.open_api.is_some();
@@ -2406,6 +2413,20 @@ impl Hangar {
                     };
                     // Menu, renomear, fechar e grupo das linhas desta máquina acompanham a lista dela como os da ativa.
                     let (changed, gone) = self.receive_remote(generation, key.clone(), update, cx);
+                    if self.window_tray.hidden {
+                        if changed { self.window_tray.list_dirty = true; }
+                        self.window_tray.remote_dirty.insert(key.clone());
+                        if !gone.is_empty() {
+                            self.window_tray.remote_closed.entry(key.clone()).or_default().extend(gone);
+                        }
+                        if live { self.window_tray.live_dirty.insert(key.clone()); }
+                        if let Some(locked) = keyring { let _ = self.set_keyring(&key, locked, window, cx); }
+                        if let Some(data) = vault { let _ = self.set_vault_requests(&key, data.as_ref(), window, cx); }
+                        if let Some(data) = integrations { let _ = self.set_integration_requests(&key, data.as_ref(), cx); }
+                        if let Some(data) = whatsapp { let _ = self.set_whatsapp_outbox(&key, data.as_ref(), cx); }
+                        if let Some(data) = nav { self.receive_nav(&key, data, window, cx); }
+                        return;
+                    }
                     // Sem `changed`: a mesma frase de erro pode trocar de "sem resposta" para "recusado".
                     self.sync_updater_offline(cx);
                     if changed {
@@ -2415,24 +2436,23 @@ impl Hangar {
                         self.resolve_local_dirs(cx);
                     }
                     self.remote_changed(&key, window, cx);
+                    if changed {
+                        self.notify_areas(panes::AreaSet::NAV, cx);
+                    }
                     // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção.
                     self.forget_closed(&key, &gone, cx);
                     if live { self.live_changed(&key, window, cx); }
                     if let Some(locked) = keyring && self.set_keyring(&key, locked, window, cx) {
-                        self.redraw(panes::Area::Nav, cx);
-                        cx.notify();
+                        self.notify_areas(panes::AreaSet::NAV, cx);
                     }
                     if let Some(data) = vault && self.set_vault_requests(&key, data.as_ref(), window, cx) {
-                        self.redraw(panes::Area::Nav, cx);
-                        cx.notify();
+                        self.notify_areas(panes::AreaSet::NAV, cx);
                     }
                     if let Some(data) = integrations && self.set_integration_requests(&key, data.as_ref(), cx) {
-                        self.redraw(panes::Area::Nav, cx);
-                        cx.notify();
+                        self.notify_areas(panes::AreaSet::NAV, cx);
                     }
                     if let Some(data) = whatsapp && self.set_whatsapp_outbox(&key, data.as_ref(), cx) == Some(true) {
-                        self.redraw(panes::Area::Nav, cx);
-                        cx.notify();
+                        self.notify_areas(panes::AreaSet::NAV, cx);
                     }
                     if let Some(data) = nav { self.receive_nav(&key, data, window, cx); }
                 }
@@ -2446,14 +2466,42 @@ impl Hangar {
         // ping, lista e estatísticas chegam o tempo todo e não mexem nas linhas.
         let selection = self.selection;
         let (mut rows, mut visible, mut tail, mut keep_end) = (false, true, false, false);
+        let mut notify_areas: Option<panes::AreaSet> = None;
         match payload {
             Payload::Terminal(reply) => {
-                // Bytes do terminal repintam por conta própria (`receive_terminal`), sem o `notify` da janela inteira.
+                // Bytes do terminal repintam por conta própria (`receive_terminal`), sem acordar as áreas guardadas.
                 visible = !matches!(reply, terminal::Reply::Socket(_, _, _, Ok(crate::ws::Event::Data(_))));
+                notify_areas = match &reply {
+                    terminal::Reply::Probe(..)
+                    | terminal::Reply::Shell(..)
+                    | terminal::Reply::Socket(..)
+                    | terminal::Reply::HangarClosed(..) => Some(panes::AreaSet::NONE),
+                    terminal::Reply::List(..)
+                    | terminal::Reply::CodeList(..)
+                    | terminal::Reply::Closed(..) => Some(panes::AreaSet::SIDE | panes::AreaSet::BOTTOM),
+                    terminal::Reply::Hangar(..) => None,
+                };
+                let open_server = self.open_server();
+                let shows_pane_before = self.selected.as_ref()
+                    .is_some_and(|s| self.terminal.as_ref().is_some_and(|p| p.shows_pane_of(&open_server, &s.name)));
                 self.receive_terminal(reply, window, cx);
+                let open_server = self.open_server();
+                let shows_pane_after = self.selected.as_ref()
+                    .is_some_and(|s| self.terminal.as_ref().is_some_and(|p| p.shows_pane_of(&open_server, &s.name)));
+                if shows_pane_before != shows_pane_after {
+                    visible = true;
+                    if let Some(areas) = &mut notify_areas {
+                        *areas |= panes::AreaSet::BOTTOM;
+                    }
+                }
             }
-            Payload::Mentions(seq, result) => { self.receive_mentions(seq, result, cx); }
+            Payload::Mentions(seq, result) => {
+                notify_areas = Some(panes::AreaSet::BOTTOM);
+                self.receive_mentions(seq, result, cx);
+            }
             Payload::Sessions(Ok(sessions)) => {
+                notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
+                let selected_before = self.selected.clone();
                 self.list_error = None;
                 self.list_down_since = None;
                 self.first_list_arrived(true, window);
@@ -2469,6 +2517,9 @@ impl Hangar {
                     self.sync_updater(cx);
                 }
                 self.replace_sessions(sessions, window, cx);
+                if self.selected != selected_before {
+                    notify_areas = None;
+                }
                 // Primeira lista desta conexão: liga a troca de servidor e a abertura do app.
                 self.refresh_voice_gate(cx);
                 if self.voice.open && self.voice.settings_open { self.refresh_voice_memory(); }
@@ -2478,6 +2529,7 @@ impl Hangar {
                 }
             }
             Payload::Sessions(Err(error)) => {
+                notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
                 self.pending_open = None;
                 self.first_list_arrived(false, window);
                 if self.auth_lost(&error) {
@@ -2492,6 +2544,7 @@ impl Hangar {
                 self.list_down_since.get_or_insert_with(Instant::now);
             }
             Payload::Stream(Update::Online) => {
+                notify_areas = Some(if is_chat { panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE } else { panes::AreaSet::NAV | panes::AreaSet::TOP });
                 if is_chat {
                     api::open_trace(|| "sse online".into());
                     self.system_notifications.reset_stream();
@@ -2523,6 +2576,7 @@ impl Hangar {
                 visible = false;
             }
             Payload::Stream(Update::Offline(error)) => {
+                notify_areas = Some(if is_chat { panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE } else { panes::AreaSet::NAV | panes::AreaSet::TOP });
                 // Sem stream, nada mais vem assentar a conversa: o histórico guardado entra já.
                 if is_chat { self.release_held_history(window, cx); }
                 if if is_chat { self.chat_auth_lost(&error) } else { self.auth_lost(&error) } {
@@ -2571,70 +2625,109 @@ impl Hangar {
             }
             Payload::Stream(Update::Frame(frame)) => {
                 let applied = if is_chat {
+                    let queue_before = self.pending_count();
                     let (applied, changed) = self.accept_chat_frame(&frame.event, frame.data, window, cx);
                     (rows, visible, tail) = (changed == Changed::Rows, !matches!(changed, Changed::Nothing | Changed::Bottom), changed == Changed::Tail);
                     if changed == Changed::Bottom { self.redraw(panes::Area::Bottom, cx); }
+                    notify_areas = Some(if changed == Changed::Rows {
+                        let mut areas = panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM;
+                        if self.pending_count() != queue_before {
+                            areas |= panes::AreaSet::SIDE;
+                        }
+                        areas
+                    } else {
+                        panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE
+                    });
                     applied
                 } else if frame.event == "sessions" {
-                    match serde_json::from_value(frame.data) {
+                    notify_areas = Some(panes::AreaSet::NAV);
+                    match serde_json::from_value::<Vec<SessionInfo>>(frame.data) {
                         Ok(sessions) => {
-                            // Lista igual à que está na tela não redesenha a janela nem refaz sidebar/visibilidade/tour.
                             let changed = self.sessions != sessions;
-                            visible = self.list_error.is_some() || changed;
-                            self.list_error = None;
-                            if changed {
-                                self.replace_sessions(sessions, window, cx);
-                            } else {
-                                // A sessão aberta que sumiu numa troca de conta só se resolve no prazo: lista igual também conta.
-                                if self.open_api.is_none() && self.selected_target().is_some_and(|t| self.sidebar.moving.contains_key(&t)) {
-                                    let list = self.sessions.clone();
-                                    self.follow_open(&list, window, cx);
+                            if self.window_tray.hidden {
+                                if changed {
+                                    if self.window_tray.hidden_focused_tab.is_none() {
+                                        self.window_tray.hidden_focused_tab = self.visible_order(cx).into_iter().enumerate()
+                                            .find_map(|(ix, target)| {
+                                                if !self.is_active_key(&target.server) { return None; }
+                                                let focus = self.row_focus(&target)?;
+                                                focus.is_focused(window).then(|| (ix, target.name, focus.downgrade()))
+                                            });
+                                    }
+                                    let gone = servers::left_list(&self.sessions, &sessions);
+                                    self.window_tray.closed_sessions.extend(gone);
+                                    self.sessions = sessions;
+                                    self.migrate_opening_sessions();
+                                    self.window_tray.list_dirty = true;
                                 }
-                                if self.tour_planner.list_read() { self.tour_dirty = true; }
+                                self.list_error = None;
+                                visible = false;
+                                true
+                            } else {
+                                // Lista igual à que está na tela não redesenha a janela nem refaz sidebar/visibilidade/tour.
+                                visible = self.list_error.is_some() || changed;
+                                self.list_error = None;
+                                let selected_before = self.selected.clone();
+                                if changed {
+                                    self.replace_sessions(sessions, window, cx);
+                                } else {
+                                    // A sessão aberta que sumiu numa troca de conta só se resolve no prazo: lista igual também conta.
+                                    if self.open_api.is_none() && self.selected_target().is_some_and(|t| self.sidebar.moving.contains_key(&t)) {
+                                        let list = self.sessions.clone();
+                                        self.follow_open(&list, window, cx);
+                                    }
+                                    if self.tour_planner.list_read() { self.tour_dirty = true; }
+                                }
+                                // Se a sessão aberta mudou (pré-thread, estado/problema, contadores Git, conta, rótulo), invalida todas as áreas.
+                                if self.selected != selected_before {
+                                    notify_areas = None;
+                                }
+                                true
                             }
-                            true
                         }
                         Err(_) => { self.list_error = Some(tr("invalid_response")); false }
                     }
                 } else if frame.event == "list_error" {
+                    notify_areas = Some(panes::AreaSet::NAV);
                     visible = apply_list_error(!self.sessions.is_empty(), &mut self.list_error, &frame.data, crate::log_line);
                     true
                 }
-                else if frame.event == "nav" { let server = self.active_key(); self.receive_nav(&server, frame.data, window, cx); true }
+                else if frame.event == "nav" { let server = self.active_key(); self.receive_nav(&server, frame.data, window, cx); visible = false; true }
                 else if frame.event == "keyring" {
+                    notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
                     let state = keyring::locked(&frame.data);
                     visible = state.is_some_and(|locked| self.set_keyring(&server, locked, window, cx));
-                    if visible { self.redraw(panes::Area::Nav, cx); }
                     state.is_some()
                 }
                 else if frame.event == "vault" {
+                    notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
                     visible = self.set_vault_requests(&server, Some(&frame.data), window, cx);
-                    if visible { self.redraw(panes::Area::Nav, cx); }
                     vault_requests::parse(&frame.data).is_some()
                 }
                 else if frame.event == "integrations_approvals" {
+                    notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
                     visible = self.set_integration_requests(&server, Some(&frame.data), cx);
-                    if visible { self.redraw(panes::Area::Nav, cx); }
                     integration_requests::parse(&frame.data).is_some()
                 }
                 else if frame.event == "whatsapp_outbox" {
+                    notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
                     let read = self.set_whatsapp_outbox(&server, Some(&frame.data), cx);
                     visible = read == Some(true);
-                    if visible { self.redraw(panes::Area::Nav, cx); }
                     read.is_some()
                 }
                 else if frame.event == "tags" {
+                    notify_areas = Some(panes::AreaSet::NAV);
                     let server = self.active_key();
                     let stored = tags::store(&mut self.tags, &server, &frame.data);
                     visible = stored == Some(true);
-                    if visible { self.redraw(panes::Area::Nav, cx); }
                     stored.is_some()
                 }
                 else if frame.event == "notice_ignores" {
+                    notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM);
                     let server = self.active_key();
                     let stored = notice_line::store(&mut self.notice_ignores, &server, &frame.data);
                     visible = stored == Some(true);
@@ -2643,24 +2736,32 @@ impl Hangar {
                 }
                 // Chip das linhas e releitura da revisão da sessão aberta (no desenho do painel lateral, pedido aqui).
                 else if frame.event == "work_reviews" {
+                    notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::SIDE);
                     let server = self.active_key();
                     let stored = work_review::store(&mut self.work_reviews, &server, &frame.data);
                     visible = stored == Some(true);
-                    if visible { self.redraw(panes::Area::Nav, cx); self.work_reviews_changed(&server, cx); }
+                    if visible { self.work_reviews_changed(&server, cx); }
                     stored.is_some()
                 }
                 // Com celular conectado, a dica do "No PC / Fora".
                 else if frame.event == "devices" {
+                    notify_areas = Some(panes::AreaSet::NONE);
                     visible = crate::tour::has_phone(&frame.data) && self.offer_tip(crate::tour::steps::PRESENCE);
                     true
                 }
                 else if frame.event == "shortcut_terminals" {
+                    notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::SIDE);
                     let list = terminal::parse_live_terms(&frame.data);
                     // Lista igual à de antes não redesenha; o tempo de "rodando" anda pelo relógio próprio.
                     if list != self.live_terms {
                         self.live_terms = list;
                         let server = self.active_key();
-                        self.live_changed(&server, window, cx);
+                        if self.window_tray.hidden {
+                            self.window_tray.live_dirty.insert(server);
+                            visible = false;
+                        } else {
+                            self.live_changed(&server, window, cx);
+                        }
                     } else { visible = false; }
                     true
                 }
@@ -2678,6 +2779,7 @@ impl Hangar {
             }
             Payload::History(revision, limit, result) if revision == self.revision && limit == self.history_limit => {
                 rows = true;
+                notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE);
                 self.history_task = None;
                 self.loading = false;
                 api::open_trace(|| "history on ui thread".into());
@@ -2842,10 +2944,12 @@ impl Hangar {
                 }
                 let rows = self.row_ids.len();
                 if rows > 0 { self.follow_content_changed(cx); self.list_state.remeasure_items(0..rows); }
+                notify_areas = Some(panes::AreaSet::CONVERSATION);
                 media::trace(format_args!("thumb install took {:.2} ms, remeasured {rows} rows", started.elapsed().as_secs_f64() * 1000.));
             }
             Payload::Config(seq, result) => {
                 if seq != self.system_notifications.seq { return; }
+                notify_areas = Some(panes::AreaSet::SIDE);
                 self.system_notifications.finished = result.as_ref().ok().and_then(|v| Some((
                     v.pointer("/campos/notify_finished/valor")?.as_bool()?,
                     v.pointer("/campos/finish_min_seconds/valor")?.as_u64()?,
@@ -2854,6 +2958,7 @@ impl Hangar {
             }
             Payload::PushSettings(seq, result) => {
                 if seq != self.system_notifications.seq { return; }
+                notify_areas = Some(panes::AreaSet::NONE);
                 self.system_notifications.prefs = result.ok().and_then(PushPreferences::parse);
                 if self.system_notifications.prefs.is_none() || self.system_notifications.finished.is_none() {
                     window.push_notification(Notification::warning(tr("notify_settings_failed")), cx);
@@ -2917,8 +3022,7 @@ impl Hangar {
             }
             Payload::DictationSaved(id, saved) => {
                 self.dictation.saved(id, saved);
-                self.redraw(panes::Area::Bottom, cx);
-                cx.notify();
+                self.notify_areas(panes::AreaSet::BOTTOM, cx);
                 return;
             }
             Payload::FileView(reply) => { self.receive_file_view(reply, window, cx); return; }
@@ -2932,14 +3036,23 @@ impl Hangar {
                 | Payload::Mermaid(..) | Payload::TourProgress(..) => unreachable!(),
         }
         // Lista que trocou ou tirou a sessão aberta refaz a conversa.
-        if rows || self.selection != selection { self.sync_rows(cx); }
+        let selection_changed = self.selection != selection;
+        if rows || selection_changed { self.sync_rows(cx); }
         if keep_end { self.follow_keep_end(); }
         else if tail {
             self.sync_tail_rows(cx);
             self.redraw(panes::Area::Conversation, cx);
             return;
         }
-        if visible { cx.notify(); }
+        if visible && !self.window_tray.hidden {
+            if selection_changed {
+                self.notify_all(cx);
+            } else if let Some(areas) = notify_areas {
+                self.notify_areas(areas, cx);
+            } else {
+                self.notify_all(cx);
+            }
+        }
     }
 
     fn receive_sent(&mut self, key: SessionKey, text: String, draft: String, result: Result<Delivery, Failure>, window: &mut Window, cx: &mut Context<Self>) {
@@ -3059,6 +3172,44 @@ impl Hangar {
         self.stop_feedback.insert(key, note);
     }
 
+    /// Rascunho e anexos adicionados antes do histórico existir vão à chave do transcript também fora da seleção.
+    fn migrate_opening_sessions(&mut self) {
+        let Some(server) = self.server.clone() else { return };
+        for session in &self.sessions {
+            // Destino com texto ou anexos (mesma vida religada) fica como está, e o de antes não se perde.
+            if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session) {
+                let mut moved_uploads = false;
+                if !self.drafts.contains_key(&to)
+                    && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
+                if !self.attachments.contains_key(&to) {
+                    if let Some(list) = self.attachments.remove(&from) {
+                        self.attachments.insert(to.clone(), list);
+                        moved_uploads = true;
+                    }
+                    if !self.uploading.contains_key(&to)
+                        && let Some(batch) = self.uploading.remove(&from) {
+                        self.uploading.insert(to.clone(), batch);
+                        moved_uploads = true;
+                    }
+                }
+                // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
+                if moved_uploads || self.delivery.pending(&from) {
+                    self.delivery.rekey(&from, &to);
+                }
+            }
+        }
+    }
+
+    /// Sincroniza alças de foco das abas/linhas da lista ativa com `self.sessions`.
+    pub(super) fn sync_tab_focus(&mut self, cx: &mut Context<Self>) {
+        self.tab_focus.retain(|name, _| self.sessions.iter().any(|s| &s.name == name));
+        for session in &self.sessions {
+            if !self.tab_focus.contains_key(&session.name) {
+                self.tab_focus.insert(session.name.clone(), cx.focus_handle().tab_stop(true));
+            }
+        }
+    }
+
     fn replace_sessions(&mut self, sessions: Vec<SessionInfo>, window: &mut Window, cx: &mut Context<Self>) {
         self.mission_sessions_changed(&sessions,window,cx);
         let old = self.selected.clone();
@@ -3069,39 +3220,10 @@ impl Hangar {
         let gone = servers::left_list(&self.sessions, &sessions);
         let closed = !gone.is_empty();
         self.sessions = sessions;
-        // Rascunho e anexos adicionados antes do histórico existir vão à chave dele também fora da seleção: reaberta, a sessão os acha.
-        if let Some(server) = self.server.clone() {
-            for session in &self.sessions {
-                // Destino com texto ou anexos (mesma vida religada) fica como está, e o de antes não se perde.
-                if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session) {
-                    let mut moved_uploads = false;
-                    if !self.drafts.contains_key(&to)
-                        && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
-                    if !self.attachments.contains_key(&to) {
-                        if let Some(list) = self.attachments.remove(&from) {
-                            self.attachments.insert(to.clone(), list);
-                            moved_uploads = true;
-                        }
-                        if !self.uploading.contains_key(&to)
-                            && let Some(batch) = self.uploading.remove(&from) {
-                            self.uploading.insert(to.clone(), batch);
-                            moved_uploads = true;
-                        }
-                    }
-                    // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
-                    if moved_uploads || self.delivery.pending(&from) {
-                        self.delivery.rekey(&from, &to);
-                    }
-                }
-            }
-        }
+        self.migrate_opening_sessions();
         self.recents_sessions_changed(closed, cx);
         self.resolve_local_dirs(cx);
-        // Cada aba guarda o próprio foco pela vida da sessão; aba de sessão que sumiu leva o dela junto.
-        self.tab_focus.retain(|name, _| self.sessions.iter().any(|s| &s.name == name));
-        for session in &self.sessions {
-            if !self.tab_focus.contains_key(&session.name) { self.tab_focus.insert(session.name.clone(), cx.focus_handle().tab_stop(true)); }
-        }
+        self.sync_tab_focus(cx);
         // O foco passa para a aba que ficou naquela posição; sem abas, volta à raiz para os atalhos seguirem valendo.
         if let Some((ix, _)) = focused_tab.filter(|(_, target)| !self.tab_focus.contains_key(&target.name)) {
             let targets = self.visible_order(cx);
@@ -3190,6 +3312,7 @@ impl Hangar {
         self.reset_subagent_count();
         self.dossier = None;
         self.media_panel.release();
+        self.window_tray.session_paused = false;
         if let Some(t) = self.session_task.take() { t.abort(); }
         if let Some(t) = self.history_task.take() { t.abort(); }
         self.system_notifications.reset_stream();
@@ -3238,20 +3361,24 @@ impl Hangar {
         }
         self.refresh_shortcut_terms(&session.name);
         if session.readable() || session.waiting_for_first_input() {
-            if let Some(api) = self.session_api() {
-                let tx = self.tx.clone();
-                let connection = self.connection;
-                let selection = self.selection;
-                self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
+            if self.window_tray.hidden {
+                self.window_tray.session_paused = true;
+            } else {
+                if let Some(api) = self.session_api() {
+                    let tx = self.tx.clone();
+                    let connection = self.connection;
+                    let selection = self.selection;
+                    self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
+                }
+                self.load_history(cx);
+                if has_rows { self.loading = false; }
             }
-            self.load_history(cx);
-            if has_rows { self.loading = false; }
         }
         if let Some(from) = moved { self.drafts.remove(&from); }
         self.sync_activity(cx);
         self.load_run_state();
         self.load_project_shortcuts();
-        cx.notify();
+        self.notify_all(cx);
     }
 
     /// A sessão aberta acompanha a lista da máquina dela: dados novos, transcript trocado ou sumiço.
@@ -3317,7 +3444,8 @@ impl Hangar {
                 None => {
                     self.close_terminal(false, window, cx);
                     self.selection += 1;
-                    if let Some(task) = self.session_task.take() { task.abort(); }
+                    self.window_tray.session_paused = false;
+        if let Some(task) = self.session_task.take() { task.abort(); }
                     if let Some(task) = self.history_task.take() { task.abort(); }
                     let remote = self.open_api.is_some();
                     (self.selected, self.open_api) = (None, None);
@@ -4986,8 +5114,14 @@ impl Hangar {
         let stable = self.chat.take_unsynced();
         self.conversation.require_agent_states(self.provider().0 == "codex");
         self.conversation.set_agent_states(self.codex_agent_states());
+        let had_activity = self.has_activity();
         let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look(a.tool_look, a.thinking_tools, a.task_list));
-        if delta.activity_changed { self.sync_activity(cx); }
+        if delta.activity_changed {
+            self.sync_activity(cx);
+            self.redraw(panes::Area::Side, cx);
+        } else if had_activity != self.has_activity() {
+            self.redraw(panes::Area::Side, cx);
+        }
         self.orq_days = if self.selected.as_ref().is_some_and(SessionInfo::orq) { orq_timeline::day_starts(self.chat.events.iter().filter(|event| event.orq.is_some())) } else { HashSet::new() };
         api::open_trace(|| format!("sync_rows built {} items, {} rows unchanged", self.conversation.items.len(), delta.from));
         self.sync_row_ids(Some(delta), cx);
@@ -7786,8 +7920,182 @@ impl Hangar {
         // A view guardada não é flex: quem centra a barra "só o conteúdo" na altura é esta coluna, como o `align-self: center` do web.
         if fit_content { div().size_full().flex().flex_col().justify_center().child(panel).into_any_element() } else { panel }
     }
+}
+
+/// Item leve da lista virtualizada da barra lateral (`gpui::list`): só o que está na janela de visão vira `AnyElement`.
+enum SidebarItem {
+    Empty(&'static str),
+    ChipsEmpty,
+    TopHead { label: String, state: &'static str, count: usize },
+    Section { label: String, count: Option<usize> },
+    ServerHead { id: String, key: String, label: String, count: usize, invite: bool, error: Option<String> },
+    KeyringNotice { key: String },
+    GroupHead { key: String, label: String, count: usize, awaiting: usize },
+    PairHead { key: String, gid: String, label: String, members: Vec<(String, SessionInfo, bool)> },
+    Session { session: SessionInfo, selected: bool, remote: Option<String>, show_server: bool, seal: Option<(String, String)>, hidden: bool },
+    ExternalPair { gid: String, owner: String, session: String, alias: String, remote: Option<String> },
+    HiddenHead { count: usize },
+    Recent(recent::RecentItem),
+}
+
+/// Calcula o menor intervalo alterado (`old_range`, `new_count`) entre chaves consecutivas da barra lateral para `ListState::splice`.
+fn diff_list_keys<S: AsRef<str>>(old: &[S], new: &[S]) -> Option<(std::ops::Range<usize>, usize)> {
+    let min_len = old.len().min(new.len());
+    let prefix = (0..min_len).take_while(|&i| old[i].as_ref() == new[i].as_ref()).count();
+    if prefix == old.len() && prefix == new.len() {
+        return None;
+    }
+    let rem_old = old.len() - prefix;
+    let rem_new = new.len() - prefix;
+    let max_suffix = rem_old.min(rem_new);
+    let suffix = (0..max_suffix)
+        .take_while(|&i| old[old.len() - 1 - i].as_ref() == new[new.len() - 1 - i].as_ref())
+        .count();
+    Some((prefix..(old.len() - suffix), new.len() - prefix - suffix))
+}
+
+/// Agrupa índices ordenados contíguos em intervalos fechados-abertos para minimizar chamadas a `remeasure_items`.
+fn coalesce_indices(indices: &[usize]) -> Vec<std::ops::Range<usize>> {
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for &ix in indices {
+        if let Some(last) = ranges.last_mut() && last.end == ix {
+            last.end = ix + 1;
+        } else {
+            ranges.push(ix..ix + 1);
+        }
+    }
+    ranges
+}
+
+impl Hangar {
+    /// Predicado único de segunda linha no modo Conversas (30 px vs 46 px): compartilhado entre `render_conversation_row`
+    /// e `sidebar_item_height_sig` para que qualquer mudança de altura re-meça exatamente a linha afetada.
+    fn conversation_row_has_second_line(&self, session: &SessionInfo, server_key: &str, show_server: bool, here: Option<&row_pieces::Here>, compact: bool) -> bool {
+        let server = show_server && self.row_machine(server_key, here).is_some();
+        let branch = !compact && shown_branch(session).is_some();
+        let worktree = !compact && !session.worktree_gone && worktree_label(session).is_some();
+        let worktree_gone = !compact && session.worktree_gone;
+        let orphan = session.orphaned_from.is_some();
+        server || branch || worktree || worktree_gone || orphan
+    }
+
+    /// Assinatura leve dos campos que podem alterar a altura do item na barra lateral (evita `remeasure_items` durante rolagem pura).
+    fn sidebar_item_height_sig(&self, item: &SidebarItem, active: &str, conversations: bool, compact: bool, here: Option<&row_pieces::Here>, sidebar_width_px: i32) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        conversations.hash(&mut h);
+        compact.hash(&mut h);
+        sidebar_width_px.hash(&mut h);
+        match item {
+            SidebarItem::Empty(msg) => { 0u8.hash(&mut h); msg.hash(&mut h); }
+            SidebarItem::ChipsEmpty => { 1u8.hash(&mut h); }
+            SidebarItem::TopHead { .. } => { 2u8.hash(&mut h); }
+            SidebarItem::Section { .. } => { 3u8.hash(&mut h); }
+            SidebarItem::ServerHead { label, invite, error, .. } => {
+                4u8.hash(&mut h);
+                label.hash(&mut h);
+                invite.hash(&mut h);
+                error.hash(&mut h);
+            }
+            SidebarItem::KeyringNotice { key } => { 5u8.hash(&mut h); key.hash(&mut h); }
+            SidebarItem::GroupHead { .. } => { 6u8.hash(&mut h); }
+            SidebarItem::PairHead { label, .. } => { 7u8.hash(&mut h); label.hash(&mut h); }
+            SidebarItem::Session { session, selected, remote, show_server, seal, hidden } => {
+                8u8.hash(&mut h);
+                let server_key = remote.as_deref().unwrap_or(active);
+                let target = sidebar::Target::new(server_key, &session.name);
+                let editing = self.sidebar.editing.as_ref().is_some_and(|e| e.target == target);
+                editing.hash(&mut h);
+                if conversations {
+                    self.conversation_row_has_second_line(session, server_key, *show_server, here, compact).hash(&mut h);
+                } else {
+                    selected.hash(&mut h);
+                    show_server.hash(&mut h);
+                    seal.is_some().hash(&mut h);
+                    hidden.hash(&mut h);
+                    self.sidebar.moving.contains_key(&target).hash(&mut h);
+                    self.sidebar.renaming.contains(&target).hash(&mut h);
+                    self.sidebar.reopening.contains(&target).hash(&mut h);
+                    session.state.hash(&mut h);
+                    session.problema.hash(&mut h);
+                    session.label.hash(&mut h);
+                    session.name.hash(&mut h);
+                    session.branch.hash(&mut h);
+                    session.cwd.hash(&mut h);
+                    session.orphaned_from.is_some().hash(&mut h);
+                    session.question.is_some().hash(&mut h);
+                    session.pending_questions.hash(&mut h);
+                    session.queue_waiting.hash(&mut h);
+                }
+            }
+            SidebarItem::ExternalPair { alias, session, .. } => {
+                9u8.hash(&mut h);
+                alias.hash(&mut h);
+                session.hash(&mut h);
+            }
+            SidebarItem::HiddenHead { .. } => { 10u8.hash(&mut h); }
+            SidebarItem::Recent(recent_item) => {
+                11u8.hash(&mut h);
+                match recent_item {
+                    recent::RecentItem::Header => 0u8.hash(&mut h),
+                    recent::RecentItem::Loading => 1u8.hash(&mut h),
+                    recent::RecentItem::Error(err) => { 2u8.hash(&mut h); err.hash(&mut h); }
+                    recent::RecentItem::Entry(_) => 3u8.hash(&mut h),
+                }
+            }
+        }
+        h.finish()
+    }
+
+    /// Move o foco por `Tab`/`Shift+Tab` pela ordem lógica completa da barra lateral virtualizada, revelando itens ainda
+    /// desmontados na fronteira e preservando a saída normal no primeiro e último itens.
+    fn step_sidebar_tab(&self, fit_content: bool, shift: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let entries = self.sidebar.list_keys(fit_content).borrow();
+        let list_state = self.sidebar.list_state(fit_content);
+        let Some((cur, current)) = entries.iter().enumerate().find(|(_, e)| {
+            e.focus.as_ref().is_some_and(|f| f.contains_focused(window, cx))
+        }) else {
+            return false;
+        };
+        let on_row = current.focus.as_ref().is_some_and(|f| f.is_focused(window));
+        if shift {
+            if !on_row { return false; }
+            let Some((prev, prev_focus)) = entries[..cur].iter().enumerate().rev()
+                .find_map(|(ix, e)| e.focus.as_ref().map(|f| (ix, f.clone())))
+            else {
+                return false;
+            };
+            list_state.scroll_to_reveal_item(prev);
+            prev_focus.focus(window, cx);
+            return true;
+        }
+        if on_row && current.has_inner_tab_stop { return false; }
+        let Some((next, next_focus)) = entries[cur + 1..].iter().enumerate()
+            .find_map(|(offset, e)| e.focus.as_ref().map(|f| (cur + 1 + offset, f.clone())))
+        else {
+            return false;
+        };
+        list_state.scroll_to_reveal_item(next);
+        next_focus.focus(window, cx);
+        true
+    }
+
+    /// Alça de foco do item para `ListState::splice_focusable`: mantém a linha focada montada mesmo fora da faixa visível.
+    fn sidebar_item_focus(&self, item: &SidebarItem, active: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<FocusHandle> {
+        match item {
+            SidebarItem::Session { session, remote, .. } => {
+                let target = sidebar::Target::new(remote.as_deref().unwrap_or(active), &session.name);
+                self.row_focus(&target).cloned()
+            }
+            SidebarItem::GroupHead { key, .. } => Some(Self::group_focus_handle(key, window, cx)),
+            SidebarItem::HiddenHead { .. } => Some(Self::group_focus_handle(&format!("{}/sidebar", sidebar::HIDDEN_GROUP), window, cx)),
+            SidebarItem::Recent(recent::RecentItem::Entry(entry)) => self.recents.focus.get(&entry.session_id).cloned(),
+            _ => None,
+        }
+    }
 
     /// A lista cheia: marca, nova conversa, escopo, seções "Aguardando você" e "Sessões", rodapé com a conexão.
+    /// Virtualizada por `gpui::list` para montar apenas as linhas visíveis (mais a margem de overdraw).
     fn render_sidebar_full(&self, selected_name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let a = crate::appearance::get();
         let conversations = a.navigation == appearance::Navigation::Conversations;
@@ -7799,12 +8107,9 @@ impl Hangar {
         // máquina e as listas com o chip aplicado; os cabeçalhos e as linhas leem daqui.
         let sidebar::SidebarLists { frame, chips, chip, machines, hidden: hidden_rows } = self.sidebar_lists(cx);
         let options = frame.options;
-        let section = |label: String, count: Option<usize>| div().flex().items_center().justify_between().px(px(8.)).pt(px(12.)).pb(px(6.))
-            .child(chrome::section_label(label))
-            .when_some(count, |el, n| el.child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(n.to_string())));
-        // Cada filho com a chave da linha e a seção dela: no agrupar por máquina a linha que muda de seção desliza
-        // (`motion::Flip`). A sessão tem a mesma chave em qualquer seção; cabeçalho é de uma seção só.
-        let mut children: Vec<(String, &'static str, AnyElement)> = Vec::new();
+        let frame = std::rc::Rc::new(frame);
+        // Cada item carrega a chave do FLIP (no agrupar por máquina), a chave de identidade do `splice` e o descritor leve.
+        let mut items: Vec<(String, String, SidebarItem)> = Vec::new();
         let (by_machine, now) = (Self::by_machine(), Instant::now());
         let still = cx.reduce_motion() || !window.is_window_active();
         // Membros de um grupo vêm juntos, sob o cabeçalho do bloco, como o `clusterByPair` do web.
@@ -7813,10 +8118,14 @@ impl Hangar {
         // A máquina da linha como a lista a trata: `None` é a ativa.
         let remote_of = |server: &str| (server != active).then(|| server.to_owned());
         // `home`: a máquina do bloco da seção (`None` a ativa); membro de outra máquina dentro do grupo mostra a dele.
-        let rows = |list: &[grouping::ListRow], home: Option<&str>, at: &'static str, children: &mut Vec<(String, &'static str, AnyElement)>, window: &mut Window, cx: &mut Context<Self>| for row in list {
+        let push_rows = |list: &[grouping::ListRow], home: Option<&str>, at: &'static str, items: &mut Vec<(String, String, SidebarItem)>| for row in list {
             let (session, remote) = match row {
                 grouping::ListRow::Header { key, gid, label, members } => {
-                    children.push((format!("{at}/{key}"), at, self.render_pair_header(key, gid, label, members, &frame, window, cx)));
+                    let flip_key = format!("{at}/{key}");
+                    let owned_members = members.iter().map(|m| (m.server.to_owned(), m.session.clone(), m.invite)).collect();
+                    items.push((flip_key.clone(), flip_key, SidebarItem::PairHead {
+                        key: key.clone(), gid: gid.clone(), label: label.clone(), members: owned_members,
+                    }));
                     continue;
                 }
                 grouping::ListRow::Session { block: Some(b), .. } | grouping::ListRow::External { block: b, .. } if self.sidebar.is_collapsed(b) => continue,
@@ -7829,28 +8138,31 @@ impl Hangar {
                             let selected = selected_name == Some(session.name.as_str()) && self.open_key() == at_server;
                             let key = format!("{at}/row:{}::{}", at_server.as_deref().unwrap_or(""), session.name);
                             let show_server = sidebar::row_server_visible(conversations, by_machine, at == "machine" && at_server.as_deref() == home);
-                            children.push((key, at, if conversations { self.render_conversation_row(session, selected, at_server, show_server, None, false, &frame, window, cx) }
-                                else { self.render_session_row(session, selected, at_server, show_server, None, false, &frame, window, cx) }));
+                            items.push((key.clone(), key, SidebarItem::Session {
+                                session, selected, remote: at_server, show_server, seal: None, hidden: false,
+                            }));
                         }
-                        None => children.push((format!("{at}/ext:{}:{gid}", remote.as_deref().unwrap_or("")), at,
-                            self.render_external_pair_row(gid, &pair.owner, &pair.session, &pair.alias, remote.as_deref(), window, cx))),
+                        None => {
+                            let key = format!("{at}/ext:{}:{gid}", remote.as_deref().unwrap_or(""));
+                            items.push((key.clone(), key, SidebarItem::ExternalPair {
+                                gid: gid.clone(), owner: pair.owner.clone(), session: pair.session.clone(),
+                                alias: pair.alias.clone(), remote,
+                            }));
+                        }
                     }
                     continue;
                 }
                 grouping::ListRow::Session { row, .. } => (row.session.clone(), remote_of(row.server)),
             };
             let selected = selected_name == Some(session.name.as_str()) && self.open_key() == remote;
-            let key = format!("row:{}::{}", remote.as_deref().unwrap_or(""), session.name);
-            // A linha que troca de seção é pintada depois das outras, fora da ordem que a camada dos avatares animados lê:
-            // no trajeto ela leva o avatar parado.
-            self.sidebar.still_avatar.set(by_machine && self.sidebar.flip.borrow().lifting(&key, now));
+            let flip_key = format!("row:{}::{}", remote.as_deref().unwrap_or(""), session.name);
+            let list_key = format!("{at}/{flip_key}");
             let show_server = sidebar::row_server_visible(conversations, by_machine, at == "machine" && remote.as_deref() == home);
             // O selo vai em qualquer seção: também na linha que o agrupar por máquina puxou para "Aguardando" ou "Trabalhando".
             let seal = seals.get(&sidebar::Target::new(&remote.clone().unwrap_or_else(|| self.active_key()), &session.name)).cloned();
-            let row = if conversations { self.render_conversation_row(session, selected, remote, show_server, seal, false, &frame, window, cx) }
-                else { self.render_session_row(session, selected, remote, show_server, seal, false, &frame, window, cx) };
-            self.sidebar.still_avatar.set(false);
-            children.push((key, at, row));
+            items.push((flip_key, list_key, SidebarItem::Session {
+                session, selected, remote, show_server, seal, hidden: false,
+            }));
         };
         // Por máquina, como o app do celular: "Aguardando você" e "Trabalhando" de todas as máquinas no topo, e um bloco por
         // máquina com o resto; quem começa a trabalhar sobe, quem para volta. Nos outros modos, com mais de uma máquina, um
@@ -7877,11 +8189,18 @@ impl Hangar {
             }).collect();
             self.sidebar.flip.borrow_mut().sections(&sections, now, still);
         }
-        let top = |label: String, state: &str, count: usize| div().flex().items_center().gap(px(8.)).px(px(8.)).pt(px(12.)).pb(px(6.))
-            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::pill(state).1))
-            .child(div().flex_1().min_w_0().child(chrome::section_label(label)))
-            .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(count.to_string()))
-            .into_any_element();
+        let empty = remote_rows == 0 && self.sessions.iter().all(|s| self.sidebar.is_hidden(&active, &s.name));
+        let chip_empty = chip.is_some() && hidden_rows.is_empty() && machines.iter().all(|m| m.layout.is_empty());
+        if empty && self.list_error.is_none() {
+            let msg = if self.list_online { "empty_sessions" } else { "connecting" };
+            items.push((String::new(), format!("empty/{msg}"), SidebarItem::Empty(msg)));
+        }
+        if layout.filter_empty() {
+            items.push((String::new(), "empty/filter".into(), SidebarItem::Empty("sidebar_filter_empty")));
+        }
+        if chip_empty && !layout.filter_empty() {
+            items.push((String::new(), "empty/chips".into(), SidebarItem::ChipsEmpty));
+        }
         let mut hidden = false;
         for ((part, list), count) in parts.iter().zip(&clustered).zip(counts) {
             let at = at_of(&part.head);
@@ -7890,8 +8209,9 @@ impl Hangar {
                     hidden = false;
                     if count == 0 { continue; }
                     let (label, state) = if which == "waiting" { ("sidebar_awaiting", "awaiting_input") } else { ("sidebar_state_working", "working") };
-                    children.push((format!("{which}/head"), at, top(tr(label), state, count)));
-                    rows(list, None, at, &mut children, window, cx);
+                    let key = format!("{which}/head");
+                    items.push((key.clone(), key, SidebarItem::TopHead { label: tr(label), state, count }));
+                    push_rows(list, None, at, &mut items);
                 }
                 sidebar::Head::Machine(i) => {
                     let m = &machines[i];
@@ -7902,53 +8222,190 @@ impl Hangar {
                         None if multi => self.invite_ended.contains(&m.key).then(|| tr_shared("convite_encerrado", &[])).or(self.list_error.clone()),
                         None => None,
                     };
-                    let key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
-                    children.push((key, at, self.render_server_header(&id, &m.key, &label, count, invite, error, cx)));
+                    let flip_key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
+                    items.push((flip_key, format!("machine/{}", m.key), SidebarItem::ServerHead {
+                        id, key: m.key.clone(), label, count, invite, error,
+                    }));
                     // Num servidor só, o aviso do chaveiro aparece embaixo da lista, junto da falha dela.
-                    if multi && let Some(notice) = self.render_keyring_notice(&m.key, false, cx) { children.push((String::new(), at, notice)); }
+                    if multi && self.keyring.contains_key(&m.key) {
+                        items.push((String::new(), format!("keyring/{}", m.key), SidebarItem::KeyringNotice { key: m.key.clone() }));
+                    }
                     hidden = self.sidebar.is_collapsed(&format!("server:{}", m.key));
-                    if !hidden { rows(list, m.remote.as_deref(), at, &mut children, window, cx); }
+                    if !hidden { push_rows(list, m.remote.as_deref(), at, &mut items); }
                 }
                 _ if hidden || list.is_empty() => {}
                 sidebar::Head::Waiting => {
-                    children.push((String::new(), "", section(tr("sidebar_awaiting"), Some(count)).into_any_element()));
-                    rows(list, None, "", &mut children, window, cx);
+                    items.push((String::new(), "section/waiting".into(), SidebarItem::Section { label: tr("sidebar_awaiting"), count: Some(count) }));
+                    push_rows(list, None, "", &mut items);
                 }
                 sidebar::Head::Group(i, group) => {
                     if machines[i].layout.by_project {
                         let awaiting = list.iter().filter(|r| matches!(r, grouping::ListRow::Session { row, .. } if row.session.state == "awaiting_input")).count();
-                        children.push((String::new(), "", self.render_group_header(group, count, awaiting, window, cx)));
+                        items.push((String::new(), format!("group/{}", group.key), SidebarItem::GroupHead {
+                            key: group.key.clone(), label: group.label.clone(), count, awaiting,
+                        }));
                         if self.sidebar.is_collapsed(&group.key) { continue; }
                     } else if !multi {
-                        children.push((String::new(), "", section(group.label.clone(), None).into_any_element()));
+                        items.push((String::new(), format!("section/{}", group.key), SidebarItem::Section { label: group.label.clone(), count: None }));
                     }
-                    rows(list, None, "", &mut children, window, cx);
+                    push_rows(list, None, "", &mut items);
                 }
             }
         }
         // As ocultas de todas as máquinas no fim, recolhidas por padrão; cada linha diz de qual máquina é.
-        let chip_empty = chip.is_some() && hidden_rows.is_empty() && machines.iter().all(|m| m.layout.is_empty());
         if !hidden_rows.is_empty() {
-            children.push(("hidden/head".into(), "hidden", self.render_hidden_header("sidebar", hidden_rows.len(), window, cx)));
+            items.push(("hidden/head".into(), "hidden/head".into(), SidebarItem::HiddenHead { count: hidden_rows.len() }));
             if self.hidden_open() {
                 for (key, session) in hidden_rows {
                     let remote = remote_of(&key);
                     let selected = selected_name == Some(session.name.as_str()) && self.open_key() == remote;
                     let row_key = format!("hidden/row:{}::{}", remote.as_deref().unwrap_or(""), session.name);
-                    let row = if conversations { self.render_conversation_row(session.clone(), selected, remote, multi, None, true, &frame, window, cx) }
-                        else { self.render_session_row(session.clone(), selected, remote, multi, None, true, &frame, window, cx) };
-                    children.push((row_key, "hidden", row));
+                    items.push((row_key.clone(), row_key, SidebarItem::Session {
+                        session: session.clone(), selected, remote, show_server: multi, seal: None, hidden: true,
+                    }));
                 }
             }
         }
-        children.extend(self.render_recents(window, cx).into_iter().enumerate().map(|(i, el)| (format!("recent/{i}"), "recent", el)));
-        let children: Vec<AnyElement> = if by_machine {
-            let mut book = self.sidebar.flip.borrow_mut();
-            book.order(&children.iter().map(|(key, _, _)| key.clone()).collect::<Vec<_>>());
-            children.into_iter().map(|(key, _, el)| {
-                // A que trocou de seção passa por cima das vizinhas: acende e leva um fundo elevado que some ao pousar,
-                // para o texto dela não se misturar com o das linhas que atravessa.
-                let el = match book.arrival(&key, now) {
+        for (i, recent_item) in self.recent_items().into_iter().enumerate() {
+            let key = format!("recent/{i}");
+            items.push((key.clone(), key, SidebarItem::Recent(recent_item)));
+        }
+        if by_machine {
+            let flip_order: Vec<String> = items.iter().map(|(flip_key, _, _)| flip_key.clone()).collect();
+            self.sidebar.flip.borrow_mut().order(&flip_order);
+        }
+        let sidebar_width_px = a.full_sidebar_width().round() as i32;
+        let compact = a.sidebar_compact;
+        let new_entries: Vec<sidebar::SidebarListKey> = items.iter().map(|(_, list_key, item)| {
+            sidebar::SidebarListKey {
+                key: list_key.clone(),
+                height_sig: self.sidebar_item_height_sig(item, &active, conversations, compact, frame.here.as_ref(), sidebar_width_px),
+                focus: self.sidebar_item_focus(item, &active, window, cx),
+                has_inner_tab_stop: conversations && matches!(item, SidebarItem::Session { .. }),
+            }
+        }).collect();
+        let list_state = self.sidebar.list_state(fit_content);
+        {
+            let mut old_entries = self.sidebar.list_keys(fit_content).borrow_mut();
+            if list_state.item_count() != old_entries.len() {
+                list_state.splice_focusable(
+                    0..list_state.item_count(),
+                    new_entries.iter().map(|e| e.focus.clone()),
+                );
+                *old_entries = new_entries;
+            } else {
+                let old_keys: Vec<&str> = old_entries.iter().map(|e| e.key.as_str()).collect();
+                let new_keys: Vec<&str> = new_entries.iter().map(|e| e.key.as_str()).collect();
+                if let Some((old_range, new_count)) = diff_list_keys(&old_keys, &new_keys) {
+                    let prefix = old_range.start;
+                    let old_suffix_start = old_range.end;
+                    let new_suffix_start = prefix + new_count;
+                    // Re-mede apenas itens mantidos fora do trecho do `splice` cuja altura ou foco mudou.
+                    let mut changed_height = Vec::new();
+                    let mut changed_focus = Vec::new();
+                    for ix in 0..prefix {
+                        if old_entries[ix].focus != new_entries[ix].focus {
+                            changed_focus.push(ix);
+                        } else if old_entries[ix].height_sig != new_entries[ix].height_sig {
+                            changed_height.push(ix);
+                        }
+                    }
+                    let suffix_len = old_entries.len() - old_suffix_start;
+                    for offset in 0..suffix_len {
+                        let old_ix = old_suffix_start + offset;
+                        let new_ix = new_suffix_start + offset;
+                        if old_entries[old_ix].focus != new_entries[new_ix].focus {
+                            changed_focus.push(new_ix);
+                        } else if old_entries[old_ix].height_sig != new_entries[new_ix].height_sig {
+                            changed_height.push(new_ix);
+                        }
+                    }
+                    list_state.splice_focusable(
+                        old_range,
+                        new_entries[prefix..new_suffix_start].iter().map(|e| e.focus.clone()),
+                    );
+                    for ix in changed_focus {
+                        list_state.splice_focusable(ix..ix + 1, std::iter::once(new_entries[ix].focus.clone()));
+                    }
+                    for range in coalesce_indices(&changed_height) {
+                        list_state.remeasure_items(range);
+                    }
+                    *old_entries = new_entries;
+                } else {
+                    // Mesmas chaves (ex.: rolagem pura): só toca nos itens cuja assinatura de altura ou foco mudou.
+                    let mut changed_height = Vec::new();
+                    for (ix, (old_e, new_e)) in old_entries.iter().zip(&new_entries).enumerate() {
+                        if old_e.focus != new_e.focus {
+                            list_state.splice_focusable(ix..ix + 1, std::iter::once(new_e.focus.clone()));
+                        } else if old_e.height_sig != new_e.height_sig {
+                            changed_height.push(ix);
+                        }
+                    }
+                    for range in coalesce_indices(&changed_height) {
+                        list_state.remeasure_items(range);
+                    }
+                    *old_entries = new_entries;
+                }
+            }
+        }
+        let items = std::rc::Rc::new(items);
+        let view = cx.entity().downgrade();
+        let render_item = move |ix: usize, window: &mut Window, cx: &mut App| -> AnyElement {
+            let Some((flip_key, _, item)) = items.get(ix) else { return div().into_any_element() };
+            let Some(hangar) = view.upgrade() else { return div().into_any_element() };
+            let frame = frame.clone();
+            let el = hangar.update(cx, |this, cx| match item {
+                SidebarItem::Empty(msg) => div().p_2().text_xs().text_color(theme::faint()).child(tr(msg)).into_any_element(),
+                SidebarItem::ChipsEmpty => div().p_2().flex().items_center().gap_2().text_xs().text_color(theme::faint())
+                    .child(div().flex_1().min_w_0().child(tr_shared("chips_empty", &[])))
+                    .child(Button::new("chips-clear").xsmall().ghost().label(tr_shared("chips_clear", &[]))
+                        .on_click(cx.listener(|this, _, _, cx| { this.sidebar.chip = None; this.notify_areas(panes::AreaSet::NAV, cx); })))
+                    .into_any_element(),
+                SidebarItem::TopHead { label, state, count } => div().flex().items_center().gap(px(8.)).px(px(8.)).pt(px(12.)).pb(px(6.))
+                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::pill(state).1))
+                    .child(div().flex_1().min_w_0().child(chrome::section_label(label.clone())))
+                    .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(count.to_string()))
+                    .into_any_element(),
+                SidebarItem::Section { label, count } => div().flex().items_center().justify_between().px(px(8.)).pt(px(12.)).pb(px(6.))
+                    .child(chrome::section_label(label.clone()))
+                    .when_some(*count, |el, n| el.child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(n.to_string())))
+                    .into_any_element(),
+                SidebarItem::ServerHead { id, key, label, count, invite, error } => {
+                    this.render_server_header(id, key, label, *count, *invite, error.clone(), cx)
+                }
+                SidebarItem::KeyringNotice { key } => this.render_keyring_notice(key, false, cx).unwrap_or_else(|| div().into_any_element()),
+                SidebarItem::GroupHead { key, label, count, awaiting } => {
+                    this.render_group_header(key, label.clone(), *count, *awaiting, window, cx)
+                }
+                SidebarItem::PairHead { key, gid, label, members } => {
+                    let borrowed: Vec<grouping::Row<'_>> = members.iter()
+                        .map(|(server, session, invite)| grouping::Row { server: server.as_str(), session, invite: *invite })
+                        .collect();
+                    this.render_pair_header(key, gid, label, &borrowed, &frame, window, cx)
+                }
+                SidebarItem::Session { session, selected, remote, show_server, seal, hidden } => {
+                    if !hidden {
+                        // A linha que troca de seção é pintada depois das outras, fora da ordem que a camada dos avatares animados lê:
+                        // no trajeto ela leva o avatar parado.
+                        this.sidebar.still_avatar.set(by_machine && this.sidebar.flip.borrow().lifting(flip_key, now));
+                    }
+                    let row = if conversations {
+                        this.render_conversation_row(session.clone(), *selected, remote.clone(), *show_server, seal.clone(), *hidden, &frame, window, cx)
+                    } else {
+                        this.render_session_row(session.clone(), *selected, remote.clone(), *show_server, seal.clone(), *hidden, &frame, window, cx)
+                    };
+                    if !hidden { this.sidebar.still_avatar.set(false); }
+                    row
+                }
+                SidebarItem::ExternalPair { gid, owner, session, alias, remote } => {
+                    this.render_external_pair_row(gid, owner, session, alias, remote.as_deref(), window, cx)
+                }
+                SidebarItem::HiddenHead { count } => this.render_hidden_header("sidebar", *count, window, cx),
+                SidebarItem::Recent(recent_item) => this.render_recent_item(recent_item, window, cx),
+            });
+            let el = if by_machine {
+                let arrival = hangar.read(cx).sidebar.flip.borrow_mut().arrival(flip_key, now);
+                let el = match arrival {
                     Some(t) => {
                         motion::request_frame(window, cx);
                         div().flex_shrink_0().flex().flex_col().rounded(px(8.)).bg(theme::elevated().opacity(1. - t))
@@ -7956,23 +8413,35 @@ impl Hangar {
                     }
                     None => el,
                 };
-                motion::Flip::new(key, el, self.sidebar.flip.clone()).into_any_element()
-            }).collect()
-        } else { children.into_iter().map(|(_, _, el)| el).collect() };
-        let active = self.active_key();
-        let empty = remote_rows == 0 && self.sessions.iter().all(|s| self.sidebar.is_hidden(&active, &s.name));
-        let list = div().id("session-list").min_h_0().overflow_y_scroll().track_scroll(&self.rows_scroll).px(px(8.)).flex().flex_col().gap(px(2.))
+                let flip_book = hangar.read(cx).sidebar.flip.clone();
+                motion::Flip::new(flip_key.clone(), el, flip_book).into_any_element()
+            } else {
+                el
+            };
+            // 1 px em cima e 1 px embaixo preservam o vão de 2 px entre linhas e a emenda da faixa contínua de grupo.
+            div().w_full().py(px(1.)).child(el).into_any_element()
+        };
+        let list_view = list(list_state.clone(), render_item)
+            .w_full()
+            .map(|el| if fit_content { el.with_sizing_behavior(ListSizingBehavior::Infer) } else { el.flex_1().min_h_0() });
+        let list = div().id("session-list").min_h_0().px(px(8.)).flex().flex_col()
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key != "tab"
+                    || event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                    || event.keystroke.modifiers.platform
+                    || event.keystroke.modifiers.function
+                {
+                    return;
+                }
+                if this.step_sidebar_tab(fit_content, event.keystroke.modifiers.shift, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // A borda do painel já ocupa parte do recuo externo de oito pixels.
             .when(conversations, |el| el.pl(px(if floating { 7. } else { 8. })).pr(px(7.)))
             .when(!fit_content, |el| el.flex_1())
-            .when(empty && self.list_error.is_none(), |el| el.child(div().p_2().text_xs().text_color(theme::faint())
-                .child(tr(if self.list_online { "empty_sessions" } else { "connecting" }))))
-            .when(layout.filter_empty(), |el| el.child(div().p_2().text_xs().text_color(theme::faint()).child(tr("sidebar_filter_empty"))))
-            .when(chip_empty && !layout.filter_empty(), |el| el.child(div().p_2().flex().items_center().gap_2().text_xs().text_color(theme::faint())
-                .child(div().flex_1().min_w_0().child(tr_shared("chips_empty", &[])))
-                .child(Button::new("chips-clear").xsmall().ghost().label(tr_shared("chips_clear", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| { this.sidebar.chip = None; cx.notify(); })))))
-            .children(children)
+            .child(list_view)
             .map(|el| self.drop_background(el, cx));
         let filter = layout.show_filter().then(|| div().flex_shrink_0().px(px(8.)).pb(px(4.))
             .child(Input::new(&self.sidebar.filter).small().cleanable(true).prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
@@ -8162,7 +8631,7 @@ impl Hangar {
         let worktree_gone = !compact && session.worktree_gone;
         // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
         let orphan = session.orphaned_from.as_deref().map(orphan_label);
-        let second_line = server.is_some() || branch.is_some() || worktree.is_some() || worktree_gone || orphan.is_some();
+        let second_line = self.conversation_row_has_second_line(&session, &target.server, show_server, frame.here.as_ref(), compact);
         let worktree_target = session.worktree_path.clone().or_else(|| session.cwd.clone()).unwrap_or_default();
         let worktree_server = target.server.clone();
         let merged = self.worktrees.status(&target.server, &worktree_target).is_some_and(|s| s.merged);
@@ -10027,8 +10496,12 @@ impl Hangar {
             return popup::anchor_bounds(anchor).filter(|b| view.contains(&b.center())).map(|_| anchor.to_owned());
         }
         if anchor != anchors::SESSION_ROW { return Some(anchor.to_owned()); }
+        let a = appearance::get();
+        let fit_content = a.panels == appearance::Panels::Floating && a.sidebar_height == appearance::SidebarHeight::Content;
         // À vista = desenhada e com o meio dentro da faixa rolável da lista (linha rolada para fora ainda tem posição).
-        let view = if appearance::get().navigation.tabs() { self.tabs_scroll.bounds() } else { self.rows_scroll.bounds() };
+        let view = if a.navigation.tabs() { self.tabs_scroll.bounds() }
+            else if self.rail() { self.rows_scroll.bounds() }
+            else { self.sidebar.list_state(fit_content).viewport_bounds() };
         // Sem virar leitor: rolar a lista não redesenha a janela por linha; a escolhida é lida no `render_tour`.
         let shown = |row: &str| popup::anchor_peek(row).filter(|b| view.contains(&b.center()));
         // Fica na mesma linha enquanto ela seguir à vista; senão a aberta; senão a de cima. Na comemoração, a última
@@ -11304,5 +11777,18 @@ mod tests {
         });
         assert!(in_active_handoff(&running));
         assert!(!in_active_handoff(&claude));
+    }
+
+    #[test]
+    fn diff_list_keys_computes_minimal_splice_range() {
+        let s = |list: &[&str]| list.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        assert_eq!(super::diff_list_keys(&s(&["a", "b"]), &s(&["a", "b"])), None);
+        assert_eq!(super::diff_list_keys(&s(&[]), &s(&["a", "b"])), Some((0..0, 2)));
+        assert_eq!(super::diff_list_keys(&s(&["a", "b"]), &s(&[])), Some((0..2, 0)));
+        assert_eq!(super::diff_list_keys(&s(&["a", "b", "c"]), &s(&["a", "x", "c"])), Some((1..2, 1)));
+        assert_eq!(super::diff_list_keys(&s(&["a", "b"]), &s(&["a", "b", "c"])), Some((2..2, 1)));
+        assert_eq!(super::diff_list_keys(&s(&["a", "b", "c"]), &s(&["b", "c"])), Some((0..1, 0)));
+        assert_eq!(super::coalesce_indices(&[]), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(super::coalesce_indices(&[1, 2, 3, 7, 9, 10]), vec![1..4, 7..8, 9..11]);
     }
 }

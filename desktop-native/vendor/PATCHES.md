@@ -109,3 +109,9 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 |---|---|---|
 | Blocos fora da tela não são montados em documento sem rolagem própria | gpui-base `text/block_column.rs`, `text/document.rs`, `text/state.rs` | a linha da conversa guarda a mensagem inteira: cada quadro montava, posicionava e pintava até o que estava fora da tela |
 | `TextViewState::markdown_with_extensions` | gpui-base `text/state.rs` | criar o estado já com as extensões de Markdown evita parsear sem extensões e logo em seguida re-parsear no primeiro prepaint |
+
+## Highlighters de código
+
+| Ajuste | Onde | Por quê |
+|---|---|---|
+| Chave canônica por linguagem e cache LRU (teto 8) no `HIGHLIGHTERS` | gpui-component `text/mod.rs` | aliases (`rs`/`rust`, `ts`/`typescript`, `sh`/`bash`) duplicavam parsers tree-sitter e o cache crescia sem limite |

@@ -18,8 +18,6 @@ pub use style::TextViewStyle;
 
 #[cfg(any(feature = "tree-sitter", feature = "syntect"))]
 use std::cell::RefCell;
-#[cfg(feature = "tree-sitter")]
-use std::collections::HashMap;
 
 use gpui::Styled as _;
 #[cfg(feature = "tree-sitter")]
@@ -81,6 +79,84 @@ pub(crate) fn install_text_view_defaults(theme: &crate::Theme, cx: &mut gpui::Ap
 }
 
 #[cfg(feature = "tree-sitter")]
+const MAX_CACHED_HIGHLIGHTERS: usize = 8;
+
+#[cfg(feature = "tree-sitter")]
+struct HighlighterCache {
+    generation: u64,
+    entries: Vec<(gpui::SharedString, SyntaxHighlighter)>,
+}
+
+#[cfg(feature = "tree-sitter")]
+impl HighlighterCache {
+    const fn new() -> Self {
+        Self {
+            generation: 0,
+            entries: Vec::new(),
+        }
+    }
+
+    fn get_or_insert<'a>(
+        &'a mut self,
+        canonical: &gpui::SharedString,
+        generation: u64,
+        max_entries: usize,
+    ) -> &'a mut SyntaxHighlighter {
+        if self.generation != generation {
+            self.generation = generation;
+            self.entries.clear();
+        }
+        if let Some(pos) = self.entries.iter().position(|(key, _)| key == canonical) {
+            let entry = self.entries.remove(pos);
+            self.entries.push(entry);
+            return &mut self.entries.last_mut().unwrap().1;
+        }
+        if self.entries.len() >= max_entries && !self.entries.is_empty() {
+            self.entries.remove(0);
+        }
+        self.entries
+            .push((canonical.clone(), SyntaxHighlighter::new(canonical.as_ref())));
+        &mut self.entries.last_mut().unwrap().1
+    }
+}
+
+#[cfg(feature = "tree-sitter")]
+fn normalize_fence_alias(lower: &str) -> &str {
+    match lower {
+        "rs" => "rust",
+        "ts" => "typescript",
+        "js" => "javascript",
+        "py" => "python",
+        "sh" | "shell" | "zsh" => "bash",
+        "yml" => "yaml",
+        "rb" => "ruby",
+        "md" | "mdx" => "markdown",
+        "cs" | "c#" => "csharp",
+        "kt" | "kts" | "ktm" => "kotlin",
+        "c++" | "cc" | "cxx" => "cpp",
+        "pas" | "delphi" => "pascal",
+        "ex" => "elixir",
+        other => other,
+    }
+}
+
+#[cfg(feature = "tree-sitter")]
+fn resolve_canonical_language(lang: &str) -> Option<gpui::SharedString> {
+    let registry = LanguageRegistry::singleton();
+    let config = registry.language(lang).or_else(|| {
+        let trimmed = lang.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let mapped = normalize_fence_alias(&lower);
+        registry
+            .language(mapped)
+            .or_else(|| (mapped != lower).then(|| registry.language(&lower)).flatten())
+    })?;
+    registry
+        .has_parser(config.name.as_ref())
+        .then_some(config.name)
+}
+
+#[cfg(feature = "tree-sitter")]
 pub(crate) fn component_code_block_highlighter(
     highlight_theme: std::sync::Arc<crate::highlighter::HighlightTheme>,
 ) -> impl Fn(&gpui_base::text::CodeBlock) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>
@@ -89,24 +165,21 @@ pub(crate) fn component_code_block_highlighter(
 + 'static {
     move |block| {
         thread_local! {
-            static HIGHLIGHTERS: RefCell<HashMap<gpui::SharedString, SyntaxHighlighter>> =
-                RefCell::new(HashMap::new());
+            static HIGHLIGHTERS: RefCell<HighlighterCache> =
+                const { RefCell::new(HighlighterCache::new()) };
         }
 
         let Some(lang) = block.lang() else {
             return Vec::new();
         };
+        let Some(canonical) = resolve_canonical_language(lang.as_ref()) else {
+            return Vec::new();
+        };
+        let generation = LanguageRegistry::singleton().generation();
         let code = block.code();
         HIGHLIGHTERS.with(|cache| {
             let mut cache = cache.borrow_mut();
-            let highlighter = cache
-                .entry(lang.clone())
-                .or_insert_with(|| SyntaxHighlighter::new(lang.as_ref()));
-            if let Some(config) = LanguageRegistry::singleton().language(lang.as_ref())
-                && highlighter.language() != &config.name
-            {
-                *highlighter = SyntaxHighlighter::new(lang.as_ref());
-            }
+            let highlighter = cache.get_or_insert(&canonical, generation, MAX_CACHED_HIGHLIGHTERS);
 
             let old_end_byte = highlighter.text().len();
             let old_end_position = highlighter.text().offset_to_point(old_end_byte);
@@ -367,6 +440,39 @@ mod tests {
             // A new `Arc` makes code blocks painted before the registration
             // highlight again.
             assert!(!std::sync::Arc::ptr_eq(&before, &after));
+        }
+
+        #[test]
+        fn aliases_normalize_and_cache_evicts_least_recently_used() {
+            assert_eq!(
+                super::super::resolve_canonical_language("jsonc"),
+                Some(SharedString::from("json"))
+            );
+            assert_eq!(
+                super::super::resolve_canonical_language("JSON"),
+                Some(SharedString::from("json"))
+            );
+            assert_eq!(
+                super::super::resolve_canonical_language("unknown-lang-xyz"),
+                None
+            );
+
+            let mut cache = super::super::HighlighterCache::new();
+            let a = SharedString::from("json");
+            let b = SharedString::from("json-evict-b");
+            let c = SharedString::from("json-evict-c");
+            register_json(&b);
+            register_json(&c);
+            let generation = LanguageRegistry::singleton().generation();
+
+            cache.get_or_insert(&a, generation, 2);
+            cache.get_or_insert(&b, generation, 2);
+            // Touch `a` so `b` becomes the least recently used entry.
+            cache.get_or_insert(&a, generation, 2);
+            cache.get_or_insert(&c, generation, 2);
+
+            let keys: Vec<SharedString> = cache.entries.iter().map(|(k, _)| k.clone()).collect();
+            assert_eq!(keys, vec![a, c]);
         }
     }
 

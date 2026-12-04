@@ -132,6 +132,8 @@ pub(super) struct Mission {
     detail_resize: Option<(f32,f32)>,
     detail_focus: Option<FocusHandle>,
     lanes_scroll: ScrollHandle,
+    /// Resposta de `reload_work` que chegou antes de `load_mission` instalar o `Board`.
+    pending_work: Option<(u64, Work)>,
     drag_edge: i8,
     drag_vertical: i8,
     drop_target: Option<(String, bool)>,
@@ -253,6 +255,10 @@ impl Hangar {
         if groups(&self.sessions)!=groups(incoming) {self.reload_work(window,cx);}
     }
 
+    pub(super) fn reload_missions_if_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mission.open { self.reload_work(window, cx); }
+    }
+
     pub(super) fn receive_tickets(&mut self, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
         match reply {
             Reply::Launch {server,dialog,options} => {
@@ -338,6 +344,7 @@ impl Hangar {
             for image in self.mission.thumbs.drain().filter_map(|(_, image)| image) { cx.drop_image(image, Some(window)); }
         }
         self.mission.seq += 1;
+        self.mission.pending_work = None;
         let seq = self.mission.seq;
         let work_seq=self.mission.work_seq;
         (self.mission.loading, self.mission.more, self.mission.server) = (!more, more, Some(server));
@@ -364,7 +371,16 @@ impl Hangar {
             if this.mission.seq != seq { return; }
             (this.mission.loading, this.mission.more) = (false, false);
             let result=result.map(|(connectors,work,page)| {
-                let work=if this.mission.work_seq>work_seq {this.mission_board().map(|board|board.work.clone()).unwrap_or(work)} else {work};
+                let work = if this.mission.work_seq > work_seq {
+                    this.mission.pending_work.take()
+                        .filter(|(saved_seq, _)| *saved_seq > work_seq)
+                        .map(|(_, saved)| saved)
+                        .or_else(|| this.mission_board().map(|board| board.work.clone()))
+                        .unwrap_or(work)
+                } else {
+                    this.mission.pending_work = None;
+                    work
+                };
                 (connectors,work,page)
             });
             match result {
@@ -404,7 +420,13 @@ impl Hangar {
         run(&self.runtime, request, window, cx, move |this: &mut Hangar, result, window, cx| {
             if this.mission.seq != seq || this.mission.work_seq != work_seq { return; }
             match result {
-                Ok(work) => if let Some(Ok(board)) = this.mission.board.as_mut() { board.work = work; this.load_thumbs(window, cx); },
+                Ok(work) => if let Some(Ok(board)) = this.mission.board.as_mut() {
+                    this.mission.pending_work = None;
+                    board.work = work;
+                    this.load_thumbs(window, cx);
+                } else {
+                    this.mission.pending_work = Some((work_seq, work));
+                },
                 Err(error) => eprintln!("leitura das etapas do ticket falhou: {}",error.code.as_deref().unwrap_or("network")),
             }
         });

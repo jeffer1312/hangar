@@ -582,7 +582,7 @@ impl Hangar {
                         // Saída do programa chega o tempo todo: repinta só a raiz, onde o terminal é desenhado, e só da
                         // aba à vista. O `notify` do `Hangar` acordaria todas as áreas guardadas.
                         if !failed {
-                            if changed && shown && !motion::tick_root(cx) { cx.notify(); }
+                            if changed && shown && !motion::tick_root(cx) { self.notify_areas(panes::AreaSet::NONE, cx); }
                             return;
                         }
                     }
@@ -645,7 +645,6 @@ impl Hangar {
                 }
             }
         }
-        cx.notify();
     }
 
     /// Devolve se ficou algo esperando a fila do socket: quem chama arma o reenvio (`keep_sending`).

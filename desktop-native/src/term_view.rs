@@ -58,6 +58,18 @@ impl EventListener for Output {
     }
 }
 
+// Teto do histórico local de rolagem do terminal embutido (evita ~40-64 MB por aba com o padrão de 10.000 linhas).
+const SCROLLING_HISTORY: usize = 2_500;
+
+const PAINTED_FLAGS: Flags = Flags::from_bits_retain(Flags::INVERSE.bits() | Flags::BOLD.bits() | Flags::DIM.bits()
+    | Flags::ITALIC.bits() | Flags::ALL_UNDERLINES.bits() | Flags::HIDDEN.bits() | Flags::STRIKEOUT.bits()
+    | Flags::WIDE_CHAR.bits() | Flags::WIDE_CHAR_SPACER.bits());
+
+fn painted_cell_eq(a: &Cell, b: &Cell) -> bool {
+    a.c == b.c && a.fg == b.fg && a.bg == b.bg && a.flags & PAINTED_FLAGS == b.flags & PAINTED_FLAGS
+        && a.zerowidth() == b.zerowidth() && a.underline_color() == b.underline_color()
+}
+
 #[derive(PartialEq, Eq)]
 struct Snapshot {
     cells: Vec<Cell>,
@@ -69,10 +81,57 @@ struct Snapshot {
     rows: usize,
 }
 
+type ShapedRow = Rc<Vec<(usize, ShapedLine)>>;
+
+struct LineCache {
+    font: Option<gpui_kit::Font>,
+    font_size_bits: u32,
+    foreground: Option<Hsla>,
+    background: Option<Hsla>,
+    muted: Option<Hsla>,
+    colors: [Option<Rgb>; COUNT],
+    cols: usize,
+    prev_snapshot: Option<Rc<Snapshot>>,
+    prev_block_cursor: Option<(i32, usize)>,
+    rows: Vec<Option<ShapedRow>>,
+}
+
+impl Default for LineCache {
+    fn default() -> Self {
+        Self {
+            font: None,
+            font_size_bits: 0,
+            foreground: None,
+            background: None,
+            muted: None,
+            colors: [None; COUNT],
+            cols: 0,
+            prev_snapshot: None,
+            prev_block_cursor: None,
+            rows: Vec::new(),
+        }
+    }
+}
+
+fn build_snapshot(term: &Term<Output>) -> Snapshot {
+    let visible = term.renderable_content();
+    Snapshot {
+        cells: visible.display_iter.map(|indexed| indexed.cell.clone()).collect(),
+        colors: std::array::from_fn(|index| visible.colors[index]),
+        cursor: visible.cursor,
+        selection: visible.selection,
+        offset: visible.display_offset,
+        cols: term.grid().columns(),
+        rows: term.grid().screen_lines(),
+    }
+}
+
 pub struct TermView {
     term: Term<Output>,
     parser: Processor,
     output: Output,
+    cached_snapshot: Rc<Snapshot>,
+    line_cache: Rc<RefCell<LineCache>>,
     cell_width: f32,
     line_height: f32,
     typography: (crate::appearance::CodeFont, u16),
@@ -88,8 +147,13 @@ impl TermView {
         let appearance = crate::appearance::get();
         let size = GridSize { cols: cols.max(2), rows: rows.max(1) };
         let output = Output::default();
-        Self { term: Term::new(Config::default(), &size, output.clone()), parser: Processor::new(),
-            output, cell_width: terminal_size() * 0.6, line_height: terminal_line_height(terminal_size()),
+        let mut config = Config::default();
+        config.scrolling_history = SCROLLING_HISTORY;
+        let term = Term::new(config, &size, output.clone());
+        let cached_snapshot = Rc::new(build_snapshot(&term));
+        Self { term, parser: Processor::new(), output, cached_snapshot,
+            line_cache: Rc::new(RefCell::new(LineCache::default())),
+            cell_width: terminal_size() * 0.6, line_height: terminal_line_height(terminal_size()),
             typography: (appearance.terminal_font, appearance.terminal_size),
             selection_anchor: None, wheel_remainder: 0., fixture_loopback: false }
     }
@@ -104,10 +168,13 @@ impl TermView {
         Ok(Some(view))
     }
 
+    fn refresh_snapshot(&mut self) {
+        self.cached_snapshot = Rc::new(build_snapshot(&self.term));
+    }
+
     /// O dono da vista chama notify apenas quando esta resposta for true.
     pub fn feed(&mut self, bytes: &[u8]) -> bool {
         if bytes.is_empty() { return false; }
-        let before = self.snapshot();
         self.parser.advance(&mut self.term, bytes);
         if self.fixture_loopback {
             for reply in self.output.drain() {
@@ -116,37 +183,46 @@ impl TermView {
                 self.parser.advance(&mut self.term, format!("\r\n[terminal] {escaped}\r\n").as_bytes());
             }
         }
-        let after = self.snapshot();
-        let cursor_changed = if before.cursor.shape == CursorShape::Hidden && after.cursor.shape == CursorShape::Hidden {
-            false
-        } else { before.cursor != after.cursor };
-        before.cols != after.cols || before.rows != after.rows || before.offset != after.offset
-            || before.selection != after.selection
-            || before.colors != after.colors || cursor_changed
-            || !before.cells.iter().zip(&after.cells).all(|(a, b)| {
-                const PAINTED: Flags = Flags::from_bits_retain(Flags::INVERSE.bits() | Flags::BOLD.bits() | Flags::DIM.bits()
-                    | Flags::ITALIC.bits() | Flags::ALL_UNDERLINES.bits() | Flags::HIDDEN.bits() | Flags::STRIKEOUT.bits()
-                    | Flags::WIDE_CHAR.bits() | Flags::WIDE_CHAR_SPACER.bits());
-                a.c == b.c && a.fg == b.fg && a.bg == b.bg && a.flags & PAINTED == b.flags & PAINTED
-                    && a.zerowidth() == b.zerowidth() && a.underline_color() == b.underline_color()
-            })
+        let changed = {
+            let before = self.cached_snapshot.as_ref();
+            let cols = self.term.grid().columns();
+            let rows = self.term.grid().screen_lines();
+            let visible = self.term.renderable_content();
+            let cursor_changed = if before.cursor.shape == CursorShape::Hidden && visible.cursor.shape == CursorShape::Hidden {
+                false
+            } else { before.cursor != visible.cursor };
+            let colors_changed = (0..COUNT).any(|index| before.colors[index] != visible.colors[index]);
+            let meta_changed = before.cols != cols || before.rows != rows || before.offset != visible.display_offset
+                || before.selection != visible.selection || colors_changed || cursor_changed;
+            if meta_changed {
+                true
+            } else {
+                let mut count = 0usize;
+                let mut diff = false;
+                for indexed in visible.display_iter {
+                    if before.cells.get(count).is_none_or(|prev| !painted_cell_eq(prev, indexed.cell)) {
+                        diff = true;
+                        break;
+                    }
+                    count += 1;
+                }
+                diff || count != before.cells.len()
+            }
+        };
+        if changed { self.refresh_snapshot(); }
+        changed
     }
 
-    fn snapshot(&self) -> Snapshot {
-        let visible = self.term.renderable_content();
-        Snapshot {
-            cells: visible.display_iter.map(|indexed| indexed.cell.clone()).collect(),
-            colors: std::array::from_fn(|index| visible.colors[index]),
-            cursor: visible.cursor,
-            selection: visible.selection,
-            offset: visible.display_offset,
-            cols: self.term.grid().columns(),
-            rows: self.term.grid().screen_lines(),
-        }
-    }
+    #[cfg(test)]
+    fn snapshot(&self) -> &Snapshot { &self.cached_snapshot }
 
     pub fn element(&self) -> impl IntoElement {
-        TerminalGrid { snapshot: self.snapshot(), foreground: crate::theme::text(), background: crate::theme::background() }
+        TerminalGrid {
+            snapshot: self.cached_snapshot.clone(),
+            line_cache: self.line_cache.clone(),
+            foreground: crate::theme::text(),
+            background: crate::theme::background(),
+        }
     }
 
     /// A T66 envia cada bloco drenado pelo mesmo WebSocket do terminal.
@@ -187,6 +263,7 @@ impl TermView {
     fn resize_grid(&mut self, cols: usize, rows: usize) -> bool {
         if self.term.grid().columns() == cols && self.term.grid().screen_lines() == rows { return false; }
         self.term.resize(GridSize { cols, rows });
+        self.refresh_snapshot();
         true
     }
 
@@ -207,6 +284,7 @@ impl TermView {
         let redraw = self.term.grid().display_offset() != 0;
         self.term.scroll_display(Scroll::Bottom);
         let echoed = self.send_input(&bytes);
+        if redraw && !echoed { self.refresh_snapshot(); }
         KeyResult { handled: true, redraw: redraw || echoed }
     }
 
@@ -218,9 +296,11 @@ impl TermView {
             bytes.extend_from_slice(text.replace('\x1b', "").as_bytes());
             bytes.extend_from_slice(b"\x1b[201~");
             let echoed = self.send_input(&bytes);
+            if redraw && !echoed { self.refresh_snapshot(); }
             redraw || echoed
         } else {
             let echoed = self.send_input(text.as_bytes());
+            if redraw && !echoed { self.refresh_snapshot(); }
             redraw || echoed
         }
     }
@@ -261,13 +341,16 @@ impl TermView {
         let mut echoed = false;
         // Rajada da roda limitada: cada passo vira bytes na fila de envio, que é curta.
         for _ in 0..lines.unsigned_abs().min(5) { echoed |= self.send_input(&bytes); }
+        if redraw && !echoed { self.refresh_snapshot(); }
         redraw || echoed
     }
 
     fn scroll(&mut self, amount: Scroll) -> bool {
         let before = self.term.grid().display_offset();
         self.term.scroll_display(amount);
-        before != self.term.grid().display_offset()
+        let changed = before != self.term.grid().display_offset();
+        if changed { self.refresh_snapshot(); }
+        changed
     }
 
     fn point_at(&self, x: f32, y: f32) -> TermPoint {
@@ -284,7 +367,9 @@ impl TermView {
         self.term.selection = Some(Selection::new(if click_count >= 2 { SelectionType::Semantic }
             else { SelectionType::Simple }, point, Side::Left));
         self.selection_anchor = Some(point);
-        before != self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term))
+        let changed = before != self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term));
+        if changed { self.refresh_snapshot(); }
+        changed
     }
 
     pub fn mouse_drag(&mut self, x: f32, y: f32) -> bool {
@@ -296,7 +381,9 @@ impl TermView {
         let mut selection = Selection::new(kind, anchor, if reverse { Side::Right } else { Side::Left });
         selection.update(point, if reverse { Side::Left } else { Side::Right });
         self.term.selection = Some(selection);
-        before != self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term))
+        let changed = before != self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term));
+        if changed { self.refresh_snapshot(); }
+        changed
     }
 
     pub fn mouse_up(&mut self) { self.selection_anchor = None; }
@@ -407,7 +494,12 @@ fn cell_colors(cell: &Cell, palette: &[Option<Rgb>; COUNT], fg: Hsla, bg: Hsla) 
     (ink, fill)
 }
 
-struct TerminalGrid { snapshot: Snapshot, foreground: Hsla, background: Hsla }
+struct TerminalGrid {
+    snapshot: Rc<Snapshot>,
+    line_cache: Rc<RefCell<LineCache>>,
+    foreground: Hsla,
+    background: Hsla,
+}
 
 impl IntoElement for TerminalGrid {
     type Element = Self;
@@ -416,7 +508,7 @@ impl IntoElement for TerminalGrid {
 
 impl Element for TerminalGrid {
     type RequestLayoutState = ();
-    type PrepaintState = (Pixels, Pixels, Vec<Vec<(usize, ShapedLine)>>);
+    type PrepaintState = (Pixels, Pixels, Vec<ShapedRow>);
 
     fn id(&self) -> Option<ElementId> { None }
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
@@ -441,11 +533,57 @@ impl Element for TerminalGrid {
         }
         let font = terminal_font(window);
         let font_size = terminal_size();
+        let font_size_bits = font_size.to_bits();
         let cell_width = window.text_system().shape_line("M".into(), px(font_size),
             &[TextRun { len: 1, font: font.clone(), color: self.foreground, ..Default::default() }], None).width;
         let cursor_row = self.snapshot.cursor.point.line.0 + self.snapshot.offset as i32;
         let cursor_col = self.snapshot.cursor.point.column.0;
-        let lines = self.snapshot.cells.chunks(self.snapshot.cols).enumerate().map(|(row, cells)| {
+        let block_cursor = (self.snapshot.cursor.shape == CursorShape::Block).then_some((cursor_row, cursor_col));
+        let cols = self.snapshot.cols.max(1);
+        let muted = crate::theme::muted();
+
+        let mut cache = self.line_cache.borrow_mut();
+        let style_changed = cache.font.as_ref() != Some(&font)
+            || cache.font_size_bits != font_size_bits
+            || cache.foreground != Some(self.foreground)
+            || cache.background != Some(self.background)
+            || cache.muted != Some(muted)
+            || cache.colors != self.snapshot.colors
+            || cache.cols != cols;
+        if style_changed {
+            cache.font = Some(font.clone());
+            cache.font_size_bits = font_size_bits;
+            cache.foreground = Some(self.foreground);
+            cache.background = Some(self.background);
+            cache.muted = Some(muted);
+            cache.colors = self.snapshot.colors;
+            cache.cols = cols;
+            cache.prev_snapshot = None;
+            cache.prev_block_cursor = None;
+            cache.rows.clear();
+        }
+        cache.rows.resize(self.snapshot.rows, None);
+
+        let prev_snapshot = cache.prev_snapshot.clone();
+        let prev_block_cursor = cache.prev_block_cursor;
+        let same_snapshot = prev_snapshot.as_ref().is_some_and(|prev| Rc::ptr_eq(prev, &self.snapshot));
+        let mut lines = Vec::with_capacity(self.snapshot.rows);
+
+        for (row, cells) in self.snapshot.cells.chunks(cols).enumerate() {
+            let row_i32 = row as i32;
+            let row_cursor = block_cursor.filter(|(r, _)| *r == row_i32).map(|(_, c)| c);
+            let prev_row_cursor = prev_block_cursor.filter(|(r, _)| *r == row_i32).map(|(_, c)| c);
+            let unchanged = row_cursor == prev_row_cursor
+                && (same_snapshot
+                    || prev_snapshot.as_ref().is_some_and(|prev| {
+                        prev.cols == cols && prev.cells.get(row * cols..(row + 1) * cols)
+                            .is_some_and(|prev_cells| prev_cells.len() == cells.len()
+                                && prev_cells.iter().zip(cells).all(|(a, b)| painted_cell_eq(a, b)))
+                    }));
+            if unchanged && let Some(cached) = cache.rows.get(row).and_then(|slot| slot.as_ref()) {
+                lines.push(cached.clone());
+                continue;
+            }
             let mut text = String::new();
             let mut runs: Vec<TextRun> = Vec::new();
             let mut segments = Vec::new();
@@ -462,7 +600,7 @@ impl Element for TerminalGrid {
                 text.push(if cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c });
                 if let Some(marks) = cell.zerowidth() { text.extend(marks); }
                 let (mut ink, _) = cell_colors(cell, &self.snapshot.colors, self.foreground, self.background);
-                if self.snapshot.cursor.shape == CursorShape::Block && row as i32 == cursor_row && col == cursor_col {
+                if row_cursor == Some(col) {
                     ink = paint_color(Color::Named(NamedColor::Background), &self.snapshot.colors, self.foreground, self.background);
                 }
                 let mut glyph_font = font.clone();
@@ -487,8 +625,12 @@ impl Element for TerminalGrid {
             if !text.is_empty() {
                 segments.push((start_col, window.text_system().shape_line(text.into(), px(font_size), &runs, None)));
             }
-            segments
-        }).collect();
+            let shaped = Rc::new(segments);
+            if let Some(slot) = cache.rows.get_mut(row) { *slot = Some(shaped.clone()); }
+            lines.push(shaped);
+        }
+        cache.prev_snapshot = Some(self.snapshot.clone());
+        cache.prev_block_cursor = block_cursor;
         (cell_width, px(terminal_line_height(font_size)), lines)
     }
 
@@ -536,7 +678,7 @@ impl Element for TerminalGrid {
                 }
             }
             for (row, segments) in lines.iter().enumerate() {
-                for (col, line) in segments {
+                for (col, line) in segments.iter() {
                     let origin = point(bounds.origin.x + *cell_width * *col as f32, bounds.origin.y + line_height * row as f32);
                     if let Err(error) = line.paint(origin, line_height, TextAlign::Left, None, window, cx) {
                         eprintln!("Falha ao desenhar texto do terminal: {error}");
@@ -712,9 +854,22 @@ d");
             ("backspace", None), ("d", Some("d")), ("enter", None), ("o", Some("o")), ("k", Some("k"))] {
             assert!(input.key_down(&key(name, ch, Modifiers::default())).handled);
         }
-        let cells = input.snapshot().cells;
+        let cells = &input.snapshot().cells;
         let lines: Vec<String> = cells.chunks(40).map(|row| row.iter().map(|cell| cell.c)
             .collect::<String>().trim_end().to_string()).collect();
         assert_eq!(&lines[..2], &["abd", "ok"]);
+    }
+
+    #[test]
+    fn scrolling_history_is_capped_and_unchanged_feed_reuses_snapshot() {
+        let mut view = TermView::new(10, 2);
+        let initial = view.cached_snapshot.clone();
+        assert!(!view.feed(b"\x1b[1;1H"));
+        assert!(Rc::ptr_eq(&initial, &view.cached_snapshot));
+        assert!(view.feed(b"hi"));
+        assert!(!Rc::ptr_eq(&initial, &view.cached_snapshot));
+        let lines = "x\r\n".repeat(SCROLLING_HISTORY + 500);
+        assert!(view.feed(lines.as_bytes()));
+        assert!(view.term.grid().history_size() <= SCROLLING_HISTORY);
     }
 }
