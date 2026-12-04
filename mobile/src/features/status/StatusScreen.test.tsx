@@ -587,6 +587,22 @@ describe('tela Status', () => {
     expect(onNavigate).toHaveBeenCalledTimes(3);
   });
 
+  it('a falha da conexão anterior não aparece na seguinte enquanto ela lê', async () => {
+    calls.getStatus.mockRejectedValueOnce(Object.assign(new Error('500: boom'), { status: 500 }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.add(root);
+    const show = (on: boolean) => act(async () => root.render(on ? createElement(StatusScreen) : createElement('div')));
+    await show(true);
+    expect(container.textContent).toContain(m.status_error_title());
+    await show(false);
+    calls.getStatus.mockReturnValue(new Promise(() => {}));
+    await show(true);
+    expect(calls.getStatus).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain(m.status_error_title());
+    expect(container.querySelector(`[aria-label="${m.status_loading()}"]`)).not.toBeNull();
+  });
+
   it('retrato guardado há mais de 30 s não volta aceso ao reassinar; dentro do prazo, volta', async () => {
     let t = 1_000_000;
     const now = vi.spyOn(Date, 'now').mockImplementation(() => t);

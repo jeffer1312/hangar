@@ -235,9 +235,10 @@ impl Parts {
         if sessions_read {
             self.rest_top = reading.rest_top;
             self.helpers = reading.helpers;
-            self.machine_cpu = reading.machine_cpu;
             self.processes_round = self.rounds;
         }
+        // A CPU da máquina vem mesmo com a lista fora; rodada sem ela não apaga a última.
+        if reading.machine_cpu.is_some() { self.machine_cpu = reading.machine_cpu; }
         let s = &mut self.snapshot;
         hub.settle(&mut s.server, reading.server, "server", report);
         hub.settle(&mut s.exits, reading.exits, "exits", report);
@@ -281,7 +282,9 @@ impl Parts {
         }
         for item in sessions.items.iter_mut().flatten() { item.cpu_series = self.session_series.get(&item.name); }
         // O `host` é lido a cada 5 s; os processos, a cada 15 s: o resto desconta sobre a CPU da mesma janela deles.
-        let host = HostBlock { cpu_pct: self.machine_cpu, ..s.host.clone()? };
+        // Antes da primeira leitura de processos, a do `host`.
+        let host = s.host.clone()?;
+        let host = HostBlock { cpu_pct: self.machine_cpu.or(host.cpu_pct), ..host };
         let app = s.machines.iter().flatten().find(|m| m.this_machine).and_then(|m| m.app.as_ref());
         let mut pc = hangar_status::pc::bands(&host, s.server.as_ref(), app, self.helpers.as_ref(), &sessions.by_provider, &sessions.by_process);
         for share in [&mut pc.hangar, &mut pc.agents, &mut pc.rest] { share.cpu_pct = share.cpu_pct.map(round1); }
@@ -316,17 +319,17 @@ async fn supervise(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
 }
 
 /// Sem assinante, espera `STOP_GRACE` por um que volte, sem coletar; `false` = parou. Decidir parar e marcar
-/// `running` sob a mesma trava: quem assina nesse instante religa outro produtor ou acorda este.
+/// `running` sob a mesma trava: quem assina nesse instante religa outro produtor ou acorda este. As partes ficam,
+/// mas o retrato publicado sai: quem assina na graça espera a coleta nova, não recebe o de quando a tela fechou.
 async fn keep_running(hub: &Hub) -> bool {
     let deadline = tokio::time::Instant::now() + STOP_GRACE;
     loop {
         {
             let mut refs = lock(&hub.refs);
             if refs.subscribers > 0 { return true; }
+            hub.tx.send_replace(None);
             if tokio::time::Instant::now() >= deadline {
                 refs.running = false;
-                // Quem abrir depois não recebe primeiro o retrato de quando esta fechou.
-                hub.tx.send_replace(None);
                 return false;
             }
         }
@@ -1229,12 +1232,18 @@ mod tests {
         while series_of(&mut first).len() < 2 { tokio::time::sleep(Duration::from_secs(1)).await; }
         drop(first);
         settle_tasks().await;
+        assert!(hub.tx.borrow().is_none(), "no prazo de graça o retrato publicado não vale como atual");
 
         // A troca leve↔completo: solta e reassina antes do prazo.
         tokio::time::sleep(STOP_GRACE - Duration::from_secs(1)).await;
         assert!(hub.running(), "ainda no prazo de graça");
+        let collected = script.0.load(Ordering::SeqCst);
         let mut back = hub.subscribe(|| unreachable!("o mesmo produtor continua"), quiet(), false);
-        while series_of(&mut back).len() < 3 { tokio::time::sleep(Duration::from_secs(1)).await; }
+        assert!(back.current().is_none(), "quem assina na graça não recebe o retrato antigo");
+        let started = tokio::time::Instant::now();
+        assert!(back.first().await.is_some());
+        assert_eq!(started.elapsed(), Duration::ZERO, "quem assina acorda o produtor, que coleta na hora");
+        assert_eq!(script.0.load(Ordering::SeqCst), collected + 1, "o primeiro retrato é de coleta nova");
         assert_eq!(series_of(&mut back), [0.0, 1.0, 2.0], "a série segue de onde estava");
 
         drop(back);
@@ -1338,6 +1347,25 @@ mod tests {
         assert!(pc.cpu_history.is_empty(), "ponto de faixas só com as três CPUs");
         assert_eq!(pc.hangar_parts[0].cpu_series, [1.0], "a série da parte não depende das faixas");
         assert_eq!(snap.sessions.unwrap().items.unwrap()[0].cpu_series, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn status_machine_cpu_survives_a_round_without_it_and_falls_back_to_the_host() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let mut server = server_block();
+        server.cpu_pct = Some(1.0);
+        let at = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc);
+        let mut rest = |sessions: Block<SessionsBlock>, machine_cpu: Option<f64>| {
+            parts.absorb(&hub, Reading { host: Some(Ok(Some(host_with(Some(10.0))))), server: Some(Ok(Some(server.clone()))),
+                sessions: Some(sessions), machine_cpu, ..Reading::default() }, &quiet());
+            parts.snapshot(at).pc.as_ref().and_then(|pc| pc.rest.cpu_pct)
+        };
+        let ok = || Ok(Some(sessions_with(&[("a", 0.0)])));
+        assert_eq!(rest(ok(), None), Some(9.0), "sem leitura de processos, a CPU do host");
+        assert_eq!(rest(Err("status_test_failed"), Some(30.0)), None, "lista fora: sem faixas, mas a CPU da máquina fica");
+        assert_eq!(rest(ok(), None), Some(29.0), "rodada sem a CPU da máquina não apaga a última");
+        assert_eq!(rest(ok(), Some(20.0)), Some(19.0));
     }
 
     #[test]

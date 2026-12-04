@@ -91,6 +91,10 @@ function connect(server: Server, light: boolean): () => void {
   let watchdog: ReturnType<typeof setTimeout> | null = null;
   let expiry: ReturnType<typeof setTimeout> | null = null;
   let tries = 0;
+  // Falha de outra conexão (antes de fechar, estacionar ou trocar leve↔completo) não vale para esta: até a primeira
+  // tentativa dela, carregando. A falha da expiração é sempre a desta, porque a leitura boa (`keep`) a apaga.
+  const before = states.get(key);
+  if (before?.failure) publish(key, { snap: before.snap, light: before.light, at: before.at });
   const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
   const close = () => { unwatch(); source?.close(); source = null; };
   const halt = () => { alive = false; if (timer) clearTimeout(timer); if (expiry) clearTimeout(expiry); timer = expiry = null; close(); };
