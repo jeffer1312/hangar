@@ -80,6 +80,8 @@ type Snapshot = (Vec<SessionSummary>, Vec<GroupSummary>);
 struct SnapshotCache {
     /// Serializa a leitura do `ListHub` com a gravação do último snapshot válido, impedindo regressões.
     last_valid: Mutex<Option<Snapshot>>,
+    /// O último snapshot lido para um `Registered`: linha de base da ponte quando ela acorda, imune ao `clear`.
+    delivered: Mutex<Option<Snapshot>>,
 }
 
 impl SnapshotCache {
@@ -101,8 +103,12 @@ impl SnapshotCache {
         Some(snap)
     }
 
-    fn peek(&self) -> Option<Snapshot> {
-        self.last_valid.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    fn mark_delivered(&self, snap: &Snapshot) {
+        *self.delivered.lock().unwrap_or_else(PoisonError::into_inner) = Some(snap.clone());
+    }
+
+    fn take_delivered(&self) -> Option<Snapshot> {
+        self.delivered.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
     fn clear(&self) {
@@ -149,7 +155,9 @@ impl ExtSink for ServerSink {
     }
 
     fn snapshot(&self) -> Option<Snapshot> {
-        self.cache.refresh_from_hub(&self.hub, &self.mods)
+        let snap = self.cache.refresh_from_hub(&self.hub, &self.mods)?;
+        self.cache.mark_delivered(&snap);
+        Some(snap)
     }
 
     fn publish_ui(
@@ -319,7 +327,7 @@ async fn run_event_bridge(
 
         // Semeia a linha de base com o snapshot já entregue no `Registered` para emitir `session.closed`
         // caso alguma sessão tenha fechado entre o registro e a primeira observação da ponte.
-        if let Some((s, g)) = cache.peek() {
+        if let Some((s, g)) = cache.take_delivered() {
             prev_sessions = s.into_iter().map(|item| (item.name.clone(), item)).collect();
             prev_groups = g.into_iter().map(|item| (item.id.clone(), item)).collect();
         }
