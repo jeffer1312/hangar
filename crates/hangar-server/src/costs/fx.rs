@@ -85,7 +85,8 @@ impl Fx {
 }
 
 fn fetch_online() -> Option<f64> {
-    // O runtime próprio fica fora de qualquer runtime que chamou a rota.
+    // O runtime próprio fica fora de qualquer runtime que chamou a rota; `http_client()` já
+    // compartilha o TLS e relê o proxy atual do sistema sem congelá-lo entre trocas de VPN.
     std::thread::Builder::new().name("usd-brl-http".into()).spawn(|| {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
         runtime.block_on(async {

@@ -502,8 +502,8 @@ impl AccountService {
         };
         // A rede roda sem o cache trancado: a leitura só do cache não espera as outras fontes.
         let mut readings = vec![];
-        // Clientes só quando há rede: a leitura só do cache roda a cada poll e montar um relê os
-        // certificados; montado a cada leitura, ele vê o proxy atual do sistema (registro no Windows).
+        // Clientes só quando há rede: a leitura só do cache roda a cada poll; montado a cada
+        // leitura de rede (barato com `shared_tls`), vê o proxy atual do sistema (registro no Windows).
         if !selected.is_empty() {
             let client = external_client(Duration::from_secs(8))?;
             let other_client = other::client()?;
@@ -821,6 +821,8 @@ impl AccountService {
 
 /// Cliente para os serviços de fora (cotas, OAuth): respeita o proxy do ambiente, como o
 /// `urllib` do Python fazia; quem só sai por proxy não pode perder cota nem login.
+/// Montado por leitura de rede (com TLS compartilhado em `hangar_core::net`) para enxergar
+/// mudanças de proxy do sistema no Windows/macOS sem reiniciar o servidor.
 pub(crate) fn external_client(timeout: Duration) -> Result<reqwest::Client, AccountError> {
     crate::http_client()
         .redirect(reqwest::redirect::Policy::none())

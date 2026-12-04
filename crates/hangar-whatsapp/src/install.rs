@@ -556,7 +556,7 @@ async fn switch(ctx: &Context, mode: Mode, old: &Installed, latest: &Release, at
         // Sem a cópia a nova não migrou e deixou o arquivo como estava: a anterior volta sobre ele.
         if switched && backup_failed(&ctx.paths.home, &new.binary).await {
             tracing::warn!(from = %old.tag, to = %new.tag, "whatsapp: a versão nova não gravou a cópia dos dados; voltando para a anterior");
-            let back = rollback(ctx, old, Failure::new("whatsapp_backup_failed", format!(
+            let back = rollback(ctx, &client, old, Failure::new("whatsapp_backup_failed", format!(
                 "{}; {} não conseguiu gravar a cópia dos dados antes de migrar (saída {BACKUP_FAILED_EXIT}) e não mexeu no messages.db",
                 failure.detail, new.tag))).await;
             discard_unless_kept(old, &new.binary, fetched, &back);
@@ -565,10 +565,10 @@ async fn switch(ctx: &Context, mode: Mode, old: &Installed, latest: &Release, at
         let source = restore_source(mode, &ctx.paths.data, file_schema, since);
         return Err(match after_failure(opened_after(switched, recorded_before, &ctx.paths.data, since), source,
             same_format(new_schema, file_schema)) {
-            AfterFailure::Restore(schema) => restore(ctx, old, &new, schema, fetched, since, failure).await,
+            AfterFailure::Restore(schema) => restore(ctx, &client, old, &new, schema, fetched, since, failure).await,
             AfterFailure::KeepNew => keep_new(&ctx.paths, &new, failure),
             AfterFailure::Rollback => {
-                let back = rollback(ctx, old, failure).await;
+                let back = rollback(ctx, &client, old, failure).await;
                 discard_unless_kept(old, &new.binary, fetched, &back);
                 back
             }
@@ -579,7 +579,7 @@ async fn switch(ctx: &Context, mode: Mode, old: &Installed, latest: &Release, at
         return Err(if opened_after(switched, recorded_before, &ctx.paths.data, since) {
             keep_new(&ctx.paths, &new, failure)
         } else {
-            rollback(ctx, old, failure).await
+            rollback(ctx, &client, old, failure).await
         });
     }
     if let Some(dir) = old.binary.parent().filter(|d| Some(*d) != new.binary.parent()) {
@@ -799,12 +799,11 @@ fn after_failure(opened: bool, source: Option<u32>, same_format: bool) -> AfterF
 
 /// Registra a anterior de novo, sobre dados que a nova não abriu, e espera ela responder: o gerenciador dar o
 /// serviço por iniciado não prova que ela subiu.
-async fn rollback(ctx: &Context, old: &Installed, failure: Failure) -> Failure {
-    let client = Client::new(ctx.paths.data.clone());
+async fn rollback(ctx: &Context, client: &Client, old: &Installed, failure: Failure) -> Failure {
     let before = client.claimed().map(|c| c.pid);
     let back = match service::register(&ctx.paths.home, &ctx.paths.service, &ctx.service(&old.binary)).await {
         Ok(()) => match release::check(&old.binary).await {
-            Ok(version) => wait_up(&client, &version, before, None).await,
+            Ok(version) => wait_up(client, &version, before, None).await,
             Err(e) => Err(e),
         },
         Err(e) => Err(Failure::from(e)),
@@ -847,7 +846,7 @@ fn still_sending(reply: &crate::client::Reply) -> bool {
 /// (registrar a anterior com a nova de pé deixaria ela abrir o banco migrado e sair com 3), a cópia vai para o
 /// lugar do `messages.db` e a anterior é registrada. Sem a parada confirmada ou com a troca dos arquivos falhando,
 /// fica o [`keep_new`]; na troca que falha, a nova sobe de novo ([`after_restore_failed`]). `fetched`: a nova foi baixada nesta chamada.
-async fn restore(ctx: &Context, old: &Installed, new: &Installed, schema: u32, fetched: bool, since: SystemTime, failure: Failure) -> Failure {
+async fn restore(ctx: &Context, client: &Client, old: &Installed, new: &Installed, schema: u32, fetched: bool, since: SystemTime, failure: Failure) -> Failure {
     let not_restored = |why: String| Failure { detail: format!("{}; a cópia dos dados não voltou: {why}", failure.detail), ..failure.clone() };
     // Conferido antes de parar: sem a anterior rodando, devolver a cópia não adianta.
     let version = match release::check(&old.binary).await {
@@ -865,10 +864,9 @@ async fn restore(ctx: &Context, old: &Installed, new: &Installed, schema: u32, f
             || service::set_autostart(&ctx.paths.home, &SERVICE, false)).await;
         return keep_new(&ctx.paths, new, not_restored(why));
     }
-    let client = Client::new(ctx.paths.data.clone());
     let before = client.claimed().map(|c| c.pid);
     let back = match service::register(&ctx.paths.home, &ctx.paths.service, &ctx.service(&old.binary)).await {
-        Ok(()) => wait_up(&client, &version, before, None).await,
+        Ok(()) => wait_up(client, &version, before, None).await,
         Err(e) => Err(Failure::from(e)),
     };
     match back {

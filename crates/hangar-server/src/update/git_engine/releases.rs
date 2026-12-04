@@ -41,15 +41,16 @@ impl HttpSource {
                 message: e.to_string(),
             })?;
         runtime.block_on(async {
-            let mut builder = reqwest::Client::builder().timeout(timeout);
+            // `http_client()` já compartilha o TLS e lê o proxy atual do sistema a cada download.
+            let mut builder = crate::http_client().timeout(timeout);
             if let Some(socket) = socket {
                 builder = builder.connect_timeout(socket).read_timeout(socket);
             }
-            let client = builder.build()
-                .map_err(|e| DownloadError { kind: "ValueError",
-                    status: None,
-                    message: e.to_string(),
-                })?;
+            let client = builder.build().map_err(|e| DownloadError {
+                kind: "ValueError",
+                status: None,
+                message: e.to_string(),
+            })?;
             let response = client.get(url).send().await.map_err(|e| DownloadError { kind: if e.is_timeout() && !e.is_connect() {"TimeoutError"} else {"URLError"},
                 status: None,
                 message: e.to_string(),
