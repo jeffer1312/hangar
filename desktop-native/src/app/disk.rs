@@ -58,6 +58,15 @@ fn project(cwd: &Path) -> Option<String> {
     Some(format!("{}-{hex}", slug(cwd.file_name()?.to_str()?)?))
 }
 
+/// Pasta do anexo no cofre: sessão que ainda espera o primeiro envio cai no nome dela, como no backend.
+fn upload_session_id(key: &SessionKey) -> Option<String> {
+    if key.jsonl.is_empty() || key.jsonl.starts_with("opening:") {
+        Some(key.name.clone())
+    } else {
+        session_id(&key.jsonl)
+    }
+}
+
 /// `_base`: `~/.hangar/uploads/<projeto>/<id da sessão>/`; sem transcript, o id é o nome da sessão.
 fn uploads_dir(home: &Path, cwd: &Path, id: &str) -> Option<PathBuf> {
     Some(home.join(".hangar").join("uploads").join(project(cwd)?).join(slug(id)?))
@@ -279,22 +288,25 @@ async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T, Failure> + 
 
 /// Onde os anexos de uma sessão são lidos e gravados. Local, também as imagens citadas e as do transcript vêm do disco.
 #[derive(Clone)]
-pub(super) enum Uploads { Local { dir: PathBuf, cwd: PathBuf, jsonl: PathBuf }, Remote }
+pub(super) enum Uploads { Local { dir: PathBuf, cwd: PathBuf, jsonl: PathBuf, use_api_list: bool }, Remote }
 
 impl Uploads {
     pub(super) async fn list(&self, api: &Api, name: &str) -> Result<Vec<UploadFile>, Failure> {
         match self {
-            Uploads::Local { dir, .. } => { let dir = dir.clone(); blocking(move || Ok(list(&dir))).await }
-            Uploads::Remote => api.uploads(name).await,
+            Uploads::Local { dir, use_api_list: false, .. } => { let dir = dir.clone(); blocking(move || Ok(list(&dir))).await }
+            Uploads::Local { use_api_list: true, .. } | Uploads::Remote => api.uploads(name).await,
         }
     }
 
     pub(super) async fn fetch(&self, api: &Api, name: &str, source: &Source) -> Result<Vec<u8>, Failure> {
-        let Uploads::Local { dir, cwd, jsonl } = self else { return api.fetch(name, source).await };
+        let Uploads::Local { dir, cwd, jsonl, .. } = self else { return api.fetch(name, source).await };
         let (dir, cwd, jsonl, local) = (dir.clone(), cwd.clone(), jsonl.clone(), source.clone());
         // `None`: não deu para ler daqui; o backend responde, com o erro dele se for o caso.
         let read = blocking(move || Ok(match local {
-            Source::Upload(file) => Some(read(&dir, &file)),
+            Source::Upload(file) => match read(&dir, &file) {
+                Err(error) if error.status == Some(404) => None,
+                other => Some(other),
+            },
             Source::Cited(path) => cited(&cwd, &path).map(|path| read_file(&path)),
             Source::Transcript(id, index) => transcript_image(&jsonl, &id, index).map(Ok),
             Source::Remote(_) | Source::Workspace(_) => None,
@@ -330,11 +342,15 @@ impl Uploads {
     pub(super) async fn download(&self, api: &Api, name: &str, source: &Source, target: PathBuf, report: impl FnMut(u64, Option<u64>) + Send)
         -> Result<Option<PathBuf>, crate::api::download::DownloadError> {
         enum Here { File(PathBuf), Bytes(Vec<u8>) }
-        let Uploads::Local { dir, cwd, jsonl } = self else { return api.download(name, source, target, report).await };
+        let Uploads::Local { dir, cwd, jsonl, .. } = self else { return api.download(name, source, target, report).await };
         let (dir, cwd, jsonl, local) = (dir.clone(), cwd.clone(), jsonl.clone(), source.clone());
         // `None`: não dá para ler daqui; o backend responde, com o erro dele se for o caso.
         let here = blocking(move || Ok(match local {
-            Source::Upload(file) => Some(resolve(&dir, &file).map(Here::File)),
+            Source::Upload(file) => match resolve(&dir, &file) {
+                Ok(path) => Some(Ok(Here::File(path))),
+                Err(error) if error.status == Some(404) => None,
+                Err(error) => Some(Err(error)),
+            },
             Source::Cited(path) => cited(&cwd, &path).map(|path| Ok(Here::File(path))),
             Source::Transcript(id, index) => transcript_image(&jsonl, &id, index).map(|bytes| Ok(Here::Bytes(bytes))),
             Source::Remote(_) | Source::Workspace(_) | Source::Memory(..) => None,
@@ -495,9 +511,19 @@ impl Hangar {
     /// Anexos da sessão aberta: da pasta desta máquina quando dá, senão pelo backend.
     pub(super) fn uploads_for(&self, key: &SessionKey) -> Uploads {
         let local = self.local_cwd(self.api_for(&key.server), &key.name).and_then(|(_, real)| {
-            let id = if key.jsonl.is_empty() { Some(key.name.clone()) } else { session_id(&key.jsonl) }?;
+            let id = upload_session_id(key)?;
             let dir = uploads_dir(&std::env::home_dir()?, &real, &id)?;
-            Some(Uploads::Local { dir, cwd: real, jsonl: PathBuf::from(&key.jsonl) })
+            let jsonl = if key.jsonl.starts_with("opening:") { PathBuf::new() } else { PathBuf::from(&key.jsonl) };
+            let open = self.selected.as_ref().filter(|s| s.name == key.name && self.session_server().as_deref() == Some(key.server.as_str()));
+            let provider = open
+                .or_else(|| self.sessions_of(&key.server).iter().find(|s| s.name == key.name))
+                .map(|s| s.provider.as_str());
+            // Antigravity e Kimi podem ter anexos pré-transcript na pasta do nome da sessão:
+            // o backend combina as duas pastas respeitando a janela do `Fallback`.
+            let use_api_list = !key.jsonl.starts_with("opening:")
+                && id != key.name
+                && matches!(provider, Some("antigravity" | "kimi"));
+            Some(Uploads::Local { dir, cwd: real, jsonl, use_api_list })
         });
         local.unwrap_or(Uploads::Remote)
     }
@@ -618,6 +644,8 @@ mod tests {
             Some("0199a1b2-c3d4-e5f6-a7b8-c9d0e1f2a3b4"));
         let agy = "/h/.gemini/antigravity-cli/brain/904fd70e-847b-49ed-9999-a13d7a4d9a98/.system_generated/logs/transcript_full.jsonl";
         assert_eq!(session_id(agy).as_deref(), Some("904fd70e-847b-49ed-9999-a13d7a4d9a98"));
+        let opening = super::SessionKey { server: "http://local".into(), name: "agy-nova".into(), jsonl: "opening:k:abc".into() };
+        assert_eq!(super::upload_session_id(&opening).as_deref(), Some("agy-nova"), "anexo antes do primeiro transcript vai para a pasta do nome");
         assert_eq!((safe_ext("foto.PNG").as_str(), safe_ext("x").as_str(), safe_ext("a.tar gz").as_str()), ("png", "bin", "tar20gz"));
     }
 
@@ -655,7 +683,7 @@ mod tests {
         std::fs::create_dir_all(cwd.join("out")).unwrap();
         std::fs::write(dir.join("1-a.pdf"), b"x").unwrap();
         std::fs::write(cwd.join("out/r.pdf"), b"x").unwrap();
-        let local = super::Uploads::Local { dir: dir.clone(), cwd: std::fs::canonicalize(&cwd).unwrap(), jsonl: PathBuf::new() };
+        let local = super::Uploads::Local { dir: dir.clone(), cwd: std::fs::canonicalize(&cwd).unwrap(), jsonl: PathBuf::new(), use_api_list: false };
         assert_eq!(local.local_path(&super::Source::Upload("1-a.pdf".into())), Some(std::fs::canonicalize(dir.join("1-a.pdf")).unwrap()));
         assert_eq!(local.local_path(&super::Source::Cited("out/r.pdf".into())), Some(std::fs::canonicalize(cwd.join("out/r.pdf")).unwrap()));
         assert_eq!(local.local_path(&super::Source::Upload("../repo/out/r.pdf".into())), None);

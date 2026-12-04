@@ -33,7 +33,9 @@ conversation_slot! {
     loading: bool,
     history_started: bool,
     history_installed: bool,
-    pending_chat: Vec<ChatUpdate>,
+    replace_on_history: bool,
+    replace_retry: u8,
+    pending_chat: Vec<(ChatUpdate, Instant)>,
     history_limit: usize,
     has_older: bool,
     error: Option<String>,
@@ -97,7 +99,7 @@ impl ConversationSlot {
     pub(super) fn new(session: SessionInfo, api: Option<Api>, composer: Entity<TextareaState>, window: &Window) -> Self {
         Self {
             selected: Some(session), open_api: api, chat: Chat::default(), chat_online: true, loading: true, history_started: true,
-            history_installed: false, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
+            history_installed: false, replace_on_history: false, replace_retry: 0, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
             list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, follow: Default::default(),
             row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(),
             expanded: HashSet::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
@@ -563,6 +565,14 @@ impl Hangar {
                         if let Some(preview)=self.tab_preview.as_mut().filter(|p|!p.loaded) {preview.error=Some(Hangar::fetch_failure(&error));}
                         self.with_tab_preview_slot(cx,|this,_|this.chat_online=false);
                     }
+                    Update::Frames(batch)=>{
+                        let applied=self.with_tab_preview_slot(cx,|this,cx|{
+                            let mut ok=true;
+                            for (event,data) in batch.frames { if !this.accept_chat_frame(&event,data,window,cx).0 {ok=false; break;} }
+                            ok
+                        }).unwrap_or(false);
+                        let _=batch.applied.send(applied);
+                    }
                     Update::Frame(frame)=>{
                         if frame.event=="reset" {self.reset_preview_history(window,cx);let _=frame.applied.send(true);}
                         else {
@@ -620,7 +630,7 @@ impl Hangar {
                         this.chat.merge_history(events);
                     }
                     (this.loading, this.history_installed) = (false, true);
-                    for update in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,window,cx);}
+                    for (update, _) in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,window,cx);}
                     this.sync_tab_preview_rows(cx);
                     // Página anterior chegou: a linha que estava no topo continua na tela.
                     if let Some(index) = anchor.and_then(|id| this.row_ids.iter().position(|row| *row == id)) {

@@ -46,6 +46,8 @@ pub struct ImportOptions {
     pub effort: Option<String>,
     pub permission_mode: String,
     pub collaboration_mode: String,
+    /// `model_context_window` veio do contexto estendido do Hangar, não do config.toml da pessoa.
+    pub extended_context: bool,
 }
 
 pub struct PreparedCodexThread {
@@ -222,7 +224,7 @@ pub async fn prepare_import(
         Err(err) if err.code == "session_transfer_model_capacity_unknown" => json!({}),
         Err(err) => return Err(err),
     };
-    let limits = resolve_limits(&raw, &config)?;
+    let limits = resolve_limits(&raw, &config, options.extended_context)?;
     let instructions =
         instruction_bytes(client, &started, &config, &raw, &options.cwd, &thread_id).await?;
     check_budget(&items, &limits, instructions)?;
@@ -284,7 +286,7 @@ fn digest(value: &[u8]) -> String {
         .collect()
 }
 
-fn resolve_limits(raw: &Value, config: &Value) -> Result<ModelLimits, TransferError> {
+fn resolve_limits(raw: &Value, config: &Value, extended: bool) -> Result<ModelLimits, TransferError> {
     fn positive(value: &Value) -> Result<u64, TransferError> {
         value.as_u64().filter(|n| *n > 0).ok_or_else(unknown)
     }
@@ -307,10 +309,12 @@ fn resolve_limits(raw: &Value, config: &Value) -> Result<ModelLimits, TransferEr
     }
     if !config["model_context_window"].is_null() {
         let configured = positive(&config["model_context_window"])?;
-        if !raw_window_missing && maximum.is_none() && configured > window {
-            return Err(unknown());
-        }
-        window = configured.min(maximum.unwrap_or(configured));
+        // Sem metadados do modelo, só a janela escrita no config.toml passa do fallback; o 1M do Hangar fica nele.
+        window = if raw_window_missing && !extended {
+            configured
+        } else {
+            configured.min(maximum.unwrap_or(window))
+        };
     }
     let percent = if raw["effective_context_window_percent"].is_null() {
         FALLBACK_EFFECTIVE_PCT
@@ -378,8 +382,15 @@ fn check_budget(
         + images as u128 * 10000
         + instructions as u128
         + (limits.context - limits.usable) as u128;
-    if estimate >= limits.usable.min(limits.compact) as u128 {
-        return Err(error("session_transfer_context_budget_exceeded"));
+    let available = limits.usable.min(limits.compact);
+    if estimate >= available as u128 {
+        let estimated = u64::try_from(estimate).unwrap_or(u64::MAX);
+        return Err(
+            error("session_transfer_context_budget_exceeded").with_params(json!({
+                "estimated": estimated,
+                "limit": available,
+            })),
+        );
     }
     Ok(())
 }
@@ -782,6 +793,7 @@ mod tests {
                 effort: Some("medium".into()),
                 permission_mode: "Ask for approval".into(),
                 collaboration_mode: "plan".into(),
+                extended_context: false,
             };
             let result = prepare_import(&mut probe, &options, &context).await;
             if ignores_mode {
@@ -810,7 +822,7 @@ mod tests {
     fn capacity_preserves_native_ceiling_and_reserves_continuation() {
         let raw = json!({"context_window":200000,"max_context_window":400000,
             "effective_context_window_percent":95,"input_modalities":["text","image"]});
-        let limits = resolve_limits(&raw, &json!({"model_context_window":100000})).unwrap();
+        let limits = resolve_limits(&raw, &json!({"model_context_window":100000}), false).unwrap();
         assert_eq!(
             (limits.context, limits.usable, limits.compact),
             (100000, 95000, 90000)
@@ -824,14 +836,33 @@ mod tests {
             .is_ok()
         );
         assert!(check_budget(&[], &limits, 85000).is_err());
+        let exceeded = check_budget(&[], &limits, 85000).unwrap_err();
+        assert_eq!(exceeded.code, "session_transfer_context_budget_exceeded");
+        assert_eq!(exceeded.params["estimated"], json!(90002));
+        assert_eq!(exceeded.params["limit"], json!(90000));
+        // 1M configurado no Hangar usa max_context_window do modelo e, sem teto extra, limita à janela dele.
+        let extended = resolve_limits(
+            &json!({"context_window": 500_000, "max_context_window": 872_000, "effective_context_window_percent": 95}),
+            &json!({"model_context_window": 1_000_000, "model_auto_compact_token_limit": 900_000}),
+            true,
+        )
+        .unwrap();
+        assert_eq!((extended.context, extended.usable, extended.compact), (872_000, 828_400, 784_800));
+        let capped = resolve_limits(
+            &json!({"context_window": 272_000, "effective_context_window_percent": 95}),
+            &json!({"model_context_window": 1_000_000, "model_auto_compact_token_limit": 900_000}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(capped.context, 272_000);
         for invalid in [json!(0), json!(-1), json!(true), json!(1.5)] {
-            assert!(resolve_limits(&raw, &json!({"model_context_window":invalid})).is_err());
+            assert!(resolve_limits(&raw, &json!({"model_context_window":invalid}), false).is_err());
         }
     }
 
     #[test]
     fn resolve_limits_falls_back_conservatively_when_model_metadata_is_missing() {
-        let limits = resolve_limits(&json!({}), &json!({}))
+        let limits = resolve_limits(&json!({}), &json!({}), false)
             .expect("modelo sem metadados no cache usa fallback conservador");
         assert_eq!(
             (limits.context, limits.usable, limits.compact),
@@ -850,16 +881,45 @@ mod tests {
             "session_transfer_model_media_unsupported"
         );
 
-        let configured = resolve_limits(&json!({}), &json!({"model_context_window": 200_000}))
+        let narrowed = resolve_limits(&json!({}), &json!({"model_context_window": 100_000}), false)
+            .expect("configuração menor que o fallback continua restringindo a janela");
+        assert_eq!(
+            (narrowed.context, narrowed.usable, narrowed.compact),
+            (100_000, 95_000, 90_000)
+        );
+
+        let configured = resolve_limits(&json!({}), &json!({"model_context_window": 200_000}), false)
             .expect("configuração explícita de janela continua válida no fallback");
         assert_eq!(
             (configured.context, configured.usable, configured.compact),
             (200_000, 190_000, 180_000)
         );
 
+        // Sem metadados do modelo no catálogo, o padrão de 1M não pode aprovar acima do fallback seguro de 128k.
+        let extended_without_meta = resolve_limits(
+            &json!({}),
+            &json!({"model_context_window": 1_000_000, "model_auto_compact_token_limit": 900_000}),
+            true,
+        )
+        .expect("padrão de 1M sem metadados cai no fallback conservador");
+        assert_eq!(
+            (
+                extended_without_meta.context,
+                extended_without_meta.usable,
+                extended_without_meta.compact
+            ),
+            (128_000, 121_600, 115_200)
+        );
+        assert_eq!(
+            check_budget(&[], &extended_without_meta, 115_000)
+                .unwrap_err()
+                .code,
+            "session_transfer_context_budget_exceeded"
+        );
+
         for invalid in [json!(0), json!(-1), json!(true), json!(1.5)] {
             assert_eq!(
-                resolve_limits(&json!({}), &json!({"model_context_window": invalid}))
+                resolve_limits(&json!({}), &json!({"model_context_window": invalid}), false)
                     .err()
                     .expect("configuração malformada continua recusada")
                     .code,
@@ -868,7 +928,8 @@ mod tests {
             assert_eq!(
                 resolve_limits(
                     &json!({}),
-                    &json!({"model_auto_compact_token_limit": invalid})
+                    &json!({"model_auto_compact_token_limit": invalid}),
+                    false,
                 )
                 .err()
                 .expect("limite de compactação malformado continua recusado")
@@ -917,6 +978,7 @@ mod tests {
             effort: Some("medium".into()),
             permission_mode: "Ask for approval".into(),
             collaboration_mode: "default".into(),
+            extended_context: false,
         };
         let prepared = prepare_import(&mut probe, &options, &context)
             .await

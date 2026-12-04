@@ -2427,6 +2427,9 @@ impl Engine {
             "turn/start" => {
                 // Mesmo tardia (prazo vencido), a aceitação comprova a entrada reservada.
                 if let Some(entry) = reserved_entry(&rpc) { self.finish_reservation(&entry); }
+                if !rpc.operation_id.is_empty() {
+                    effects.push(Effect::InputConsumed { operation_id: rpc.operation_id.clone() });
+                }
                 if rpc.state_revision == self.state_revision {
                     let response:wire::TurnStartResponse = self.decode_reply(&rpc.method,&result,effects);
                     self.turn_id = Some(response.turn.id).filter(|id|!id.is_empty()); self.in_progress = true; self.state_revision += 1;
@@ -2435,6 +2438,9 @@ impl Engine {
             }
             "turn/steer" => {
                 if let Some(entry) = reserved_entry(&rpc) { self.finish_reservation(&entry); }
+                if !rpc.operation_id.is_empty() {
+                    effects.push(Effect::InputConsumed { operation_id: rpc.operation_id.clone() });
+                }
                 if self.ready_async_answer_entry().is_some() { effects.push(Effect::WakeQueue); }
             }
             "thread/compact/start" => {
@@ -3129,5 +3135,33 @@ mod tests {
         assert_eq!(state.problema.as_deref(),Some("runtime_falhou"));
         assert_eq!(state.problema_detalhe.as_deref(),Some("erro_interacao_indisponivel · erro_interacao_desatualizada"));
         assert!(state.options.is_none() && state.codex_question.is_none() && state.interaction_id.is_none());
+    }
+
+    #[test]
+    fn accepted_turn_start_emits_input_consumed_before_rollout() {
+        let clock = ClockSample { monotonic_s: 10.0, epoch_s: 1.0 };
+        let mut engine = Engine::new(
+            json!({"name":"s","thread_id":"t","headless":true,"initialized":true,"ready":true,"cwd":"/w"}),
+            1,
+            clock,
+        );
+        let effects = engine.command(RuntimeCommand {
+            operation_id: "op-fast".into(),
+            kind: OperationKind::Input,
+            payload: json!({"text":"oi"}),
+        }, clock).unwrap();
+        let req_id = effects.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["method"] == "turn/start" => Some(frame["id"].clone()),
+            _ => None,
+        }).expect("turn/start enviado");
+        let reply = engine.apply(EngineInput::Line(json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"turn": {"id": "turn-1", "status": "inProgress"}}
+        })), ClockSample { monotonic_s: 10.1, epoch_s: 1.1 }).unwrap();
+        assert!(
+            reply.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-fast")),
+            "aceite de turn/start deve emitir InputConsumed imediatamente: {reply:?}"
+        );
     }
 }

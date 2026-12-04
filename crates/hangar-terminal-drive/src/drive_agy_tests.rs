@@ -476,3 +476,16 @@ async fn kimi_permissions_do_not_reopen_over_a_new_draft_after_selection() {
     assert_eq!(reply.disposition, RuntimeDisposition::Unknown);
     assert_eq!(io.keys(), ["/permission", "Enter", "Up", "Enter"]);
 }
+
+/// TUI do Antigravity sem prontidão/caixa de digitação adia sem digitar às cegas.
+#[tokio::test(start_paused = true)]
+async fn agy_prompt_defers_instead_of_typing_blindly_when_not_ready() {
+    let mut agy = target();
+    agy.provider = hangar_transcript::Provider::Antigravity;
+    let io = Screens::texts(&["Carregando Antigravity..."]);
+    let initial = OtherFrame { text: "Carregando Antigravity...".into(), typed: None, styled: None, editor: None };
+    let res = crate::drive::prompt(&agy, &io, "teste", Some(&initial)).await;
+    assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Deferred);
+    assert_eq!(res.code, "input_unavailable");
+    assert!(io.keys().is_empty(), "não deve digitar sem caixa de texto pronta");
+}

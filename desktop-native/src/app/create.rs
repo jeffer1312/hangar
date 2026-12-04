@@ -3878,7 +3878,7 @@ impl Hangar {
                         self.new_session = None;
                         window.close_dialog(cx);
                         if open {
-                            self.select_on(&request.target.server, session, window, cx);
+                            self.rebind_open_session(session, window, cx);
                             self.load_session_accounts(cx);
                             self.composer.update(cx, |input, cx| input.focus(window, cx));
                         }
@@ -3902,9 +3902,11 @@ impl Hangar {
     /// Onde o compositor guarda anexos: a sessão aberta ou, na tela sem sessão antes do Enviar, a conversa por nascer.
     /// Com a criação em voo não há onde pôr: o que já foi anexado segue com ela.
     pub(super) fn composer_key(&self) -> Option<SessionKey> {
-        // A conversa fechada aberta não anexa: os anexos sobem para uma sessão, e ela só existe depois do Enviar.
-        self.selected.as_ref().filter(|session| session.readable()).and_then(|_| self.selected_key())
-            .or_else(|| (self.new_chat_screen() && self.opening.is_none() && self.reopen.is_none()).then(new_chat_key))
+        composer_key_for(
+            self.selected.as_ref(),
+            self.session_server().as_deref(),
+            self.new_chat_screen() && self.opening.is_none() && self.reopen.is_none(),
+        )
     }
 
     /// A máquina escolhida nos chips da tela sem sessão, que é onde a conversa vai nascer.
@@ -4507,6 +4509,15 @@ mod worktree_tests {
     }
 }
 
+/// Onde o compositor guarda anexos: qualquer sessão que aceita mensagens (inclusive antes do primeiro transcript)
+/// ou, na tela sem sessão, a conversa por nascer.
+fn composer_key_for(selected: Option<&SessionInfo>, server: Option<&str>, new_chat_ready: bool) -> Option<SessionKey> {
+    if let Some(session) = selected {
+        return session.takes_messages().then(|| SessionKey::for_open_chat(server?, session)).flatten();
+    }
+    new_chat_ready.then(new_chat_key)
+}
+
 #[cfg(test)]
 mod account_group_tests {
     use super::{account_groups, HashMap};
@@ -4539,5 +4550,40 @@ mod account_group_tests {
         assert_eq!(order, ["codex", "chave", ""]);
         assert_eq!(groups[0].1, ["ChatGPT Pro", "jeffer1312"]);
         assert_eq!(groups[2].1, ["Alfa", "Zeta"]);
+    }
+
+    #[test]
+    fn composer_key_allows_attachments_before_first_message_in_antigravity_and_kimi() {
+        use crate::api::dto::SessionInfo;
+        use crate::delivery::SessionKey;
+        for provider in ["antigravity", "kimi"] {
+            let opening = SessionInfo {
+                name: format!("{provider}-nova"),
+                provider: provider.into(),
+                state: "idle".into(),
+                tracked: Some(false),
+                jsonl: None,
+                lifecycle_id: Some("k:life-1".into()),
+                ..Default::default()
+            };
+            assert!(opening.waiting_for_first_input(), "{provider} deve esperar primeira entrada");
+            let key = super::composer_key_for(Some(&opening), Some("http://local"), false);
+            assert_eq!(
+                key,
+                Some(SessionKey { server: "http://local".into(), name: opening.name.clone(), jsonl: "opening:k:life-1".into() }),
+                "{provider} deve aceitar anexos antes da primeira mensagem"
+            );
+        }
+        let read_only = SessionInfo {
+            name: "par".into(),
+            provider: "claude".into(),
+            state: "idle".into(),
+            tracked: Some(true),
+            jsonl: Some("/p/a.jsonl".into()),
+            guest_kind: Some("pair".into()),
+            ..Default::default()
+        };
+        assert_eq!(super::composer_key_for(Some(&read_only), Some("http://local"), false), None);
+        assert_eq!(super::composer_key_for(None, None, true), Some(super::new_chat_key()));
     }
 }

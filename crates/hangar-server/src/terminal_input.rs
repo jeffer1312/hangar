@@ -330,8 +330,8 @@ pub struct InputLimits {
 }
 impl Default for InputLimits {
     fn default() -> Self {
-        Self { settle: Duration::from_millis(150), literal_settle: Duration::from_millis(200),
-            multiline_settle: Duration::from_millis(500), slash_settle: Duration::from_millis(300),
+        Self { settle: Duration::from_millis(150), literal_settle: Duration::from_millis(35),
+            multiline_settle: Duration::from_millis(100), slash_settle: Duration::from_millis(300),
             proof_attempts: 40, ready_attempts: 80, cleanup_attempts: 20 }
     }
 }
@@ -709,6 +709,12 @@ impl TerminalDriver {
         Self::composer(&screen, &typed).ok().map(|draft| draft.is_empty())
     }
     async fn settle(&self) { tokio::time::sleep(self.limits.settle).await; }
+    /// Nas primeiras tentativas após escrever ou enviar, consulta mais depressa (50 ms) para não segurar
+    /// terminais responsivos, voltando ao `settle` cheio depois para preservar o orçamento em terminais lentos.
+    async fn poll_settle(&self, attempt: usize) {
+        let wait = if attempt <= 3 { self.limits.settle.min(Duration::from_millis(50)) } else { self.limits.settle };
+        tokio::time::sleep(wait).await;
+    }
     async fn key_inner(&self, key: &str) -> Result<(), IoFailure> { self.key_guarded(key, None).await }
     /// Tecla num menu respondido: a tela da conferência final, logo antes dela, ainda mostra `pane`.
     async fn menu_key(&self, key: &str, expected: Option<&ExpectedInteraction>, pane: Option<&Value>) -> Result<(), IoFailure> {
@@ -880,7 +886,7 @@ impl TerminalDriver {
         // entre as tentativas. A prova é a mesma: só o texto presente passa.
         let mut last_unread = None;
         for attempt in 0..self.limits.proof_attempts.max(1) {
-            if attempt > 0 { self.settle().await; }
+            if attempt > 0 { self.poll_settle(attempt).await; }
             match self.snapshot().await {
                 Ok(now) if now.proves(text, before) == Proof::Present => return true,
                 Ok(_) => last_unread = None,
@@ -902,7 +908,7 @@ impl TerminalDriver {
     async fn prove_filled(&self, text: &str, before: &ComposerSnapshot) -> bool {
         // O plugin já respondeu `Filled`: lê a tela na hora e só espera entre as tentativas.
         for attempt in 0..self.limits.proof_attempts.max(1) {
-            if attempt > 0 { self.settle().await; }
+            if attempt > 0 { self.poll_settle(attempt).await; }
             let Ok((screen, typed)) = self.composer_capture().await else { return false };
             match Self::composer(&screen, &typed) {
                 Ok(now) if now.proves(text, before) == Proof::Present => return true,
@@ -999,7 +1005,7 @@ impl TerminalDriver {
         // O Enter repetido ganha uma leitura a mais para a prova dele.
         while next < attempts + usize::from(resent) {
             let attempt = next; next += 1;
-            if attempt > 0 || slash { self.settle().await; }
+            if attempt > 0 || slash { if slash { self.settle().await; } else { self.poll_settle(attempt).await; } }
             // Antes do segundo Enter da barra: com os hooks rodando o composer ainda mostra o comando.
             if expected.is_none() && self.services.prompt_started(since, text).await.unwrap_or(false) {
                 return DeliveryResult::new(Disposition::Accepted, DeliveryStage::SubmitProof, "prompt_started");

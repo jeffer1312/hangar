@@ -10496,6 +10496,7 @@
   "native_session_transfer_unavailable": "The session must be idle, with no pending questions and an identified history.",
   "native_session_transfer_accounts_hint": "Select a Claude account to move the conversation or a Codex account to choose a model and effort before switching.",
   "session_transfer_context_budget_exceeded": "The transfer context does not fit the selected model’s available capacity. Choose another model.",
+  "session_transfer_context_budget_exceeded_detail": "The transfer context does not fit the selected model’s available capacity (needs ~{estimated} tokens; {limit} available). Choose another model.",
   "session_transfer_model_capacity_unknown": "The selected model’s context capacity could not be verified.",
   "session_transfer_model_media_unsupported": "The selected model does not support the images in this conversation.",
   "session_transfer_codex_version_unsupported": "The installed Codex version does not support this transfer.",
