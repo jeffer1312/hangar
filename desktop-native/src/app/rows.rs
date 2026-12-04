@@ -459,17 +459,46 @@ impl Hangar {
     /// Lista de tarefas do agente, no lugar das chamadas TaskCreate/TaskUpdate: anel de progresso, quanto falta
     /// e os passos. O passo em andamento mostra o que o agente diz que está fazendo.
     pub(super) fn render_tasks(&mut self, row: &str, tasks: &[Task], window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_tasks_card(row, None, None, false, tasks, window, cx)
+    }
+
+    /// Lista de tarefas publicada por um mod via contrato genérico `hangar:tasks:v1:`, usando o mesmo cartão nativo.
+    pub(super) fn render_plugin_tasks(&mut self, list: &crate::plugin_ui::PluginTaskList, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let row = format!("{PLUGIN_TASKS}{}", list.id);
+        let title = (!list.title.is_empty()).then_some(list.title.as_str());
+        let note = list.note.as_deref().map(|n| (n, list.is_alert()));
+        self.render_tasks_card(&row, title, note, list.is_error(), &list.tasks, window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_tasks_card(&mut self, row: &str, title: Option<&str>, note: Option<(&str, bool)>, status_error: bool,
+        tasks: &[Task], window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let done = tasks.iter().filter(|t| matches!(t.status, TaskStatus::Completed | TaskStatus::Skipped)).count();
         let left = tasks.len() - done;
-        let label = if left == 0 { tr("tasks_all_done") } else { counted("tasks_left", left) };
+        let count_label = if left == 0 { tr("tasks_all_done") } else { counted("tasks_left", left) };
         let minimized_key = format!("{row}#min");
         let minimized = self.expanded.contains(&minimized_key);
         let toggle_min = minimized_key.clone();
+        let ring_color = if status_error || tasks.iter().any(|t| t.status == TaskStatus::Failed) { theme::warning() }
+            else if left == 0 { theme::success() } else { theme::accent() };
+        let heading = match title {
+            Some(title) => div().flex_1().min_w_0().flex().items_center().gap(px(8.))
+                .child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title.to_owned()))
+                .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme::muted()).child(format!("· {count_label}")))
+                .when_some(note, |el, (note, alert)| el.child(div().min_w_0().truncate().text_size(px(12.5))
+                    .text_color(if alert { theme::warning() } else { theme::muted() }).child(format!("· {note}"))))
+                .into_any_element(),
+            None => div().flex_1().min_w_0().flex().items_center().gap(px(8.))
+                .child(div().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(count_label))
+                .when_some(note, |el, (note, alert)| el.child(div().min_w_0().truncate().text_size(px(12.5))
+                    .text_color(if alert { theme::warning() } else { theme::muted() }).child(format!("· {note}"))))
+                .into_any_element(),
+        };
         let header = div().flex().items_center().gap(px(10.))
             .child(ProgressCircle::new(SharedString::from(format!("{row}-ring"))).size(px(16.))
-                .color(if left == 0 { theme::success() } else { theme::accent() }).value(100. * done as f32 / tasks.len().max(1) as f32)
+                .color(ring_color).value(100. * done as f32 / tasks.len().max(1) as f32)
                 .accessibility_label(format!("{done}/{}", tasks.len())))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).child(label))
+            .child(heading)
             .child(Button::new(SharedString::from(format!("{row}-minimize"))).ghost().xsmall()
                 .icon(chrome::small_icon(if minimized { IconName::ChevronDown } else { IconName::Minus }, 14., theme::muted()))
                 .tooltip(tr(if minimized { "tasks_expand" } else { "tasks_minimize" }))
@@ -477,7 +506,8 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_min.clone(), cx))));
         let steps: Vec<AnyElement> = if minimized { Vec::new() } else { tasks.iter().map(|task| {
             // Identidade pela chave da tarefa, nunca pela posição: uma tarefa que sai não passa o estado aberto para a vizinha.
-            let key = format!("{row}#{}", task.key);
+            // Prefixo `step:` evita colisão com `{row}#min` caso um mod use `"id": "min"`.
+            let key = format!("{row}#step:{}", task.key);
             let open = self.expanded.contains(&key);
             // Em andamento gira, parado quando o sistema pede movimento reduzido.
             let glyph = match task.status {

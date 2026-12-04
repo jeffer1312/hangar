@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 
 use hangar_interactions::{InteractionBinding, InteractionKind, InteractionStore, InteractionTarget, plugin_target, plugin_semantic};
 use super::{PluginMode, PluginReply, PluginRequest, ServiceError};
@@ -12,6 +12,10 @@ use super::{PluginMode, PluginReply, PluginRequest, ServiceError};
 const POLL: Duration = Duration::from_secs(25);
 const NO_POLL: Duration = Duration::from_secs(5);
 const ALIVE: Duration = Duration::from_secs(35);
+/// Janela curta entre o fim de um `/pull` e o rearm seguinte do mesmo plugin.
+const REARM_GRACE: Duration = Duration::from_millis(500);
+/// Quanto o `publish` espera o próximo `/pull` quando o dono acabou de fechar o anterior.
+const REARM_WAIT: Duration = Duration::from_millis(300);
 /// Quanto o último `/pull` ainda prova a conversa, a mesma janela do estado recente.
 const PULL_PROOF: Duration = Duration::from_secs(90);
 const HOOK_ALIVE: Duration = Duration::from_secs(2);
@@ -92,6 +96,8 @@ struct Publication {
     handed: bool,
     poll_id: u64,
     deadline: Instant,
+    /// Instante (epoch s) em que o payload foi entregue ao waiter do `/pull`.
+    dispatched_at: f64,
 }
 struct Answer {
     receipt: Option<Receipt>,
@@ -117,6 +123,7 @@ struct Session {
     binding: InteractionBinding,
     owner: Option<Owner>,
     waiter: Option<Waiter>,
+    waiter_arrived: Arc<Notify>,
     heartbeat: Option<Instant>,
     publication: Option<Publication>,
     questions: BTreeMap<String, Question>,
@@ -136,6 +143,12 @@ struct Session {
     ended: Option<Instant>,
     /// Conversa que o plugin do mesmo processo passou a informar no `/pull` (`/clear`, `/resume`).
     reported: Option<String>,
+}
+
+/// O `session.end` vale contra o `/pull` que já tinha começado; um iniciado depois dele revive a conversa,
+/// o mesmo critério da prova (`proof`) e do `pull_status`.
+fn session_ended(s: &Session) -> bool {
+    s.ended.is_some_and(|ended| s.owner.as_ref().is_none_or(|owner| ended >= owner.pulled))
 }
 
 /// Ciclo de vida de um subagente, como o Claude Code o sinaliza ao plugin.
@@ -206,6 +219,7 @@ fn loaded_after(instance: &str, owner: &str) -> bool {
 }
 fn finish_session(session: Session) {
     if let Some(mut waiter) = session.waiter { let _ = waiter.send(json!({"text":null})); }
+    session.waiter_arrived.notify_waiters();
     if let Some(publication) = session.publication {
         publication.result.send_replace(Some(if publication.handed { PluginReply::Unknown } else { PluginReply::NotWritten }));
     }
@@ -229,6 +243,7 @@ impl Store {
         }
         if let Some(old) = memory.sessions.remove(&binding.key) { finish_session(old); }
         memory.sessions.insert(binding.key.clone(), Session { binding: binding.clone(), owner: None, waiter: None,
+            waiter_arrived: Arc::new(Notify::new()),
             heartbeat: None, publication: None, questions: BTreeMap::new(), closed: HashMap::new(), state: None, state_revision: 0, suggestion: String::new(), plan: None,
             agents: HashMap::new(), agent_waits: HashMap::new(), agent_late: VecDeque::new(), agent_outbox: VecDeque::new(), agent_next: 0, ended: None, reported: None });
         self.notify(&binding.key);
@@ -250,6 +265,7 @@ impl Store {
         memory.stopping = true;
         for session in memory.sessions.values_mut() {
             if let Some(mut waiter) = session.waiter.take() { let _ = waiter.send(json!({"text":null})); }
+            session.waiter_arrived.notify_waiters();
             for question in session.questions.values_mut() {
                 if let Some(mut waiter) = question.waiter.take() { let _ = waiter.send(json!({"answers":null})); }
             }
@@ -267,6 +283,7 @@ impl Store {
             if !agents_only && let Some(sid) = pull.session_id.filter(|sid| !sid.is_empty() && sid.len() <= 128 && sid.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
                 && let Ok(s) = session(&mut memory, binding) && s.reported.as_deref() != Some(sid.as_str()) {
                 s.reported = Some(sid);
+                s.waiter_arrived.notify_waiters();
                 self.notify(&binding.key);
             }
             return Err(ServiceError("plugin_conversation_mismatch"));
@@ -299,6 +316,7 @@ impl Store {
         let (sender, receiver) = oneshot::channel();
         s.waiter = Some(Waiter { id, sender: Some(sender) });
         s.heartbeat = Some(now);
+        s.waiter_arrived.notify_waiters();
         self.notify(&binding.key);
         Ok(Poll { guard: Some(PollGuard { store: self, binding: binding.clone(), request_id: None, id, handed: false }),
             receiver: Some(receiver), ready: None, timeout: POLL, pause: Duration::ZERO })
@@ -449,36 +467,104 @@ impl Store {
         Ok(())
     }
 
-    pub async fn publish(&self, binding: &InteractionBinding, request: PluginRequest) -> Result<PluginReply, ServiceError> {
-        let (result, deadline) = {
-            let mut memory = self.memory.lock().map_err(|_| unavailable())?;
-            let stopping = memory.stopping;
-            let s = session(&mut memory, binding)?;
-            if s.publication.as_ref().is_some_and(|p| p.mode == PluginMode::Focus && Instant::now() >= p.deadline) {
-                s.publication = None;
-            }
-            if let Some(p) = &s.publication {
-                if p.receipt.publication_id == request.id { (p.result.subscribe(), p.deadline) }
-                else { return Ok(PluginReply::Unknown); }
-            } else {
-                if stopping || s.waiter.is_none() { return Ok(PluginReply::Unavailable); }
-                if s.owner.as_ref().is_none_or(|o| !o.modes.contains("receipt_v2") || request.mode == PluginMode::Focus && !o.modes.contains("focus")) {
-                    return Ok(PluginReply::NotWritten);
+    /// Aguarda brevemente o próximo `/pull` quando o dono acabou de encerrar ou consumir o anterior.
+    /// Devolve `Ok(true)` quando há waiter pronto (ou publicação já ativa) e `Ok(false)` sem waiter elegível.
+    pub async fn wait_for_waiter(&self, binding: &InteractionBinding, mode: &PluginMode) -> Result<bool, ServiceError> {
+        let rearm_deadline = tokio::time::Instant::now() + REARM_WAIT;
+        loop {
+            let waiting = {
+                let mut memory = self.memory.lock().map_err(|_| unavailable())?;
+                let stopping = memory.stopping;
+                let s = session(&mut memory, binding)?;
+                if s.publication.is_some() { return Ok(true); }
+                if stopping || session_ended(s) || s.reported.is_some() { return Ok(false); }
+                if s.waiter.as_ref().is_some_and(|w| w.sender.is_some()) { return Ok(true); }
+                let can_rearm = !session_ended(s)
+                    && s.reported.is_none()
+                    && s.owner.as_ref().is_some_and(|o| {
+                        o.seen.elapsed() < REARM_GRACE
+                            && o.modes.contains("receipt_v2")
+                            && (*mode != PluginMode::Focus || o.modes.contains("focus"))
+                    });
+                if can_rearm && tokio::time::Instant::now() < rearm_deadline {
+                    let mut notified = Box::pin(Arc::clone(&s.waiter_arrived).notified_owned());
+                    notified.as_mut().enable();
+                    notified
+                } else {
+                    return Ok(false);
                 }
-                let receipt = Receipt { publication_id: request.id, generation: binding.generation, session_id: binding.conversation.clone() };
-                let payload = json!({"text":request.text,"modo":request.mode,"publication_id":receipt.publication_id,
-                    "generation":receipt.generation,"session_id":receipt.session_id});
-                let deadline = Instant::now() + if request.mode == PluginMode::Focus { FOCUS } else { PUBLISH };
-                let (result, rx) = watch::channel(None);
-                let waiter = s.waiter.as_mut().ok_or_else(unavailable)?;
-                if !waiter.send(payload) { return Ok(PluginReply::NotWritten); }
-                s.publication = Some(Publication { receipt, mode: request.mode, result, deadline, handed: false, poll_id: waiter.id });
-                (rx, deadline)
+            };
+            if tokio::time::timeout_at(rearm_deadline, waiting).await.is_err() {
+                return Ok(false);
+            }
+        }
+    }
+
+    /// Instante (epoch s) do handoff efetivo desta publicação ao `/pull`; `None` enquanto espera rearm ou após sair.
+    pub fn publication_dispatched_at(&self, binding: &InteractionBinding, publication_id: &str) -> Result<Option<f64>, ServiceError> {
+        let mut memory = self.memory.lock().map_err(|_| unavailable())?;
+        let s = session(&mut memory, binding)?;
+        Ok(s.publication.as_ref().filter(|p| p.receipt.publication_id == publication_id).map(|p| p.dispatched_at))
+    }
+
+    pub async fn publish(&self, binding: &InteractionBinding, request: PluginRequest) -> Result<PluginReply, ServiceError> {
+        let rearm_deadline = tokio::time::Instant::now() + REARM_WAIT;
+        let (result, deadline) = loop {
+            let waiting = {
+                let mut memory = self.memory.lock().map_err(|_| unavailable())?;
+                let stopping = memory.stopping;
+                let s = session(&mut memory, binding)?;
+                if s.publication.as_ref().is_some_and(|p| p.mode == PluginMode::Focus && Instant::now() >= p.deadline) {
+                    s.publication = None;
+                }
+                if let Some(p) = &s.publication {
+                    if p.receipt.publication_id == request.id { break (p.result.subscribe(), p.deadline); }
+                    else { return Ok(PluginReply::Unknown); }
+                }
+                if stopping || session_ended(s) || s.reported.is_some() { return Ok(PluginReply::Unavailable); }
+                if s.waiter.as_ref().is_none_or(|w| w.sender.is_none()) {
+                    // O plugin fecha e reabre o `/pull` logo em seguida; dentro de `REARM_GRACE`, espera a
+                    // reconexão em vez de cair no teclado (inclusive quando `send_agent`/`stop_task` consumiu o canal).
+                    let can_rearm = !session_ended(s)
+                        && s.reported.is_none()
+                        && s.owner.as_ref().is_some_and(|o| {
+                            o.seen.elapsed() < REARM_GRACE
+                                && o.modes.contains("receipt_v2")
+                                && (request.mode != PluginMode::Focus || o.modes.contains("focus"))
+                        });
+                    if can_rearm && tokio::time::Instant::now() < rearm_deadline {
+                        let mut notified = Box::pin(Arc::clone(&s.waiter_arrived).notified_owned());
+                        notified.as_mut().enable();
+                        notified
+                    } else {
+                        return Ok(PluginReply::Unavailable);
+                    }
+                } else {
+                    if s.owner.as_ref().is_none_or(|o| !o.modes.contains("receipt_v2") || request.mode == PluginMode::Focus && !o.modes.contains("focus")) {
+                        return Ok(PluginReply::NotWritten);
+                    }
+                    let receipt = Receipt { publication_id: request.id, generation: binding.generation, session_id: binding.conversation.clone() };
+                    let payload = json!({"text":request.text,"modo":request.mode,"publication_id":receipt.publication_id,
+                        "generation":receipt.generation,"session_id":receipt.session_id});
+                    let deadline = Instant::now() + if request.mode == PluginMode::Focus { FOCUS } else { PUBLISH };
+                    let (result, rx) = watch::channel(None);
+                    let waiter = s.waiter.as_mut().ok_or_else(unavailable)?;
+                    if !waiter.send(payload) { return Ok(PluginReply::NotWritten); }
+                    let dispatched_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0.0, |d| (d.as_millis() as f64) / 1000.0);
+                    s.publication = Some(Publication { receipt, mode: request.mode, result, deadline, handed: false, poll_id: waiter.id, dispatched_at });
+                    break (rx, deadline);
+                }
+            };
+            if tokio::time::timeout_at(rearm_deadline, waiting).await.is_err() {
+                return Ok(PluginReply::Unavailable);
             }
         };
         let reply = wait_result(result, deadline).await;
-        let mut memory = self.memory.lock().map_err(|_| unavailable())?;
-        if let Ok(s) = session(&mut memory, binding)
+        // Limpeza pós-espera só serve para `Focus`; nunca pode converter uma resposta já entregue em `Err`.
+        if let Ok(mut memory) = self.memory.lock()
+            && let Ok(s) = session(&mut memory, binding)
             && s.publication.as_ref().is_some_and(|p| p.deadline == deadline && p.mode == PluginMode::Focus) {
             s.publication = None;
         }
@@ -577,7 +663,10 @@ impl Store {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
         let s = session(&mut memory, binding)?;
         if state == "working" { s.suggestion.clear(); }
-        if state == "fim" { s.ended = Some(now); }
+        if state == "fim" {
+            s.ended = Some(now);
+            s.waiter_arrived.notify_waiters();
+        }
         s.state = Some((now, state, reason));
         s.state_revision += 1;
         self.notify(&binding.key);
@@ -665,7 +754,13 @@ impl Store {
             let payload = json!({"text":null,"agent_message":{"id":id,"to":agent_id,"text":text}});
             let (sender, receiver) = oneshot::channel();
             s.agent_waits.insert(id.clone(), (agent_id.to_owned(), sender));
-            if !s.waiter.as_mut().is_some_and(|w| w.send(payload.clone())) { s.agent_outbox.push_back((id.clone(), payload, Instant::now())); }
+            if s.waiter.as_mut().is_some_and(|w| w.send(payload.clone())) {
+                let now = Instant::now();
+                s.heartbeat = Some(now);
+                if let Some(owner) = &mut s.owner { owner.seen = now; }
+            } else {
+                s.agent_outbox.push_back((id.clone(), payload, Instant::now()));
+            }
             (id, receiver)
         };
         let reply = tokio::time::timeout(AGENT_SEND, receiver).await;
@@ -689,7 +784,12 @@ impl Store {
         let s = session(&mut memory, binding)?;
         let payload = json!({"text":null,"stop_task":{"task_id":task_id}});
         s.agent_outbox.retain(|(queued, ..)| queued != task_id);
-        if !s.waiter.as_mut().is_some_and(|w| w.send(payload.clone())) { s.agent_outbox.push_back((task_id.to_owned(), payload, now)); }
+        if s.waiter.as_mut().is_some_and(|w| w.send(payload.clone())) {
+            s.heartbeat = Some(now);
+            if let Some(owner) = &mut s.owner { owner.seen = now; }
+        } else {
+            s.agent_outbox.push_back((task_id.to_owned(), payload, now));
+        }
         Ok(TaskStop::Queued)
     }
     pub fn agent_sent(&self, binding: &InteractionBinding, id: &str, delivered: bool, reason: Option<String>, attempted_at: Option<i64>) -> Result<(), ServiceError> {
@@ -734,8 +834,13 @@ impl Store {
             let mut value = serde_json::to_value(q).expect("campos serializáveis");
             value["seen_age_ms"] = json!(age(s.questions[&q.id].seen)); value
         }) } else { None };
+        let waiter_open = s.waiter.as_ref().is_some_and(|w| w.sender.is_some());
+        let waiter_recent = !waiter_open
+            && !session_ended(s)
+            && s.reported.is_none()
+            && s.owner.as_ref().is_some_and(|o| now.saturating_duration_since(o.seen) < REARM_GRACE);
         Ok(json!({"plugin_state":s.state.as_ref().map(|(at,state,reason)| json!({"state":state,"reason":reason,"age_ms":age(*at)})),
-            "waiter_open":s.waiter.is_some(),"heartbeat_age_ms":s.heartbeat.map(age),"question":question,
+            "waiter_open":waiter_open,"waiter_recent":waiter_recent,"heartbeat_age_ms":s.heartbeat.map(age),"question":question,
             "questions":questions,"suggestion":s.suggestion,
             "owner_instance":s.owner.as_ref().map(|owner| &owner.instance),
             "declared_modes":s.owner.as_ref().map(|owner| { let mut modes:Vec<_>=owner.modes.iter().collect();modes.sort();modes }).unwrap_or_default()}))
@@ -1495,6 +1600,104 @@ mod tests {
         let (store, binding) = setup();
         assert_eq!(store.record_agent(&binding, "a1", AgentState::Finished, Some(i64::MAX)).unwrap_err().0, "plugin_body_invalid");
         assert!(store.agent_lives(&binding).unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pull_started_after_the_end_receives_the_publication() {
+        let (store, binding) = setup();
+        let start = Instant::now();
+        drop(store.begin_pull(&binding, pull("i"), start).unwrap());
+        store.record_state(&binding, "fim".into(), None, start + Duration::from_millis(1)).unwrap();
+        let revived = store.begin_pull(&binding, pull("i"), start + Duration::from_millis(2)).unwrap();
+        assert_eq!(store.facts(&binding, start + Duration::from_millis(2)).unwrap()["waiter_open"], true);
+        let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
+        assert!(publish.as_mut().now_or_never().is_none(), "o `/pull` iniciado depois do fim recebe a publicação");
+        assert_eq!(revived.wait().await["publication_id"], "publication-1");
+        store.acknowledge(&binding, Some(&receipt()), PluginMode::User, true).unwrap();
+        assert_eq!(publish.await.unwrap(), PluginReply::Accepted);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn publish_waits_for_rearming_pull_within_grace_window_and_times_out_otherwise() {
+        let (store, binding) = setup();
+        let now = Instant::now();
+        // O plugin fechou o `/pull` anterior há pouco: `waiter_recent` fica verdadeiro durante a janela.
+        drop(store.begin_pull(&binding, pull("i"), now).unwrap());
+        let after = Instant::now();
+        assert_eq!(store.facts(&binding, after).unwrap()["waiter_open"], false);
+        assert_eq!(store.facts(&binding, after).unwrap()["waiter_recent"], true);
+        assert_eq!(store.facts(&binding, after + REARM_GRACE).unwrap()["waiter_recent"], false);
+
+        // `publish` espera o próximo `/pull` reconectar e entrega nele assim que chega.
+        let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
+        assert!(publish.as_mut().now_or_never().is_none(), "espera o rearm em vez de devolver Unavailable");
+        let rearmed = store.begin_pull(&binding, pull("i"), Instant::now()).unwrap();
+        assert!(publish.as_mut().now_or_never().is_none());
+        assert_eq!(rearmed.wait().await["publication_id"], "publication-1");
+        store.acknowledge(&binding, Some(&receipt()), PluginMode::User, true).unwrap();
+        assert_eq!(publish.await.unwrap(), PluginReply::Accepted);
+
+        // Sem novo `/pull` até o fim da janela de espera, volta `Unavailable` (cai no fallback).
+        let reply = store.publish(&binding, PluginRequest { id: "publication-2".into(), ..request(PluginMode::User) }).await.unwrap();
+        assert_eq!(reply, PluginReply::Unavailable);
+
+        // Depois de `session.end` (`fim`), não espera nem marca `waiter_recent`.
+        store.record_state(&binding, "fim".into(), None, Instant::now()).unwrap();
+        assert_eq!(store.facts(&binding, Instant::now()).unwrap()["waiter_recent"], false);
+        assert_eq!(store.publish(&binding, PluginRequest { id: "publication-3".into(), ..request(PluginMode::User) }).await.unwrap(), PluginReply::Unavailable);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn publish_wakes_on_conversation_change_and_waits_after_consumed_waiter() {
+        // 1) Quando `send_agent` consome o sender de um `/pull` aberto há mais de `REARM_GRACE` antes do drop do PollGuard,
+        // `owner.seen` é atualizado no consumo: `facts()` marca `waiter_recent: true` e `publish` espera o rearm.
+        let (store, binding) = setup();
+        let old_start = Instant::now() - REARM_GRACE - Duration::from_secs(1);
+        let poll = store.begin_pull(&binding, agent_pull(), old_start).unwrap();
+        let mut agent_send = Box::pin(store.send_agent(&binding, "a1", "olá"));
+        assert!(agent_send.as_mut().now_or_never().is_none());
+        let facts = store.facts(&binding, Instant::now()).unwrap();
+        assert_eq!((&facts["waiter_open"], &facts["waiter_recent"]), (&json!(false), &json!(true)));
+        let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
+        assert!(publish.as_mut().now_or_never().is_none(), "espera o rearm depois de o waiter ter sido consumido");
+        drop(poll);
+        let rearmed = store.begin_pull(&binding, agent_pull(), Instant::now()).unwrap();
+        assert!(publish.as_mut().now_or_never().is_none());
+        assert!(store.publication_dispatched_at(&binding, "publication-1").unwrap().is_some());
+        assert_eq!(rearmed.wait().await["publication_id"], "publication-1");
+        store.acknowledge(&binding, Some(&receipt()), PluginMode::User, true).unwrap();
+        assert_eq!(publish.await.unwrap(), PluginReply::Accepted);
+        drop(agent_send);
+
+        // 2) Se o plugin informa outra conversa (`/clear`, `/resume`), `waiter_recent` desliga e o `publish` acorda na hora sem avançar o relógio.
+        let (store, binding) = setup();
+        drop(store.begin_pull(&binding, pull("i"), Instant::now()).unwrap());
+        let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
+        assert!(publish.as_mut().now_or_never().is_none());
+        let mut switched = pull("i");
+        switched.session_id = Some("sid-nova".into());
+        assert!(store.begin_pull(&binding, switched, Instant::now()).is_err());
+        assert_eq!(store.facts(&binding, Instant::now()).unwrap()["waiter_recent"], false);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            publish.as_mut().now_or_never().expect("publish desperta na mudança de conversa sem esperar timeout").unwrap(),
+            PluginReply::Unavailable,
+        );
+
+        // 3) Se `record_state("fim")` encerra a conversa depois de o `/pull` rearmar o sender, `publish` bloqueia o handoff.
+        let (store, binding) = setup();
+        drop(store.begin_pull(&binding, pull("i"), Instant::now()).unwrap());
+        let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
+        assert!(publish.as_mut().now_or_never().is_none());
+        let rearmed = store.begin_pull(&binding, pull("i"), Instant::now()).unwrap();
+        store.record_state(&binding, "fim".into(), None, Instant::now()).unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            publish.as_mut().now_or_never().expect("publish recusa após fim sem entregar ao waiter").unwrap(),
+            PluginReply::Unavailable,
+        );
+        assert!(store.publication_dispatched_at(&binding, "publication-1").unwrap().is_none());
+        drop(rearmed);
     }
 }
 

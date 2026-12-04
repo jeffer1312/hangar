@@ -14,7 +14,7 @@ use crate::interactions::InteractionBinding;
 use crate::mods::bridge::{machine_key_ok, mint_keyed, session_token_ok};
 use super::{AgentState, Ask, PermissionGate, PluginMode, Pull, Receipt, ServiceError, Store};
 
-/// Curto o bastante para a troca chegar ao app logo; o plugin rearma o `/pull` em 50 ms, então não gira em laço.
+/// Curto o bastante para a troca chegar ao app logo; o plugin rearma o `/pull` após `REARM_MS`, sem girar em laço.
 const MIRROR_MISSING_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub type SourceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ServiceError>> + Send + 'a>>;
