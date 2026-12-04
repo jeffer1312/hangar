@@ -225,6 +225,8 @@ const LIVE_REVEAL_WINDOW: f64 = 30.;
 const LOADING_SWEEP: Duration = Duration::from_millis(1400);
 /// Quanto "Enviando…" espera o turno começar depois da entrega; passou disso, a sessão não vai trabalhar.
 const SENT_BRIDGE: Duration = Duration::from_secs(5);
+/// Prazo máximo para segurar `queued-…` após `queue_confirmed` esperando o `user_msg` real do transcript.
+const QUEUE_CONFIRM_HOLD: Duration = Duration::from_millis(1200);
 const COLUMN: f32 = 780.;
 /// Abrir a sessão pede só a cauda que enche a tela: o backend lê o transcript de trás para a frente, e a janela
 /// inteira (`HISTORY_PAGE`) custa muito mais em transcript grande. Ela vem logo depois, por baixo.
@@ -3130,7 +3132,12 @@ impl Hangar {
             }).detach();
         }
         if result.is_ok() {
-            if !consumed { self.bridge_sending(key.clone(), cx); }
+            if !consumed {
+                self.bridge_sending(key.clone(), cx);
+                if let Some(token) = self.delivery.echo_bridge_token(&key) {
+                    self.bridge_echo(key.clone(), token, cx);
+                }
+            }
             self.offer_tip("history");
         }
         self.sync_working_row(cx);
@@ -3206,7 +3213,7 @@ impl Hangar {
                     }
                 }
                 // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
-                if moved_uploads || self.delivery.pending(&from) {
+                if moved_uploads || self.delivery.pending(&from) || self.delivery.awaiting_echo(&from).is_some() {
                     self.delivery.rekey(&from, &to);
                 }
             }
@@ -3670,10 +3677,21 @@ impl Hangar {
                 if self.chat.events.iter().any(|known| known.id == event.id) { self.chat.apply(event); }
             }
             ChatUpdate::Message(event) => {
-                self.confirm_chat_message(&event, window, cx);
+                // `queue_confirmed` sem bolha `queued-…` prévia na tela não deve encerrar `awaiting_echo`
+                // antes de o `user_msg` real do transcript chegar.
+                if event.queued_confirmed != Some(true) || self.chat.position(&event.id).is_some() {
+                    self.confirm_chat_message(&event, window, cx);
+                }
                 // O primeiro pedido feito com a conversa aberta também vale para a sugestão de nome.
                 let asked = event.kind == "user_msg" && !event.queued();
-                self.chat.apply(event);
+                if event.queued_confirmed == Some(true) {
+                    let id = event.id.clone();
+                    if self.chat.defer_confirmed(event) {
+                        self.defer_queue_confirm(id, cx);
+                    }
+                } else {
+                    self.chat.apply(event);
+                }
                 if asked && self.history_installed {
                     self.request_name_and_description(true);
                 }
@@ -3949,6 +3967,36 @@ impl Hangar {
                     this.clear_visible_preview();
                     this.sync_rows(cx);
                     cx.notify();
+                });
+            }
+        }).detach();
+    }
+
+    fn defer_queue_confirm(&mut self, id: String, cx: &mut Context<Self>) {
+        let (connection, selection) = (self.connection, self.selection);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(QUEUE_CONFIRM_HOLD).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    if this.connection != connection || this.selection != selection { return; }
+                    if this.chat.finish_confirmed(&id) {
+                        this.sync_rows(cx);
+                        this.redraw(panes::Area::Conversation, cx);
+                    }
+                });
+            }
+        }).detach();
+    }
+
+    fn bridge_echo(&mut self, key: SessionKey, token: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SENT_BRIDGE).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    let key = this.delivery.current(key);
+                    if this.delivery.end_echo_bridge(&key, token) {
+                        this.redraw(panes::Area::Bottom, cx);
+                    }
                 });
             }
         }).detach();
@@ -9364,7 +9412,8 @@ fn prepare_detail(full: String) -> Prepared {
 /// A bolha entregue sem prova que segura a fila: o servidor aceita descartá-la (desiste e tira).
 fn holds_queue(event: &ChatEvent, problem: Option<&str>) -> bool {
     matches!(problem, Some("terminal_input_delivery_unproved" | "terminal_input_delivery_composer_busy"))
-        && event.queued() && event.queued_consumed != Some(true) && event.queued_delivered == Some(true) && event.desistiu != Some(true)
+        && event.queued() && event.queued_consumed != Some(true) && event.queued_confirmed != Some(true)
+        && event.queued_delivered == Some(true) && event.desistiu != Some(true)
 }
 
 /// Descartar tira a entrada, não o texto do campo do terminal: com texto lá, um Enter depois o mandaria como
@@ -9406,7 +9455,7 @@ fn message_delivery_note(event: &ChatEvent, problem: Option<&str>) -> (Option<St
         warning = true;
     } else if crate::queue_panel::conversation_waiting(event) {
         // Mostrado no bloco `waiting` dedicado ("Na conversa · Enviar agora").
-    } else if event.queued() && event.queued_consumed != Some(true) {
+    } else if event.queued() && event.queued_consumed != Some(true) && event.queued_confirmed != Some(true) {
         notes.push(tr(if event.queued_delivered == Some(true) { "delivering" } else { "queued" }));
     }
     if event.is_error == Some(true) {
@@ -10144,11 +10193,16 @@ impl Hangar {
             })
         });
         let stop_note = selected_key.as_ref().and_then(|key| self.stop_feedback.get(key)).cloned();
-        // O que saiu do campo e o backend ainda não respondeu fica à vista, apagado, até virar mensagem da conversa.
-        let outgoing: Vec<SharedString> = selected_key.as_ref()
+        // O que saiu do campo e o backend ainda não respondeu (ou respondeu antes do primeiro SSE) fica à vista até virar mensagem da conversa.
+        let outgoing: Vec<SharedString> = selected_key.as_ref().map(|key| {
+            let panel = self.chat.queue_panel();
+            let in_panel = panel.entries.iter().any(|entry| self.delivery.awaiting_echo_matches_entry(key, &entry.text));
+            let bridged = (!in_panel).then(|| self.delivery.awaiting_echo(key)).flatten();
             // O envio que a cópia em viagem já mostra não ganha a bolha apagada: ela empurraria a conversa por um quadro.
-            .map(|key| self.delivery.outgoing(key).into_iter().filter(|text| !self.send_carries(text))
-                .map(|text| SharedString::from(text.to_owned())).collect()).unwrap_or_default();
+            bridged.into_iter().chain(self.delivery.outgoing(key))
+                .filter(|text| !self.send_carries(text))
+                .map(|text| SharedString::from(text.to_owned())).collect()
+        }).unwrap_or_default();
         let prethread_open = self.prethread_key().is_some();
         // Passando do teto, o que não encolhe sai por cima: o compositor, embaixo, fica sempre à vista.
         let mut content = div().w_full().min_h_0().flex().flex_col().justify_end();

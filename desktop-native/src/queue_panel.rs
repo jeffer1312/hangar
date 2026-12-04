@@ -35,6 +35,7 @@ pub fn removed(data: &Value) -> Vec<String> {
 /// Porta de `waitsInQueue` (core): no Codex e sem terminal (`process`) a fila é do processo, entregue não espera mais.
 pub fn waits_in_queue(e: &ChatEvent, process: bool) -> bool {
     e.kind == "user_msg" && e.queued() && e.desistiu != Some(true) && e.queued_consumed != Some(true)
+        && e.queued_confirmed != Some(true)
         && !(process && e.queued_delivered == Some(true))
 }
 

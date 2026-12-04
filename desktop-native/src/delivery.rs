@@ -63,6 +63,8 @@ struct SendRecord {
     /// Com anexo é a legenda; o `text` leva também os caminhos.
     field: Option<String>,
     history: Option<String>,
+    /// Token monotônico da ponte visual pós-`200 OK`: impede que o timer de um envio antigo apague a ponte de outro igual.
+    bridge_token: Option<u64>,
 }
 
 #[derive(Default)]
@@ -75,6 +77,7 @@ pub struct DeliveryTracker {
     /// Envios incertos dados por chegados por uma linha sem horário: uma igual de outro aparelho também prova, e o
     /// rastro fica no log.
     untimed_proofs: usize,
+    next_bridge_token: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,7 +134,7 @@ impl DeliveryTracker {
             || queued.iter().any(|entry| same(entry.as_str())));
         let untimed = !known.is_empty() && !ambiguous;
         self.records.insert(key, SendRecord { text, known, pending: true, confirmed, started: now_secs(), echoed: false, echo_untimed: false, untimed,
-            outcome: None, field: None, history: None });
+            outcome: None, field: None, history: None, bridge_token: None });
         true
     }
 
@@ -179,6 +182,38 @@ impl DeliveryTracker {
         flying.into_iter().chain(self.held.get(key).into_iter().flatten().map(|(_, field, ..)| field.as_str())).collect()
     }
 
+    /// Texto de um envio já aceito pelo backend (`Delivered` ou `Queued`) enquanto o primeiro evento SSE
+    /// ainda não chegou, mantendo a bolha visível sem piscar entre o `200 OK` e o SSE.
+    pub fn awaiting_echo(&self, key: &SessionKey) -> Option<&str> {
+        let record = self.records.get(key)?;
+        if record.pending || record.confirmed || record.bridge_token.is_none() { return None; }
+        record.field.as_deref().filter(|field| !field.is_empty())
+    }
+
+    /// Token da ponte visual pós-`200 OK` do envio atual, usado pelo timer de expiração.
+    pub fn echo_bridge_token(&self, key: &SessionKey) -> Option<u64> {
+        let record = self.records.get(key)?;
+        if record.pending || record.confirmed { return None; }
+        record.bridge_token
+    }
+
+    /// Confere se uma entrada do painel "Na fila" já representa o envio em ponte (comparando o prompt completo
+    /// `record.text`, que inclui anexos e citações, além do texto digitado).
+    pub fn awaiting_echo_matches_entry(&self, key: &SessionKey, entry_text: &str) -> bool {
+        let Some(record) = self.records.get(key) else { return false; };
+        if record.pending || record.confirmed || record.bridge_token.is_none() { return false; }
+        matches_real(entry_text, &record.text)
+            || record.field.as_deref().is_some_and(|field| matches_real(entry_text, field))
+    }
+
+    /// Encerra a ponte visual pós-`200 OK` somente se o envio ainda corresponder ao mesmo `token`.
+    pub fn end_echo_bridge(&mut self, key: &SessionKey, token: u64) -> bool {
+        let Some(record) = self.records.get_mut(key) else { return false; };
+        if record.bridge_token != Some(token) { return false; }
+        record.bridge_token = None;
+        true
+    }
+
     /// O transcript da sessão trocou sem ela deixar de existir: envio em voo e espera seguem com ela.
     pub fn rekey(&mut self, from: &SessionKey, to: &SessionKey) {
         if from == to { return; }
@@ -220,7 +255,15 @@ impl DeliveryTracker {
         };
         let untimed_proof = settled && matches!(outcome, SendOutcome::Uncertain) && record.echo_untimed;
         if settled { self.records.remove(key); }
-        else { record.outcome = Some(outcome); }
+        else {
+            record.bridge_token = (matches!(outcome, SendOutcome::Delivered | SendOutcome::Queued)
+                && !record.text.trim().starts_with('/'))
+                .then(|| {
+                    self.next_bridge_token = self.next_bridge_token.wrapping_add(1).max(1);
+                    self.next_bridge_token
+                });
+            record.outcome = Some(outcome);
+        }
         self.untimed_proofs += usize::from(untimed_proof);
         true
     }
@@ -782,5 +825,57 @@ mod tests {
         tracker.complete(&key("one"), "ok", SendOutcome::Rejected("HTTP 409".into()));
         tracker.confirm_real(&key("one"), "other-client-id", None, "ok");
         assert_eq!(tracker.outcome(&key("one")), Some(&SendOutcome::Rejected("HTTP 409".into())));
+    }
+
+    #[test]
+    fn awaiting_echo_bridges_accepted_send_until_sse_confirms_or_expires() {
+        let mut tracker = DeliveryTracker::default();
+        tracker.begin(key("one"), "mensagem longa".into(), HashSet::new());
+        tracker.mark_typed(&key("one"), "mensagem longa".into());
+        assert_eq!(tracker.awaiting_echo(&key("one")), None, "enquanto pendente, outgoing já mostra");
+        assert!(tracker.complete(&key("one"), "mensagem longa", SendOutcome::Delivered));
+        assert!(tracker.outgoing(&key("one")).is_empty());
+        assert_eq!(tracker.awaiting_echo(&key("one")), Some("mensagem longa"));
+        // Quando o SSE confirma a mensagem, a ponte some junto com o registro.
+        tracker.confirm_real(&key("one"), "real-1", None, "mensagem longa");
+        assert_eq!(tracker.awaiting_echo(&key("one")), None);
+
+        // Quando o eco não chega no prazo, `end_echo_bridge` encerra só a ponte visual do mesmo token.
+        tracker.begin(key("one"), "na fila".into(), HashSet::new());
+        tracker.mark_typed(&key("one"), "na fila".into());
+        assert!(tracker.complete(&key("one"), "na fila", SendOutcome::Queued));
+        let token_first = tracker.echo_bridge_token(&key("one")).expect("token da ponte");
+        assert_eq!(tracker.awaiting_echo(&key("one")), Some("na fila"));
+
+        // Um segundo envio com o mesmo texto ganha token novo: o timer do primeiro não pode desligá-lo.
+        tracker.confirm_real(&key("one"), "real-2", None, "na fila");
+        tracker.begin(key("one"), "na fila".into(), HashSet::new());
+        tracker.mark_typed(&key("one"), "na fila".into());
+        assert!(tracker.complete(&key("one"), "na fila", SendOutcome::Queued));
+        let token_second = tracker.echo_bridge_token(&key("one")).expect("novo token");
+        assert_ne!(token_first, token_second);
+        assert!(!tracker.end_echo_bridge(&key("one"), token_first), "timer antigo não cancela envio novo");
+        assert_eq!(tracker.awaiting_echo(&key("one")), Some("na fila"));
+        assert!(tracker.end_echo_bridge(&key("one"), token_second));
+        assert_eq!(tracker.awaiting_echo(&key("one")), None);
+        assert_eq!(tracker.outcome(&key("one")), Some(&SendOutcome::Queued));
+
+        // Envio com anexo casa com a entrada completa do painel "Na fila" (sem duplicar bolha).
+        let prompt = "olha isso — 📎imagem: /tmp/up/colado-1.png";
+        tracker.begin(key("one"), prompt.into(), HashSet::new());
+        tracker.mark_typed(&key("one"), "olha isso".into());
+        assert!(tracker.complete(&key("one"), prompt, SendOutcome::Queued));
+        assert!(tracker.awaiting_echo_matches_entry(&key("one"), prompt));
+        assert!(!tracker.awaiting_echo_matches_entry(&key("one"), "outra mensagem"));
+
+        // Comando de barra e envio recusado/incerto não abrem ponte.
+        tracker.begin(key("two"), "/clear".into(), HashSet::new());
+        tracker.mark_typed(&key("two"), "/clear".into());
+        assert!(tracker.complete(&key("two"), "/clear", SendOutcome::Delivered));
+        assert_eq!(tracker.awaiting_echo(&key("two")), None);
+        tracker.begin(key("three"), "falhou".into(), HashSet::new());
+        tracker.mark_typed(&key("three"), "falhou".into());
+        assert!(tracker.complete(&key("three"), "falhou", SendOutcome::Rejected("HTTP 500".into())));
+        assert_eq!(tracker.awaiting_echo(&key("three")), None);
     }
 }

@@ -8,11 +8,15 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::sync::broadcast::{self, error::RecvError};
+#[cfg(test)]
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::Notify;
 
+use crate::queue_confirm::{self, ConfirmGate, DrainResult, FeedTarget, GateClock, WaitOutcome};
 use crate::runtime::gateway::RuntimeRegistry;
-use crate::side::{Binding, Hub, Out};
+#[cfg(test)]
+use crate::side::Out;
+use crate::side::{Binding, Hub};
 use crate::tail::Watchers;
 use crate::transcript::history::{entry_event, from_current_session, is_local_output, transcript_start_ts};
 use crate::transcript::{py, pyjson, Provider};
@@ -121,22 +125,13 @@ pub(crate) fn wall_now() -> f64 {
 
 /// Quadro do leitor do transcript que pede a confirmação da fila do Codex: `user_msg` desta geração,
 /// ou atraso no canal (pode ter perdido um).
+#[cfg(test)]
 pub(crate) fn confirm_signal(out: &Result<Out, RecvError>, generation: u64) -> bool {
     match out {
-        Ok(Out::Tail(g, frame)) => *g == generation && is_user_msg(frame),
+        Ok(Out::Tail(g, frame)) => *g == generation && queue_confirm::user_msg_text(frame).is_some(),
         Err(RecvError::Lagged(_)) => true,
         _ => false,
     }
-}
-
-fn is_user_msg(frame: &[u8]) -> bool {
-    // Barato antes do serde: o leitor manda todo quadro, inclusive resultado de ferramenta grande.
-    if memchr::memmem::find(frame, b"\"user_msg\"").is_none() {
-        return false;
-    }
-    let Ok(frame) = std::str::from_utf8(frame) else { return false };
-    let data: String = frame.split("\r\n").filter_map(|line| line.strip_prefix("data: ")).collect::<Vec<_>>().join("\n");
-    serde_json::from_str::<Value>(&data).is_ok_and(|v| v.get("kind").and_then(Value::as_str) == Some("user_msg"))
 }
 
 /// Batimento: relê mesmo sem aviso do observador da pasta (aviso perdido, observador que não armou).
@@ -161,13 +156,16 @@ impl Drop for Watch {
 pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path: PathBuf, watchers: Watchers) {
     let Some(h) = hub.upgrade() else { return };
     let name = h.name.clone();
-    let codex = (binding.provider == Provider::Codex && binding.headless).then(|| h.tx.subscribe());
+    let codex_headless = binding.provider == Provider::Codex && binding.headless;
+    let hold_confirmed = binding.has_transcript_path();
+    let mut tail = (codex_headless || hold_confirmed).then(|| h.tx.subscribe());
     let runtime = h.runtime_registry();
     drop(h);
-    let mut tail = codex;
-    if tail.is_some() {
+    if codex_headless {
         confirm_codex(runtime.as_deref(), &name).await;
     }
+    let clock = GateClock::start();
+    let mut gate = ConfirmGate::default();
     let mut follow = Some(QueueFollow::new(0.0, wall_now()));
     let watch = Watch { watchers, path, wake: Arc::new(Notify::new()) };
     let mut armed = false;
@@ -205,6 +203,26 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
                 return;
             }
         };
+        let now = clock.elapsed();
+        let codex_trigger = match queue_confirm::drain_tail(&mut tail, generation, &mut gate, now) {
+            DrainResult::Closed => return,
+            DrainResult::Ok { ready, codex_trigger } => {
+                if !ready.is_empty() {
+                    let Some(h) = hub.upgrade() else { return };
+                    if !queue_confirm::publish_all(&h, generation, &ready) {
+                        return;
+                    }
+                }
+                codex_trigger && codex_headless
+            }
+        };
+        let expired = gate.flush_expired(now);
+        if !expired.is_empty() {
+            let Some(h) = hub.upgrade() else { return };
+            if !queue_confirm::publish_all(&h, generation, &expired) {
+                return;
+            }
+        }
         match polled {
             Ok(polled) => {
                 if !polled.skipped.is_empty() && crate::warn_limit::allow(Some(&name), "queue_line_skipped") {
@@ -212,11 +230,24 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
                 }
                 let Some(h) = hub.upgrade() else { return };
                 if let Some(present) = &polled.present {
+                    let released = gate.retain_present(present);
+                    if !queue_confirm::publish_all(&h, generation, &released) {
+                        return;
+                    }
                     h.retain_queue(generation, present);
                 }
-                for frame in &polled.frames {
-                    if !h.publish_queue(generation, frame) {
-                        return;
+                for frame in polled.frames {
+                    if frame.event == "queue_confirmed" {
+                        if let Some(ready) = gate.on_confirmed(frame, now, hold_confirmed)
+                            && !h.publish_queue(generation, &ready)
+                        {
+                            return;
+                        }
+                    } else {
+                        gate.note_published(&frame, now);
+                        if !h.publish_queue(generation, &frame) {
+                            return;
+                        }
                     }
                 }
             }
@@ -227,27 +258,15 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
                 }
             }
         }
-        tokio::select! {
-            _ = watch.wake.notified() => {}
-            _ = tokio::time::sleep(HEARTBEAT) => {}
-            closed = tail_confirm(&mut tail, generation) => {
-                if closed { return; }
-                confirm_codex(runtime.as_deref(), &name).await;
-            }
+        if codex_trigger {
+            confirm_codex(runtime.as_deref(), &name).await;
+            continue;
         }
-    }
-}
-
-/// Espera o próximo pedido de confirmação do leitor do transcript. `true`: o hub fechou o canal.
-async fn tail_confirm(tail: &mut Option<broadcast::Receiver<Out>>, generation: u64) -> bool {
-    let Some(rx) = tail else { return std::future::pending().await };
-    loop {
-        let out = rx.recv().await;
-        if matches!(out, Err(RecvError::Closed) | Ok(Out::Close)) {
-            return true;
-        }
-        if confirm_signal(&out, generation) {
-            return false;
+        let target = FeedTarget { hub: &hub, generation, codex_headless };
+        match queue_confirm::wait_next_round(target, &watch.wake, &mut tail, &mut gate, &clock, HEARTBEAT).await {
+            WaitOutcome::Closed => return,
+            WaitOutcome::Poll => {}
+            WaitOutcome::ConfirmCodex => confirm_codex(runtime.as_deref(), &name).await,
         }
     }
 }
@@ -566,5 +585,114 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{} passos diferem:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    fn queued_frame(event: &'static str, id: &str, text: &str) -> QueueFrame {
+        let data = serde_json::json!({
+            "kind": "user_msg",
+            "id": format!("queued-{id}"),
+            "text": text,
+            "queued_confirmed": event == "queue_confirmed",
+        })
+        .to_string();
+        QueueFrame { event, data, id: format!("queued-{id}"), local_ts: None }
+    }
+
+    #[test]
+    fn confirm_gate_holds_queue_confirmed_until_matching_user_msg_arrives() {
+        let mut gate = ConfirmGate::default();
+        let t0 = Duration::from_millis(100);
+        let msg = queued_frame("message", "1", "oi mundo");
+        gate.note_published(&msg, t0);
+
+        // `queue_confirmed` chega antes do `user_msg`: fica retido.
+        let conf = queued_frame("queue_confirmed", "1", "oi mundo");
+        assert!(gate.on_confirmed(conf.clone(), Duration::from_millis(110), true).is_none());
+        assert!(gate.flush_expired(Duration::from_millis(500)).is_empty());
+
+        // Outro texto não libera.
+        assert!(gate.on_user_msg("outra coisa".into(), Duration::from_millis(120)).is_empty());
+
+        // O `user_msg` correspondente libera imediatamente.
+        let released = gate.on_user_msg("oi mundo".into(), Duration::from_millis(130));
+        assert_eq!(released, vec![conf]);
+        assert!(gate.flush_expired(Duration::from_secs(5)).is_empty());
+    }
+
+    #[test]
+    fn confirm_gate_releases_immediately_when_user_msg_already_arrived() {
+        let mut gate = ConfirmGate::default();
+        let msg = queued_frame("message", "1", "oi");
+        gate.note_published(&msg, Duration::from_millis(100));
+        assert!(gate.on_user_msg("oi".into(), Duration::from_millis(120)).is_empty());
+
+        let conf = queued_frame("queue_confirmed", "1", "oi");
+        assert_eq!(gate.on_confirmed(conf.clone(), Duration::from_millis(130), true), Some(conf));
+    }
+
+    #[test]
+    fn confirm_gate_does_not_match_stale_identical_user_msg_and_expires_after_hold() {
+        let mut gate = ConfirmGate::default();
+        // Um "ok" antigo de 10 s atrás não pode destravar um "ok" recém-enviado.
+        assert!(gate.on_user_msg("ok".into(), Duration::from_secs(1)).is_empty());
+        let msg = queued_frame("message", "2", "ok");
+        gate.note_published(&msg, Duration::from_secs(10));
+
+        let conf = queued_frame("queue_confirmed", "2", "ok");
+        assert!(gate.on_confirmed(conf.clone(), Duration::from_secs(10), true).is_none());
+        // Sem eco no transcript (ex.: comando local), vence após CONFIRM_HOLD.
+        assert!(gate.flush_expired(Duration::from_secs(10) + queue_confirm::CONFIRM_HOLD - Duration::from_millis(1)).is_empty());
+        assert_eq!(gate.flush_expired(Duration::from_secs(10) + queue_confirm::CONFIRM_HOLD), vec![conf]);
+    }
+
+    #[test]
+    fn confirm_gate_updates_timestamp_on_delivery_so_old_user_msg_cannot_match_after_queue_wait() {
+        let mut gate = ConfirmGate::default();
+        // Um "sim" antigo sai em t = 1,5 s sem confirmação pendente.
+        assert!(gate.on_user_msg("sim".into(), Duration::from_millis(1500)).is_empty());
+        // Outro "sim" entra na fila em t = 2 s e só é entregue 30 s depois.
+        gate.note_published(&queued_frame("message", "2", "sim"), Duration::from_secs(2));
+        gate.note_published(&queued_frame("message", "2", "sim"), Duration::from_secs(32));
+
+        let conf = queued_frame("queue_confirmed", "2", "sim");
+        // O "sim" de t = 1,5 s não pode liberar a entrega de t = 32 s.
+        assert!(gate.on_confirmed(conf.clone(), Duration::from_millis(32_010), true).is_none());
+        assert_eq!(gate.on_user_msg("sim".into(), Duration::from_millis(32_030)), vec![conf]);
+    }
+
+    #[test]
+    fn confirm_gate_only_releases_one_pending_per_user_msg_and_skips_unseen_confirmations() {
+        let mut gate = ConfirmGate::default();
+        // Confirmação vista já confirmada na primeira leitura (sem `message` prévio) sai na hora.
+        let initial = queued_frame("queue_confirmed", "old", "antigo");
+        assert_eq!(gate.on_confirmed(initial.clone(), Duration::from_millis(10), true), Some(initial));
+
+        // Dois prompts iguais pendentes: um `user_msg` libera apenas o primeiro.
+        gate.note_published(&queued_frame("message", "a", "mesmo"), Duration::from_millis(100));
+        gate.note_published(&queued_frame("message", "b", "mesmo"), Duration::from_millis(105));
+        let conf_a = queued_frame("queue_confirmed", "a", "mesmo");
+        let conf_b = queued_frame("queue_confirmed", "b", "mesmo");
+        assert!(gate.on_confirmed(conf_a.clone(), Duration::from_millis(110), true).is_none());
+        assert!(gate.on_confirmed(conf_b.clone(), Duration::from_millis(115), true).is_none());
+
+        assert_eq!(gate.on_user_msg("mesmo".into(), Duration::from_millis(120)), vec![conf_a]);
+        assert_eq!(gate.on_user_msg("mesmo".into(), Duration::from_millis(125)), vec![conf_b]);
+    }
+
+    #[test]
+    fn confirm_gate_flushes_on_lag_or_removed_projection_entry() {
+        let mut gate = ConfirmGate::default();
+        gate.note_published(&queued_frame("message", "a", "um"), Duration::from_millis(10));
+        gate.note_published(&queued_frame("message", "b", "dois"), Duration::from_millis(20));
+        let conf_a = queued_frame("queue_confirmed", "a", "um");
+        let conf_b = queued_frame("queue_confirmed", "b", "dois");
+        assert!(gate.on_confirmed(conf_a.clone(), Duration::from_millis(30), true).is_none());
+        assert!(gate.on_confirmed(conf_b.clone(), Duration::from_millis(40), true).is_none());
+
+        // Se `queued-a` sumiu da projeção, `retain_present` o libera antes de podar o retrato.
+        let present = HashSet::from([String::from("queued-b")]);
+        assert_eq!(gate.retain_present(&present), vec![conf_a]);
+        // Atraso no canal libera o restante sem prender bolha.
+        assert_eq!(gate.flush_all(), vec![conf_b]);
     }
 }

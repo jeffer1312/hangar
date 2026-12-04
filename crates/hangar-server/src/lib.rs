@@ -52,6 +52,7 @@ pub mod pages;
 pub mod port_stop;
 pub mod port_tunnel;
 pub mod prewarm;
+pub(crate) mod queue_confirm;
 pub(crate) mod queue_feed;
 pub mod plugin;
 pub mod problem_gate;
