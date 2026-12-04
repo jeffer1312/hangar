@@ -49,7 +49,7 @@ fn native_running(agent: &AgentRun, subs: &[SubRun], states: Option<&NativeAgent
 
 /// Fora do Codex manda o transcript do pai, menos quando o servidor já deu o subagente como encerrado:
 /// o interrompido não manda aviso ao pai e ficaria "rodando" para sempre.
-fn pinned_running(codex: bool, agent: &AgentRun, subs: &[SubRun], states: Option<&NativeAgents>, loaded: bool) -> bool {
+pub(super) fn pinned_running(codex: bool, agent: &AgentRun, subs: &[SubRun], states: Option<&NativeAgents>, loaded: bool) -> bool {
     if codex { return native_running(agent, subs, states, loaded); }
     // Só a interrupção (`failed`): o plugin grava `finished` também em quem só espera o próprio trabalho de fundo.
     !(loaded && match_agent(subs, agent).is_some_and(|sub| sub.state.as_deref() == Some("failed")))
@@ -1710,6 +1710,7 @@ impl Hangar {
 
     /// O cartão abre uma aba por identidade do subagente, sem substituir a lista da Atividade.
     pub(super) fn open_agent(&mut self, request: (Option<String>, String), cx: &mut Context<Self>) {
+        if self.in_tab_preview { return; }
         self.side.open = true;
         self.act.tab_error = None;
         self.act.pending_tab = Some(request);
