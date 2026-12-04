@@ -411,7 +411,8 @@ function escritorDeTexto(env = process.env, avisar = () => {}) {
     try {
       return await pedir(pedido);
     } catch (err) {
-      if (!accountRefused(err) || !executavel(cmd[0])) erro(err.message);
+      if (!accountRefused(err)) erro(err.message);
+      if (!executavel(cmd[0])) erro(`o modelo de texto recusou a conta (HTTP ${err.status}) e o comando local (${cmd[0]}) não está instalado`);
       refused = true;
       // Só o código: o corpo do provedor pode repetir parte da chave e fica fora do stderr e do trajeto.
       const texto = `o modelo de texto recusou a conta (HTTP ${err.status}); o texto sai do comando local (${cmd[0]})`;
