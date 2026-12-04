@@ -754,6 +754,24 @@ enum Prepared {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Changed { Nothing, Screen, Rows, Tail, Bottom }
 
+/// Combina os efeitos visuais de um lote SSE sem deixar `Tail` (que retorna cedo após redesenhar só
+/// a conversa) suprimir `cx.notify()` quando outro quadro do mesmo lote pediu `Screen` ou `Rows`.
+fn merge_batch_changes(changes: &[Changed]) -> (bool, bool, bool, bool) {
+    let (mut any_rows, mut any_screen, mut any_tail, mut any_bottom) = (false, false, false, false);
+    for changed in changes {
+        match changed {
+            Changed::Rows => any_rows = true,
+            Changed::Screen => any_screen = true,
+            Changed::Tail => any_tail = true,
+            Changed::Bottom => any_bottom = true,
+            Changed::Nothing => {}
+        }
+    }
+    let only_tail = any_tail && !any_rows && !any_screen;
+    let visible = any_rows || any_screen || only_tail;
+    (any_rows, visible, only_tail, any_bottom)
+}
+
 /// Tipo das notificações que espelham aviso de mod; a chave de cada uma é o id do aviso.
 struct PluginToast;
 
@@ -2501,16 +2519,14 @@ impl Hangar {
             Payload::Stream(Update::Frames(batch)) => {
                 let mut all_applied = true;
                 if is_chat {
-                    let (mut any_rows, mut any_visible, mut any_tail, mut any_bottom) = (false, false, false, false);
+                    let mut changes = Vec::with_capacity(batch.frames.len());
                     for (event, data) in batch.frames {
                         let (applied, changed) = self.accept_chat_frame(&event, data, window, cx);
                         all_applied &= applied;
-                        any_rows |= changed == Changed::Rows;
-                        any_visible |= !matches!(changed, Changed::Nothing | Changed::Bottom);
-                        any_tail |= changed == Changed::Tail;
-                        any_bottom |= changed == Changed::Bottom;
+                        changes.push(changed);
                     }
-                    (rows, visible, tail) = (any_rows, any_visible, any_tail);
+                    let (any_rows, any_visible, only_tail, any_bottom) = merge_batch_changes(&changes);
+                    (rows, visible, tail) = (any_rows, any_visible, only_tail);
                     if any_bottom { self.redraw(panes::Area::Bottom, cx); }
                 } else {
                     visible = false;
@@ -10599,6 +10615,16 @@ mod tests {
         let (failed, warn) = message_delivery_note(&queued(Some(true), None, Some(true)), None);
         assert!(failed.is_some());
         assert!(warn, "entrada desistida continua amarela");
+    }
+
+    #[test]
+    fn batch_changes_with_screen_or_rows_never_collapse_to_tail_only() {
+        use super::{Changed, merge_batch_changes};
+        assert_eq!(merge_batch_changes(&[Changed::Tail, Changed::Tail]), (false, true, true, false));
+        assert_eq!(merge_batch_changes(&[Changed::Tail, Changed::Screen]), (false, true, false, false));
+        assert_eq!(merge_batch_changes(&[Changed::Tail, Changed::Rows]), (true, true, false, false));
+        assert_eq!(merge_batch_changes(&[Changed::Bottom, Changed::Nothing]), (false, false, false, true));
+        assert_eq!(merge_batch_changes(&[Changed::Bottom, Changed::Screen]), (false, true, false, true));
     }
 
     #[test]

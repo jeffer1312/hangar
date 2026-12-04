@@ -570,12 +570,14 @@ impl Store {
                     previous.result.clone()
                 };
                 need_projection_readonly = true;
+                next_held = false;
                 results.push(result);
                 continue;
             }
             let readonly = matches!(&action, Action::Load | Action::EntryDelivered { .. } | Action::EnsureProjection);
             if readonly {
                 need_projection_readonly = true;
+                next_held = false;
             }
             let target = match &action {
                 Action::Prepare { id, .. } | Action::BindDispatch { id, .. } | Action::BindDispatchIfPrepared { id, .. }

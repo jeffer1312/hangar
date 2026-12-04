@@ -374,9 +374,9 @@ async fn prompt_inner(
         return refused;
     }
     let before = composer(target, &frame);
-    // Tela que nunca ficou pronta ou sem caixa de digitar: recusa em vez de digitar às cegas.
-    if (codex(target) || target.provider == hangar_transcript::Provider::Antigravity)
-        && (!ready(target, &frame) || before.is_none())
+    // Tela que nunca ficou pronta (ou sem caixa de digitar no Codex): recusa em vez de digitar às cegas.
+    if codex(target) && (!ready(target, &frame) || before.is_none())
+        || target.provider == hangar_transcript::Provider::Antigravity && !ready(target, &frame)
     {
         return result(Disposition::Deferred, DeliveryStage::Ready, Cleanup::NotNeeded, "input_unavailable");
     }

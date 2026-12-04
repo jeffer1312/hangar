@@ -298,8 +298,8 @@ struct Executor {
     diag:crate::diag::DiagClient,
     /// Se esta vida já provou a conversa: até lá, com o agente novo, sem a prova é o Claude subindo.
     conversation_proved:bool,
-    /// Há pelo menos uma entrada na fila esperando a vez: acelera a conferência de drenagem sem acelerar o tique inteiro.
-    has_waiting:bool,
+    /// Instante da próxima checagem rápida de drenagem (250 ms) enquanto há fila elegível fora de `stall`.
+    drain_poll_at:Option<tokio::time::Instant>,
 }
 /// Leitura do tamanho do transcript enquanto uma entrega espera confirmação: só `stat`.
 const CONFIRM_POLL:Duration=Duration::from_millis(50);
@@ -427,7 +427,7 @@ impl TerminalActor {
         if let Some(sender)=&status { sender.send_replace(Default::default()); }
         let modes_cache=read_modes(&target.state_path);
         let executor=Executor {batch_blocked:false,target,queue:Arc::new(queue),local,options,events,revision,sequence,receipt,deliverable:false,last_error:None,uncertain:vec![],unprovable:false,mode_unproved:false,modes_cache,uncertain_since:None,give_up_retry_at:None,loan:None,stall:None,hold:None,hold_checked:false,focus_refused:false,parked:VecDeque::new(),starting:VecDeque::new(),away:None,clear_watch:None,clear_notice:None,footer_misses:None,reconciliation:None,confirm_until:None,confirm_seen:None,
-            unproved_since:None,no_safe_delivery:false,composer_held:false,composer_read_at:None,plugin_alive:None,born:tokio::time::Instant::now(),heal_requested:None,turn_wait:None,diag:policy.diag(),conversation_proved:false,has_waiting:false};
+            unproved_since:None,no_safe_delivery:false,composer_held:false,composer_read_at:None,plugin_alive:None,born:tokio::time::Instant::now(),heal_requested:None,turn_wait:None,diag:policy.diag(),conversation_proved:false,drain_poll_at:None};
         let run=executor.run(receiver,closed.clone());
         let task=tokio::spawn(async move {
             let mut guard=terminal_status::PanicMark(status);
@@ -510,6 +510,14 @@ impl Executor {
             && state.runtime_state["clear_barrier"]["conversation"]==self.target.binding.conversation
     }
     fn services(&self,root:&str,attempt:&str,text:&str)->Arc<Services> {Arc::new(Services {lifecycle:self.options.lifecycle.clone(),target:self.target.clone(),queue:self.queue.clone(),local:self.local.clone(),terms:self.options.terms.clone(),root:root.into(),attempt:attempt.into(),text:text.into(),sequence:self.sequence.clone(),life_proved:AtomicBool::new(false)})}
+    /// Agenda checagem rápida de drenagem (250 ms) só com fila elegível fora de `stall` e tique curto.
+    fn arm_drain_poll(&mut self) {
+        if self.options.tick < Duration::from_secs(60) && self.stall.is_none() {
+            self.drain_poll_at.get_or_insert_with(|| tokio::time::Instant::now() + DRAIN_WAIT_POLL);
+        } else {
+            self.drain_poll_at = None;
+        }
+    }
     async fn action(&self,action:Action)->Result<Value,RuntimeError> {self.services("maintenance","maintenance","").action("queue",action).await}
     async fn action_batch(&self,actions:Vec<Action>)->Result<Vec<Value>,RuntimeError> {
         self.services("maintenance","maintenance","").action_batch(actions.into_iter().map(|a| ("queue", a)).collect()).await
@@ -615,7 +623,8 @@ impl Executor {
                         if let Err(failure)=result {self.enter_error(failure).await?;}
                         continue;
                     }
-                    _=tokio::time::sleep(DRAIN_WAIT_POLL),if self.has_waiting && self.options.tick<Duration::from_secs(60) && !closed.load(Ordering::Acquire) && self.last_error.is_none() && !self.held() && self.parked.is_empty()=>{
+                    _=tokio::time::sleep_until(self.drain_poll_at.unwrap_or_else(tokio::time::Instant::now)),if self.drain_poll_at.is_some() && !closed.load(Ordering::Acquire) && self.last_error.is_none() && !self.held() && self.parked.is_empty()=>{
+                        self.drain_poll_at=None;
                         if let Err(failure)=self.drain_once(None,false).await {self.enter_error(failure).await?;}
                         continue;
                     }
@@ -667,12 +676,12 @@ impl Executor {
                         Action::GiveUp {..} if field.is_none()=>Err(RuntimeError::new(GIVE_UP_COMPOSER_UNREAD,"o campo do terminal não foi lido")),
                         action@Action::GiveUp {..}=>{
                             let result=self.queue.exec(self.target.generation,&id,sample(),action).await.map_err(|_|error("queue_io"));
-                            if result.as_ref().is_ok_and(|given|*given==json!(true)) {self.release_uncertain().await; self.has_waiting=true;}
+                            if result.as_ref().is_ok_and(|given|*given==json!(true)) {self.release_uncertain().await; self.arm_drain_poll();}
                             result
                         },
                         action=>self.queue.exec(self.target.generation,&id,sample(),action).await.map_err(|_|error("queue_io")),
                     };
-                    if result.is_ok(){if retry_batch {self.batch_blocked=false; self.has_waiting=true;}self.publish().await?;} let _=response.send(result);
+                    if result.is_ok(){if retry_batch {self.batch_blocked=false; self.arm_drain_poll();}self.publish().await?;} let _=response.send(result);
                 },
                 Some(Message::Lifecycle {id,action,response})=> {
                     let result=self.queue.exec(self.target.generation,&id,sample(),action).await.map_err(|_|error("queue_io"));
@@ -1416,7 +1425,7 @@ impl Executor {
                 self.enter_error(error("terminal_delivery_unknown")).await?;
             }
         }else{self.last_error=None; self.uncertain.clear(); self.unprovable=false; self.publish().await?;}
-        if row_id.is_some() && result.disposition==Disposition::Deferred { self.has_waiting=true; }
+        if row_id.is_some() && result.disposition==Disposition::Deferred { self.arm_drain_poll(); }
         if row_id.is_some() && result.disposition==Disposition::Accepted {
             self.confirm_until=Some(tokio::time::Instant::now()+CONFIRM_WINDOW); self.confirm_seen=None;
             // Entregue com o Claude parado, ela abre um turno que a próxima espera; a orientada no meio do turno, não.
@@ -1477,7 +1486,7 @@ impl Executor {
     }
     /// Adiada antes de escrever: fecha a operação com o motivo e o devolve a quem pediu.
     async fn defer(&mut self,id:&str,payload:Value)->Result<RuntimeReply,RuntimeError> {
-        if payload["queued"]==true { self.has_waiting=true; }
+        if payload["queued"]==true { self.arm_drain_poll(); }
         let result=reply(id,Disposition::Deferred,payload);
         self.action(Action::Finish {id:id.into(),status:Status::Deferred,result:serde_json::to_value(&result).unwrap()}).await?;
         Ok(result)
@@ -1515,25 +1524,30 @@ impl Executor {
         repeated
     }
     async fn drain_once(&mut self,mut entry:Option<String>,steer:bool)->Result<Value,RuntimeError> {
-        if self.batch_blocked && entry.is_none() {self.has_waiting=false; return Ok(json!({"drained":0,"batch_too_large":true}));}
-        if self.loaned() {self.has_waiting=false; return Ok(json!({"drained":0,"keyboard_loan":true}));}
+        if self.batch_blocked && entry.is_none() {self.drain_poll_at=None; return Ok(json!({"drained":0,"batch_too_large":true}));}
+        if self.loaned() {self.drain_poll_at=None; return Ok(json!({"drained":0,"keyboard_loan":true}));}
         if self.options.lifecycle.as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|registry|registry.queue_held(&self.target.name)) {
-            self.has_waiting=false;
+            self.drain_poll_at=None;
             return Ok(json!({"drained":0,"limit_held":true}));
         }
         let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
-        if state.terminal_write_blocked(&self.target.binding.conversation) {self.has_waiting=false; return Ok(json!({"drained":0}));}
-        if self.cleared(&state) && !self.expire_clear().await {self.has_waiting=false; return Ok(json!({"drained":0,"preserve_binding":true}));}
+        if state.terminal_write_blocked(&self.target.binding.conversation) {self.drain_poll_at=None; return Ok(json!({"drained":0}));}
+        if self.cleared(&state) && !self.expire_clear().await {self.drain_poll_at=None; return Ok(json!({"drained":0,"preserve_binding":true}));}
         if !state.rows.iter().any(|r|r["delivered"]==false && entry.as_ref().is_none_or(|id|r["id"]==*id)) {
-            if entry.is_none() {self.has_waiting=false;}
+            if entry.is_none() {self.drain_poll_at=None;}
             self.away=None;
             if self.stall.take().is_some_and(|s|s.surfaced) {self.publish().await?;}
             return Ok(json!({"drained":0}));
         }
-        self.has_waiting=true;
+        let eligible = super::queue::waiting_ids(&state, self.target.created);
+        if !eligible.iter().any(|id| entry.as_deref().is_none_or(|e| e == id)) {
+            if entry.is_none() {self.drain_poll_at=None;}
+            return Ok(json!({"drained":0}));
+        }
         // A linha parada saiu da fila (apagada ou entregue): a próxima não espera por ela.
         if self.stall.as_ref().is_some_and(|s|!state.rows.iter().any(|r|r["delivered"]==false && r["id"]==s.row.as_str()))
             && self.stall.take().is_some_and(|s|s.surfaced) {self.publish().await?;}
+        self.arm_drain_poll();
         let services=self.services("maintenance","maintenance","");
         let facts=match services.facts(&self.target.binding).await {
             Ok(facts)=>{self.conversation_proved=true;facts},
@@ -1552,6 +1566,7 @@ impl Executor {
                 self.track_stall(&row,&reply("drain",Disposition::Deferred,json!({"code":"composer_unreadable","stage":"ready"})));
                 if !before && surfaced(&self.stall) {self.publish().await?;}
             }
+            self.drain_poll_at=None;
             return Ok(json!({"drained":0}));
         }
         if !self.deliverable || facts.binding!=self.target.binding {
@@ -1617,7 +1632,10 @@ impl Executor {
             },
             Err(_)=>return Err(error("queue_io")),
         };
-        let Some(row)=rows.as_array().and_then(|r|r.first())else{return Ok(json!({"drained":0}));};
+        let Some(row)=rows.as_array().and_then(|r|r.first())else{
+            if !directed {self.drain_poll_at=None;}
+            return Ok(json!({"drained":0}));
+        };
         let row_id=row["id"].as_str().ok_or_else(||error("queue_row"))?.to_string();
         // A sessão voltou a receber mensagem: o aviso da troca por limite que não aconteceu já passou.
         if let Some(sender)=&self.options.status {terminal_status::publish_limit(sender,None);}
