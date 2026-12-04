@@ -87,8 +87,9 @@ fn parse_task_list(value: &Value, fallback_idx: &mut usize) -> Option<PluginTask
         });
     }
     if tasks.is_empty() { return None; }
-    let id = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
-        .map(str::to_owned).unwrap_or_else(|| {
+    let id = value.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+        .map(|s| s.chars().map(|c| if matches!(c, ':' | '#') { '-' } else { c }).collect::<String>())
+        .unwrap_or_else(|| {
             let n = *fallback_idx;
             *fallback_idx += 1;
             format!("list-{n}")
@@ -115,10 +116,13 @@ fn parse_tasks_marker(node: &Value, fallback_idx: &mut usize) -> MarkerParse {
         let lists: Vec<PluginTaskList> = arr.iter().filter_map(|item| parse_task_list(item, fallback_idx)).collect();
         return if lists.is_empty() { MarkerParse::Empty } else { MarkerParse::Lists(lists) };
     }
-    match parse_task_list(&parsed, fallback_idx) {
-        Some(list) => MarkerParse::Lists(vec![list]),
-        None => MarkerParse::None,
+    if parsed.get("steps").and_then(Value::as_array).is_some() {
+        return match parse_task_list(&parsed, fallback_idx) {
+            Some(list) => MarkerParse::Lists(vec![list]),
+            None => MarkerParse::Empty,
+        };
     }
+    MarkerParse::None
 }
 
 fn has_direct_task_lists(node: &Value) -> bool {
@@ -178,9 +182,19 @@ pub fn strip_task_hosts(tree: &Value) -> Option<Value> {
     strip_node(tree)
 }
 
+fn contains_tasks_marker(node: &Value) -> bool {
+    if !node.is_object() { return false; }
+    let mut dummy = 0usize;
+    if !matches!(parse_tasks_marker(node, &mut dummy), MarkerParse::None) { return true; }
+    children(node).iter().any(contains_tasks_marker)
+}
+
 /// A árvore da faixa efetivamente desenhada (com ou sem supressão dos blocos promovidos a cartão de passos).
-pub fn visible_band(tree: &Value, promote_tasks: bool) -> Option<Value> {
-    if promote_tasks { strip_task_hosts(tree) } else if is_empty(tree) { None } else { Some(tree.clone()) }
+/// Evita clonar quando não há marcador de tarefas na árvore.
+pub fn visible_band(tree: &Value, promote_tasks: bool) -> Option<Cow<'_, Value>> {
+    if is_empty(tree) { return None; }
+    if !promote_tasks || !contains_tasks_marker(tree) { return Some(Cow::Borrowed(tree)); }
+    strip_task_hosts(tree).map(Cow::Owned)
 }
 
 /// Faixa sem nada para mostrar: ninguém desenhou, ou só o marcador do próprio engine.
@@ -1353,7 +1367,7 @@ mod tests {
         });
         assert_eq!(super::strip_task_hosts(&direct_text_box), Some(direct_text_box));
 
-        // Marcador válido com lista vazia não deixa moldura vazia na faixa.
+        // Marcador válido com lista vazia (multi-lista ou lista única) não deixa moldura vazia na faixa.
         let empty_lists = json!({
             "type": "Box",
             "props": { "flexDirection": "column" },
@@ -1364,7 +1378,17 @@ mod tests {
         assert!(super::extract_task_lists(&empty_lists).is_empty());
         assert!(super::strip_task_hosts(&empty_lists).is_none());
 
-        // IDs ausentes ou repetidos entre mods e entre passos são desambiguados.
+        let empty_single = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::TASKS_META_PREFIX, json!({"id": "work", "steps": []})), "display": "none" } }
+            ]
+        });
+        assert!(super::extract_task_lists(&empty_single).is_empty());
+        assert!(super::strip_task_hosts(&empty_single).is_none());
+
+        // IDs com `:` ou `#` são sanitizados e IDs ausentes ou repetidos entre mods e entre passos são desambiguados.
         let dup_mods = json!({
             "type": "Box",
             "props": { "flexDirection": "column" },
@@ -1374,7 +1398,7 @@ mod tests {
                     "props": { "key": format!("{}{}", super::TASKS_META_PREFIX, json!({
                         "lists": [
                             { "title": "A", "steps": [{ "id": "x", "title": "Um", "status": "pending" }, { "id": "x", "title": "Dois", "status": "in_progress" }] },
-                            { "id": "shared", "title": "B", "steps": [{ "title": "Três", "status": "completed" }] }
+                            { "id": "pm:shared#1", "title": "B", "steps": [{ "title": "Três", "status": "completed" }] }
                         ]
                     })), "display": "none" }
                 },
@@ -1383,7 +1407,7 @@ mod tests {
                     "props": { "key": format!("{}{}", super::TASKS_META_PREFIX, json!({
                         "lists": [
                             { "title": "C", "steps": [{ "title": "Quatro", "status": "pending" }] },
-                            { "id": "shared", "title": "D", "steps": [{ "title": "Cinco", "status": "pending" }] }
+                            { "id": "pm:shared#1", "title": "D", "steps": [{ "title": "Cinco", "status": "pending" }] }
                         ]
                     })), "display": "none" }
                 }
@@ -1391,7 +1415,7 @@ mod tests {
         });
         let lists = super::extract_task_lists(&dup_mods);
         let ids: Vec<&str> = lists.iter().map(|l| l.id.as_str()).collect();
-        assert_eq!(ids, vec!["list-0", "shared", "list-1", "shared-2"]);
+        assert_eq!(ids, vec!["list-0", "pm-shared-1", "list-1", "pm-shared-1-2"]);
         let step_keys: Vec<&str> = lists[0].tasks.iter().map(|t| t.key.as_str()).collect();
         assert_eq!(step_keys, vec!["x", "x-2"]);
     }

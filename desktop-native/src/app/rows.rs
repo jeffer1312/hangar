@@ -506,7 +506,8 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_min.clone(), cx))));
         let steps: Vec<AnyElement> = if minimized { Vec::new() } else { tasks.iter().map(|task| {
             // Identidade pela chave da tarefa, nunca pela posição: uma tarefa que sai não passa o estado aberto para a vizinha.
-            let key = format!("{row}#{}", task.key);
+            // Prefixo `step:` evita colisão com `{row}#min` caso um mod use `"id": "min"`.
+            let key = format!("{row}#step:{}", task.key);
             let open = self.expanded.contains(&key);
             // Em andamento gira, parado quando o sistema pede movimento reduzido.
             let glyph = match task.status {

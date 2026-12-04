@@ -9426,7 +9426,7 @@ impl Hangar {
         let pane = active.as_deref()
             .and_then(|id| self.plugin_panes.iter().find(|p| p["id"].as_str() == Some(id)).map(|p| (id, &p["tree"])));
         let band = crate::plugin_ui::visible_band(&self.plugin_band, appearance::get().task_list);
-        let places: Vec<(&str, &Value)> = band.as_ref().map(|tree| (crate::plugin_ui::BAND_SITE, tree)).into_iter().chain(pane).collect();
+        let places: Vec<(&str, &Value)> = band.as_deref().map(|tree| (crate::plugin_ui::BAND_SITE, tree)).into_iter().chain(pane).collect();
         crate::plugin_ui::keep_hovered(&mut self.plugin_hovered, &places);
     }
 
@@ -9448,7 +9448,7 @@ impl Hangar {
     fn sync_plugin_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let band = crate::plugin_ui::visible_band(&self.plugin_band, appearance::get().task_list);
         let wanted: Vec<(String, String, crate::plugin_ui::FieldSpec)> =
-            band.as_ref().map(|tree| (crate::plugin_ui::BAND_SITE.to_owned(), tree)).into_iter()
+            band.as_deref().map(|tree| (crate::plugin_ui::BAND_SITE.to_owned(), tree)).into_iter()
                 .chain(self.plugin_panes.iter().map(|p| (p["id"].as_str().unwrap_or("").to_owned(), &p["tree"])))
                 .flat_map(|(site, tree)| crate::plugin_ui::fields(tree).into_iter()
                     .map(move |f| (crate::plugin_ui::field_id(&site, &f.control), site.clone(), f)))

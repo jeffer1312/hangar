@@ -121,7 +121,7 @@ impl ConversationSlot {
     pub(super) fn owns(&self, key: &str) -> bool {
         let base = key.split([':', '#']).next().unwrap_or(key);
         let base = base.strip_prefix(PINNED).unwrap_or(base);
-        self.row_ids.iter().any(|id| id == base || id == key)
+        self.row_ids.iter().any(|id| id == base || id == key || key.strip_prefix(id.as_str()).is_some_and(|rest| rest.starts_with('#')))
             || self.chat.events.iter().any(|event| event.id == base)
             || self.conversation.items.last().is_some_and(|item| matches!(item, Item::Tasks { id, .. } if id == base))
     }
