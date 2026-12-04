@@ -142,16 +142,24 @@ fn unsent_failure(home: &Path, state_dir: &Path) -> Option<(String, crate::updat
     }
 }
 
-/// O texto do relatório da falha.
+/// O texto do relatório da falha: a tarefa da rodada (`Task::state_name`) e, na atualização, o alvo.
 fn report_text(estado: &Map<String, Value>) -> String {
-    // O motor `git` não tem versão, só o commit.
-    let commit = text(estado, "commit_para");
-    let target = match text(estado, "versao_para") {
-        "" if commit.is_empty() => String::new(),
-        "" => format!(" para o commit {}", commit.chars().take(8).collect::<String>()),
-        version => format!(" para {version}"),
+    let what = match text(estado, "tarefa") {
+        "reinicio" => "o reinício".to_owned(),
+        "modo_desenvolvedor" => "a troca para o modo desenvolvedor".to_owned(),
+        "modo_pacote" => "a saída do modo desenvolvedor".to_owned(),
+        "migracao" => "a migração para o pacote".to_owned(),
+        // Sem `tarefa`: executor antigo. O motor `git` não tem versão, só o commit.
+        _ => {
+            let commit = text(estado, "commit_para");
+            match text(estado, "versao_para") {
+                "" if commit.is_empty() => "a atualização".to_owned(),
+                "" => format!("a atualização para o commit {}", commit.chars().take(8).collect::<String>()),
+                version => format!("a atualização para {version}"),
+            }
+        }
     };
-    format!("Enviado sozinho: a atualização{target} falhou. {}", text(estado, "erro")).chars().take(super::TEXT_MAX).collect()
+    format!("Enviado sozinho: {what} falhou. {}", text(estado, "erro")).chars().take(super::TEXT_MAX).collect()
 }
 
 /// Manda o relatório da falha atual, uma vez por falha, se a pessoa consentiu.
@@ -407,6 +415,32 @@ mod tests {
         assert!(!m.screen().contains_key("relatorio"));
     }
 
+    /// Reinício e troca de modo que morrem antes de começar não herdam o alvo da atualização anterior.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn early_failure_names_its_task_without_the_previous_update_target() {
+        use crate::update::executor::{self, Args, Spawner, Task};
+        struct Launched;
+        impl Spawner for Launched {
+            fn spawn(&self, _args: &[String]) -> std::io::Result<u32> { Ok(4242) }
+        }
+        let tasks = [(Task::Restart { request_id: "r1".into() }, "o reinício falhou"),
+            (Task::DevMode(crate::update::dev_mode::Request::On("/x/hangar".into())), "a troca para o modo desenvolvedor falhou")];
+        for (task, said) in tasks {
+            let m = Machine::start(201).await;
+            m.fail(Some(true));
+            crate::update::StateFile::new(&m.state_dir()).write(json!({"fase": "pronto", "ok": true, "erro": null, "etapa": "reiniciar",
+                "versao_de": "0.1.0.13100", "versao_para": "0.1.0.13130", "commit_de": "0123456789ab", "commit_para": "46aac092ffff"}));
+            let args = Args { task, listen: "127.0.0.1:8765".parse().unwrap() };
+            executor::start(m.home.path(), &m.st.accounts.env.claude_base, &args, &Launched, Some("0.1.0.13130"), false).unwrap();
+            executor::conclude_early_exit(&m.state_dir(), 4242, Some(1), None);
+            check_failure(&m.st).await;
+            let reports = m.worker.reports.lock().unwrap().clone();
+            assert_eq!(reports.len(), 1);
+            assert!(reports[0].contains(said), "{}", reports[0]);
+            assert!(!reports[0].contains("0.1.0.13130") && !reports[0].contains("46aac092"), "alvo da rodada anterior: {}", reports[0]);
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn without_consent_nothing_is_sent() {
         for consent in [None, Some(false)] {
@@ -592,6 +626,7 @@ mod tests {
         assert_eq!(report(json!({"versao_para": null, "commit_para": "0123456789abcdef", "erro": "e"})),
             "Enviado sozinho: a atualização para o commit 01234567 falhou. e");
         assert_eq!(report(json!({"versao_para": "", "commit_para": null, "erro": "e"})), "Enviado sozinho: a atualização falhou. e");
+        assert_eq!(report(json!({"tarefa": "atualizacao", "versao_para": "0.1.0.8700", "erro": "e"})), "Enviado sozinho: a atualização para 0.1.0.8700 falhou. e");
     }
 
     /// A rodada interrompida pela máquina parada conta na telemetria, mas não sai sozinha como relatório.

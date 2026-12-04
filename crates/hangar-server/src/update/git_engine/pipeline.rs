@@ -123,7 +123,7 @@ impl Service {
             .environment
             .get("HANGAR_UPDATE_BACKEND_PID")
             .and_then(|v| v.parse::<u32>().ok());
-        if let Err(error)=self.state().try_write(json!({"fase":"rodando","ok":null,"erro":null,"resgate":null,"voltou":null,"no_ar":null,"commit_de":"","commit_para":null,"codigo":null,"passo_falhou":null,"passo_saida":null,"pid":std::process::id(),"backend_pid":backend,"reiniciar_manual":false,"shell_mudou":false,"waiting_for_server_build":false,"request_id":null,"log":[],"avisos":[]})) {return super::super::StateSnapshot::failure(error);}
+        if let Err(error)=self.state().try_write(json!({"fase":"rodando","ok":null,"erro":null,"resgate":null,"voltou":null,"no_ar":null,"commit_de":"","commit_para":null,"tarefa":"atualizacao","codigo":null,"passo_falhou":null,"passo_saida":null,"pid":std::process::id(),"backend_pid":backend,"reiniciar_manual":false,"shell_mudou":false,"waiting_for_server_build":false,"request_id":null,"log":[],"avisos":[]})) {return super::super::StateSnapshot::failure(error);}
         let pre = match self.preflight() {
             Ok(pre) => pre,
             Err(e) => return self.failed(&e, port, None),
@@ -305,7 +305,7 @@ impl Service {
     ) -> super::super::StateSnapshot {
         let mut service = self.clone();
         service.writing = true;
-        if let Err(error)=service.state().try_write(json!({"fase":"rodando","ok":null,"erro":null,"voltou":null,"no_ar":null,"resgate":null,"pid":std::process::id(),"reinicio_erro":null,"avisos":[],"log":[],"commit_de":"","commit_para":null,"reiniciar_manual":false,"shell_mudou":false,"waiting_for_server_build":false,"request_id":request})) {return super::super::StateSnapshot::failure(error);}
+        if let Err(error)=service.state().try_write(json!({"fase":"rodando","ok":null,"erro":null,"voltou":null,"no_ar":null,"resgate":null,"pid":std::process::id(),"reinicio_erro":null,"avisos":[],"log":[],"commit_de":"","commit_para":null,"tarefa":"reinicio","reiniciar_manual":false,"shell_mudou":false,"waiting_for_server_build":false,"request_id":request})) {return super::super::StateSnapshot::failure(error);}
         let result = (|| -> Result<(), String> {
             service.state().try_write(json!({"fase":"rodando","etapa":"tela","passo":1,"total":2,"texto":"Trocando a tela pelo build publicado","etapa_inicio":chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()}))?;
             if let Some(warning) = service.update_dist(source)? {

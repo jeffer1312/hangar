@@ -31,7 +31,7 @@ impl Service {
         } else {
             None
         };
-        self.state().try_write(if restart{json!({"fase":"rodando","ok":null,"erro":null,"pid":null,"etapa":null,"passo":0,"total":2,"texto":"Começando o reinício","commit_de":"","commit_para":null,"backend_pid":null,"reinicio_erro":null,"avisos":[],"waiting_for_server_build":false,"request_id":request})}else{json!({"fase":"rodando","ok":null,"erro":null,"pid":null,"passo":0,"total":6,"texto":"Começando"})})?;
+        self.state().try_write(if restart{json!({"fase":"rodando","ok":null,"erro":null,"pid":null,"etapa":null,"passo":0,"total":2,"texto":"Começando o reinício","commit_de":"","commit_para":null,"versao_de":null,"versao_para":null,"tarefa":"reinicio","backend_pid":null,"reinicio_erro":null,"avisos":[],"waiting_for_server_build":false,"request_id":request})}else{json!({"fase":"rodando","ok":null,"erro":null,"pid":null,"passo":0,"total":6,"texto":"Começando","commit_de":"","commit_para":null,"versao_de":null,"versao_para":null,"tarefa":"atualizacao"})})?;
         let authorization = releases::nonce().map_err(|e| e.to_string())?;
         let args = vec![
             "checkout-update".into(),

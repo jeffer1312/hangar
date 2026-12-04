@@ -55,6 +55,19 @@ pub enum Task {
     Migrate { checkout: Option<PathBuf> },
 }
 
+impl Task {
+    /// O que o `estado.json` grava em `tarefa`: o relatório da falha diz qual foi a rodada.
+    pub fn state_name(&self) -> &'static str {
+        match self {
+            Task::Update { .. } | Task::Dev => "atualizacao",
+            Task::Restart { .. } => "reinicio",
+            Task::DevMode(DevRequest::On(_)) => "modo_desenvolvedor",
+            Task::DevMode(DevRequest::Off) => "modo_pacote",
+            Task::Migrate { .. } => "migracao",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
     pub task: Task,
@@ -196,15 +209,23 @@ fn scope_refusal(prefix_empty: bool, require: bool) -> Option<String> {
 
 /// O executor saiu com erro antes de gravar o pid dele: o estado de "começando" vira a falha, com o
 /// código de saída, o fim do log e o `pid` que o `start` devolveu (a tela casa o fim por ele). Quem
-/// já gravou o pid é dono do estado e escreve o próprio desfecho.
-pub fn conclude_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: Option<&Path>) {
+/// já gravou o pid é dono do estado e escreve o próprio desfecho. `log`: o arquivo e o tamanho dele
+/// antes do lançamento; só o que veio depois é desta rodada (o log só cresce).
+pub fn conclude_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: Option<(&Path, u64)>) {
     let state = StateFile::new(state_dir);
     let current = state.read();
     if current.get("fase").and_then(serde_json::Value::as_str) != Some("rodando") || current.get("pid").is_some_and(|p| !p.is_null()) { return; }
-    let text = log.and_then(|l| std::fs::read_to_string(l).ok()).unwrap_or_default();
+    let bytes = log.and_then(|(path, _)| std::fs::read(path).ok()).unwrap_or_default();
+    // Menor que o tamanho de antes: o arquivo foi trocado, e tudo nele é novo.
+    let from = log.and_then(|(_, len)| usize::try_from(len).ok()).filter(|len| *len <= bytes.len()).unwrap_or(0);
+    let text = String::from_utf8_lossy(&bytes[from..]);
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
-    let erro = format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()));
+    let erro = if text.contains("Failed to start transient scope unit") || text.contains("scope not found") {
+        format!("o systemd do usuário recusou criar o processo (systemd-run --scope); nada foi trocado nem reiniciado: {tail}")
+    } else {
+        format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()))
+    };
     tracing::warn!("update: {erro}");
     state.write(json!({"fase": "pronto", "ok": false, "erro": erro, "voltou": false, "no_ar": true, "pid": pid}));
 }
@@ -255,6 +276,7 @@ impl Spawner for Detached {
             let _ = std::fs::create_dir_all(l.parent()?);
             std::fs::OpenOptions::new().create(true).append(true).open(l).ok()
         });
+        let log_start = out.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
         let (stdout, stderr) = match out.as_ref().map(|f| (f.try_clone(), f.try_clone())) {
             Some((Ok(a), Ok(b))) => (Stdio::from(a), Stdio::from(b)),
             _ => (Stdio::null(), Stdio::null()),
@@ -269,10 +291,11 @@ impl Spawner for Detached {
         std::thread::spawn(move || {
             let mut child = child;
             if let Ok(status) = child.wait() && !status.success() {
+                let log = log.as_deref().map(|path| (path, log_start));
                 if checkout {
-                    conclude_checkout_early_exit(&state_dir, pid, status.code(), log.as_deref());
+                    conclude_checkout_early_exit(&state_dir, pid, status.code(), log);
                 } else {
-                    conclude_early_exit(&state_dir, pid, status.code(), log.as_deref());
+                    conclude_early_exit(&state_dir, pid, status.code(), log);
                 }
             }
         });
@@ -358,6 +381,9 @@ pub fn start(home: &Path, claude_base: &Path, args: &Args, spawner: &dyn Spawner
     fresh["codigo"] = serde_json::Value::Null;
     fresh["duracoes"] = serde_json::Value::Null;
     fresh["canal"] = serde_json::Value::Null;
+    // O estado é mesclado: a falha cedo citaria a versão e o commit da rodada anterior.
+    for key in ["versao_de", "versao_para", "commit_de", "commit_para"] { fresh[key] = serde_json::Value::Null; }
+    fresh["tarefa"] = args.task.state_name().into();
     let request_id = match &args.task {
         Task::Restart { request_id } => {
             fresh["texto"] = "Começando o reinício".into();
@@ -406,7 +432,7 @@ pub async fn restart_only<R: Restarter, H: HealthProbe>(parts: &Parts, request_i
         "versao_de": null, "versao_para": null,
         // Chamado direto pela CLI, sem o `start`: sem isto a subida contaria de novo a atualização de antes.
         "origem": null, "codigo": null, "duracoes": null, "canal": null,
-        "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false, "request_id": request_id})) { return false; }
+        "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false, "request_id": request_id, "tarefa": "reinicio"})) { return false; }
     for note in &parts.notes { state.warn(note); }
     state.step("reiniciar");
     let before = match health.read().await { Reading::Rust { pid, .. } => pid, _ => None };
@@ -447,8 +473,8 @@ pub async fn dev_update<R: Restarter, H: HealthProbe>(parts: &Parts, root: &Path
     };
     if !state.publish(json!({"fase": "rodando", "ok": null, "erro": null, "resgate": null, "voltou": null, "no_ar": null, "pid": std::process::id(),
         "commit_de": "", "commit_para": null, "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false,
-        "request_id": null, "log": [], "avisos": [], "passos_invalidos": [],
-        "origem": null, "codigo": null, "duracoes": null, "canal": null})) { return false; }
+        "request_id": null, "log": [], "avisos": [], "passos_invalidos": [], "versao_de": null, "versao_para": null,
+        "origem": null, "codigo": null, "duracoes": null, "canal": null, "tarefa": "atualizacao"})) { return false; }
     for note in &parts.notes { state.warn(note); }
     state.step("baixar");
     let root_owned = root.to_path_buf();
@@ -489,12 +515,13 @@ pub async fn dev_mode<R: Restarter, H: HealthProbe>(parts: &Parts, request: &Dev
     settings: &Settings, runner: Arc<dyn super::StepRunner + Send + Sync>) -> bool {
     use super::dev_mode::{Outcome as DevOutcome, BUSY, ROLLED_BACK};
     let state = StateFile::new(&parts.state_dir);
+    let tarefa = Task::DevMode(request.clone()).state_name();
     // O pid só entra depois das recusas: antes, o `other_engine` da troca o tomaria pelo motor git.
     let on_step = |key: &str| {
         if key == "trocar" {
             state.write(json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null, "resgate": null,
-                "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_para": null, "reiniciar_manual": false,
-                "log": [], "avisos": []}));
+                "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_de": null, "versao_para": null,
+                "commit_de": null, "commit_para": null, "tarefa": tarefa, "reiniciar_manual": false, "log": [], "avisos": []}));
             for note in &parts.notes { state.warn(note); }
         }
         state.step(key);
@@ -512,8 +539,8 @@ pub async fn dev_mode<R: Restarter, H: HealthProbe>(parts: &Parts, request: &Dev
             return false;
         };
         if !state.publish(json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null, "resgate": null,
-            "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_para": null, "reiniciar_manual": false,
-            "log": [], "avisos": []})) { return false; }
+            "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_de": null, "versao_para": null,
+            "commit_de": null, "commit_para": null, "tarefa": tarefa, "reiniciar_manual": false, "log": [], "avisos": []})) { return false; }
         state.step("baixar");
         let downloaded = super::download_published(&parts.release, &parts.layout, &parts.home, settings).await;
         drop(lock);
@@ -575,8 +602,8 @@ pub async fn dev_mode<R: Restarter, H: HealthProbe>(parts: &Parts, request: &Dev
 async fn migrate(parts: &Parts, checkout: Option<PathBuf>) -> bool {
     let state = StateFile::new(&parts.state_dir);
     if !state.publish(json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null, "resgate": null,
-        "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_para": null, "reiniciar_manual": false,
-        "log": [], "avisos": []})) { return false; }
+        "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_de": null, "versao_para": null,
+        "commit_de": null, "commit_para": null, "tarefa": "migracao", "reiniciar_manual": false, "log": [], "avisos": []})) { return false; }
     // Um dos passos que a tela conhece (`state::STEPS`): chave fora da lista cairia no "Baixando".
     state.step("trocar");
     let args: Vec<String> = checkout.map(|dir| vec!["--checkout".to_owned(), dir.display().to_string()]).unwrap_or_default();
@@ -912,6 +939,26 @@ mod tests {
         assert_eq!((state.read()["fase"].clone(), state.read()["pid"].clone()), (json!("rodando"), json!(77)));
     }
 
+    /// A troca que falha não herda versão nem commit da atualização anterior: o relatório citaria os dela.
+    #[tokio::test]
+    async fn update_dev_mode_failure_does_not_inherit_the_previous_round_target() {
+        struct Refused;
+        impl Restarter for Refused {
+            async fn restart(&self, _why: RestartIntent) -> Result<(), String> { Err("recusado".into()) }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (parts, checkout) = packaged(dir.path());
+        let state = StateFile::new(&parts.state_dir);
+        state.write(json!({"fase": "pronto", "ok": true, "versao_de": "0.1.0.13100", "versao_para": "0.1.0.13130",
+            "commit_de": "0123456789ab", "commit_para": "46aac092ffff"}));
+        let counter = AtomicUsize::new(0);
+        assert!(!dev_mode(&parts, &DevRequest::On(checkout), false, &Refused, &Health(&counter, false), &fast(), silent()).await);
+        let read = state.read();
+        assert_eq!((read["ok"].clone(), read["etapa"].clone()), (json!(false), json!("reiniciar")), "falhou depois da troca");
+        assert_eq!([&read["versao_de"], &read["versao_para"], &read["commit_de"], &read["commit_para"]], [&json!(null); 4], "{read:?}");
+        assert_eq!(read["tarefa"], "modo_desenvolvedor");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn update_dev_refuses_a_dirty_checkout_without_touching_it_and_pulls_a_clean_one() {
@@ -1010,7 +1057,7 @@ mod review_tests {
         let log = dir.path().join("executor.log");
         std::fs::write(&log, "linha velha\nhangar-server update: argumento inesperado: --x\n").unwrap();
         state.write(json!({"fase": "rodando", "pid": null}));
-        conclude_early_exit(dir.path(), 4242, Some(2), Some(&log));
+        conclude_early_exit(dir.path(), 4242, Some(2), Some((&log, 0)));
         let read = state.read();
         assert_eq!((read["fase"].clone(), read["ok"].clone(), read["pid"].clone()), (json!("pronto"), json!(false), json!(4242)),
             "a tela casa o fim pelo pid que o pedido devolveu");
@@ -1019,8 +1066,40 @@ mod review_tests {
 
         // Quem já gravou o pid é dono do estado.
         state.write(json!({"fase": "rodando", "pid": 77, "ok": null, "erro": null}));
-        conclude_early_exit(dir.path(), 4242, Some(1), Some(&log));
+        conclude_early_exit(dir.path(), 4242, Some(1), Some((&log, 0)));
         assert_eq!(state.read()["fase"], "rodando");
+    }
+
+    #[test]
+    fn update_child_that_dies_early_reports_only_the_log_written_after_its_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateFile::new(dir.path());
+        let log = dir.path().join("executor.log");
+        std::fs::write(&log, "update: executor de pé\nupdate: fase reiniciar\nupdate: fim outcome=Updated\n").unwrap();
+        let before = std::fs::metadata(&log).unwrap().len();
+        let mut appended = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut appended, b"hangar-server update: runtime: sem threads\n").unwrap();
+        state.write(json!({"fase": "rodando", "pid": null}));
+        conclude_early_exit(dir.path(), 4242, Some(1), Some((&log, before)));
+        let erro = state.read()["erro"].as_str().unwrap().to_owned();
+        assert!(erro.contains("sem threads"), "{erro}");
+        assert!(!erro.contains("outcome=Updated") && !erro.contains("fase reiniciar"), "linhas da rodada anterior: {erro}");
+    }
+
+    /// A recusa do `systemd-run --scope` (a mesma linha do dublê de `tests/scope_retry.rs`) diz que nada mudou.
+    #[test]
+    fn update_child_refused_by_the_systemd_scope_says_nothing_was_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateFile::new(dir.path());
+        let log = dir.path().join("executor.log");
+        std::fs::write(&log, "Failed to start transient scope unit: Unit run-p1-i1.scope not found.\n").unwrap();
+        state.write(json!({"fase": "rodando", "pid": null}));
+        conclude_early_exit(dir.path(), 4242, Some(1), Some((&log, 0)));
+        let read = state.read();
+        assert_eq!((read["ok"].clone(), read["pid"].clone()), (json!(false), json!(4242)));
+        let erro = read["erro"].as_str().unwrap();
+        assert!(erro.contains("systemd") && erro.contains("nada foi trocado nem reiniciado"), "{erro}");
+        assert!(!erro.contains("antes de começar"), "{erro}");
     }
 
     struct Ok1(AtomicUsize);
@@ -1065,7 +1144,7 @@ mod review_tests {
 }
 
 /// Conclusão do filho do checkout, separada da política do motor de pacote.
-pub fn conclude_checkout_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: Option<&Path>) {
+pub fn conclude_checkout_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: Option<(&Path, u64)>) {
     let _guard = match super::git_engine::Service::transition_guard_at(state_dir) {
         Ok(Some(guard)) => guard,
         Ok(None) => return,
