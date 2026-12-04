@@ -637,6 +637,9 @@ pub(super) struct BrowserPanel {
     agent_finished_at: Option<std::time::Instant>,
     #[cfg(not(target_os = "macos"))]
     _activity: Option<Task<()>>,
+    /// Clientes CDP externos conectados em `/cdp/browser`: enquanto houver algum, a aba oculta não dorme.
+    #[cfg(target_os = "linux")]
+    cdp_clients: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Conta os pedidos de dormir: só o último, sem uso desde então, descansa a página escondida.
     #[cfg(not(target_os = "macos"))]
     idle: Cell<u64>,
@@ -688,7 +691,7 @@ impl BrowserPanel {
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
             #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
-            #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(not(target_os = "macos"))] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
+            #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(target_os = "linux")] cdp_clients: Default::default(), #[cfg(not(target_os = "macos"))] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
     }
 
     /// A aba na tela; 0 só depois de a última fechar.
@@ -2787,10 +2790,11 @@ impl BrowserPanel {
             timer.await;
             let _ = this.update(cx, |panel, cx| {
                 if panel.idle.get() != turn || panel.shown { return; }
-                // Um `wait` longo segura a vez do controlador; carga, popup ou espectador impedem congelar.
+                // Um `wait` longo segura a vez do controlador; carga, popup, cliente CDP ou espectador impedem congelar.
                 let busy = panel.controller.as_ref().is_some_and(|c| c.busy()) || panel.viewer.borrow().is_some();
                 #[cfg(target_os = "linux")]
-                let busy = busy || panel.agent_running > 0 || panel.page.loading || panel.page.dialog.is_some() || panel.importing || panel.popup.is_some();
+                let busy = busy || panel.agent_running > 0 || panel.cdp_clients.load(std::sync::atomic::Ordering::Acquire) > 0
+                    || panel.page.loading || panel.page.dialog.is_some() || panel.importing || panel.popup.is_some();
                 if busy { return panel.schedule_sleep(cx); }
                 if let Some(engine) = panel.engine() { engine.sleep(); }
             });
@@ -3538,13 +3542,23 @@ impl Hangar {
             }
             #[cfg(target_os = "linux")]
             Request::Pipe { key, reply } => {
-                let found = self.side.browsers.get(&key).cloned().and_then(|b| {
-                    b.update(cx, |panel, cx| {
-                        drop(panel.touch(cx));
-                        panel.engine().filter(|e| e.alive()).map(|e| e.port())
-                    })
+                let Some(browser) = self.side.browsers.get(&key).cloned() else {
+                    let _ = reply.send(Err(missing(&key)));
+                    return;
+                };
+                let (wake, lease) = browser.update(cx, |panel, cx| {
+                    let lease = crate::browser::server::PipeLease::new(panel.cdp_clients.clone());
+                    let wake = panel.touch(cx);
+                    (wake, lease)
                 });
-                let _ = reply.send(found.ok_or_else(|| missing(&key)));
+                let browser = browser.downgrade();
+                cx.spawn(async move |_, cx| {
+                    wake.await;
+                    let found = browser.read_with(cx, |panel, _| {
+                        panel.engine().filter(|e| e.alive()).map(|e| e.port())
+                    }).ok().flatten();
+                    let _ = reply.send(found.map(|(port, target)| (port, target, lease)).ok_or_else(|| missing(&key)));
+                }).detach();
                 return;
             }
             #[cfg(target_os = "linux")]
@@ -3814,7 +3828,7 @@ impl BrowserPanel {
                     let t = slot.borrow();
                     let busy = t.controller.as_ref().is_some_and(|c| c.busy());
                     #[cfg(target_os = "linux")]
-                    let busy = busy || t.page.loading || t.page.dialog.is_some() || t.popup.is_some();
+                    let busy = busy || panel.agent_running > 0 || t.page.loading || t.page.dialog.is_some() || t.popup.is_some();
                     (busy, (!busy).then(|| t.engine()).flatten())
                 };
                 if busy { return panel.schedule_tab_sleep(id, cx); }

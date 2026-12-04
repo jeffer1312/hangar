@@ -40,6 +40,8 @@ pub(super) async fn run(
     let mut last = None;
     let mut fallback_at = Some(tokio::time::Instant::now() + FALLBACK_AFTER);
     let mut retry_wait = INITIAL_RETRY_WAIT;
+    let mut in_retry = false;
+    let mut dirty = false;
     loop {
         let fallback = async {
             match fallback_at {
@@ -49,20 +51,33 @@ pub(super) async fn run(
         };
         let event = tokio::select! {
             biased;
-            event = cdp.event() => event,
+            event = cdp.event() => match event {
+                Some(event) => event,
+                None => return Err(Failure::connection("o navegador desta sessão fechou")),
+            },
             () = activity.notified() => {
-                // Só arma captura quando a página já assentou sem screencast: se o compositor estiver ativo,
-                // o próprio `Page.screencastFrame` chega antes e cancela este prazo.
+                // Só arma captura quando a página já assentou sem screencast; se já havia captura armada,
+                // marca captura de cauda para não perder o fim de um clique/arrasto/digitação.
+                let now = tokio::time::Instant::now();
                 if fallback_at.is_none() {
-                    fallback_at = Some(tokio::time::Instant::now() + ACTIVITY_FALLBACK_AFTER);
+                    fallback_at = Some(now + ACTIVITY_FALLBACK_AFTER);
+                } else {
+                    dirty = true;
+                    if in_retry {
+                        retry_wait = INITIAL_RETRY_WAIT;
+                        fallback_at = Some(now + ACTIVITY_FALLBACK_AFTER);
+                    }
                 }
                 continue;
             }
             () = fallback => {
+                let trailing = std::mem::take(&mut dirty);
                 if screenshot(cdp, output, view).await? {
-                    fallback_at = None;
+                    in_retry = false;
                     retry_wait = INITIAL_RETRY_WAIT;
+                    fallback_at = trailing.then(|| tokio::time::Instant::now() + ACTIVITY_FALLBACK_AFTER);
                 } else {
+                    in_retry = true;
                     fallback_at = Some(tokio::time::Instant::now() + retry_wait);
                     retry_wait = (retry_wait * 2).min(MAX_RETRY_WAIT);
                 }
@@ -74,6 +89,8 @@ pub(super) async fn run(
             Some("Page.screencastFrame") => {
                 fallback_at = Some(tokio::time::Instant::now() + FALLBACK_AFTER);
                 retry_wait = INITIAL_RETRY_WAIT;
+                in_retry = false;
+                dirty = false;
                 cdp.send(
                     "Page.screencastFrameAck",
                     json!({"sessionId":p["sessionId"]}),
@@ -99,8 +116,15 @@ pub(super) async fn run(
             Some("Page.frameNavigated") => {
                 if !input::truth(&p["frame"]["parentId"]) {
                     send(output, json!({"t":"url","url":p["frame"]["url"]})).await?;
+                    let now = tokio::time::Instant::now();
                     if fallback_at.is_none() {
-                        fallback_at = Some(tokio::time::Instant::now() + ACTIVITY_FALLBACK_AFTER);
+                        fallback_at = Some(now + ACTIVITY_FALLBACK_AFTER);
+                    } else {
+                        dirty = true;
+                        if in_retry {
+                            retry_wait = INITIAL_RETRY_WAIT;
+                            fallback_at = Some(now + ACTIVITY_FALLBACK_AFTER);
+                        }
                     }
                 }
             }

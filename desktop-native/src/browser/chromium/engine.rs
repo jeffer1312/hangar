@@ -499,6 +499,8 @@ pub struct Engine {
     sleep_gen: Rc<Cell<u64>>,
     /// Retorno ao estado `active` em voo: chamadores seguintes aguardam a mesma confirmação, sem duplicar CDP.
     waking: Rc<RefCell<Option<Vec<futures::channel::oneshot::Sender<()>>>>>,
+    /// Conta pedidos de navegação: uma navegação mais antiga aguardando `wake` não sobrescreve outra mais nova.
+    nav_gen: Rc<Cell<u64>>,
     /// Página e site da conversa: a escala do processo, em que o quadro sai; o painel segue a da janela.
     page_scale: Option<f32>,
     /// Zoom da tela cheia: a página vê `1/zoom` do espaço em densidade `zoom` vezes maior; o quadro não muda de tamanho.
@@ -678,7 +680,7 @@ impl Starter {
                 }
                 Engine {
                 session, publish, state, announced, target: target.to_owned(), window, decoration, executor: self.executor.clone(), background: self.background.clone(),
-                surface, dead, asleep: Rc::new(Cell::new(false)), sleep_gen: Rc::new(Cell::new(0)), waking: Rc::default(),
+                surface, dead, asleep: Rc::new(Cell::new(false)), sleep_gen: Rc::new(Cell::new(0)), waking: Rc::default(), nav_gen: Rc::new(Cell::new(0)),
                 page_scale: (!panel).then(|| browser.scale() as f32), context, placed: Cell::new(None), resizes: Rc::default(), visible: Rc::default(),
                 pressed: Cell::new(false), zoom: Cell::new(1.), exceptions, downloads,
             }}),
@@ -989,12 +991,12 @@ impl Engine {
     /// A página que viraria aba não cabe (o painel já tem o máximo): o endereço dela abre nesta, e ela fecha.
     pub fn open_here(&self, target: &str) {
         let browser = self.session.browser().clone();
-        let wake = self.wake();
+        let (wake, turn, nav_gen) = (self.wake(), self.bump_nav(), self.nav_gen.clone());
         let (info, session, target) = (browser.call(None, "Target.getTargetInfo", json!({"targetId": target})), Rc::downgrade(&self.session), target.to_owned());
         self.executor.spawn(async move {
             wake.await;
             let url = info.await.ok().and_then(|i| i["targetInfo"]["url"].as_str().map(str::to_owned));
-            if let (Some(url), Some(session)) = (url.filter(|u| !u.is_empty() && u != "about:blank"), session.upgrade()) {
+            if nav_gen.get() == turn && let (Some(url), Some(session)) = (url.filter(|u| !u.is_empty() && u != "about:blank"), session.upgrade()) {
                 drop(session.call("Page.navigate", json!({"url": url})));
             }
             drop(browser.call(None, "Target.closeTarget", json!({"targetId": target})));
@@ -1128,15 +1130,22 @@ impl Engine {
         if let Some(error) = error { publish(&|page| { page.loading = false; page.error = Some(error.clone()); }); }
     }
 
+    fn bump_nav(&self) -> u64 {
+        let next = self.nav_gen.get().wrapping_add(1);
+        self.nav_gen.set(next);
+        next
+    }
+
     pub fn load(&self, url: &str) {
         // `0.0.0.0` vira `localhost` antes de navegar: a página fica com a origem e os cookies de `localhost`.
         let local = matches!(self.context, Context::Proxied(_)).then(|| crate::socks::localhost_url(url)).flatten();
         let target = local.as_deref().unwrap_or(url).to_owned();
-        let publish = self.publish.clone();
+        let (publish, turn) = (self.publish.clone(), self.bump_nav());
         if self.is_asleep() {
-            let (wake, session) = (self.wake(), Rc::downgrade(&self.session));
+            let (wake, session, nav_gen) = (self.wake(), Rc::downgrade(&self.session), self.nav_gen.clone());
             self.executor.spawn(async move {
                 wake.await;
+                if nav_gen.get() != turn { return; }
                 let Some(session) = session.upgrade() else { return };
                 Self::finish_load(session.call("Page.navigate", json!({"url": target})), publish, target).await;
             }).detach();
@@ -1149,10 +1158,12 @@ impl Engine {
     pub fn back(&self) { self.history_step(-1); }
     pub fn forward(&self) { self.history_step(1); }
     pub fn reload(&self) {
+        let turn = self.bump_nav();
         if self.is_asleep() {
-            let (wake, session) = (self.wake(), Rc::downgrade(&self.session));
+            let (wake, session, nav_gen) = (self.wake(), Rc::downgrade(&self.session), self.nav_gen.clone());
             self.executor.spawn(async move {
                 wake.await;
+                if nav_gen.get() != turn { return; }
                 if let Some(session) = session.upgrade() { drop(session.call("Page.reload", json!({}))); }
             }).detach();
         } else {
@@ -1173,11 +1184,13 @@ impl Engine {
     }
 
     fn history_step(&self, step: i64) {
-        let (wake, session) = (self.wake(), Rc::downgrade(&self.session));
+        let (wake, turn, nav_gen, session) = (self.wake(), self.bump_nav(), self.nav_gen.clone(), Rc::downgrade(&self.session));
         self.executor.spawn(async move {
             wake.await;
+            if nav_gen.get() != turn { return; }
             let Some(session) = session.upgrade() else { return };
             let Ok(h) = session.call("Page.getNavigationHistory", json!({})).await else { return };
+            if nav_gen.get() != turn { return; }
             let index = h["currentIndex"].as_i64().unwrap_or(0) + step;
             let Some(entry) = usize::try_from(index).ok().and_then(|i| h["entries"].get(i)) else { return };
             drop(session.call("Page.navigateToHistoryEntry", json!({"entryId": entry["id"]})));
@@ -1204,13 +1217,14 @@ impl Engine {
         let Some((size, scale)) = self.placed.get() else { return };
         let fit = self.fit(size, scale);
         fit.apply(true);
-        self.settle(turn, fit, false);
+        self.settle(turn, fit, false, None);
     }
 
     /// Página parada não manda quadro sozinha, e o que o screencast manda ao ser pedido sai antes do relayout, no
     /// tamanho ou zoom anterior; os que vêm sem confirmação no meio de uma série são descartados. Depois de assentar, se
-    /// nada mudou e a página segue à vista: aplica o tamanho (`apply`, o do arrasto) e reinicia o screencast.
-    fn settle(&self, turn: u64, fit: Fit, apply: bool) {
+    /// nada mudou e a página segue à vista: aplica o tamanho (`apply`, o do arrasto) e reinicia o screencast (aguardando
+    /// `wake` quando a página acabou de sair de `frozen`).
+    fn settle(&self, turn: u64, fit: Fit, apply: bool, wake: Option<Wake>) {
         let (resizes, visible, background) = (self.resizes.clone(), self.visible.clone(), self.background.clone());
         let current = move || resizes.get() == turn && visible.get();
         let wait = move || background.timer(Duration::from_millis(RESIZE_SETTLE_MS));
@@ -1221,6 +1235,7 @@ impl Engine {
                 fit.apply(true);
             }
             wait().await;
+            if let Some(wake) = wake { wake.await; }
             if current() { fit.restart(); }
         }).detach();
     }
@@ -1232,14 +1247,14 @@ impl Engine {
         let first = !self.visible.replace(true);
         if resized { self.placed.set(Some((bounds.size, scale))); }
         if first || resized {
-            if first && self.is_asleep() { drop(self.wake()); }
+            let wake = (first && self.is_asleep()).then(|| self.wake());
             let fit = self.fit(bounds.size, scale);
             let turn = self.resizes.get() + 1;
             self.resizes.set(turn);
             // O tamanho aplicado antes de esconder pode ter ficado para trás (ajuste pendente descartado). Durante um
             // arrasto o Chromium só recebe o tamanho em que ele parou.
             if first { fit.apply(true); }
-            self.settle(turn, fit, !first);
+            self.settle(turn, fit, !first, wake);
         }
         // Antes de ler: um quadro que chegue no meio ainda avisa a tela.
         self.surface.seen();
@@ -1954,6 +1969,7 @@ mod tests {
             asleep: Rc::new(Cell::new(false)),
             sleep_gen: Rc::new(Cell::new(0)),
             waking: Rc::default(),
+            nav_gen: Rc::new(Cell::new(0)),
             page_scale: None,
             zoom: Cell::new(1.),
             announced: super::Popups::default(),
@@ -1965,6 +1981,8 @@ mod tests {
         engine.sleep();
         assert!(engine.is_asleep());
         // `load()` numa aba dormindo acorda primeiro e NÃO manda `Page.navigate` antes da confirmação de `active`.
+        // Um segundo `load()` antes da conclusão cancela o anterior (`nav_gen`), evitando inversão de ordem.
+        engine.load("https://site.test/antigo");
         engine.load("https://site.test/novo");
         let second_wake = engine.wake();
         let woke = Rc::new(Cell::new(false));

@@ -247,7 +247,10 @@ async fn desktop_cdp(
         let mut acknowledged=false;
         loop {
             tokio::select! {
-                Some(event)=receive.recv()=>if ws.send(Message::Text(event.to_string().into())).await.is_err(){break},
+                event=receive.recv()=>match event {
+                    Some(event)=>if ws.send(Message::Text(event.to_string().into())).await.is_err(){break},
+                    None=>break,
+                },
                 message=ws.next()=>{
                     let Some(Ok(Message::Text(raw)))=message else { break; };
                     let message:Value=serde_json::from_str(&raw).unwrap();
@@ -1501,7 +1504,30 @@ async fn static_page_stops_polling_screenshots_until_activity_or_navigation() {
     assert_eq!(events.last().unwrap(), expected_frame);
     assert_eq!(captures(), 3);
 
-    client.close(None).await.unwrap();
+    // 5) Interação que chega com fallback já armado (press + release) dispara captura de cauda e depois para.
+    client
+        .send(ClientMessage::Text(json!({"t": "m", "acao": "press", "x": 0.5, "y": 0.5}).to_string().into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    client
+        .send(ClientMessage::Text(json!({"t": "m", "acao": "release", "x": 0.5, "y": 0.5}).to_string().into()))
+        .await
+        .unwrap();
+    until(&mut client, &mut events, |value| value["t"] == "q").await;
+    until(&mut client, &mut events, |value| value["t"] == "q").await;
+    assert_eq!(captures(), 5);
+    let quiet_after_trailing = tokio::time::timeout(Duration::from_millis(900), client.next()).await;
+    assert!(quiet_after_trailing.is_err(), "após a captura de cauda deve voltar a parar: {quiet_after_trailing:?}");
+    assert_eq!(captures(), 5);
+
+    // 6) Queda do CDP sem `Inspector.detached` com a página estática (`fallback_at == None`) fecha a tela remota na hora.
+    desktop.state.lock().unwrap().peers.clear();
+    until(&mut client, &mut events, |value| value["t"] == "erro").await;
+    assert_eq!(
+        events.last().unwrap(),
+        &json!({"t": "erro", "m": "o navegador desta sessão fechou"})
+    );
     while client.next().await.is_some() {}
     scene.upstream.assert_no_browser_or_discovery_calls();
     desktop.server.close().await;
