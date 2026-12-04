@@ -26,8 +26,8 @@ export interface WarmProbeOptions<T> {
 function makeAbortError(reason: unknown): Error {
   if (reason instanceof Error) return reason;
   if (typeof DOMException === 'function' && reason instanceof DOMException) return reason;
-  if (typeof DOMException === 'function') return new DOMException('The operation was aborted.', 'AbortError');
-  return Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+  if (typeof DOMException === 'function') return new DOMException('aborted', 'AbortError');
+  return Object.assign(new Error('aborted'), { name: 'AbortError' });
 }
 
 export function raceWarmProbe<T>(options: WarmProbeOptions<T>): Promise<T> {

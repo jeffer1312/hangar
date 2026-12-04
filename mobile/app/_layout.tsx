@@ -137,14 +137,16 @@ export default function Layout() {
   // Único dono do primeiro plano: os stores conservam transcript, pergunta e rascunho ao sair
   // e ignoram repetição do mesmo estado, então voltar não duplica REST/SSE.
   useEffect(() => {
-    syncChatTranscripts(useSessions.getState().rows);
-    trackStateSince(useSessions.getState().rows);
-    // Antes do desenho da lista nova: os tempos das linhas leem o início que esta gravação deixou.
     // Só listas já carregadas ao vivo alimentam `syncChatTranscripts`: snapshot de boot pode trazer
     // `jsonl`/`lifecycle_id` antigos e causaria reset/rebind indevido ao chegar a lista atual.
+    const liveRowsOf = (state: ReturnType<typeof useSessions.getState>) =>
+      state.byServer ? state.byServer.filter((bucket) => bucket.loaded).flatMap((bucket) => bucket.sessions) : state.rows;
+    const initialState = useSessions.getState();
+    syncChatTranscripts(liveRowsOf(initialState));
+    trackStateSince(initialState.rows);
+    // Antes do desenho da lista nova: os tempos das linhas leem o início que esta gravação deixou.
     return useSessions.subscribe((state) => {
-      const liveRows = state.byServer.filter((bucket) => bucket.loaded).flatMap((bucket) => bucket.sessions);
-      syncChatTranscripts(liveRows);
+      syncChatTranscripts(liveRowsOf(state));
       trackStateSince(state.rows);
     });
   }, []);

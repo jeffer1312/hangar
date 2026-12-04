@@ -13,7 +13,7 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 import { useServers } from './servers';
-import { useSessions, _resetSessionsForTests, markLeavingPair, setPairNotice, setMachineDiscovery } from './sessions';
+import { useSessions, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery } from './sessions';
 import { BOOT_SNAPSHOT_KEY, saveBootSnapshot } from './bootSnapshot';
 import { workReviewSummaries } from '../features/workReview/summaries';
 
@@ -96,6 +96,7 @@ function fakeCreateEventSource(url: string, opts: { withCredentials: boolean; he
 beforeEach(() => {
   created = [];
   memory.clear();
+  configureBootSnapshotStorage(prefs);
   _resetSessionsForTests();
   _resetRotasForTests();
   definirArmazem(cooldownStorage);
@@ -2065,6 +2066,18 @@ describe('warm resume especulativo e snapshot de boot', () => {
     const saved = prefs.getString(BOOT_SNAPSHOT_KEY);
     expect(saved).toContain('lan-live');
     expect(saved).toContain('remota-cache');
+    rel();
+  });
+
+  test('200 OK com corpo não-JSON em readProbe classifica como erro de servidor e não offline', async () => {
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => { throw new SyntaxError('Unexpected token <'); },
+    } as unknown as Response);
+    const rel = useSessions.getState().retain();
+    await settle();
+    expect(useSessions.getState().byServer[0].error).toBe(m.sessao_erro_servidor());
     rel();
   });
 });

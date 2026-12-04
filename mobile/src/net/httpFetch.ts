@@ -37,9 +37,9 @@ function signalOf(input: RequestInfo | URL, init?: RequestInit): AbortSignal | n
 
 function makeAbortError(): Error {
   if (typeof DOMException === 'function') {
-    return new DOMException('The operation was aborted.', 'AbortError');
+    return new DOMException('aborted', 'AbortError');
   }
-  return Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+  return Object.assign(new Error('aborted'), { name: 'AbortError' });
 }
 
 function normalizeAbortError(signal: AbortSignal | null | undefined, error: unknown): unknown {

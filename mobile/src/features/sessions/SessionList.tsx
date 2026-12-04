@@ -95,6 +95,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     () => (!ready && savedTodos.length === 0 && byServer.length > 0 ? byServer.map((b) => b.server) : savedTodos),
     [ready, savedTodos, byServer],
   );
+  const liveServers = useMemo(() => ownServers(savedTodos), [savedTodos]);
   // A entrada do par de fora não é máquina desta pessoa: não conta nem aparece como servidor.
   const servers = useMemo(() => ownServers(todos), [todos]);
   const agrupar = useAparencia((s) => s.agrupar);
@@ -111,9 +112,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   }, []);
   const activeId = useServers((s) => s.activeId);
   const noticeNow = useNoticeClock(byServer);
-  // Grupo entre máquinas na lista: só então se lê o identificador de cada máquina, como a PWA.
+  // Grupo entre máquinas na lista: só lê o identificador com servidores reais carregados do SecureStore
+  // (servidores do snapshot de boot têm token vazio e disparariam 401 em laço).
   const crossMachine = useMemo(() => rows.some((r) => r.pair_owner || r.pair_peers?.some((p) => p.includes('::'))), [rows]);
-  const { identities } = useIdentities(crossMachine ? servers : NO_SERVERS);
+  const { identities } = useIdentities(ready && crossMachine ? liveServers : NO_SERVERS);
   const crossBadges = useMemo(() => groupBadges(rows, identities), [rows, identities]);
   const pairGroups = useMemo(() => groupGlobal(rows, identities), [rows, identities]);
   // Filhas ligadas por pai, contadas uma vez por lista: a peça "Filhas" das linhas lê daqui.

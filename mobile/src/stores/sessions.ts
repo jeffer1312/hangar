@@ -10,8 +10,7 @@ import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/wo
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
 import * as m from '../paraglide/messages';
 import { appStartedAt } from '../net/appStart';
-import { prefs } from './prefs';
-import { clearBootSnapshot, loadBootSnapshot, saveBootSnapshot, type BootSnapshot } from './bootSnapshot';
+import { clearBootSnapshot, loadBootSnapshot, saveBootSnapshot, type BootSnapshot, type SnapshotStorage } from './bootSnapshot';
 import { raceWarmProbe } from './warmResumeProbe';
 
 // Store vivo da lista de sessões — porte de frontend/src/lib/sessionsStore.svelte.ts
@@ -100,7 +99,8 @@ const warmResumePending = new Set<string>();
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let hidden = new Map<string, string | null>();
 let serversCache: Server[] = [];
-let bootSnapshot: BootSnapshot | null = loadBootSnapshot(prefs);
+let snapshotStorage: SnapshotStorage | null = null;
+let bootSnapshot: BootSnapshot | null = null;
 let snapshotSaveTimer: ReturnType<typeof setTimeout> | undefined;
 let snapshotDirty = false;
 const SNAPSHOT_SAVE_DEBOUNCE_MS = 1_500;
@@ -195,7 +195,8 @@ function persistSnapshotNow() {
     snapshotSaveTimer = undefined;
   }
   snapshotDirty = false;
-  saveBootSnapshot(prefs, serversCache, mergedSnapshotSlots());
+  if (!snapshotStorage) return;
+  saveBootSnapshot(snapshotStorage, serversCache, mergedSnapshotSlots());
 }
 
 function flushSnapshotSave() {
@@ -203,19 +204,20 @@ function flushSnapshotSave() {
     clearTimeout(snapshotSaveTimer);
     snapshotSaveTimer = undefined;
   }
-  if (!snapshotDirty) return;
+  if (!snapshotDirty || !snapshotStorage) return;
   snapshotDirty = false;
-  saveBootSnapshot(prefs, serversCache, mergedSnapshotSlots());
+  saveBootSnapshot(snapshotStorage, serversCache, mergedSnapshotSlots());
 }
 
 function scheduleSnapshotSave() {
+  if (!snapshotStorage) return;
   snapshotDirty = true;
   if (snapshotSaveTimer !== undefined) return;
   snapshotSaveTimer = setTimeout(() => {
     snapshotSaveTimer = undefined;
-    if (!snapshotDirty) return;
+    if (!snapshotDirty || !snapshotStorage) return;
     snapshotDirty = false;
-    saveBootSnapshot(prefs, serversCache, mergedSnapshotSlots());
+    saveBootSnapshot(snapshotStorage, serversCache, mergedSnapshotSlots());
   }, SNAPSHOT_SAVE_DEBOUNCE_MS);
 }
 
@@ -243,7 +245,7 @@ function snapshotOverlay(ready: boolean): { servers: Server[]; slots: Map<string
   }
   if (ready && serversCache.length === 0) {
     bootSnapshot = null;
-    clearBootSnapshot(prefs);
+    if (snapshotStorage) clearBootSnapshot(snapshotStorage);
     return null;
   }
   const fromSnapshot = new Set<string>();
@@ -664,18 +666,26 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     attempt.routing = false;
     if (!isCurrent(attempt)) return;
     let httpResponse = false;
+    let headersReceived = false;
     const inicio = Date.now();
     const warmRace = warmResumePending.delete(s.id);
     try {
       const probeSignal = comTeto(attempt.abort.signal, 4000);
-      type ProbeOutcome = { response: Response; sessions?: SessionInfo[] };
+      type ProbeOutcome = { response: Response; sessions?: SessionInfo[]; bodyError?: unknown };
       // Lê o corpo JSON ainda sob o teto da sonda/corrida: no Android/iOS, cabeçalho recebido com
       // corpo travado não dispara timeout nativo e deixaria `connecting` preso indefinidamente.
       const readProbe = async (signal: AbortSignal, headers?: Record<string, string>): Promise<ProbeOutcome> => {
         const response = await probeServerResponse(s, '/api/sessions', headers ? { signal, headers } : { signal });
+        headersReceived = true;
         if (!response.ok) return { response };
-        const sessions = await response.json() as SessionInfo[];
-        return { response, sessions };
+        try {
+          const sessions = await response.json() as SessionInfo[];
+          return { response, sessions };
+        } catch (bodyError) {
+          // SyntaxError (HTML de portal cativo/proxy em 200 OK) é erro de resposta HTTP, não queda de rede.
+          if (bodyError instanceof SyntaxError) return { response, bodyError };
+          throw bodyError;
+        }
       };
       const outcome = warmRace
         ? await raceWarmProbe({
@@ -692,6 +702,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         httpFailed(response.status === 429 ? response.headers?.get('Retry-After') : null);
         throw new Error(String(response.status));
       }
+      if (outcome.bodyError !== undefined) throw outcome.bodyError;
       const sessions = outcome.sessions;
       if (!Array.isArray(sessions)) throw new Error('invalid_sessions');
       endOutage(s.id);
@@ -706,7 +717,9 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         detalhe: `${httpResponse ? 'resposta' : 'conexao'}: ${error instanceof Error ? error.name : 'erro'}`,
         ms: Date.now() - inicio }, s.baseUrl);
       if (!httpResponse) {
-        failed(true);
+        // Se cabeçalhos já tinham chegado, `probeServerResponse` marcou sucesso; falha posterior no corpo
+        // precisa contabilizar a falha no esfriamento (`alreadyCounted = false`).
+        failed(!headersReceived);
         // REST lento ainda se recupera pelo SSE; máquina desligada só ganharia mais uma conexão.
         if (machineLooksOff(s.id) && useServers.getState().activeId !== s.id) httpFailed();
       }
@@ -1070,6 +1083,21 @@ export function setNoticeIgnores(serverId: string, keys: string[]) {
   useSessions.setState({ noticeIgnores: { ...all, [serverId]: keys } });
 }
 
+/** Liga o armazenamento síncrono (MMKV) para o snapshot de boot e hidrata o Frame 0 antes do primeiro render. */
+export function configureBootSnapshotStorage(storage: SnapshotStorage | null): void {
+  snapshotStorage = storage;
+  if (!storage || slots.size > 0 || refs > 0) return;
+  bootSnapshot = loadBootSnapshot(storage);
+  if (!bootSnapshot) return;
+  const initial = initialBootState();
+  useSessions.setState({
+    rows: initial.rows,
+    byServer: initial.byServer,
+    byServerRecord: initial.byServerRecord,
+    loading: initial.loading,
+  });
+}
+
 // expõe reset apenas para testes (isso não vai para produção)
 export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   if (snapshotSaveTimer !== undefined) {
@@ -1098,11 +1126,11 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   clearKeptRowSummaries();
   hidden = new Map<string, string | null>();
   serversCache = [];
-  if (options?.reloadSnapshot) {
-    bootSnapshot = loadBootSnapshot(prefs);
+  if (options?.reloadSnapshot && snapshotStorage) {
+    bootSnapshot = loadBootSnapshot(snapshotStorage);
   } else {
     bootSnapshot = null;
-    clearBootSnapshot(prefs);
+    if (snapshotStorage) clearBootSnapshot(snapshotStorage);
   }
   aggCache = { rows: [], byServer: [], loading: false };
   stableRows = new Map();

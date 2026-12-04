@@ -5,7 +5,7 @@ import { Dimensions } from 'react-native';
 import { overwriteGetLocale } from '../paraglide/runtime';
 import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
-import { setPairNotice } from '../stores/sessions';
+import { configureBootSnapshotStorage, setPairNotice } from '../stores/sessions';
 import { useAparencia } from '../stores/aparencia';
 import { useRowOptions } from '../stores/rowOptions';
 import { useTabletPrefs } from '../stores/tabletPrefs';
@@ -30,6 +30,7 @@ export function configureCore() {
     setItem: (key, value) => prefs.set(key, value),
     removeItem: (key) => { prefs.remove(key); },
   });
+  configureBootSnapshotStorage(prefs);
   // uma fonte só: o mesmo getLocale alimenta o runtime do core e o do paraglide mobile.
   // Escolha manual em Configurações vence o idioma do aparelho; `system` volta a segui-lo.
   const locale = (): 'pt' | 'en' => {
