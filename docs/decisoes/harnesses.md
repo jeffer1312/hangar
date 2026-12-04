@@ -294,17 +294,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   aceita sem prova tem o mesmo prazo e só desiste sem a trava: o Kimi fora de `working`; o
   Antigravity `idle` e com a caixa vazia. Texto ainda na caixa fica com o Descartar.
 
-- **Observação terminal tem uma captura canônica por rodada, sem grade auxiliar.** O controle
-  tmux confere sessão/pane a cada leitura; a análise acompanha esse quadro. Em Claude com
-  terminal e o Rust de pé, o estado temporal é do `Monitor` do crate `hangar-terminal-monitor`,
-  integrado pelo `Sources` do servidor, que pega o quadro do pool em processo; Pi, omp e Kimi
-  usam o quadro compartilhado do ator em `runtime/other_terminal/`,
-  sem observador Python ou HTTP para os fatos. O `hangar-other-terminal-policy` interpreta o quadro
-  e a caixa de digitação. O ator confere a identidade, escreve e confirma a entrega. O cliente da
-  ponte do observador usa somente HTTP sem proxy/redirect
-  e não carrega certificados por pedido (a ponte ficou sem consumidor desde a parte 4; vale se
-  voltar a ser usada). Medição:
-  [custo da observação terminal](#custo-da-observação-terminal).
+- **Observação terminal mantém tela-sombra VT100 em memória por streaming `%output`, sem `capture-pane` em regime permanente.** O observador `-C` (`TerminalPool`, `hangar-terminal-shadow`) liga com `ignore-size,pause-after=5`, semeia a tela-sombra (`alacritty_terminal` sem resposta a queries ANSI, histórico fixo de 200 linhas) no primeiro quadro ou após redimensionamento/pausa/troca de layout e aplica os deltas de `%output`/`%extended-output` em RAM. `TerminalPool::capture` mantém a barreira FIFO de identidade/geometria (`info`, sem `capture-pane`); `capture_shadow` e `peek_shadow` (prévia ao vivo, laços de prova de entrada e `TerminalDriver`) leem direto da RAM com zero comandos tmux; um canal `watch<u64>` acorda `Monitor` (coalescido), `other_terminal` e `TerminalDriver` na chegada de saída. Windows/psmux segue no fallback por processo. Em Claude com terminal e o Rust de pé, o estado temporal é do `Monitor` do crate `hangar-terminal-monitor`; Pi, omp, Kimi e Antigravity usam o ator em `runtime/other_terminal/` com `hangar-other-terminal-policy` e `hangar-terminal-drive`. Histórico anterior: [custo da observação terminal](#custo-da-observação-terminal).
 
 - **Deltas Claude/Codex acumulam antes de publicar.** Prévia, pensamento e input em voo têm
   buffer por sessão/geração: primeiro imediato, intermediários em 150 ms e último por timer/flush.

@@ -91,6 +91,7 @@ pub struct RuntimeRegistry {
     entries:Arc<Mutex<BTreeMap<String,Entry>>>,
     terminal_states:Option<Arc<crate::state::published::Published>>,
     terms:Option<Arc<crate::term::Terms>>,
+    terminal_pool:Option<crate::terminal_control::TerminalPool>,
     events:broadcast::Sender<RuntimeEvent>,
     policy:PolicyClient,
     instance:String,
@@ -454,7 +455,7 @@ async fn attach_terminal_mods(mods:&crate::mods::state::Mods,target:&super::term
 impl RuntimeRegistry {
     pub fn new(instance:String) -> Self {
         let preparation = Some(crate::accounts::bridge::AccountsBridge::new(instance.clone()));
-        Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,events:broadcast::channel(1024).0,
+        Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,terminal_pool:None,events:broadcast::channel(1024).0,
             policy:PolicyClient::new().with_preparation(preparation),instance,lifecycle:Mutex::new(BTreeMap::new()),revisions:Mutex::new(BTreeMap::new()),mods:None,plugin:None,ingress:Default::default(),
             respawn_base:Duration::from_secs(5),reconnect_waits:Default::default(),permissions:None,processes:Arc::new(crate::list::procs::SystemProcs::default()),live:Default::default(),codex_owned:Default::default(),hubs:std::sync::OnceLock::new(),self_ref:std::sync::OnceLock::new(),
             watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default() }
@@ -1619,6 +1620,7 @@ impl RuntimeRegistry {
     #[doc(hidden)]
     pub fn with_processes(mut self,processes:Arc<dyn crate::list::procs::ProcessView>)->Self {self.processes=processes;self}
     pub fn with_permissions(mut self,store:Arc<std::sync::Mutex<crate::state::permission::PermissionMemory>>)->Self {self.permissions=Some(store);self}
+    pub fn with_terminal_pool(mut self,pool:crate::terminal_control::TerminalPool)->Self {self.terminal_pool=Some(pool);self}
     pub fn with_respawn_base(mut self,base:Duration) -> Self { self.respawn_base = base; self }
     pub fn with_reconnect_waits(mut self,normal:Vec<Duration>,pending:Vec<Duration>,stall:Duration) -> Self {
         self.reconnect_waits = super::cano_reconnect::ReconnectWaits { normal,pending,stall,..self.reconnect_waits }; self
@@ -2247,7 +2249,7 @@ impl RuntimeRegistry {
                         .map_err(crate::interactions::runtime_error)?;
                 }
                 // A âncora nasce com o executor, que a lê, e passa ao elo pelo `handle`, também na reabertura.
-                let options=super::terminal::TerminalOptions {lifecycle:self.self_ref.get().cloned(),permissions:self.permissions.clone(),interactions:self.interactions.clone(),plugin:self.plugin.clone(),mode_facts:Some(self.terminal_mode_reader()),terms:self.terms.clone(),anchor:super::terminal::ModsAnchor::default(),status:Some(self.terminal_status_sender(&target.name)),..Default::default()};
+                let options=super::terminal::TerminalOptions {lifecycle:self.self_ref.get().cloned(),permissions:self.permissions.clone(),interactions:self.interactions.clone(),plugin:self.plugin.clone(),mode_facts:Some(self.terminal_mode_reader()),terms:self.terms.clone(),pool:self.terminal_pool.clone(),anchor:super::terminal::ModsAnchor::default(),status:Some(self.terminal_status_sender(&target.name)),..Default::default()};
                 let handle=super::terminal::TerminalActor::spawn(target.clone(),QueueActor::start(store,lease),self.policy.clone(),options,self.events.clone(),revision);
                 // A vida no `Mods` é única no servidor (`new_life`).
                 let life=match &self.mods {

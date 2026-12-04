@@ -12,13 +12,16 @@ pub struct ProcessOtherIo {
     io: Arc<ProcessIo>,
     /// Quem era o pane na última captura. A prova de quem observa a consome: vale para a rodada dela, uma vez.
     captured: Arc<std::sync::Mutex<Option<PaneIdentity>>>,
+    /// Última revisão vista na tela-sombra (`u64::MAX` antes da primeira captura).
+    last_shadow_rev: Arc<std::sync::atomic::AtomicU64>,
     kimi_wire: Arc<std::sync::Mutex<super::kimi_status::WireTail>>,
 }
 impl ProcessOtherIo {
     pub fn new(target: &OtherTarget, options: &OtherOptions) -> Self {
         let request=CaptureRequest {consumer:format!("other:{}:{}",target.key,target.generation),name:target.name.clone(),provider:target.provider.as_str().into(),
             binding:format!("{}:{}",target.key,target.generation),target:target.pane_address.clone(),started:clock().epoch_s,lines:200,colors:true,join:false};
-        Self {pool:options.pool.clone(),request,target:target.clone(),processes:options.processes.clone(),io:Arc::new(ProcessIo::default()),captured:Arc::default(),kimi_wire:Arc::default()}
+        Self {pool:options.pool.clone(),request,target:target.clone(),processes:options.processes.clone(),io:Arc::new(ProcessIo::default()),captured:Arc::default(),
+            last_shadow_rev:Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX)),kimi_wire:Arc::default()}
     }
     fn driver(&self,target:&OtherTarget,guard:Option<&OtherWriteGuard>)->TerminalDriver {
         let mut binding=target.binding.clone();binding.pane=target.pane_address.clone();
@@ -109,9 +112,45 @@ impl OtherIo for ProcessOtherIo {
             let captured=self.pool.capture(self.request.clone()).await;
             // Captura que falha não deixa a identidade da anterior para a prova seguinte.
             *self.captured.lock().unwrap_or_else(|e|e.into_inner())=captured.as_ref().ok().and_then(|capture|capture.pane.clone());
-            captured.map_err(|_|failed("other_terminal_capture_unavailable"))?.text
+            let capture=captured.map_err(|_|failed("other_terminal_capture_unavailable"))?;
+            self.last_shadow_rev.store(capture.shadow_revision,Ordering::Release);
+            capture.text
         };
         Ok(OtherFrame::from_styled(styled))
+    })}
+    fn capture_shadow<'a>(&'a self)->BoxFuture<'a,Result<OtherFrame,RuntimeError>> {Box::pin(async move {
+        if self.target.binding.windows {return self.capture().await;}
+        let captured=self.pool.capture_shadow(self.request.clone()).await;
+        // `capture_shadow` lê da sombra sem consultar o multiplexador: limpa `captured` para nunca
+        // passar identidade em cache ao `prove_observed`.
+        *self.captured.lock().unwrap_or_else(|e|e.into_inner())=None;
+        let capture=captured.map_err(|_|failed("other_terminal_capture_unavailable"))?;
+        self.last_shadow_rev.store(capture.shadow_revision,Ordering::Release);
+        Ok(OtherFrame::from_styled(capture.text))
+    })}
+    fn wait_change<'a>(&'a self,max_wait:Duration)->BoxFuture<'a,()> {Box::pin(async move {
+        if !self.target.binding.windows && let Some(mut rx)=self.pool.subscribe(&self.request).await {
+            let floor=Duration::from_millis(15).min(max_wait);
+            let started=tokio::time::Instant::now();
+            let seen=self.last_shadow_rev.load(Ordering::Acquire);
+            let current=*rx.borrow_and_update();
+            if seen!=u64::MAX && current!=seen {
+                if !floor.is_zero() {tokio::time::sleep(floor).await;}
+                self.last_shadow_rev.store(*rx.borrow_and_update(),Ordering::Release);
+                return;
+            }
+            let _=tokio::time::timeout(max_wait,rx.changed()).await;
+            if let Some(remaining)=floor.checked_sub(started.elapsed()) && !remaining.is_zero() {
+                tokio::time::sleep(remaining).await;
+            }
+            self.last_shadow_rev.store(*rx.borrow_and_update(),Ordering::Release);
+            return;
+        }
+        tokio::time::sleep(max_wait).await;
+    })}
+    fn screen_changes<'a>(&'a self)->BoxFuture<'a,Option<tokio::sync::watch::Receiver<u64>>> {Box::pin(async move {
+        if self.target.binding.windows {return None;}
+        self.pool.subscribe(&self.request).await
     })}
     fn write<'a>(&'a self,target:&'a OtherTarget,value:&'a str,literal:bool,guard:Option<&'a OtherWriteGuard>)->BoxFuture<'a,Result<(),RuntimeError>> {Box::pin(async move {
         // Todo efeito no pane (`send-keys` / `paste-buffer`) passa por `GuardedIo::command`, que já chama

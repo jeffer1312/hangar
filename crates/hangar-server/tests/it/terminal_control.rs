@@ -528,22 +528,69 @@ async fn each_round_has_one_canonical_capture_and_scope_proof() {
 }
 
 #[test]
-fn terminal_capture_does_not_compile_a_second_terminal_grid() {
-    assert!(!include_str!("../../Cargo.toml").contains("alacritty_terminal"));
+fn shadow_parser_decodes_output_extended_output_pause_and_notices() {
+    let mut parser = ControlParser::with_shadow();
+    let events = parser.push(
+        b"%output %3 ol\\303\\241\\015\\012\n%extended-output %3 12 : hi\\033[31m!\n%pause %3\n%layout-change @0 abc\n",
+    ).unwrap();
+    assert_eq!(events, vec![
+        ControlEvent::Output { pane: "%3".into(), bytes: b"ol\xc3\xa1\r\n".to_vec() },
+        ControlEvent::Output { pane: "%3".into(), bytes: b"hi\x1b[31m!".to_vec() },
+        ControlEvent::Paused("%3".into()),
+        ControlEvent::Notice("layout-change".into()),
+    ]);
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn control_observer_never_subscribes_to_pane_output_nor_blocks_typing() {
+async fn control_observer_streams_shadow_output_without_blocking_typing() {
     let server = IsolatedTmux::new();
     let pool = server.pool();
-    pool.acquire(request("state")).await.unwrap();
+    let mut rx = pool.watch(request("state")).await.unwrap();
     let flags = server.run(&["list-clients", "-t", "=fixture", "-F", "#{client_flags}"]);
-    assert!(flags.contains("ignore-size") && flags.contains("no-output"), "{flags}");
+    assert!(flags.contains("ignore-size"), "{flags}");
     // Cliente read-only faz o tmux recusar o send-keys de quem digita na sessão ("client is read-only").
     assert!(!flags.contains("read-only"), "{flags}");
-    server.run(&["send-keys", "-t", "fixture", "-l", "--", "typed"]);
+    assert!(!flags.contains("no-output"), "{flags}");
+    // Seed inicial da tela-sombra.
+    let initial = pool.capture(request("state")).await.unwrap();
+    assert!(!initial.text.contains("typed-shadow"));
+    let _ = rx.borrow_and_update();
+    server.run(&["send-keys", "-t", "fixture", "-l", "--", "typed-shadow"]);
     server.run(&["send-keys", "-t", "fixture", "Enter"]);
+    // Acorda por evento da tela-sombra assim que o %output chega.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let cap = pool.capture(request("state")).await.unwrap();
+            if cap.text.contains("typed-shadow") { break; }
+            rx.changed().await.unwrap();
+        }
+    }).await.expect("tela-sombra deve refletir send-keys por evento %output");
+    pool.release("state").await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn steady_state_capture_reads_shadow_in_memory_without_tmux_commands() {
+    let (_dir, program, _, log) = fake_observer("normal");
+    let pool = TerminalPool::with_program(program, None, Limits::default());
+    pool.acquire(request("state")).await.unwrap();
+    let first = pool.capture(request("state")).await.unwrap();
+    assert_eq!(first.text, "ready\n\n\n\n");
+    let after_seed = std::fs::read_to_string(&log).unwrap();
+    for _ in 0..5 {
+        let cached = pool.capture_shadow(request("state")).await.unwrap();
+        assert_eq!(cached.text, "ready\n\n\n\n");
+    }
+    let after_shadow = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(after_shadow.len(), after_seed.len(), "capture_shadow em regime permanente envia zero comandos tmux");
+    for _ in 0..3 {
+        let verified = pool.capture(request("state")).await.unwrap();
+        assert_eq!(verified.text, "ready\n\n\n\n");
+    }
+    let after_verified = std::fs::read_to_string(&log).unwrap();
+    let delta = &after_verified[after_shadow.len()..];
+    assert!(!delta.contains("capture-pane"), "capture verificado em regime permanente não chama capture-pane: {delta}");
     pool.release("state").await.unwrap();
 }
 
@@ -622,4 +669,105 @@ fn a_notice_that_only_starts_with_begin_is_not_a_frame() {
 async fn the_watch_refuses_on_windows() {
     let Err(error) = hangar_server::terminal_control::watch_notices(&["tmux".into()], "t") else { panic!("o vigia não pode subir no Windows") };
     assert_eq!(error.0, "terminal control unavailable");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_driver_reads_active_shadow_without_capture_pane_subprocess() {
+    use hangar_server::terminal_input::{
+        CommandOutput, CommandRequest, InputFacts, InputLimits, IoFuture, NativeMessage,
+        PluginReply, PluginRequest, ProcessIo, ServiceError, ServiceFuture, TerminalBinding,
+        TerminalDriver, TerminalIo, TerminalServices, WriteOutcome,
+    };
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    struct CountingIo {
+        inner: ProcessIo,
+        captures: AtomicUsize,
+    }
+    impl TerminalIo for CountingIo {
+        fn command<'a>(&'a self, request: CommandRequest) -> IoFuture<'a, CommandOutput> {
+            if request.args.iter().any(|arg| arg == "capture-pane") {
+                self.captures.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.command(request)
+        }
+        fn socket<'a>(&'a self, d: &'a NativeMessage, env: Vec<u8>) -> IoFuture<'a, WriteOutcome> {
+            self.inner.socket(d, env)
+        }
+    }
+    struct NoopServices;
+    impl TerminalServices for NoopServices {
+        fn facts<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> {
+            Box::pin(async { Err(ServiceError("unused")) })
+        }
+        fn publish<'a>(&'a self, _: &'a TerminalBinding, _: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+            Box::pin(async { Err(ServiceError("unused")) })
+        }
+        fn permission_guard<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let tmux = IsolatedTmux::new();
+    let session = "fixture".to_owned();
+    let pane = tmux.run(&["display-message", "-p", "-t", "=fixture:", "#{pane_id}"]).trim().to_owned();
+    let created: u64 = tmux.run(&["display-message", "-p", "-t", &pane, "#{session_created}"]).trim().parse().unwrap();
+    let pool = tmux.pool();
+
+    // Sem observador ativo, `peek_shadow` devolve None.
+    assert!(pool.peek_shadow(&session, &pane, created, 200, false, false).await.is_none());
+
+    // Observador ativo semeia a tela-sombra.
+    let mut req = request("mon");
+    req.target = pane.clone();
+    pool.capture(req.clone()).await.unwrap();
+    // Pane ou vida divergente nunca recebe o quadro de outro pane/sessão.
+    assert!(pool.peek_shadow(&session, "%99999", created, 200, false, false).await.is_none());
+    assert!(pool.peek_shadow(&session, &pane, created + 1, 200, false, false).await.is_none());
+    assert!(pool.peek_shadow(&session, "=fixture:9.9", created, 200, false, false).await.is_none());
+    // `matches_mux` é fail-closed para `-L`, `-S` divergente e flags desconhecidas.
+    assert!(pool.matches_mux(&["tmux".into(), "-S".into(), tmux.socket.to_string_lossy().into_owned()]));
+    assert!(pool.matches_mux(&["tmux".into(), "-u".into(), format!("-S{}", tmux.socket.display())]));
+    assert!(!pool.matches_mux(&["tmux".into(), "-Lother".into()]));
+    assert!(!pool.matches_mux(&["tmux".into(), "-S/tmp/other.sock".into()]));
+    assert!(!pool.matches_mux(&["tmux".into(), "-uS".into(), tmux.socket.to_string_lossy().into_owned()]));
+
+    // Nova saída entra por `%output` direto na sombra.
+    let mut rx = pool.subscribe_by_session(&session, &pane).await.expect("canal ativo");
+    let _ = rx.borrow_and_update();
+    tmux.run(&["send-keys", "-t", &pane, "-l", "DRIVER_SHADOW_MARKER"]);
+    tmux.run(&["send-keys", "-t", &pane, "Enter"]);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some((text, _)) = pool.peek_shadow(&session, &pane, created, 200, false, false).await
+                && text.contains("DRIVER_SHADOW_MARKER")
+            {
+                break;
+            }
+            let _ = rx.changed().await;
+        }
+    }).await.expect("tela-sombra recebeu o marcador via %output");
+
+    let binding = TerminalBinding {
+        name: session.clone(),
+        pane: pane.clone(),
+        conversation: "conv-1".into(),
+        generation: 1,
+        created,
+        mux_argv: vec!["tmux".into(), "-S".into(), tmux.socket.to_string_lossy().into_owned()],
+        windows: false,
+        clipboard_lock_path: None,
+    };
+    let io = Arc::new(CountingIo { inner: ProcessIo::default(), captures: AtomicUsize::new(0) });
+    let driver = TerminalDriver::new(binding, Arc::new(NoopServices), io.clone(), InputLimits::default())
+        .controls()
+        .with_pool(pool.clone());
+
+    let screen = driver.capture().await.expect("capture via tela-sombra");
+    assert!(screen.contains("DRIVER_SHADOW_MARKER"), "tela lida não trouxe o marcador: {screen:?}");
+    let _ = driver.composer_empty().await;
+    assert_eq!(io.captures.load(Ordering::SeqCst), 0, "TerminalDriver não deve abrir subprocesso capture-pane com tela-sombra ativa");
+
+    pool.release("mon").await.unwrap();
 }

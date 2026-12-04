@@ -756,6 +756,7 @@ impl OtherHandle {
                 &target.binding.conversation,
             )));
             let mut tick = Box::pin(tokio::time::sleep(Duration::ZERO));
+            let mut screen_rx: Option<tokio::sync::watch::Receiver<u64>> = None;
             let mut interested = false;
             let mut observed_at: Option<tokio::time::Instant> = None;
             let mut feedback_dismiss_attempts: u8 = 0;
@@ -763,6 +764,18 @@ impl OtherHandle {
             loop {
                 let message = tokio::select! {
                     message=rx.recv()=>message,
+                    changed = async {
+                        match screen_rx.as_mut() {
+                            Some(rx) => rx.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        match changed {
+                            Ok(()) => dispatch::coalesce_shadow_tick(&mut tick, observed_at, options.tick),
+                            Err(_) => screen_rx = None,
+                        }
+                        continue;
+                    }
                     _=&mut tick=>{
                         let next=options.preview.as_ref().is_some_and(|preview|preview.interested(&target));
                         if interested && !next {if let Some(preview)=&options.preview {preview.forget(&target);}let mut value=live.borrow().as_deref().cloned().unwrap_or_default();value.preview.clear();value.preview_flags=None;live.send_replace(Some(Arc::new(value)));}
@@ -791,6 +804,12 @@ impl OtherHandle {
                         let round_ok = match observer.publish(&target,&options,&live,&snapshots,&frames,interested,observed).await {
                             Ok(()) => {
                                 observed_at = Some(tokio::time::Instant::now());
+                                if screen_rx.as_ref().is_none_or(|rx| rx.has_changed().is_err()) {
+                                    screen_rx = io.screen_changes().await;
+                                }
+                                if let Some(rx) = screen_rx.as_mut() {
+                                    let _ = rx.borrow_and_update();
+                                }
                                 true
                             }
                             Err(error) => {

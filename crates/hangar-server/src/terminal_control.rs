@@ -1,9 +1,10 @@
-//! Observador tmux: somente display/capture, sem entrada ou respostas ao PTY.
+//! Observador tmux com tela-sombra VT100 em memória: streaming `%output` sem `capture-pane` a cada rodada.
 use crate::terminal_state::{self, PaneAnalysis};
+use hangar_terminal_shadow::{DEFAULT_SCROLLBACK, ShadowScreen, unescape_tmux_output};
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{Mutex, mpsc, oneshot}, time::{Instant, timeout}};
+    sync::{Mutex, mpsc, oneshot, watch}, time::{Instant, timeout}};
 
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_LINE: usize = 1024 * 1024;
@@ -34,6 +35,9 @@ pub struct CaptureResult {
     /// Quem era o pane nesta leitura; fora do JSON, que segue como era.
     #[serde(skip)]
     pub pane: Option<PaneIdentity>,
+    /// Revisão do canal `watch` da tela-sombra no instante em que este quadro foi lido.
+    #[serde(skip)]
+    pub shadow_revision: u64,
 }
 
 /// Identidade do pane lida na mesma resposta dos metadados da captura.
@@ -62,8 +66,12 @@ fn io_failure(code: &'static str, error: std::io::Error) -> TerminalError {
 pub enum ControlEvent {
     Frame { identity: FrameIdentity, text: String, error: bool },
     Exit,
-    /// Aviso de cliente ou de janela, sem o `%` (só com `ControlParser::with_notices`).
+    /// Aviso de cliente ou de janela, sem o `%` (com `with_notices` ou `with_shadow`).
     Notice(String),
+    /// Bytes crus de saída de um pane vindos de `%output` ou `%extended-output` (só com `with_shadow`).
+    Output { pane: String, bytes: Vec<u8> },
+    /// Controle de fluxo do tmux (`pause-after`): o pane pausou saída e exige retomada + resync.
+    Paused(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,16 +86,47 @@ pub struct ControlParser {
     pending: Vec<u8>,
     frame: Option<(FrameIdentity, Vec<u8>)>,
     notices: bool,
+    shadow: bool,
 }
 
 /// Os avisos que mudam quem manda no tamanho da janela (medidos no tmux 3.7c em 05/10/2026: terminal que
 /// liga, `%client-session-changed` e `%layout-change`; que redimensiona, `%layout-change`; que desliga,
 /// `%client-detached`).
 const NOTICES: [&[u8]; 4] = [b"%layout-change", b"%client-detached", b"%client-session-changed", b"%session-changed"];
+/// Avisos estruturais extras que invalidam a tela-sombra em RAM (troca/fechamento de pane ou copy-mode).
+const SHADOW_NOTICES: [&[u8]; 8] = [
+    b"%layout-change", b"%session-changed", b"%sessions-changed", b"%window-pane-changed",
+    b"%window-close", b"%unlinked-window-close", b"%pane-mode-changed", b"%client-session-changed",
+];
 
-fn notice(line: &[u8]) -> Option<String> {
-    NOTICES.iter().find(|n| line.starts_with(n) && line.get(n.len()).is_none_or(|b| *b == b' '))
+fn notice(line: &[u8], list: &[&[u8]]) -> Option<String> {
+    list.iter().find(|n| line.starts_with(n) && line.get(n.len()).is_none_or(|b| *b == b' '))
         .map(|n| String::from_utf8_lossy(&n[1..]).into_owned())
+}
+fn parse_output_event(line: &[u8]) -> Option<ControlEvent> {
+    if let Some(rest) = line.strip_prefix(b"%output ") {
+        let sp = rest.iter().position(|b| *b == b' ')?;
+        let pane = std::str::from_utf8(&rest[..sp]).ok()?;
+        if !pane_id(pane) { return None; }
+        let bytes = unescape_tmux_output(&rest[sp + 1..]);
+        return Some(ControlEvent::Output { pane: pane.to_owned(), bytes });
+    }
+    if let Some(rest) = line.strip_prefix(b"%extended-output ") {
+        let sp = rest.iter().position(|b| *b == b' ')?;
+        let pane = std::str::from_utf8(&rest[..sp]).ok()?;
+        if !pane_id(pane) { return None; }
+        let after_pane = &rest[sp + 1..];
+        let sep = after_pane.windows(3).position(|w| w == b" : ")?;
+        let bytes = unescape_tmux_output(&after_pane[sep + 3..]);
+        return Some(ControlEvent::Output { pane: pane.to_owned(), bytes });
+    }
+    if let Some(rest) = line.strip_prefix(b"%pause ") {
+        let pane = std::str::from_utf8(rest).ok()?.split_whitespace().next()?;
+        if pane_id(pane) {
+            return Some(ControlEvent::Paused(pane.to_owned()));
+        }
+    }
+    None
 }
 fn marker(line: &[u8], prefix: &[u8]) -> Option<FrameIdentity> {
     let suffix = line.strip_prefix(prefix)?;
@@ -100,6 +139,8 @@ impl ControlParser {
     /// Parser que também devolve os avisos de cliente e de janela, para o vigia de tamanho (T10). O do
     /// observador da prévia continua ignorando-os.
     pub fn with_notices() -> Self { Self { notices: true, ..Default::default() } }
+    /// Parser da tela-sombra: entrega `%output`/`%extended-output`, `%pause` e avisos estruturais.
+    pub fn with_shadow() -> Self { Self { notices: true, shadow: true, ..Default::default() } }
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<ControlEvent>> {
         if bytes.len() > MAX_FRAME { return Err(TerminalError("control payload too large")); }
         self.pending.extend_from_slice(bytes);
@@ -128,7 +169,9 @@ impl ControlParser {
             else if !line.starts_with(b"%") {}
             else if std::str::from_utf8(&line).is_err() { return Err(TerminalError("invalid notification UTF-8")); }
             else if line.starts_with(b"%exit") { events.push(ControlEvent::Exit); }
-            else if self.notices && let Some(kind) = notice(&line) { events.push(ControlEvent::Notice(kind)); }
+            else if self.shadow && let Some(out) = parse_output_event(&line) { events.push(out); }
+            else if self.shadow && let Some(kind) = notice(&line, &SHADOW_NOTICES) { events.push(ControlEvent::Notice(kind)); }
+            else if self.notices && !self.shadow && let Some(kind) = notice(&line, &NOTICES) { events.push(ControlEvent::Notice(kind)); }
             else if line.starts_with(b"%begin ") || line.starts_with(b"%end ") || line.starts_with(b"%error ") {
                 return Err(TerminalError("invalid control frame"));
             }
@@ -161,12 +204,25 @@ impl From<&CaptureRequest> for Key {
 }
 enum Request {
     Capture(CaptureRequest, oneshot::Sender<Result<CaptureResult>>),
+    Shadow(CaptureRequest, oneshot::Sender<Result<CaptureResult>>),
+    PeekShadow {
+        pane: String,
+        expected_created: u64,
+        lines: u32,
+        colors: bool,
+        join: bool,
+        reply: oneshot::Sender<Option<(String, u64)>>,
+    },
     Acquire(String, oneshot::Sender<Result<()>>),
     Release(String, oneshot::Sender<Result<()>>),
 }
+struct ActorEntry {
+    tx: mpsc::Sender<Request>,
+    changes: watch::Receiver<u64>,
+}
 #[derive(Default)]
 struct Entries {
-    actors: HashMap<Key, mpsc::Sender<Request>>,
+    actors: HashMap<Key, ActorEntry>,
     consumers: HashMap<String, (Key, Instant)>,
     failures: HashMap<Key, Failure>,
     consumer_locks: HashMap<String, Arc<Mutex<()>>>,
@@ -185,9 +241,40 @@ impl TerminalPool {
     pub fn with_program(program: impl Into<PathBuf>, socket: Option<PathBuf>, limits: Limits) -> Self {
         Self { entries: Arc::new(Mutex::new(Entries::default())), program: program.into(), socket, limits }
     }
+    /// Confere se `mux_argv` aponta para o mesmo servidor tmux deste pool (fail-closed para flags desconhecidas).
+    pub fn matches_mux(&self, mux_argv: &[String]) -> bool {
+        if cfg!(windows) { return false; }
+        let Some((program, prefix)) = mux_argv.split_first() else { return false };
+        if std::path::Path::new(program).file_name() != self.program.file_name() {
+            return false;
+        }
+        let mut custom_socket: Option<&str> = None;
+        let mut iter = prefix.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "-u" {
+                continue;
+            }
+            if arg == "-S" {
+                let Some(val) = iter.next() else { return false };
+                custom_socket = Some(val.as_str());
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("-S") && !val.is_empty() {
+                custom_socket = Some(val);
+                continue;
+            }
+            // Qualquer outra flag (`-L`, `-f`, flags agrupadas `-uS`/`-uL`, etc.): recusa por segurança.
+            return false;
+        }
+        match (&self.socket, custom_socket) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a == std::path::Path::new(b),
+            _ => false,
+        }
+    }
     async fn consumer_lock(&self, consumer: &str) -> Result<Arc<Mutex<()>>> {
         let mut entries = self.entries.lock().await;
-        entries.actors.retain(|_, tx| !tx.is_closed());
+        entries.actors.retain(|_, entry| !entry.tx.is_closed());
         let live: std::collections::HashSet<_> = entries.actors.keys().cloned().collect();
         entries.consumers.retain(|_, (key, renewed)| live.contains(key) && renewed.elapsed() < self.limits.lease);
         let Entries { consumers, consumer_locks, .. } = &mut *entries;
@@ -205,7 +292,7 @@ impl TerminalPool {
         let _consumer = serial.lock().await;
         let key = Key::from(request);
         let mut entries = self.entries.lock().await;
-        entries.actors.retain(|_, tx| !tx.is_closed());
+        entries.actors.retain(|_, entry| !entry.tx.is_closed());
         entries.failures.retain(|_, failure| Instant::now() < failure.until + self.limits.lease);
         if let Some(failure) = entries.failures.get(&key).filter(|failure| Instant::now() < failure.until) {
             return Err(failure.error.clone());
@@ -213,9 +300,9 @@ impl TerminalPool {
         let live: std::collections::HashSet<_> = entries.actors.keys().cloned().collect();
         entries.consumers.retain(|_, (k, renewed)| live.contains(k) && renewed.elapsed() < self.limits.lease);
         if let Some(old) = entries.consumers.get(&request.consumer).filter(|(old, _)| *old != key).map(|(key, _)| key.clone()) {
-            let receive = if let Some(tx) = entries.actors.get(&old) {
+            let receive = if let Some(entry) = entries.actors.get(&old) {
                 let (reply, receive) = oneshot::channel();
-                tx.try_send(Request::Release(request.consumer.clone(), reply)).map_err(|_| TerminalError("terminal queue full"))?;
+                entry.tx.try_send(Request::Release(request.consumer.clone(), reply)).map_err(|_| TerminalError("terminal queue full"))?;
                 Some(receive)
             } else { None };
             drop(entries);
@@ -224,7 +311,7 @@ impl TerminalPool {
                     .map_err(|_| TerminalError("terminal observer closed"))??;
             }
             entries = self.entries.lock().await;
-            entries.actors.retain(|_, tx| !tx.is_closed());
+            entries.actors.retain(|_, entry| !entry.tx.is_closed());
             if let Some(failure) = entries.failures.get(&key).filter(|failure| Instant::now() < failure.until) {
                 return Err(failure.error.clone());
             }
@@ -237,13 +324,14 @@ impl TerminalPool {
                 return Err(TerminalError("too many terminal retries"));
             }
             let (tx, rx) = mpsc::channel(32);
-            entries.actors.insert(key.clone(), tx);
+            let (changes_tx, changes_rx) = watch::channel(0u64);
+            entries.actors.insert(key.clone(), ActorEntry { tx, changes: changes_rx });
             let (program, socket, limits) = (self.program.clone(), self.socket.clone(), self.limits.clone());
             let shared = self.entries.clone();
-            tokio::spawn(async move { actor(program, socket, key, limits, rx, shared).await; });
+            tokio::spawn(async move { actor(program, socket, key, limits, rx, shared, changes_tx).await; });
         }
         let key = Key::from(request);
-        entries.actors[&key].try_send(message).map_err(|_| TerminalError("terminal queue full"))?;
+        entries.actors[&key].tx.try_send(message).map_err(|_| TerminalError("terminal queue full"))?;
         entries.consumers.insert(request.consumer.clone(), (key, Instant::now()));
         Ok(())
     }
@@ -253,9 +341,75 @@ impl TerminalPool {
         timeout(self.limits.startup + self.limits.command * 4, receive).await.map_err(|_| TerminalError("terminal acquire timeout"))?
             .map_err(|_| TerminalError("terminal observer closed"))?
     }
+    /// Assina mudanças da tela-sombra deste alvo se o observador já estiver ativo (sem abrir processo).
+    pub async fn subscribe(&self, request: &CaptureRequest) -> Option<watch::Receiver<u64>> {
+        let entries = self.entries.lock().await;
+        entries.actors.get(&Key::from(request))
+            .filter(|entry| !entry.tx.is_closed())
+            .map(|entry| entry.changes.clone())
+    }
+    /// Assina mudanças da tela-sombra de uma sessão pelo nome/alvo, se já houver observador ativo.
+    pub async fn subscribe_by_session(&self, name: &str, target: &str) -> Option<watch::Receiver<u64>> {
+        if cfg!(windows) { return None; }
+        let entries = self.entries.lock().await;
+        if let Some((_, entry)) = entries.actors.iter()
+            .find(|(k, e)| !e.tx.is_closed() && k.name == name && k.target == target)
+        {
+            return Some(entry.changes.clone());
+        }
+        if !pane_id(target) {
+            return None;
+        }
+        // Quando o `Monitor` observa por `=nome:` e só há esse observador na sessão, assina-o.
+        let session_target = format!("={name}:");
+        let mut matches = entries.actors.iter()
+            .filter(|(k, e)| !e.tx.is_closed() && k.name == name);
+        let first = matches.next()?;
+        if matches.next().is_none() && first.0.target == session_target {
+            Some(first.1.changes.clone())
+        } else {
+            None
+        }
+    }
+    /// Lê a tela-sombra já ativa em RAM para `(name, pane, expected_created)` sem abrir observador nem registrar consumidor.
+    /// Devolve `None` quando não há observador pronto, quando o pane/vida não coincide ou quando a sombra está suja.
+    pub async fn peek_shadow(&self, name: &str, pane: &str, expected_created: u64, lines: u32, colors: bool, join: bool) -> Option<(String, u64)> {
+        if cfg!(windows) || expected_created == 0 || lines as usize > DEFAULT_SCROLLBACK { return None; }
+        let candidates: Vec<mpsc::Sender<Request>> = {
+            let entries = self.entries.lock().await;
+            let mut matched: Vec<_> = entries.actors.iter()
+                .filter(|(k, e)| !e.tx.is_closed() && k.name == name)
+                .collect();
+            matched.sort_by_key(|(k, _)| usize::from(k.target != pane));
+            matched.into_iter().map(|(_, e)| e.tx.clone()).collect()
+        };
+        for tx in candidates {
+            let (reply, receive) = oneshot::channel();
+            if tx.try_send(Request::PeekShadow { pane: pane.to_owned(), expected_created, lines, colors, join, reply }).is_err() {
+                continue;
+            }
+            if let Ok(Ok(Some(hit))) = timeout(Duration::from_millis(100), receive).await {
+                return Some(hit);
+            }
+        }
+        None
+    }
+    /// Adquire o observador e devolve o canal `watch` acordado a cada delta de `%output` ou mudança de layout.
+    pub async fn watch(&self, request: CaptureRequest) -> Result<watch::Receiver<u64>> {
+        self.acquire(request.clone()).await?;
+        self.subscribe(&request).await.ok_or(TerminalError("terminal observer closed"))
+    }
     pub async fn capture(&self, request: CaptureRequest) -> Result<CaptureResult> {
         let (reply, receive) = oneshot::channel();
         self.enqueue(&request, Request::Capture(request.clone(), reply)).await?;
+        timeout(self.limits.startup + self.limits.command * 6, receive).await.map_err(|_| TerminalError("terminal capture timeout"))?
+            .map_err(|_| TerminalError("terminal observer closed"))?
+    }
+    /// Leitura rápida direto da tela-sombra em RAM (zero comandos tmux em regime permanente).
+    /// Quando ainda não semeada ou invalidada por mudança de layout/pausa, sincroniza via `capture`.
+    pub async fn capture_shadow(&self, request: CaptureRequest) -> Result<CaptureResult> {
+        let (reply, receive) = oneshot::channel();
+        self.enqueue(&request, Request::Shadow(request.clone(), reply)).await?;
         timeout(self.limits.startup + self.limits.command * 6, receive).await.map_err(|_| TerminalError("terminal capture timeout"))?
             .map_err(|_| TerminalError("terminal observer closed"))?
     }
@@ -276,7 +430,7 @@ impl TerminalPool {
         let (reply, receive) = oneshot::channel();
         {
             let mut entries = self.entries.lock().await;
-            let tx = entries.consumers.get(consumer).and_then(|(k, _)| entries.actors.get(k)).filter(|tx| !tx.is_closed());
+            let tx = entries.consumers.get(consumer).and_then(|(k, _)| entries.actors.get(k)).filter(|entry| !entry.tx.is_closed()).map(|entry| entry.tx.clone());
             if let Some(tx) = tx {
                 tx.try_send(Request::Release(consumer.into(), reply)).map_err(|_| TerminalError("terminal queue full"))?;
             } else { entries.consumers.remove(consumer); return Ok(()); }
@@ -324,6 +478,15 @@ impl PaneInfo {
         self.life.map(|(created, pane_pid)| PaneIdentity { id: self.id.clone(), name: self.name.clone(), created, pane_pid })
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SeedPhase {
+    Idle,
+    /// Aguardando `HG_START` do `capture-pane`: `%output` que chega antes já faz parte do quadro capturado.
+    PreStart,
+    /// Entre `HG_START` e `HG_END`: qualquer `%output` recebido aqui invalida a semeadura.
+    AfterStart { dirty: bool },
+}
+
 struct Observer {
     child: Child,
     stdin: ChildStdin,
@@ -332,19 +495,28 @@ struct Observer {
     events: VecDeque<ControlEvent>,
     pane: Option<PaneInfo>,
     limits: Limits,
+    shadow: Option<ShadowScreen>,
+    shadow_dirty: bool,
+    seed_phase: SeedPhase,
+    paused_pane: bool,
+    changes: watch::Sender<u64>,
 }
 impl Observer {
-    async fn spawn(program: PathBuf, socket: Option<PathBuf>, key: &Key, limits: Limits) -> Result<Self> {
+    async fn spawn(program: PathBuf, socket: Option<PathBuf>, key: &Key, limits: Limits, changes: watch::Sender<u64>) -> Result<Self> {
         let mut command = Command::new(program);
         if let Some(socket) = socket { command.arg("-S").arg(socket); }
         // Sem read-only: o tmux atribui o send-keys de fora a este cliente e recusa a digitação do
-        // Python ("client is read-only"). Quem garante que o Rust não digita é o próprio código.
-        command.args(["-u", "-C", "-N", "attach-session", "-E", "-f", "ignore-size,no-output", "-t"]).arg(format!("={}", key.name))
+        // Python ("client is read-only"). `pause-after=5` habilita streaming `%output`/`%extended-output`
+        // com contrapressão segura no servidor tmux.
+        command.args(["-u", "-C", "-N", "attach-session", "-E", "-f", "ignore-size,pause-after=5", "-t"]).arg(format!("={}", key.name))
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = command.spawn().map_err(|e| io_failure("cannot start terminal observer", e))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
-        let mut observer = Self { child, stdin, stdout, parser: ControlParser::default(), events: VecDeque::new(), pane: None, limits };
+        let mut observer = Self {
+            child, stdin, stdout, parser: ControlParser::with_shadow(), events: VecDeque::new(),
+            pane: None, limits, shadow: None, shadow_dirty: true, seed_phase: SeedPhase::Idle, paused_pane: false, changes,
+        };
         let initialized = timeout(observer.limits.startup, observer.frame()).await
             .map_err(|_| TerminalError("terminal startup timeout")).and_then(|r| r);
         if let Err(e) = initialized { observer.stop().await; return Err(e); }
@@ -354,12 +526,66 @@ impl Observer {
         }
         Ok(observer)
     }
+    fn notify_change(&self) {
+        self.changes.send_modify(|rev| *rev = rev.wrapping_add(1));
+    }
     fn event(&mut self, event: ControlEvent) -> Result<Option<(FrameIdentity, String)>> {
         match event {
             ControlEvent::Frame { identity, text, error: false } => Ok(Some((identity, text))),
             ControlEvent::Frame { error: true, .. } => Err(TerminalError("tmux command failed")),
             ControlEvent::Exit => Err(TerminalError("terminal observer exited")),
-            ControlEvent::Notice(_) => Ok(None),
+            ControlEvent::Output { pane, bytes } => {
+                if self.pane.as_ref().is_some_and(|info| info.id == pane) {
+                    match &mut self.seed_phase {
+                        SeedPhase::PreStart => {
+                            if !bytes.is_empty() {
+                                self.notify_change();
+                            }
+                        }
+                        SeedPhase::AfterStart { dirty } => {
+                            if !bytes.is_empty() {
+                                *dirty = true;
+                                self.notify_change();
+                            }
+                        }
+                        SeedPhase::Idle => {
+                            if !self.shadow_dirty
+                                && let Some(shadow) = &mut self.shadow
+                            {
+                                let outcome = shadow.feed(&bytes);
+                                if outcome.needs_resync {
+                                    self.shadow_dirty = true;
+                                }
+                                if outcome.changed || outcome.needs_resync {
+                                    self.notify_change();
+                                }
+                            } else if !bytes.is_empty() {
+                                self.notify_change();
+                            }
+                        }
+                    }
+                }
+                Ok(None)
+            }
+            ControlEvent::Paused(pane) => {
+                if self.pane.as_ref().is_some_and(|info| info.id == pane) {
+                    self.paused_pane = true;
+                    self.shadow_dirty = true;
+                    if let SeedPhase::AfterStart { dirty } = &mut self.seed_phase {
+                        *dirty = true;
+                    }
+                    self.notify_change();
+                }
+                Ok(None)
+            }
+            ControlEvent::Notice(_) => {
+                self.shadow_dirty = true;
+                if let SeedPhase::AfterStart { dirty } = &mut self.seed_phase {
+                    *dirty = true;
+                }
+                self.notify_change();
+                Ok(None)
+            }
         }
     }
     async fn read(&mut self) -> Result<()> {
@@ -368,6 +594,38 @@ impl Observer {
         if n == 0 { self.parser.finish()?; return Err(TerminalError("terminal observer EOF")); }
         self.events.extend(self.parser.push(&buffer[..n])?);
         if self.events.len() > 4096 { return Err(TerminalError("terminal event queue full")); }
+        Ok(())
+    }
+    /// Drena sem bloquear o que já chegou no pipe do tmux antes de responder da tela-sombra:
+    /// garante que `%output`, `%layout-change` ou `%exit` já no buffer sejam aplicados antes da leitura.
+    async fn drain_pending(&mut self) -> Result<()> {
+        let mut buffer = [0u8; 8192];
+        for _ in 0..32 {
+            while let Some(event) = self.events.pop_front() {
+                if self.event(event)?.is_some() {
+                    return Err(TerminalError("unexpected control frame"));
+                }
+            }
+            let read = tokio::select! {
+                biased;
+                res = self.stdout.read(&mut buffer) => Some(res),
+                _ = std::future::ready(()) => None,
+            };
+            match read {
+                None => break,
+                Some(Ok(0)) => { self.parser.finish()?; return Err(TerminalError("terminal observer EOF")); }
+                Some(Ok(n)) => {
+                    self.events.extend(self.parser.push(&buffer[..n])?);
+                    if self.events.len() > 4096 { return Err(TerminalError("terminal event queue full")); }
+                }
+                Some(Err(e)) => return Err(io_failure("terminal read failed", e)),
+            }
+        }
+        while let Some(event) = self.events.pop_front() {
+            if self.event(event)?.is_some() {
+                return Err(TerminalError("unexpected control frame"));
+            }
+        }
         Ok(())
     }
     async fn frame(&mut self) -> Result<(FrameIdentity, String)> {
@@ -379,6 +637,9 @@ impl Observer {
         }
     }
     async fn command(&mut self, command: String) -> Result<String> {
+        self.command_inner(command, false).await.map(|(body, _)| body)
+    }
+    async fn command_inner(&mut self, command: String, track_seed: bool) -> Result<(String, bool)> {
         while let Some(event) = self.events.pop_front() {
             if self.event(event)?.is_some() { return Err(TerminalError("unexpected control frame")); }
         }
@@ -387,19 +648,28 @@ impl Observer {
         let start = format!("HG_START_{nonce}");
         let end = format!("HG_END_{nonce}");
         let command = format!("display-message -p {start} ; {} ; display-message -p {end}\n", command.trim_end_matches('\n'));
-        timeout(self.limits.command, async {
+        if track_seed {
+            self.seed_phase = SeedPhase::PreStart;
+        }
+        let outcome = timeout(self.limits.command, async {
             self.stdin.write_all(command.as_bytes()).await.map_err(|e| io_failure("terminal write failed", e))?;
             self.stdin.flush().await.map_err(|e| io_failure("terminal write failed", e))?;
             let (first, text) = self.frame().await?;
             if text != format!("{start}\n") { return Err(TerminalError("terminal command marker mismatch")); }
+            if track_seed {
+                self.seed_phase = SeedPhase::AfterStart { dirty: false };
+            }
             let (middle, body) = self.frame().await?;
             let (last, text) = self.frame().await?;
             if text != format!("{end}\n") || first.command >= middle.command || middle.command >= last.command
                 || first.flags != middle.flags || middle.flags != last.flags {
                 return Err(TerminalError("terminal command marker mismatch"));
             }
-            Ok(body)
-        }).await.map_err(|_| TerminalError("terminal command timeout"))?
+            let dirty_after = matches!(self.seed_phase, SeedPhase::AfterStart { dirty: true });
+            Ok((body, dirty_after))
+        }).await.map_err(|_| TerminalError("terminal command timeout")).and_then(|r| r);
+        self.seed_phase = SeedPhase::Idle;
+        outcome
     }
     async fn info(&mut self, key: &Key) -> Result<PaneInfo> {
         let text = self.command(format!("display-message -p -t {} \"#{{pane_id}}\\t#{{session_name}}\\t#{{pane_width}}\\t#{{pane_height}}\\t#{{cursor_x}}\\t#{{cursor_y}}\\t#{{alternate_on}}\\t#{{session_created}}\\t#{{pane_pid}}\"\n", quote(&key.target))).await?;
@@ -407,16 +677,90 @@ impl Observer {
         if self.pane.as_ref().is_some_and(|old| old.id != info.id) { return Err(TerminalError("terminal target changed")); }
         Ok(info)
     }
+    async fn peek_shadow(&mut self, key: &Key, pane: &str, expected_created: u64, lines: u32, colors: bool, join: bool) -> Result<Option<(String, u64)>> {
+        self.drain_pending().await?;
+        if lines as usize > DEFAULT_SCROLLBACK || self.paused_pane || self.shadow_dirty {
+            return Ok(None);
+        }
+        let Some(info) = self.pane.as_ref() else { return Ok(None); };
+        let pane_matches = if pane_id(pane) { info.id == pane } else { key.target == pane };
+        let life_matches = expected_created != 0 && info.life.is_some_and(|(created, _)| created == expected_created);
+        if !pane_matches || !life_matches {
+            return Ok(None);
+        }
+        let Some(shadow) = self.shadow.as_ref() else { return Ok(None); };
+        let text = shadow.render(lines, colors, join);
+        let rev = *self.changes.borrow();
+        Ok(Some((text, rev)))
+    }
+    async fn capture_shadow(&mut self, key: &Key, request: CaptureRequest) -> Result<CaptureResult> {
+        self.drain_pending().await?;
+        let within_budget = request.lines as usize <= DEFAULT_SCROLLBACK;
+        if within_budget && !self.paused_pane && !self.shadow_dirty && self.shadow.is_some() && self.pane.is_some() {
+            let shadow = self.shadow.as_ref().unwrap();
+            let pane = self.pane.as_ref().and_then(PaneInfo::identity);
+            let text = shadow.render(request.lines, request.colors, request.join);
+            let analysis = terminal_state::analyze(&text);
+            let shadow_revision = *self.changes.borrow();
+            return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
+        }
+        self.capture(key, request).await
+    }
     async fn capture(&mut self, key: &Key, request: CaptureRequest) -> Result<CaptureResult> {
+        self.drain_pending().await?;
+        if self.paused_pane {
+            if let Some(id) = self.pane.as_ref().map(|p| p.id.clone()) {
+                self.command(format!("refresh-client -A {}\n", quote(&format!("{id}:continue")))).await?;
+            }
+            self.paused_pane = false;
+            self.shadow_dirty = true;
+        }
+        // Barreira FIFO + prova de identidade/geometria: todo `%output` e `%layout-change` anterior
+        // no servidor tmux chega antes da resposta deste `display-message`.
+        let prev_alternate = self.pane.as_ref().map(|p| p.alternate);
         let info = self.info(key).await?;
         self.pane = Some(info.clone());
         let pane = info.identity();
-        let text = self.command(format!("capture-pane -p {}{}-t {} -S -{}\n", if request.colors { "-e " } else { "" }, if request.join { "-J " } else { "" }, quote(&info.id), request.lines)).await?;
-        let analysis = terminal_state::analyze(&text);
-        Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane })
+        let within_budget = request.lines as usize <= DEFAULT_SCROLLBACK;
+        let shadow_matches = self.shadow.as_ref().is_some_and(|s| s.dimensions() == (info.columns, info.rows))
+            && prev_alternate == Some(info.alternate);
+        if within_budget && !self.shadow_dirty && shadow_matches {
+            let shadow = self.shadow.as_ref().unwrap();
+            let text = shadow.render(request.lines, request.colors, request.join);
+            let analysis = terminal_state::analyze(&text);
+            let shadow_revision = *self.changes.borrow();
+            return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
+        }
+        if within_budget {
+            // Limpa antes do seed; `%output` anterior ao `HG_START` já entra no `capture-pane`,
+            // enquanto `%layout-change`/`%pause` ou `%output` após `HG_START` remarcará `shadow_dirty`.
+            self.shadow_dirty = false;
+            let (seeded_text, dirty_after) = self.command_inner(format!(
+                "capture-pane -p -e -J -t {} -S -{}\n",
+                quote(&info.id),
+                DEFAULT_SCROLLBACK,
+            ), true).await?;
+            let shadow = self.shadow.get_or_insert_with(|| {
+                ShadowScreen::new(info.columns, info.rows, DEFAULT_SCROLLBACK)
+            });
+            shadow.seed(info.columns, info.rows, info.cursor_x, info.cursor_y, info.alternate, &seeded_text);
+            if dirty_after {
+                self.shadow_dirty = true;
+            }
+            let text = shadow.render(request.lines, request.colors, request.join);
+            self.notify_change();
+            let shadow_revision = *self.changes.borrow();
+            let analysis = terminal_state::analyze(&text);
+            Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision })
+        } else {
+            let text = self.command(format!("capture-pane -p {}{}-t {} -S -{}\n", if request.colors { "-e " } else { "" }, if request.join { "-J " } else { "" }, quote(&info.id), request.lines)).await?;
+            let shadow_revision = *self.changes.borrow();
+            let analysis = terminal_state::analyze(&text);
+            Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision })
+        }
     }
     async fn stop(&mut self) {
-        self.pane = None; self.events.clear();
+        self.pane = None; self.shadow = None; self.events.clear();
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
     }
@@ -428,8 +772,8 @@ async fn record_failure(entries: &Mutex<Entries>, key: &Key, limits: &Limits, re
     let pause = limits.retry.saturating_mul(1 << attempts.min(5)).min(Duration::from_secs(60));
     entries.failures.insert(key.clone(), Failure { attempts, until: Instant::now() + pause, error: error.clone() });
 }
-async fn actor(program: PathBuf, socket: Option<PathBuf>, key: Key, limits: Limits, mut requests: mpsc::Receiver<Request>, entries: Arc<Mutex<Entries>>) {
-    let mut observer = match Observer::spawn(program, socket, &key, limits.clone()).await {
+async fn actor(program: PathBuf, socket: Option<PathBuf>, key: Key, limits: Limits, mut requests: mpsc::Receiver<Request>, entries: Arc<Mutex<Entries>>, changes: watch::Sender<u64>) {
+    let mut observer = match Observer::spawn(program, socket, &key, limits.clone(), changes).await {
         Ok(observer) => observer,
         Err(e) => { record_failure(&entries, &key, &limits, &mut requests, &e).await; while let Some(r) = requests.recv().await { reject(r, e.clone()); } return; }
     };
@@ -466,6 +810,31 @@ async fn actor(program: PathBuf, socket: Option<PathBuf>, key: Key, limits: Limi
                     let _ = reply.send(result);
                     if failure.0 != "terminal observer closed" { break; }
                 }
+                Some(Request::Shadow(request, reply)) => {
+                    if reply.is_closed() { continue; }
+                    consumers.insert(request.consumer.clone(), Instant::now());
+                    let result = observer.capture_shadow(&key, request).await;
+                    if let Err(e) = &result {
+                        failure = e.clone();
+                        record_failure(&entries, &key, &limits, &mut requests, e).await;
+                        failure_recorded = true;
+                    } else { entries.lock().await.failures.remove(&key); }
+                    let _ = reply.send(result);
+                    if failure.0 != "terminal observer closed" { break; }
+                }
+                Some(Request::PeekShadow { pane, expected_created, lines, colors, join, reply }) => {
+                    if reply.is_closed() { continue; }
+                    match observer.peek_shadow(&key, &pane, expected_created, lines, colors, join).await {
+                        Ok(hit) => { let _ = reply.send(hit); }
+                        Err(e) => {
+                            failure = e.clone();
+                            record_failure(&entries, &key, &limits, &mut requests, &e).await;
+                            failure_recorded = true;
+                            let _ = reply.send(None);
+                            break;
+                        }
+                    }
+                }
                 Some(Request::Release(consumer, reply)) => {
                     consumers.remove(&consumer);
                     if consumers.is_empty() { requests.close(); observer.stop().await; let _ = reply.send(Ok(())); break; }
@@ -484,7 +853,8 @@ async fn actor(program: PathBuf, socket: Option<PathBuf>, key: Key, limits: Limi
 }
 fn reject(request: Request, error: TerminalError) {
     match request {
-        Request::Capture(_, reply) => { let _ = reply.send(Err(error)); },
+        Request::Capture(_, reply) | Request::Shadow(_, reply) => { let _ = reply.send(Err(error)); },
+        Request::PeekShadow { reply, .. } => { let _ = reply.send(None); },
         Request::Acquire(_, reply) | Request::Release(_, reply) => { let _ = reply.send(Err(error)); },
     }
 }
@@ -536,7 +906,7 @@ pub fn watch_notices(mux_argv: &[String], name: &str) -> Result<(mpsc::Receiver<
                     // Fila cheia: já há uma reposição pendente, e a próxima lê o estado atual.
                     ControlEvent::Notice(kind) => if tx.try_send(kind).is_err() && tx.is_closed() { return },
                     ControlEvent::Exit => return,
-                    ControlEvent::Frame { .. } => {}
+                    ControlEvent::Frame { .. } | ControlEvent::Output { .. } | ControlEvent::Paused(_) => {}
                 }
             }
         }

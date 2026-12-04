@@ -678,3 +678,57 @@ async fn agy_prompt_life_change_before_write_returns_deferred_identity() {
     assert_eq!(unknown.disposition, hangar_core::terminal_delivery::Disposition::Unknown);
     assert_eq!(unknown.code, "other_terminal_delivery_unconfirmed");
 }
+
+#[tokio::test(start_paused = true)]
+async fn agy_prompt_uses_shadow_capture_and_wakes_immediately_on_change() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct ShadowIo {
+        frames: std::sync::Mutex<std::collections::VecDeque<String>>,
+        shadow_reads: AtomicUsize,
+        full_reads: AtomicUsize,
+        waits: AtomicUsize,
+    }
+    impl OtherIo for ShadowIo {
+        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            self.full_reads.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(OtherFrame::from_styled(screen("idle.txt"))) })
+        }
+        fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            self.shadow_reads.fetch_add(1, Ordering::SeqCst);
+            let next = self.frames.lock().unwrap().pop_front().unwrap_or_else(|| screen("idle.txt"));
+            Box::pin(async move { Ok(OtherFrame::from_styled(next)) })
+        }
+        fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
+            self.waits.fetch_add(1, Ordering::SeqCst);
+            // Simula evento de `%output` chegando imediatamente, sem dormir o teto.
+            Box::pin(async {})
+        }
+        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
+    }
+    let idle_text = screen("draft.txt").replace("> arrumar o teste do login", "> ");
+    let typed_text = screen("draft.txt").replace("> arrumar o teste do login", "> oi");
+    let initial = OtherFrame::from_styled(idle_text.clone());
+    let io = ShadowIo {
+        frames: std::sync::Mutex::new([typed_text, idle_text].into()),
+        shadow_reads: AtomicUsize::new(0),
+        full_reads: AtomicUsize::new(0),
+        waits: AtomicUsize::new(0),
+    };
+    let start = tokio::time::Instant::now();
+    let res = crate::drive::prompt(&target(), &io, "oi", Some(&initial)).await;
+    assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Accepted);
+    assert_eq!(res.code, "submit_proved");
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO, "acordou pelo evento da sombra sem esperar timeout fixo");
+    assert_eq!(io.full_reads.load(Ordering::SeqCst), 0, "laços de prova usam capture_shadow");
+    assert!(io.shadow_reads.load(Ordering::SeqCst) >= 2);
+    assert!(io.waits.load(Ordering::SeqCst) >= 2);
+}

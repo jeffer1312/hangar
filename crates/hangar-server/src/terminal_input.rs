@@ -449,6 +449,10 @@ pub struct TerminalDriver {
     footer_kept: bool,
     /// Controles do dono sem guarda de interação: conferem só o pane (`verify_light`).
     controls: bool,
+    /// Pool de observadores com tela-sombra em RAM (quando ativo na sessão, evita `capture-pane`).
+    pool: Option<crate::terminal_control::TerminalPool>,
+    /// Última revisão vista na tela-sombra (`u64::MAX` antes da primeira leitura por sombra).
+    last_shadow_rev: AtomicU64,
 }
 /// Sequência inteira na mesma trava da entrada, sem reentrar pelos métodos públicos do driver.
 pub(crate) struct PermissionSequence<'a> {
@@ -514,11 +518,12 @@ impl TerminalDriver {
     pub(crate) async fn permission_sequence(&self) -> PermissionSequence<'_> {
         PermissionSequence { driver: self, _serial: self.serial.lock().await }
     }
-    pub fn new(binding: TerminalBinding, services: Arc<dyn TerminalServices>, io: Arc<dyn TerminalIo>, limits: InputLimits) -> Self { Self { interactions: None, interaction_source: None, binding, services, io, limits, serial: Arc::new(Mutex::new(())), pane_checked: false, footer_kept: false, controls: false } }
+    pub fn new(binding: TerminalBinding, services: Arc<dyn TerminalServices>, io: Arc<dyn TerminalIo>, limits: InputLimits) -> Self { Self { interactions: None, interaction_source: None, binding, services, io, limits, serial: Arc::new(Mutex::new(())), pane_checked: false, footer_kept: false, controls: false, pool: None, last_shadow_rev: AtomicU64::new(u64::MAX) } }
     pub fn controls(mut self) -> Self { self.controls = true; self }
     pub fn with_serial(mut self, serial: Arc<Mutex<()>>) -> Self { self.serial = serial; self }
     pub fn with_interactions(mut self, store: Arc<InteractionStore>) -> Self { self.interactions = Some(store); self }
     pub fn with_interaction_source(mut self, transcript: PathBuf) -> Self { self.interaction_source = Some(transcript); self }
+    pub fn with_pool(mut self, pool: crate::terminal_control::TerminalPool) -> Self { self.pool = Some(pool); self }
     /// Driver para as operações de um clique de mod cujo pane já teve a identidade conferida na mesma
     /// reserva (`PaneOp::Hold`): sem a conferência, cada operação é um processo do multiplexador a menos.
     pub fn pane_checked(mut self) -> Self { self.pane_checked = true; self }
@@ -605,8 +610,62 @@ impl TerminalDriver {
     async fn verify_light(&self) -> Result<(), IoFailure> {
         if self.controls { self.verify_pane().await } else { self.verify().await.map(|_| ()) }
     }
+    fn proof_budget(&self) -> Duration {
+        let attempts = self.limits.proof_attempts.max(1);
+        let fast = attempts.min(3) as u32;
+        let slow = attempts.saturating_sub(3) as u32;
+        self.limits.settle.min(Duration::from_millis(50)) * fast + self.limits.settle * slow
+    }
+    fn has_shadow_pool(&self) -> bool {
+        !self.binding.windows && self.pool.as_ref().is_some_and(|pool| pool.matches_mux(&self.binding.mux_argv))
+    }
+    async fn shadow_capture(&self, colors: bool) -> Option<String> {
+        if self.binding.windows { return None; }
+        let pool = self.pool.as_ref().filter(|pool| pool.matches_mux(&self.binding.mux_argv))?;
+        match pool.peek_shadow(&self.binding.name, &self.binding.pane, self.binding.created, 200, colors, false).await {
+            Some((text, rev)) => {
+                self.last_shadow_rev.store(rev, Ordering::Release);
+                Some(text)
+            }
+            None => {
+                // Ao cair no fallback por processo, invalida a revisão para não girar sem espera em `wait_shadow_or`.
+                self.last_shadow_rev.store(u64::MAX, Ordering::Release);
+                None
+            }
+        }
+    }
+    async fn wait_shadow_or(&self, wait: Duration) {
+        if !self.binding.windows
+            && let Some(pool) = self.pool.as_ref().filter(|pool| pool.matches_mux(&self.binding.mux_argv))
+            && let Some(mut rx) = pool.subscribe_by_session(&self.binding.name, &self.binding.pane).await
+        {
+            let floor = Duration::from_millis(20).min(wait);
+            let started = tokio::time::Instant::now();
+            let seen = self.last_shadow_rev.load(Ordering::Acquire);
+            let current = *rx.borrow_and_update();
+            if seen != u64::MAX && current != seen {
+                if !floor.is_zero() {
+                    tokio::time::sleep(floor).await;
+                }
+                self.last_shadow_rev.store(*rx.borrow_and_update(), Ordering::Release);
+                return;
+            }
+            let _ = timeout(wait, rx.changed()).await;
+            if let Some(remaining) = floor.checked_sub(started.elapsed())
+                && !remaining.is_zero()
+            {
+                tokio::time::sleep(remaining).await;
+            }
+            self.last_shadow_rev.store(*rx.borrow_and_update(), Ordering::Release);
+            return;
+        }
+        tokio::time::sleep(wait).await;
+    }
     async fn capture_inner(&self) -> Result<String, IoFailure> {
         self.verify_light().await?;
+        if let Some(text) = self.shadow_capture(false).await {
+            return Ok(text);
+        }
         let output = self.raw(vec!["capture-pane".into(), "-p".into(), "-t".into(), self.binding.pane.clone(), "-S".into(), "-200".into()], vec![]).await?;
         if !output.success { return Err(IoFailure { code: "capture_failed", may_have_written: false }); }
         String::from_utf8(output.stdout).map_err(|_| IoFailure { code: "capture_utf8", may_have_written: false })
@@ -618,6 +677,9 @@ impl TerminalDriver {
     }
     /// Leitura sem conferir a conversa: só para provar o próprio `/clear`, que a troca.
     async fn composer_capture_unverified(&self) -> Result<(String, String), IoFailure> {
+        if let Some(styled) = self.shadow_capture(true).await {
+            return Ok((unstyle(&styled, true), unstyle(&styled, false)));
+        }
         // Também no psmux: sem estilo, a sugestão esmaecida do composer vazio parece texto digitado.
         let args = vec!["capture-pane".into(), "-p".into(), "-e".into(), "-t".into(), self.binding.pane.clone(), "-S".into(), "-200".into()];
         let output = self.raw(args, vec![]).await?;
@@ -710,11 +772,11 @@ impl TerminalDriver {
         Self::composer(&screen, &typed).ok().map(|draft| draft.is_empty())
     }
     async fn settle(&self) { tokio::time::sleep(self.limits.settle).await; }
-    /// Nas primeiras tentativas após escrever ou enviar, consulta mais depressa (50 ms) para não segurar
-    /// terminais responsivos, voltando ao `settle` cheio depois para preservar o orçamento em terminais lentos.
+    /// Nas primeiras tentativas após escrever ou enviar, acorda pela tela-sombra ou consulta mais depressa
+    /// para não segurar terminais responsivos, voltando ao `settle` cheio depois para preservar o orçamento em terminais lentos.
     async fn poll_settle(&self, attempt: usize) {
         let wait = if attempt <= 3 { self.limits.settle.min(Duration::from_millis(50)) } else { self.limits.settle };
-        tokio::time::sleep(wait).await;
+        self.wait_shadow_or(wait).await;
     }
     async fn key_inner(&self, key: &str) -> Result<(), IoFailure> { self.key_guarded(key, None).await }
     /// Tecla num menu respondido: a tela da conferência final, logo antes dela, ainda mostra `pane`.
@@ -886,8 +948,15 @@ impl TerminalDriver {
         // A primeira leitura vem logo depois do `literal_settle` que a escrita já esperou; a espera fica
         // entre as tentativas. A prova é a mesma: só o texto presente passa.
         let mut last_unread = None;
-        for attempt in 0..self.limits.proof_attempts.max(1) {
-            if attempt > 0 { self.poll_settle(attempt).await; }
+        let attempts = self.limits.proof_attempts.max(1);
+        let shadow = self.has_shadow_pool();
+        let deadline = tokio::time::Instant::now() + self.proof_budget();
+        let max_attempts = if shadow { attempts.saturating_mul(8).max(256) } else { attempts };
+        for attempt in 0..max_attempts {
+            if attempt > 0 {
+                if shadow && attempt >= attempts && tokio::time::Instant::now() >= deadline { break; }
+                self.poll_settle(attempt).await;
+            }
             match self.snapshot().await {
                 Ok(now) if now.proves(text, before) == Proof::Present => return true,
                 Ok(_) => last_unread = None,
@@ -908,8 +977,15 @@ impl TerminalDriver {
     /// lê-la; composer ilegível (mensagem longa demais para o desenho) não segura o Enter.
     async fn prove_filled(&self, text: &str, before: &ComposerSnapshot) -> bool {
         // O plugin já respondeu `Filled`: lê a tela na hora e só espera entre as tentativas.
-        for attempt in 0..self.limits.proof_attempts.max(1) {
-            if attempt > 0 { self.poll_settle(attempt).await; }
+        let attempts = self.limits.proof_attempts.max(1);
+        let shadow = self.has_shadow_pool();
+        let deadline = tokio::time::Instant::now() + self.proof_budget();
+        let max_attempts = if shadow { attempts.saturating_mul(8).max(256) } else { attempts };
+        for attempt in 0..max_attempts {
+            if attempt > 0 {
+                if shadow && attempt >= attempts && tokio::time::Instant::now() >= deadline { break; }
+                self.poll_settle(attempt).await;
+            }
             let Ok((screen, typed)) = self.composer_capture().await else { return false };
             match Self::composer(&screen, &typed) {
                 Ok(now) if now.proves(text, before) == Proof::Present => return true,
@@ -1002,9 +1078,17 @@ impl TerminalDriver {
         // Barra espera antes: o menu de sugestões ainda na tela pediria um segundo Enter antes do primeiro valer.
         let slash = text.trim_start().starts_with('/');
         let attempts = self.limits.proof_attempts.max(1);
+        let shadow = self.has_shadow_pool();
+        let started = tokio::time::Instant::now();
+        let budget = self.proof_budget();
+        let mut deadline = started + budget;
+        let max_attempts = if shadow { attempts.saturating_mul(8).max(256) } else { attempts };
         let (mut resent, mut next) = (false, 0);
         // O Enter repetido ganha uma leitura a mais para a prova dele.
-        while next < attempts + usize::from(resent) {
+        while next < max_attempts + usize::from(resent) {
+            if shadow && next >= attempts + usize::from(resent) && tokio::time::Instant::now() >= deadline {
+                break;
+            }
             let attempt = next; next += 1;
             if attempt > 0 || slash { if slash { self.settle().await; } else { self.poll_settle(attempt).await; } }
             // Antes do segundo Enter da barra: com os hooks rodando o composer ainda mostra o comando.
@@ -1045,7 +1129,8 @@ impl TerminalDriver {
                 }
                 // Enter perdido (multiplexador lento): o campo ainda só com o nosso texto (ou a colagem dele) ganha outro Enter, uma vez.
                 // Mandado, o Claude esvazia o campo; texto ali é envio que não houve, e nada alheio vai junto.
-                if expected.is_none() && !slash && !resent && attempt >= attempts / 4
+                let resend_due = if shadow { started.elapsed() >= budget / 4 } else { attempt >= attempts / 4 };
+                if expected.is_none() && !slash && !resent && resend_due
                     && ComposerSnapshot::parse(&typed).is_some_and(|now| now.resendable(text, before))
                     && ComposerSnapshot::parse(&screen).is_some_and(|now| now.resendable(text, before)) {
                     let blocked = match self.verify().await { Ok(facts) if !facts.open_question => None, Ok(_) => Some("open_question"), Err(e) => Some(e.code) };
@@ -1067,6 +1152,7 @@ impl TerminalDriver {
                         };
                         if still {
                             resent = true;
+                            deadline = deadline.max(tokio::time::Instant::now() + self.limits.settle);
                             tracing::info!(code = "submit_enter_repeated", "o texto seguiu no campo depois do Enter; um Enter de novo");
                             if let Err(e) = self.key_inner("Enter").await { return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Submit, e.code); }
                             continue;

@@ -24,9 +24,9 @@ pub type ModsAnchor=Arc<std::sync::Mutex<Option<String>>>;
 /// o executor devolve o teclado ao prompt e escreve. `clear_wait`: quanto a trava do `/clear` espera a
 /// conversa nova antes de conferir se ele foi aplicado. `give_up_after`: quanto a entrega incerta espera a
 /// prova antes de ser desistida sozinha (com o Claude parado).
-pub struct TerminalOptions { pub lifecycle:Option<std::sync::Weak<super::gateway::RuntimeRegistry>>,pub permissions:Option<Arc<std::sync::Mutex<crate::state::permission::PermissionMemory>>>,pub interactions:Option<Arc<InteractionStore>>,pub plugin:Option<Arc<crate::plugin::Store>>,pub mode_facts:Option<crate::terminal_facts::ModeReader>,pub terms:Option<Arc<crate::term::Terms>>,pub io:Arc<dyn TerminalIo>,pub limits:InputLimits,pub tick:Duration,pub stall_notice:Duration,pub anchor:ModsAnchor,pub focus_return:Duration,pub clear_wait:Duration,pub give_up_after:Duration,pub status:Option<StatusSender>,pub turn_start_wait:Duration,pub start_grace:Duration }
+pub struct TerminalOptions { pub lifecycle:Option<std::sync::Weak<super::gateway::RuntimeRegistry>>,pub permissions:Option<Arc<std::sync::Mutex<crate::state::permission::PermissionMemory>>>,pub interactions:Option<Arc<InteractionStore>>,pub plugin:Option<Arc<crate::plugin::Store>>,pub mode_facts:Option<crate::terminal_facts::ModeReader>,pub terms:Option<Arc<crate::term::Terms>>,pub pool:Option<crate::terminal_control::TerminalPool>,pub io:Arc<dyn TerminalIo>,pub limits:InputLimits,pub tick:Duration,pub stall_notice:Duration,pub anchor:ModsAnchor,pub focus_return:Duration,pub clear_wait:Duration,pub give_up_after:Duration,pub status:Option<StatusSender>,pub turn_start_wait:Duration,pub start_grace:Duration }
 impl Default for TerminalOptions {
-    fn default()->Self {Self {lifecycle:None,permissions:None,interactions:None,plugin:None,mode_facts:None,terms:None,io:Arc::new(input::ProcessIo::default()),limits:InputLimits::default(),tick:Duration::from_secs(1),stall_notice:Duration::from_secs(30),
+    fn default()->Self {Self {lifecycle:None,permissions:None,interactions:None,plugin:None,mode_facts:None,terms:None,pool:None,io:Arc::new(input::ProcessIo::default()),limits:InputLimits::default(),tick:Duration::from_secs(1),stall_notice:Duration::from_secs(30),
         anchor:ModsAnchor::default(),focus_return:FOCUS_RETURN,clear_wait:CLEAR_APPLY_WAIT,give_up_after:GIVE_UP_AFTER,status:None,turn_start_wait:TURN_START_WAIT,start_grace:START_GRACE}}
 }
 /// Quanto uma linha espera, desde a primeira vez que viu o foco num mod, antes de o executor devolver o
@@ -520,6 +520,13 @@ impl Executor {
             && state.runtime_state["clear_barrier"]["conversation"]==self.target.binding.conversation
     }
     fn services(&self,root:&str,attempt:&str,text:&str)->Arc<Services> {Arc::new(Services {lifecycle:self.options.lifecycle.clone(),target:self.target.clone(),queue:self.queue.clone(),local:self.local.clone(),terms:self.options.terms.clone(),root:root.into(),attempt:attempt.into(),text:text.into(),sequence:self.sequence.clone(),life_proved:AtomicBool::new(false)})}
+    fn driver(&self,services:Arc<dyn TerminalServices>)->TerminalDriver {
+        let driver=TerminalDriver::new(self.target.binding.clone(),services,self.options.io.clone(),self.options.limits.clone());
+        match &self.options.pool {
+            Some(pool)=>driver.with_pool(pool.clone()),
+            None=>driver,
+        }
+    }
     /// Agenda checagem rápida de drenagem (250 ms) só com fila elegível fora de `stall` e tique curto.
     fn arm_drain_poll(&mut self) {
         if self.options.tick < Duration::from_secs(60) && self.stall.is_none() {
@@ -988,7 +995,7 @@ impl Executor {
         }
         if self.loaned() || self.held() || self.cleared(&state) {return Err(error("permission_control_busy"));}
         let services=self.services(id,id,"");
-        let driver=TerminalDriver::new(self.target.binding.clone(),services,self.options.io.clone(),self.options.limits.clone());
+        let driver=self.driver(services);
         let tracking=self.target.binding.conversation.clone();
         let captured_revision=memory.lock().map_err(|_|error("permission_store_poisoned"))?.revision(&tracking);
         let initial=permission_control::claude(&driver,PermissionAction::Read {probe:false}).await?;
@@ -1075,7 +1082,7 @@ impl Executor {
         if self.loaned() || self.held() || self.cleared(&state) {
             return Err(RuntimeError::new("erro_opcao_nao_convergiu","o terminal da sessão está ocupado com outra operação; tente de novo"));
         }
-        let driver=TerminalDriver::new(self.target.binding.clone(),self.services(id,id,""),self.options.io.clone(),self.options.limits.clone());
+        let driver=self.driver(self.services(id,id,""));
         self.action_batch(vec![
             Action::Prepare {id:id.into(),payload:original,entry_id:None},
             Action::BeginDispatch {id:id.into(),wire_id:format!("model:{}:{id}",self.target.generation),staged:false},
@@ -1255,7 +1262,7 @@ impl Executor {
         // Antes da escrita: o transcript novo do `/clear` nasce logo depois do Enter.
         let dispatched_at=sample().epoch_s;
         let services=self.services(root,id,text);
-        let mut driver=TerminalDriver::new(self.target.binding.clone(),services.clone(),self.options.io.clone(),self.options.limits.clone()).with_interaction_source(self.target.transcript.clone());
+        let mut driver=self.driver(services.clone()).with_interaction_source(self.target.transcript.clone());
         if let Some(store)=&self.options.interactions {driver=driver.with_interactions(store.clone());}
         if matches!(kind,"key"|"navigation_key"|"interactive_key"|"terminal_input"|"interrupt") {driver=driver.controls();}
         if self.footer_misses.as_ref().is_some_and(|(row,misses)|row==root && *misses>=FOCUS_RETURN_TRIES) {driver=driver.footer_kept();}
@@ -1636,7 +1643,7 @@ impl Executor {
         // A espera crescente só segura a escrita: os fatos (e o `deliverable`) seguem frescos, e o
         // composer que esvaziou (o dono enviou o rascunho) libera a tentativa na hora.
         if self.stall.as_ref().is_some_and(|s|tokio::time::Instant::now()<s.next) {
-            let driver=TerminalDriver::new(self.target.binding.clone(),services.clone(),self.options.io.clone(),self.options.limits.clone());
+            let driver=self.driver(services.clone());
             if !driver.composer_free().await {return Ok(json!({"drained":0,"stalled":true}));}
             if let Some(stall)=self.stall.as_mut() {stall.wait=Duration::ZERO;}
         }
@@ -1699,7 +1706,7 @@ impl Executor {
             if !self.expected_work(payload) {return Ok(reply(id,Disposition::Rejected,json!({"code":"queue_steer_work_changed","cleanup":"not_needed"})));}
             if facts.binding!=self.target.binding {return Ok(reply(id,Disposition::Deferred,json!({"code":"queue_steer_not_delivered","cleanup":"not_needed"})));}
             if facts.open_question {return Ok(reply(id,Disposition::Rejected,json!({"code":"queue_steer_question_open","cleanup":"not_needed"})));}
-            let driver=TerminalDriver::new(self.target.binding.clone(),services,self.options.io.clone(),self.options.limits.clone());
+            let driver=self.driver(services);
             // A dica só aparece depois dos hooks de envio da conta: espera como o Orientar, enquanto o turno é o mesmo.
             let deadline=tokio::time::Instant::now()+STEER_HINT_WAIT;
             let mut steered=driver.steer().await;
@@ -1754,7 +1761,7 @@ impl Executor {
             None|Some(Disposition::Deferred) if dispatchable=>return Ok(reply(id,Disposition::Accepted,json!({"steered":false,"drained":0}))),
             _=>return Ok(reply(id,Disposition::Deferred,json!({"code":"queue_steer_not_delivered","cleanup":"not_needed"}))),
         }
-        let driver=TerminalDriver::new(self.target.binding.clone(),services,self.options.io.clone(),self.options.limits.clone());
+        let driver=self.driver(services);
         if self.entry_confirmed(&entry).await || !self.expected_work(payload) {
             return Ok(reply(id, Disposition::Accepted, json!({"steered": false, "drained": 1})));
         }
@@ -1985,7 +1992,7 @@ impl Executor {
     /// estava. Lido só pelo pane, sem os fatos da conversa: com eles fora, o campo ocupado ainda aparece.
     async fn read_composer(&mut self)->Option<bool> {
         let services=self.services("maintenance","maintenance","");
-        let empty=TerminalDriver::new(self.target.binding.clone(),services,self.options.io.clone(),self.options.limits.clone()).composer_empty().await;
+        let empty=self.driver(services).composer_empty().await;
         if let Some(empty)=empty {self.hold_composer(!empty).await;}
         empty
     }
