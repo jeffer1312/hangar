@@ -43,6 +43,7 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         match closed {
             Ok(body) => {
                 if let Some(files) = vault_files { files.done(); }
+                forget_session_indexes(&st, &name);
                 closed_line(&st, &name, owner, req.headers(), peer);
                 let mut stopped = unchecked;
                 stopped.extend(stop_children(&st, children).await);
@@ -82,6 +83,8 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     // Ainda com o nome reservado: atalho de uma sessão nova com o mesmo nome não pode ser alcançado.
     let mut cleanup = if closed.is_ok() { close_shortcuts(&st, &name).await } else { Vec::new() };
+    // Também com o nome reservado: depois dele, as páginas seriam as de uma sessão nova com o mesmo nome.
+    if closed.is_ok() { forget_session_indexes(&st, &name); }
     drop(closing);
     let closed = match closed {
         Ok(closed) => closed,
@@ -157,6 +160,12 @@ fn name_env(st: &AppState) -> Option<crate::runtime::close_name::NameEnv> {
 /// A conversa que a lista conhece para o nome (o `_jsonl_of_session` do Python).
 async fn listed_transcript(st: &AppState, name: &str) -> Option<std::path::PathBuf> {
     st.list.discovered_session(name).await.ok().flatten().and_then(|(row, _)| row.jsonl).map(std::path::PathBuf::from)
+}
+
+/// O spec da sessão fechada fica no disco (retomada): descrição e sugestão saem só com ele, em `record::remove`.
+fn forget_session_indexes(st: &AppState, name: &str) {
+    st.side.hubs.forget_pages(name);
+    crate::dictation::rename_suggestion::forget_pane_key(name);
 }
 
 /// As descendentes ligadas que o fechamento para: só no fechamento do dono, porque o convidado alcança a
@@ -381,7 +390,11 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
             match share.store.revoke_session(&name,None) {Ok(0)=>{},Ok(_)=>crate::share::owner_routes::sync_tunnel(&share).await,Err(_)=>warnings.push(json!({"code":"other_share_cleanup_failed"}))}
         }
         if runtime.other_cleanup_allowed(&life).await? {if crate::loops::store(&st).forget(&name).is_err(){warnings.push(json!({"code":"other_loop_cleanup_failed"}));}}
-        if runtime.other_cleanup_allowed(&life).await? {st.list.forget(&name);st.list.invalidate();}
+        if runtime.other_cleanup_allowed(&life).await? {
+            st.side.hubs.forget_pages(&name);
+            st.list.forget(&name);
+            st.list.invalidate();
+        }
         if runtime.other_cleanup_allowed(&life).await? {
             if crate::loops::store(&st).clear_chain(&name).is_err(){warnings.push(json!({"code":"other_chain_cleanup_failed"}));}
             if closed.reason==crate::runtime::other_terminal::OtherEnd::Requested {crate::session_open::restore::forget(&life.dirs().home,&name);}

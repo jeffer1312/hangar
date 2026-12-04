@@ -74,8 +74,6 @@ gpui_windows = { package = "gpui-pre-windows", version = "=0.3.12" }
 [target.'cfg(target_os = "linux")'.dependencies]
 # O navegador é um Chromium sem janela: o pipe do CDP vai nos fd 3 e 4 dele, e o quadro numa textura do device da GPUI.
 libc = "=0.2.189"
-# Quadro JPEG do painel direto para RGBA num buffer reaproveitado; já no grafo via `image`.
-zune-jpeg = "=0.5.15"
 # Decifrar as senhas salvas do Chrome do usuário (Login Data, AES-128-CBC v10) para preencher o login. Já no grafo
 # via oo7; a chave PBKDF2-SHA1 vem do `ring` que o app já usa.
 aes = "=0.8.4"

@@ -97,10 +97,15 @@ pub fn write_switching(home: &Path, spec: &SessionSpec) -> io::Result<()> { writ
 
 /// A abertura que não nasceu tira o registro que gravou.
 pub fn remove(home: &Path, key: &str) -> io::Result<()> {
-    match std::fs::remove_file(path(home, key)?) {
+    let removed = match std::fs::remove_file(path(home, key)?) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
+    };
+    if removed.is_ok() {
+        crate::session_description::forget(home, key);
+        crate::dictation::rename_suggestion::forget(home, key);
     }
+    removed
 }
 
 /// O modo com que a conversa nasceu, fora de `plan` (que não diz a classe), no registro mais recente dela:

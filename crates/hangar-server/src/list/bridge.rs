@@ -1050,10 +1050,20 @@ impl ListBridge {
     pub fn forget(&self, name: &str) {
         self.nav.forget(name);
         lock(&self.plugin_projection).remove(name);
+        lock(&self.problems).remove(name);
+        crate::dictation::rename_suggestion::forget_pane_key(name);
         let c = &self.caches;
         let n = name.to_owned();
         c.resolver.apply({ let n = n.clone(); move |r| r.forget(&n) });
-        c.decor.apply({ let n = n.clone(); move |d| { d.context.forget(&n); d.replies.forget(&n); } });
+        c.decor.apply({
+            let n = n.clone();
+            move |d| {
+                d.context.forget(&n);
+                d.agy.forget(&n);
+                d.replies.forget(&n);
+                d.tools.forget(&n);
+            }
+        });
         c.classify.apply(move |k| k.classifier.forget(&n));
     }
 

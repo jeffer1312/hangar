@@ -101,6 +101,16 @@ impl Hangar {
         self.presence_leave();
         // Na bandeja ninguém lê a página: a conexão do retrato fecha já, sem esperar o próximo evento.
         self.status_left();
+        // Libera caches de imagem, efeitos e prévia de aba enquanto a janela fica oculta.
+        self.close_tab_preview(cx);
+        if let Some(old) = self.tab_preview_wallpaper.take() { cx.drop_image(old, Some(window)); }
+        self.tab_preview_wallpaper_loading = false;
+        // Fundo que ainda carregava não volta com a janela escondida: a volta da bandeja carrega de novo.
+        self.backdrop_seq += 1;
+        self.backdrop_pending = false;
+        self.set_backdrop(None, window, cx);
+        if let Some(old) = crate::effects::clear() { cx.drop_image(old, Some(window)); }
+        self.prune_session_media(None, window, cx);
         let (title, body) = (tr("tray_notice_title"), tr("tray_notice_body"));
         self.runtime.spawn_blocking(move || if appearance::take_tray_notice() { show_system_notification(&title, &body) });
         cx.notify();
@@ -112,6 +122,11 @@ impl Hangar {
             self.window_tray.hidden = false;
             self.client_telemetry.shown(Instant::now());
             self.presence_beat();
+            let a = appearance::get();
+            if a.background == appearance::Background::Image
+                || (a.background == appearance::Background::Desktop && a.wallpaper == appearance::Wallpaper::Glass) {
+                self.refresh_backdrop(window, cx);
+            }
         }
         window.activate_window();
         cx.notify();

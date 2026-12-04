@@ -411,8 +411,9 @@ fn panic_line(loc: Option<&std::panic::Location<'_>>, thread: Option<&str>) -> S
     format!("pânico em {at} (thread {})", thread.unwrap_or("?"))
 }
 
-/// Fixa o limite de devolução de memória do glibc. Sem isso, o limite cresce sozinho depois de
-/// cada bloco grande liberado e a memória das leituras paralelas do índice de custos fica retida.
+/// Fixa o limite de devolução de memória e o número máximo de arenas do glibc. Sem isso, o limite
+/// cresce sozinho depois de cada bloco grande liberado e dezenas de threads criam arenas próprias
+/// que retêm memória das leituras paralelas do índice de custos e das requisições.
 /// Em plataformas sem glibc, não faz nada.
 ///
 /// # Segurança
@@ -425,8 +426,12 @@ pub unsafe fn tune_allocator() {
     {
         unsafe extern "C" { fn mallopt(param: i32, value: i32) -> i32; }
         const M_TRIM_THRESHOLD: i32 = -1;
+        const M_ARENA_MAX: i32 = -8;
         // A pré-condição do chamador impede alocações concorrentes durante a configuração do glibc.
-        unsafe { mallopt(M_TRIM_THRESHOLD, 128 * 1024); }
+        unsafe {
+            mallopt(M_TRIM_THRESHOLD, 128 * 1024);
+            mallopt(M_ARENA_MAX, 4);
+        }
     }
 }
 

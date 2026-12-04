@@ -229,7 +229,7 @@ impl Hangar {
             ChatUpdate::LiveTool(tool)=>{if let Some(tool)=tool {self.chat.update_live_tool(tool);} else {self.chat.live_tool=None;}}
             ChatUpdate::CommandOutput(output)=>self.chat.command_output=output,
             // A conversa incorporada também tem pergunta aberta: o mock publicado no mesmo script aparece já.
-            ChatUpdate::Page(page,ts)=>{self.chat.add_pending_page(page,ts);self.pages.warm(true,window,cx);}
+            ChatUpdate::Page(page,ts)=>{self.chat.add_pending_page(page,ts);}
             ChatUpdate::Reset=>{},
         }
         if self.chat.preview.text.is_empty() {self.visible_preview=Preview::default();}
@@ -423,6 +423,8 @@ impl Hangar {
             let draft=slot.composer.read(cx).value().to_string();
             if draft.trim().is_empty() {self.drafts.remove(&key);} else {self.drafts.insert(key,draft);}
         }
+        if let Some(image) = self.tab_preview_wallpaper.take() { cx.drop_image(image, None); }
+        self.tab_preview_wallpaper_loading = false;
         if self.tab_preview.take().is_some() { cx.notify(); }
     }
 
@@ -577,7 +579,10 @@ impl Hangar {
                 self.tab_preview_wallpaper_loading = false;
                 // Sem a foto, a prévia fica no fundo cheio do tema; o motivo vai ao log, a tela não muda por ele.
                 match result {
-                    Ok(image) => self.tab_preview_wallpaper = image,
+                    Ok(Some(image)) if self.tab_preview.is_none() => cx.drop_image(image, Some(window)),
+                    Ok(image) => {
+                        if let Some(old) = std::mem::replace(&mut self.tab_preview_wallpaper, image) { cx.drop_image(old, Some(window)); }
+                    }
                     Err(error) => eprintln!("prévia da aba sem papel de parede: {}", Self::fetch_failure(&error)),
                 }
                 cx.notify();

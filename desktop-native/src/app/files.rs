@@ -15,7 +15,7 @@ pub(crate) mod grammars;
 actions!(file_view, [CloseFile, NextFile, PreviousFile, SaveFile, FindFile, GoToFileLine]);
 
 /// Lado maior da imagem decodificada: cabe numa tela grande sem guardar o original inteiro na memória.
-const PICTURE_SIDE: u32 = 4096;
+const PICTURE_SIDE: u32 = 2048;
 const UNREADABLE_PICTURE: &str = "file_image_unreadable";
 /// Prazo da leitura que pode trazer até 256 MB de outra máquina: os 30 s de costume não bastam num link lento.
 const LARGE_READ_SECONDS: u64 = 300;
@@ -69,6 +69,7 @@ pub(super) enum FileReply {
     Picture(u64, Result<Arc<RenderImage>, Failure>),
     Link(u64, String),
     ReaderImageReady(u64),
+    ReaderImagesTrim(u64),
     Refresh(u64, u64, bool, Result<Content, Failure>),
 }
 
@@ -369,10 +370,28 @@ impl Hangar {
             FileReply::Refresh(id, seq, reload, result) => { self.file_refreshed(id, seq, reload, result, window, cx); return; }
             FileReply::Link(id, url) => { self.navigate_reader_link(id, &url, window, cx); return; }
             FileReply::ReaderImageReady(id) => {
-                if let Some(view) = self.files.tabs.iter().find(|tab| tab.id == id).and_then(|tab| tab.content.as_ref()?.as_ref().ok()?.markdown.as_ref()) {
-                    view.update(cx, |view, cx| view.invalidate_inline_layout(cx));
+                if let Some(doc) = self.files.tabs.iter().find(|tab| tab.id == id).and_then(|tab| tab.content.as_ref()?.as_ref().ok()) {
+                    doc.reader_images.drop_evicted(window, cx);
+                    if let Some(view) = doc.markdown.as_ref() {
+                        view.update(cx, |view, cx| view.invalidate_inline_layout(cx));
+                    }
                 }
                 cx.notify();
+                return;
+            }
+            // Sem refazer o layout: o que ainda está na tela não é pedido de novo só por causa da poda.
+            FileReply::ReaderImagesTrim(id) => {
+                if let Some(doc) = self.files.tabs.iter().find(|tab| tab.id == id).and_then(|tab| tab.content.as_ref()?.as_ref().ok()) {
+                    let over = doc.reader_images.trim();
+                    doc.reader_images.drop_evicted(window, cx);
+                    if over && doc.reader_images.claim_trim() {
+                        let (tx, connection, wait) = (self.tx.clone(), self.connection, doc.reader_images.in_use());
+                        self.runtime.spawn(async move {
+                            tokio::time::sleep(wait).await;
+                            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImagesTrim(id)) }).await;
+                        });
+                    }
+                }
                 return;
             }
             FileReply::Picture(id, result) => {

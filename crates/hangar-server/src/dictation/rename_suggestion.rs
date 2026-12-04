@@ -121,20 +121,47 @@ fn free(candidate: &str, taken: &[String]) -> Option<String> {
 }
 
 /// Sugestões em aberto por casa e por chave. Só este módulo grava sugestão e recusa: cada gravação
-/// atualiza o índice, e os registros são lidos uma vez, na primeira consulta da casa.
-static OPEN: LazyLock<Mutex<HashMap<PathBuf, HashMap<String, Open>>>> = LazyLock::new(Mutex::default);
+/// atualiza o índice, e os registros são lidos uma vez, na primeira consulta da casa. Guardado em `Arc`
+/// para a lista ler a cada 1,5 s sem clonar o mapa inteiro.
+static OPEN: LazyLock<Mutex<HashMap<PathBuf, Arc<HashMap<String, Open>>>>> = LazyLock::new(Mutex::default);
 
 /// A sugestão em aberto, se ela saiu fraca e a descrição sugerida junto.
 type Open = (String, bool, Option<String>);
 
 fn with_open<R>(home: &Path, change: impl FnOnce(&mut HashMap<String, Open>) -> R) -> R {
     let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-    change(all.entry(home.to_owned()).or_insert_with(|| scan(&record::dir(home))))
+    let entry = all.entry(home.to_owned()).or_insert_with(|| Arc::new(scan(&record::dir(home))));
+    change(Arc::make_mut(entry))
+}
+
+/// Remove a sugestão em aberto da sessão encerrada do índice em memória, se a casa já tiver sido carregada.
+pub fn forget(home: &Path, key: &str) {
+    let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(index) = all.get_mut(home) && index.contains_key(key) {
+        Arc::make_mut(index).remove(key);
+    }
+}
+
+/// Leitura compartilhada do índice: no caminho quente só clona o `Arc`, sem `spawn_blocking` nem cópia do mapa.
+async fn snapshot_open(home: &Path) -> Arc<HashMap<String, Open>> {
+    if let Some(cached) = OPEN.lock().unwrap_or_else(PoisonError::into_inner).get(home).cloned() {
+        return cached;
+    }
+    let at = home.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(all.entry(at.clone()).or_insert_with(|| Arc::new(scan(&record::dir(&at)))))
+    }).await.unwrap_or_default()
 }
 
 /// A chave do pane por nome e vida `t:`: a lista não pergunta ao multiplexador a cada tique. A vida
 /// sozinha não basta (sessões restauradas nascem no mesmo segundo), e leitura sem chave não fica guardada.
 static PANE_KEYS: LazyLock<Mutex<HashMap<(String, String), String>>> = LazyLock::new(Mutex::default);
+
+/// Remove as chaves de pane em cache para a sessão encerrada `name`.
+pub fn forget_pane_key(name: &str) {
+    PANE_KEYS.lock().unwrap_or_else(PoisonError::into_inner).retain(|(session, _), _| session != name);
+}
 
 async fn pane_key(mux: &Mux, row: &SessionRow) -> Option<String> {
     let id = (row.name.clone(), row.lifecycle_id.clone()?);
@@ -152,8 +179,7 @@ async fn pane_key(mux: &Mux, row: &SessionRow) -> Option<String> {
 /// A sugestão em aberto de cada linha. A chave vem da vida `k:`; a sessão com terminal sem ela só
 /// pergunta a `CP_SESSION_KEY` ao pane quando há sugestão em aberto e o nome tem a forma da pasta.
 pub async fn fill_rows(home: &Path, mux: &Mux, rows: &mut [SessionRow]) {
-    let at = home.to_owned();
-    let open = tokio::task::spawn_blocking(move || with_open(&at, |open| open.clone())).await.unwrap_or_default();
+    let open = snapshot_open(home).await;
     for row in rows.iter_mut() {
         (row.rename_suggestion, row.rename_weak, row.description_suggestion) = (None, false, None);
         if open.is_empty() { continue; }
@@ -679,8 +705,15 @@ mod tests {
         let json = serde_json::to_value(&rows[1]).unwrap();
         assert!(json.get("rename_suggestion").is_none(), "sem sugestão o campo não sai");
         // O índice segue as gravações do módulo, sem reler a pasta.
+        let s1 = snapshot_open(home.path()).await;
+        let s2 = snapshot_open(home.path()).await;
+        assert!(Arc::ptr_eq(&s1, &s2));
         forget_after_rename(home.path(), &open.key).unwrap();
         fill_rows(home.path(), &mux, &mut rows).await;
         assert_eq!(rows[0].rename_suggestion, None);
+        // `forget` remove a entrada da sessão encerrada sem reler nem tocar no disco.
+        forget(home_d.path(), &described.key);
+        fill_rows(home_d.path(), &mux, &mut pair).await;
+        assert_eq!(pair[0].rename_suggestion, None);
     }
 }
