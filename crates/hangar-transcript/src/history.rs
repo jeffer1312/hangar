@@ -21,8 +21,6 @@ use super::{claude, codex, event, finish, peer, pyjson, Provider, SKIPPED_LINES}
 pub const TAIL_WINDOW: u64 = 256 * 1024;
 // pqueue.py:168
 const HANDOFF_GRACE_S: f64 = 15.0 * 60.0;
-// pqueue.py:1115: a fila cai depois dos eventos do transcript de mesmo relógio.
-const QUEUE_ORDER: u64 = 1_000_000_000;
 
 // pqueue.py:285, 294, 298
 static ATTACH: LazyLock<Regex> = LazyLock::new(|| py_re(r"(?s)(?:\s*—\s*)?📎\s*(?:imagem|arquivo|image|file):.*$"));
@@ -89,7 +87,8 @@ impl InternalInfo {
 }
 
 struct Parsed {
-    items: Vec<(f64, u64, ChatEvent)>,
+    /// `(ts, is_queue, order, event)` — `order` é o byte offset da linha no arquivo (crescente) ou 0 na fila.
+    items: Vec<(f64, bool, u64, ChatEvent)>,
     committed: HashMap<String, f64>,
     prev_ts: f64,
     start_ts: f64,
@@ -118,23 +117,28 @@ pub fn merged_history_window(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>>
     merged_history_impl(req, u64::MAX, false, false)
 }
 
-/// As últimas `n` mensagens com texto (pedido e resposta), lidas pelo fim com a janela crescendo ×8 e
-/// pelo mesmo filtro do histórico inteiro: a prévia não mostra o que o `--resume` regravou nem repete
-/// um `held:`. A janela cresce porque a cauda de um transcript longo é quase só ferramenta e anexo.
+/// As últimas `n` mensagens com texto (pedido e resposta), lidas pelo fim em blocos incrementais sem
+/// reparsear os trechos finais já lidos, pelo mesmo filtro do histórico inteiro: a prévia não mostra
+/// o que o `--resume` regravou nem repete um `held:`. A janela cresce porque a cauda de um transcript
+/// longo é quase só ferramenta e anexo.
 pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>> {
-    let mut window = req.tail_window.max(1);
-    loop {
-        let (off, mut parsed) = read_window(req, window)?;
-        parsed.items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)));
-        let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, ev)| ev)
-            .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty()))
-            .collect();
-        if off == 0 || msgs.len() >= n {
-            msgs.drain(..msgs.len().saturating_sub(n));
-            return Ok(msgs);
-        }
-        window = window.saturating_mul(8);
+    let mut parsed = read_incremental_tail(
+        req,
+        u64::MAX,
+        false,
+        n,
+        true,
+        |ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty()),
+    )?;
+    if let Some(queue) = &req.queue {
+        merge_queue(queue, &mut parsed)?;
     }
+    sort_items(&mut parsed.items);
+    let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, _, ev)| ev)
+        .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty()))
+        .collect();
+    msgs.drain(..msgs.len().saturating_sub(n));
+    Ok(msgs)
 }
 
 /// Os eventos de uma janela fixa do fim do transcript, sem crescer, na ordem do arquivo: quem só quer o que está em
@@ -142,7 +146,7 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
 pub fn tail_events(provider: Provider, jsonl: &Path, window: u64) -> io::Result<Vec<ChatEvent>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue: None, limit: None, tail_window: window };
     let (_, parsed) = read_window(&req, window.max(1))?;
-    Ok(parsed.items.into_iter().map(|(_, _, ev)| ev).collect())
+    Ok(parsed.items.into_iter().map(|(_, _, _, ev)| ev).collect())
 }
 
 /// Os últimos `window` bytes a partir da primeira linha inteira, com a fila juntada; devolve onde a leitura começou.
@@ -157,6 +161,16 @@ fn read_window(req: &HistoryRequest, window: u64) -> io::Result<(u64, Parsed)> {
     Ok((off, parsed))
 }
 
+fn sort_items(items: &mut [(f64, bool, u64, ChatEvent)]) {
+    // Estável como o sort do Python: empate em (ts, is_queue, order) mantém a ordem de chegada.
+    items.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+            .then(a.2.cmp(&b.2))
+    });
+}
+
 fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<ChatEvent>> {
     Ok(merged_dated(req, max_window, truncate, notices)?.into_iter().map(|(_, ev)| ev).collect())
 }
@@ -168,35 +182,15 @@ pub fn dated_history_capped(req: &HistoryRequest, max_window: u64) -> io::Result
 
 fn merged_dated(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<(f64, ChatEvent)>> {
     let mut parsed = match req.limit {
-        Some(limit) => {
-            let mut window = req.tail_window.max(1).min(max_window);
-            let mut start_ts = None;
-            loop {
-                let off = tail_offset(&req.jsonl, window);
-                let start = if off > 0 { *start_ts.get_or_insert_with(|| transcript_start_ts(&req.jsonl)) } else { 0.0 };
-                let parsed = parse_from(req, off, start, notices)?;
-                if off == 0 || parsed.items.len() >= limit || window >= max_window {
-                    break parsed;
-                }
-                // Cada volta relê a janela inteira: o ×4 cego chegava a ler mais que o arquivo. Da
-                // segunda volta em diante a densidade da janela lida estima quanto falta (folga de
-                // 1,5×, teto ×8). A primeira continua ×4: a cauda curta costuma ser só tool_result,
-                // e a estimativa por ela erra para cima justo onde 1 MiB já bastava.
-                let found = parsed.items.len().max(1) as u64;
-                let guess = window.saturating_mul(limit as u64).saturating_mul(3) / found.saturating_mul(2);
-                let grow = if window <= req.tail_window { 4 } else { 8 };
-                window = guess.clamp(window.saturating_mul(4), window.saturating_mul(grow)).min(max_window);
-            }
-        }
+        Some(limit) => read_incremental_tail(req, max_window, notices, limit, false, |_| true)?,
         None => parse_from(req, 0, 0.0, notices)?,
     };
     if let Some(queue) = &req.queue {
         merge_queue(queue, &mut parsed)?;
     }
     let mut items = parsed.items;
-    // Estável como o sort do Python: empate em (ts, i) mantém a ordem de chegada.
-    items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)));
-    let mut evs: Vec<(f64, ChatEvent)> = items.into_iter().map(|(ts, _, ev)| (ts, ev)).collect();
+    sort_items(&mut items);
+    let mut evs: Vec<(f64, ChatEvent)> = items.into_iter().map(|(ts, _, _, ev)| (ts, ev)).collect();
     if let Some(limit) = req.limit.filter(|_| truncate) {
         if evs.len() > limit {
             evs.drain(..evs.len() - limit);
@@ -542,15 +536,19 @@ pub fn tail_offset(path: &Path, window: u64) -> u64 {
     let read = || -> io::Result<u64> {
         let mut f = File::open(path)?;
         let size = f.metadata()?.len();
-        if size <= window {
-            return Ok(0);
-        }
-        f.seek(SeekFrom::Start(size - window))?;
-        let mut partial = Vec::new();
-        let n = BufReader::new(f).read_until(b'\n', &mut partial)?;
-        Ok(size - window + n as u64)
+        tail_offset_in(&mut f, size, window)
     };
     read().unwrap_or(0)
+}
+
+fn tail_offset_in(f: &mut File, size: u64, window: u64) -> io::Result<u64> {
+    if size <= window {
+        return Ok(0);
+    }
+    f.seek(SeekFrom::Start(size - window))?;
+    let mut partial = Vec::new();
+    let n = BufReader::new(f).read_until(b'\n', &mut partial)?;
+    Ok((size - window + n as u64).min(size))
 }
 
 /// `_ts_of_obj` (pqueue.py:227), menos o bool, que o Python conta como 1 ms.
@@ -588,25 +586,212 @@ pub fn transcript_start_ts(path: &Path) -> f64 {
     }
 }
 
+struct ChunkItem {
+    ts: f64,
+    /// `true` quando a linha não tinha relógio próprio e estava antes do primeiro relógio do bloco:
+    /// herda o `last_ts` do bloco anterior na montagem.
+    needs_carry_ts: bool,
+    order: u64,
+    ev: ChatEvent,
+}
+
+struct Chunk {
+    items: Vec<ChunkItem>,
+    first_ts: f64,
+    last_ts: f64,
+    rewrite_max: f64,
+    rewrite_min_ts: Option<f64>,
+    notice_unsynced_at_start: bool,
+    final_notices: Option<claude::NoticeFold>,
+    /// Para Pi/omp: evento retido na fronteira direita de um bloco intermediário.
+    pi_tail: Option<(super::PiStream, f64, bool, u64)>,
+    /// Para Pi/omp: primeira linha JSON válida do bloco (offset e, se for `claude-hook-context`, o valor).
+    pi_head: Option<(u64, Option<Value>)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PARSED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Lê de trás para frente em blocos disjuntos `[off_k, off_{k-1})`, sem reler nem reparsear os
+/// trechos finais já processados quando a janela precisa crescer. Em casos raros de estado que
+/// atravessa a fronteira (ex.: `--resume` regravado sobre a fronteira ou turno > 4 MiB sem
+/// `turn_duration` com `notices`), recorre ao `parse_from` na faixa final já determinada.
+fn read_incremental_tail(
+    req: &HistoryRequest,
+    max_window: u64,
+    notices: bool,
+    target_count: usize,
+    fixed_8x: bool,
+    mut count_event: impl FnMut(&ChatEvent) -> bool,
+) -> io::Result<Parsed> {
+    let mut probe = match File::open(&req.jsonl) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts: 0.0 });
+        }
+        Err(e) => return Err(e),
+    };
+    let size = probe.metadata()?.len();
+    if size == 0 {
+        return Ok(Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts: 0.0 });
+    }
+    let mut window = req.tail_window.max(1).min(max_window);
+    let mut loaded_from = size;
+    let mut cursor_to: Option<u64> = None;
+    let mut chunks: Vec<Chunk> = Vec::new();
+    let mut seen_held: HashSet<String> = HashSet::new();
+    let mut counted = 0usize;
+    loop {
+        let off = tail_offset_in(&mut probe, size, window)?;
+        if off < loaded_from || (cursor_to.is_none() && (off == 0 || window >= max_window)) {
+            let chunk = parse_range(req, off, cursor_to, notices)?;
+            for item in &chunk.items {
+                let id = &item.ev.id;
+                if (id.starts_with("held:") || id.starts_with("delivery:")) && !seen_held.insert(id.clone()) {
+                    continue;
+                }
+                if count_event(&item.ev) {
+                    counted += 1;
+                }
+            }
+            if let Some((pi, _, _, _)) = &chunk.pi_tail
+                && pi.has_pending()
+            {
+                // Conta otimistamente 1 mensagem pendente na borda; o dedup/filtro final ajusta na montagem.
+                counted += 1;
+            }
+            loaded_from = off;
+            cursor_to = Some(off);
+            chunks.push(chunk);
+        }
+        if off == 0 || counted >= target_count || window >= max_window {
+            break;
+        }
+        if fixed_8x {
+            window = window.saturating_mul(8).min(max_window);
+        } else {
+            // Da segunda volta em diante a densidade acumulada estima quanto falta (folga de 1,5×, teto ×8).
+            // A primeira continua ×4: a cauda curta costuma ser só tool_result.
+            let found = counted.max(1) as u64;
+            let guess = window.saturating_mul(target_count as u64).saturating_mul(3) / found.saturating_mul(2);
+            let grow = if window <= req.tail_window { 4 } else { 8 };
+            window = guess.clamp(window.saturating_mul(4), window.saturating_mul(grow)).min(max_window);
+        }
+    }
+    let start_ts = if loaded_from > 0 && req.queue.is_some() { transcript_start_ts(&req.jsonl) } else { 0.0 };
+    if chunks.is_empty() {
+        return Ok(Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts });
+    }
+    chunks.reverse();
+    let mut running_rewrite_max = 0.0f64;
+    let mut needs_full_reparse = false;
+    for (idx, chunk) in chunks.iter().enumerate() {
+        if idx > 0 {
+            if (running_rewrite_max > 0.0 && chunk.rewrite_min_ts.is_some_and(|min_ts| min_ts <= running_rewrite_max))
+                || chunk.notice_unsynced_at_start
+            {
+                needs_full_reparse = true;
+                break;
+            }
+        }
+        if chunk.rewrite_max > running_rewrite_max {
+            running_rewrite_max = chunk.rewrite_max;
+        }
+    }
+    if needs_full_reparse {
+        return parse_from(req, loaded_from, start_ts, notices);
+    }
+    Ok(assemble_chunks(chunks, start_ts))
+}
+
+fn assemble_chunks(chunks: Vec<Chunk>, start_ts: f64) -> Parsed {
+    let mut p = Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts };
+    let mut held_ids = HashSet::new();
+    let mut final_notices: Option<claude::NoticeFold> = None;
+    let mut pending_pi: Option<(super::PiStream, f64, bool, u64)> = None;
+
+    for mut chunk in chunks {
+        if let Some((mut pi, tail_ts, tail_needs_carry, tail_order)) = pending_pi.take() {
+            let eff_ts = if tail_needs_carry { p.prev_ts } else { tail_ts };
+            let (mut flushed, flush_at) = match chunk.pi_head.take() {
+                Some((at, Some(hook_val))) => (pi.feed(&hook_val), Some(at)),
+                Some((at, None)) => (pi.flush(), Some(at)),
+                None => (pi.flush(), None),
+            };
+            if let Some(at) = flush_at {
+                for ev in &mut flushed {
+                    ev.offset.get_or_insert(at);
+                }
+            }
+            absorb(&mut p, eff_ts, tail_order, flushed, &mut held_ids);
+        }
+        if p.start_ts == 0.0 && chunk.first_ts > 0.0 {
+            p.start_ts = chunk.first_ts;
+        }
+        let carry_ts = p.prev_ts;
+        for item in chunk.items {
+            let ts = if item.needs_carry_ts { carry_ts } else { item.ts };
+            absorb_one(&mut p, ts, item.order, item.ev, &mut held_ids);
+        }
+        if chunk.last_ts > 0.0 {
+            p.prev_ts = chunk.last_ts;
+        }
+        if chunk.final_notices.is_some() {
+            final_notices = chunk.final_notices;
+        }
+        pending_pi = chunk.pi_tail;
+    }
+
+    if let Some((mut pi, tail_ts, tail_needs_carry, tail_order)) = pending_pi.take() {
+        let eff_ts = if tail_needs_carry { p.prev_ts } else { tail_ts };
+        absorb(&mut p, eff_ts, tail_order, pi.flush(), &mut held_ids);
+    }
+    if let Some(fold) = &final_notices {
+        p.items.iter_mut().for_each(|(_, _, _, ev)| fold.stamp(ev));
+    }
+    p
+}
+
 /// `_parse_from` (pqueue.py:1021).
 /// `start_ts`: relógio da primeira linha do arquivo quando `offset > 0` (0.0 quando lê do início).
 fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -> io::Result<Parsed> {
-    let mut p = Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts };
+    let chunk = parse_range(req, offset, None, notices)?;
+    Ok(assemble_chunks(vec![chunk], start_ts))
+}
+
+/// Parseia apenas as linhas com início em `[offset, end_at)` (ou até EOF quando `end_at` é `None`).
+fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: bool) -> io::Result<Chunk> {
+    let mut chunk = Chunk {
+        items: Vec::new(),
+        first_ts: 0.0,
+        last_ts: 0.0,
+        rewrite_max: 0.0,
+        rewrite_min_ts: None,
+        notice_unsynced_at_start: false,
+        final_notices: None,
+        pi_tail: None,
+        pi_head: None,
+    };
     // Só a ausência é histórico vazio: um 200 vazio com ETag faria o aparelho apagar a conversa.
     let file = match File::open(&req.jsonl) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(p),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(chunk),
         Err(e) => return Err(e),
     };
     let mut rd = BufReader::new(file);
     rd.seek(SeekFrom::Start(offset))?;
     // Reescrita do `--resume`: só o Claude regrava o jsonl.
     let mut rewrite = matches!(req.provider, Provider::Claude | Provider::ClaudeHeadless).then(claude::RewriteFilter::default);
-    let mut notices = (notices && rewrite.is_some()).then(|| claude::NoticeFold::new(offset == 0));
-    if let Some(fold) = notices.as_mut().filter(|_| offset > 0) {
-        seed_notices(&req.jsonl, fold, turn_seed_start(&req.jsonl, offset), offset);
+    let mut notices_fold = (notices && rewrite.is_some()).then(|| claude::NoticeFold::new(offset == 0));
+    if let Some(fold) = notices_fold.as_mut().filter(|_| offset > 0) {
+        let seed_from = turn_seed_start(&req.jsonl, offset);
+        if seed_from >= offset {
+            chunk.notice_unsynced_at_start = true;
+        }
+        seed_notices(&req.jsonl, fold, seed_from, offset);
     }
-    let mut held_ids = HashSet::new();
     let mut pi = super::PiStream::default();
     let mut agy = super::AgyStream::for_transcript(Some(&req.jsonl));
     if req.provider == Provider::Antigravity && offset > 0 {
@@ -614,9 +799,13 @@ fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -
     }
     let mut repl = super::code_mode::ReplLinks::default();
     let mut raw = Vec::new();
-    let mut i = 0u64;
     let mut next_at = offset;
+    let mut prev_ts = 0.0f64;
+    let mut first_valid_pi_line = matches!(req.provider, Provider::Pi | Provider::Omp);
     loop {
+        if end_at.is_some_and(|limit| next_at >= limit) {
+            break;
+        }
         raw.clear();
         let line_at = next_at;
         let read = rd.read_until(b'\n', &mut raw)?;
@@ -624,8 +813,8 @@ fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -
             break;
         }
         next_at += read as u64;
-        let idx = i;
-        i += 1;
+        #[cfg(test)]
+        TEST_PARSED_LINES.with(|c| c.set(c.get() + 1));
         // O Python lê em modo texto: "\r\n" chega como "\n".
         // Linha UTF-8 válida é emprestada do buffer, sem cópia; só a inválida ou com "\r\n" aloca.
         let mut line = String::from_utf8_lossy(&raw);
@@ -634,7 +823,7 @@ fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -
             fixed.truncate(fixed.len() - 2);
             fixed.push('\n');
         }
-        let silent = rewrite.as_ref().and_then(|_| claude::silent_attachment_timestamp(&line, notices.is_some()));
+        let silent = rewrite.as_ref().and_then(|_| claude::silent_attachment_timestamp(&line, notices_fold.is_some()));
         let (line_ts, evs) = match silent {
             Some(att) => (py::iso_timestamp(&att.replace('Z', "+00:00")).unwrap_or(0.0), Vec::new()),
             None => {
@@ -648,9 +837,21 @@ fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -
                     SKIPPED_LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     continue;
                 };
+                if first_valid_pi_line {
+                    first_valid_pi_line = false;
+                    let hook = (value["type"] == "custom_message" && value["customType"] == "claude-hook-context")
+                        .then(|| value.clone());
+                    chunk.pi_head = Some((line_at, hook));
+                }
                 if let Some(rw) = rewrite.as_mut() {
                     if !rw.keep(obj) {
                         continue;
+                    }
+                    if matches!(obj.get("type").and_then(Value::as_str), Some("user" | "assistant"))
+                        && let Some(t) = obj.get("timestamp").and_then(Value::as_str)
+                        && let Some(ts) = py::iso_timestamp(&t.replace('Z', "+00:00"))
+                    {
+                        chunk.rewrite_min_ts = Some(chunk.rewrite_min_ts.map_or(ts, |m| m.min(ts)));
                     }
                 }
                 let mut evs = match req.provider {
@@ -665,7 +866,7 @@ fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -
                     Provider::Antigravity => agy.feed(&value),
                     Provider::Orq => super::parse_orq(&value, req.jsonl.parent()),
                 };
-                if let Some(fold) = notices.as_mut() { fold.feed(obj, &mut evs); }
+                if let Some(fold) = notices_fold.as_mut() { fold.feed(obj, &mut evs); }
                 // Início da linha, como no leitor ao vivo: o divisor da troca de agente se posiciona por ele.
                 for ev in &mut evs { ev.offset.get_or_insert(line_at); }
                 let ts = if req.provider == Provider::Orq {
@@ -675,47 +876,62 @@ fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -
             }
         };
         if line_ts > 0.0 {
-            if p.start_ts == 0.0 {
-                p.start_ts = line_ts;
+            if chunk.first_ts == 0.0 {
+                chunk.first_ts = line_ts;
             }
-            p.prev_ts = line_ts;
+            prev_ts = line_ts;
         }
         if evs.is_empty() {
             continue;
         }
-        let ts = if line_ts != 0.0 { line_ts } else { p.prev_ts };
-        p.prev_ts = ts;
-        absorb(&mut p, ts, idx, evs, &mut held_ids);
+        let needs_carry_ts = line_ts == 0.0 && prev_ts == 0.0;
+        let ts = if line_ts != 0.0 { line_ts } else { prev_ts };
+        prev_ts = ts;
+        for ev in evs {
+            chunk.items.push(ChunkItem { ts, needs_carry_ts, order: line_at, ev });
+        }
     }
-    let clock = p.prev_ts;
-    absorb(&mut p, clock, i, pi.flush(), &mut held_ids);
-    if let Some(fold) = &notices {
-        p.items.iter_mut().for_each(|(_, _, ev)| fold.stamp(ev));
+    chunk.last_ts = prev_ts;
+    if let Some(rw) = &rewrite {
+        chunk.rewrite_max = rw.max_ts();
     }
-    Ok(p)
+    if end_at.is_none() {
+        let needs_carry_ts = prev_ts == 0.0;
+        for ev in pi.flush() {
+            chunk.items.push(ChunkItem { ts: prev_ts, needs_carry_ts, order: next_at, ev });
+        }
+        chunk.final_notices = notices_fold;
+    } else if pi.has_pending() {
+        chunk.pi_tail = Some((pi, prev_ts, prev_ts == 0.0, next_at));
+    }
+    Ok(chunk)
 }
 
 /// `_absorve` (pqueue.py:1044).
-fn absorb(p: &mut Parsed, ts: f64, i: u64, evs: Vec<ChatEvent>, held_ids: &mut HashSet<String>) {
+fn absorb(p: &mut Parsed, ts: f64, order: u64, evs: Vec<ChatEvent>, held_ids: &mut HashSet<String>) {
     for ev in evs {
-        // Cada reenvio de um prompt barrado repete o id "held:", e anexo e `remove` da mesma entrega
-        // repetem o "delivery:"; a lista leva um só.
-        if (ev.id.starts_with("held:") || ev.id.starts_with("delivery:")) && !held_ids.insert(ev.id.clone()) {
-            continue;
-        }
-        let ets = ev.ts.filter(|t| *t != 0.0).unwrap_or(ts);
-        if matches!(ev.kind, ChatKind::UserMsg) {
-            if let Some(text) = ev.text.as_deref().filter(|t| !t.is_empty()) {
-                let blocks = ev.commit_blocks.iter().flatten().flat_map(|block| chaves_de_commit(block));
-                for ln in chaves_de_commit(text).into_iter().chain(blocks) {
-                    if ets > p.committed.get(&ln).copied().unwrap_or(0.0) {
-                        p.committed.insert(ln, ets);
-                    }
+        absorb_one(p, ts, order, ev, held_ids);
+    }
+}
+
+fn absorb_one(p: &mut Parsed, ts: f64, order: u64, ev: ChatEvent, held_ids: &mut HashSet<String>) {
+    // Cada reenvio de um prompt barrado repete o id "held:", e anexo e `remove` da mesma entrega
+    // repetem o "delivery:"; a lista leva um só.
+    if (ev.id.starts_with("held:") || ev.id.starts_with("delivery:")) && !held_ids.insert(ev.id.clone()) {
+        return;
+    }
+    let ets = ev.ts.filter(|t| *t != 0.0).unwrap_or(ts);
+    if matches!(ev.kind, ChatKind::UserMsg) {
+        if let Some(text) = ev.text.as_deref().filter(|t| !t.is_empty()) {
+            let blocks = ev.commit_blocks.iter().flatten().flat_map(|block| chaves_de_commit(block));
+            for ln in chaves_de_commit(text).into_iter().chain(blocks) {
+                if ets > p.committed.get(&ln).copied().unwrap_or(0.0) {
+                    p.committed.insert(ln, ets);
                 }
             }
         }
-        p.items.push((ets, i, ev));
     }
+    p.items.push((ets, false, order, ev));
 }
 
 pub fn strip_attach(text: &str) -> String {
@@ -829,7 +1045,7 @@ fn merge_queue(path: &Path, p: &mut Parsed) -> io::Result<()> {
         };
         if is_local_output(&entry) {
             if p.start_ts == 0.0 || from_current_session(&entry, p.start_ts, ts) {
-                p.items.push((ts, QUEUE_ORDER, entry_event(&entry)));
+                p.items.push((ts, true, 0, entry_event(&entry)));
             }
             continue;
         }
@@ -845,7 +1061,7 @@ fn merge_queue(path: &Path, p: &mut Parsed) -> io::Result<()> {
         if p.start_ts != 0.0 && !from_current_session(&entry, p.start_ts, ts) {
             continue;
         }
-        p.items.push((ts, QUEUE_ORDER, entry_event(&entry)));
+        p.items.push((ts, true, 0, entry_event(&entry)));
     }
     Ok(())
 }
@@ -1076,5 +1292,93 @@ mod tests {
         let multiline = "<command-name>/x</command-name>\n<command-args>a\nb</command-args>";
         let keys = chaves_de_commit(multiline);
         assert!(keys.contains(&"/x a\nb".to_string()) && !keys.contains(&"b".to_string()));
+    }
+
+    #[test]
+    fn incremental_tail_does_not_reparse_already_read_suffix_and_matches_full_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("big.jsonl");
+        let mut content = String::new();
+        let mut total_lines = 0usize;
+        for i in 0..40 {
+            // Cada bloco tem uma mensagem + 20 linhas de filler sem evento para forçar várias expansões de janela.
+            let line = format!(
+                "{{\"type\":\"user\",\"uuid\":\"u{i}\",\"timestamp\":\"2026-01-01T00:{m:02}:{s:02}Z\",\
+                 \"message\":{{\"role\":\"user\",\"content\":\"msg {i}\"}}}}\n",
+                m = i / 60,
+                s = i % 60
+            );
+            content.push_str(&line);
+            total_lines += 1;
+            for _ in 0..20 {
+                content.push_str("{\"type\":\"progress\",\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n");
+                total_lines += 1;
+            }
+        }
+        // Linha sem timestamp no fim para provar herança de `prev_ts` entre blocos.
+        content.push_str("{\"type\":\"assistant\",\"uuid\":\"a_nots\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"sem ts\"}]}}\n");
+        total_lines += 1;
+        std::fs::write(&jsonl, &content).unwrap();
+
+        let small_req = HistoryRequest { provider: Provider::Claude, jsonl: jsonl.clone(), queue: None, limit: Some(30), tail_window: 512 };
+        let full_req = HistoryRequest { provider: Provider::Claude, jsonl, queue: None, limit: Some(30), tail_window: u64::MAX };
+
+        super::TEST_PARSED_LINES.with(|c| c.set(0));
+        let got = merged_history(&small_req).unwrap();
+        let parsed_small = super::TEST_PARSED_LINES.with(|c| c.get());
+        let expected = merged_history(&full_req).unwrap();
+
+        assert_eq!(got, expected, "leitura incremental em blocos deve devolver exatamente os mesmos eventos");
+        assert!(parsed_small <= total_lines, "não deve reparsear linhas já lidas: {parsed_small} > {total_lines}");
+    }
+
+    #[test]
+    fn incremental_tail_handles_claude_resume_rewrite_and_notices_across_chunk_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("resume.jsonl");
+        let mut content = String::new();
+        // Turno 1 com primeira falha de hook.
+        content.push_str("{\"type\":\"user\",\"entrypoint\":\"cli\",\"uuid\":\"u1\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":\"inicio\"}}\n");
+        content.push_str("{\"type\":\"attachment\",\"entrypoint\":\"cli\",\"uuid\":\"h1\",\"timestamp\":\"2026-01-01T00:00:02Z\",\"attachment\":{\"type\":\"hook_non_blocking_error\",\"hookName\":\"lint\",\"stderr\":\"falhou 1\",\"exitCode\":1}}\n");
+        content.push_str("{\"type\":\"system\",\"entrypoint\":\"cli\",\"subtype\":\"turn_duration\",\"uuid\":\"td1\",\"timestamp\":\"2026-01-01T00:00:03Z\"}\n");
+        // Filler para forçar separação em múltiplos blocos.
+        for _ in 0..30 {
+            content.push_str("{\"type\":\"progress\",\"pad\":\"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\"}\n");
+        }
+        // Turno 2 com segunda falha do mesmo hook + reescrita do `--resume` de `u1`.
+        content.push_str("{\"type\":\"user\",\"entrypoint\":\"cli\",\"uuid\":\"u2\",\"timestamp\":\"2026-01-01T00:01:00Z\",\"message\":{\"role\":\"user\",\"content\":\"meio\"}}\n");
+        content.push_str("{\"type\":\"attachment\",\"entrypoint\":\"cli\",\"uuid\":\"h2\",\"timestamp\":\"2026-01-01T00:01:01Z\",\"attachment\":{\"type\":\"hook_non_blocking_error\",\"hookName\":\"lint\",\"stderr\":\"falhou 2\",\"exitCode\":1}}\n");
+        // Reescrita com timestamp antigo (deve ser filtrada pelo RewriteFilter mesmo cruzando blocos).
+        content.push_str("{\"type\":\"user\",\"entrypoint\":\"cli\",\"uuid\":\"u1_rewritten\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{\"role\":\"user\",\"content\":\"inicio\"}}\n");
+        content.push_str("{\"type\":\"assistant\",\"entrypoint\":\"cli\",\"uuid\":\"a2\",\"timestamp\":\"2026-01-01T00:01:05Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"fim\"}]}}\n");
+        std::fs::write(&jsonl, &content).unwrap();
+
+        let small_req = HistoryRequest { provider: Provider::Claude, jsonl: jsonl.clone(), queue: None, limit: Some(10), tail_window: 300 };
+        let full_req = HistoryRequest { provider: Provider::Claude, jsonl, queue: None, limit: Some(10), tail_window: u64::MAX };
+
+        let got = super::merged_history_with_notices(&small_req).unwrap();
+        let expected = super::merged_history_with_notices(&full_req).unwrap();
+        assert_eq!(got, expected);
+        assert!(!got.iter().any(|e| e.id == "u1_rewritten"), "linha regravada pelo --resume deve sumir");
+        assert!(got.iter().any(|e| e.hook_error.as_deref().is_some_and(|s| s.contains("2 vezes"))), "contagem de falhas de hook preservada entre blocos");
+    }
+
+    #[test]
+    fn incremental_tail_preserves_pi_hook_context_across_chunk_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("pi.jsonl");
+        let lines = [
+            serde_json::json!({"type":"message","id":"m1","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"primeira"}]}}),
+            serde_json::json!({"type":"message","id":"m2","timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":[{"type":"text","text":"ctx\nsegunda"}]}}),
+            serde_json::json!({"type":"custom_message","id":"c2","parentId":"m2","customType":"claude-hook-context","content":"ctx","timestamp":"2026-01-01T00:00:02Z"}),
+            serde_json::json!({"type":"message","id":"m3","timestamp":"2026-01-01T00:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"resposta"}]}}),
+        ];
+        std::fs::write(&jsonl, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let expected = merged_history(&HistoryRequest { provider: Provider::Pi, jsonl: jsonl.clone(), queue: None, limit: Some(10), tail_window: u64::MAX }).unwrap();
+        // Testa vários tamanhos de janela para cruzar exatamente entre `m2` e `c2`.
+        for window in [60u64, 100, 150, 200, 250, 300] {
+            let got = merged_history(&HistoryRequest { provider: Provider::Pi, jsonl: jsonl.clone(), queue: None, limit: Some(10), tail_window: window }).unwrap();
+            assert_eq!(got, expected, "window={window}");
+        }
     }
 }

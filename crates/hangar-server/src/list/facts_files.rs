@@ -279,6 +279,16 @@ impl HookStates {
     /// Devolve os session ids cujo marcador ou registro nativo mudou desde a leitura anterior: a
     /// lista acordada por arquivo reclassifica só essas sessões.
     pub fn refresh(&mut self, dirs: &[PathBuf]) -> Vec<String> {
+        self.refresh_inner(dirs, true)
+    }
+
+    /// Relê apenas `.hangar-state` (sem varrer `sessions/`): usado por `other_terminal`, que nunca
+    /// lê registros nativos do Claude Code.
+    pub fn refresh_markers(&mut self, dirs: &[PathBuf]) -> Vec<String> {
+        self.refresh_inner(dirs, false)
+    }
+
+    fn refresh_inner(&mut self, dirs: &[PathBuf], include_native: bool) -> Vec<String> {
         let mut previous = std::mem::take(&mut self.files);
         let mut changed = Vec::new();
         let mut unreadable: Vec<PathBuf> = Vec::new();
@@ -324,25 +334,27 @@ impl HookStates {
                 }
             }
         }
-        for d in unique(dirs, NATIVE_DIR) {
-            let Some(found) = entries(&d, NATIVE_DIR) else { unreadable.push(d); continue };
-            for e in found {
-                let name = e.file_name();
-                if !name.to_str().is_some_and(is_native_name) {
-                    continue;
-                }
-                visit(e.path(), &|p| Some(Parsed::Native(match read_native(p) {
-                    Ok(v) => Some(v),
-                    Err("io") => return None,
-                    Err("status") => None,
-                    // JSON torto o `read_json` já avisou.
-                    Err("json") => None,
-                    // Formato novo do Claude aparece aqui; escrita no meio é relida no tique seguinte.
-                    Err(field) => {
-                        warn_file(&stem(p), "list_native_file_invalid", field, Some(p));
-                        None
+        if include_native {
+            for d in unique(dirs, NATIVE_DIR) {
+                let Some(found) = entries(&d, NATIVE_DIR) else { unreadable.push(d); continue };
+                for e in found {
+                    let name = e.file_name();
+                    if !name.to_str().is_some_and(is_native_name) {
+                        continue;
                     }
-                })), &mut files);
+                    visit(e.path(), &|p| Some(Parsed::Native(match read_native(p) {
+                        Ok(v) => Some(v),
+                        Err("io") => return None,
+                        Err("status") => None,
+                        // JSON torto o `read_json` já avisou.
+                        Err("json") => None,
+                        // Formato novo do Claude aparece aqui; escrita no meio é relida no tique seguinte.
+                        Err(field) => {
+                            warn_file(&stem(p), "list_native_file_invalid", field, Some(p));
+                            None
+                        }
+                    })), &mut files);
+                }
             }
         }
         // Pasta que não leu: os arquivos dela ficam como estavam, sem mudança.
@@ -397,6 +409,49 @@ impl HookStates {
     pub fn shell_pid(&self, sid: Option<&str>, alive: impl Fn(i64) -> bool) -> Option<i64> {
         let n = self.live_native(sid.filter(|s| !s.is_empty())?, alive)?;
         n.shell.then_some(n.pid)
+    }
+}
+
+/// Cache compartilhado de marcadores (`.hangar-state`) com TTL por conjunto de pastas de conta:
+/// evita N varreduras simultâneas em disco quando várias sessões `other_terminal` observam juntas.
+#[derive(Clone, Default)]
+pub struct SharedHookStates {
+    inner: std::sync::Arc<Mutex<HashMap<Vec<PathBuf>, CachedMarkers>>>,
+}
+
+struct CachedMarkers {
+    states: HookStates,
+    refreshed_at: std::time::Instant,
+    #[cfg(test)]
+    refreshes: usize,
+}
+
+impl SharedHookStates {
+    /// Lê o marcador da conversa, compartilhando a última varredura se estiver dentro de `max_age`.
+    pub fn marker(&self, dirs: &[PathBuf], sid: &str, max_age: std::time::Duration) -> Option<Marker> {
+        if dirs.is_empty() || sid.is_empty() {
+            return None;
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get_mut(dirs) {
+            if entry.refreshed_at.elapsed() >= max_age {
+                entry.states.refresh_markers(dirs);
+                entry.refreshed_at = std::time::Instant::now();
+                #[cfg(test)]
+                { entry.refreshes += 1; }
+            }
+            return entry.states.get_state(Some(sid), |_| false);
+        }
+        let mut states = HookStates::default();
+        states.refresh_markers(dirs);
+        let marker = states.get_state(Some(sid), |_| false);
+        guard.insert(dirs.to_vec(), CachedMarkers {
+            states,
+            refreshed_at: std::time::Instant::now(),
+            #[cfg(test)]
+            refreshes: 1,
+        });
+        marker
     }
 }
 
@@ -923,5 +978,31 @@ mod tests {
         assert_eq!(answered_after("ff-orfa", path, now, Some("toolu_outra")), (false, false), "na carência: aberta, sem guardar");
         assert_eq!(answered_after("ff-orfa", path, 10.0, Some("toolu_outra")), (true, true), "sem a chamada depois da carência: descartada");
         assert_eq!(super::super::facts::notes_for("ff-orfa"), ["list_askq_orphan:tool_use_id"]);
+    }
+
+    #[test]
+    fn shared_hook_states_reuses_refresh_within_ttl_and_skips_native_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join(".claude");
+        write(&cfg.join(".hangar-state/s1.json"), r#"{"state": "working", "ts": 10}"#);
+        write(&cfg.join(".hangar-state/s2.json"), r#"{"state": "idle", "ts": 11}"#);
+        write(&cfg.join("sessions/7.json"), r#"{"sessionId": "s1", "pid": 7, "status": "busy", "updatedAt": 20000}"#);
+        let dirs = [cfg];
+        let shared = SharedHookStates::default();
+        let ttl = std::time::Duration::from_secs(10);
+
+        assert_eq!(shared.marker(&dirs, "s1", ttl), Some(Marker { state: "working".into(), ts: 10.0 }));
+        assert_eq!(shared.marker(&dirs, "s2", ttl), Some(Marker { state: "idle".into(), ts: 11.0 }));
+        {
+            let guard = shared.inner.lock().unwrap();
+            let entry = guard.get(dirs.as_slice()).unwrap();
+            assert_eq!(entry.refreshes, 1, "segunda sessão reutiliza a mesma varredura dentro do TTL");
+            assert_eq!(entry.states.reads, 2, "lê apenas os marcadores de .hangar-state, sem varrer sessions/");
+        }
+
+        // TTL zero força nova varredura.
+        assert_eq!(shared.marker(&dirs, "s1", std::time::Duration::ZERO), Some(Marker { state: "working".into(), ts: 10.0 }));
+        let guard = shared.inner.lock().unwrap();
+        assert_eq!(guard.get(dirs.as_slice()).unwrap().refreshes, 2);
     }
 }

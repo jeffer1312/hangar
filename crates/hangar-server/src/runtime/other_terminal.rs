@@ -616,6 +616,7 @@ pub struct OtherOptions {
     pub inbox: Arc<crate::provider_models::inbox::Store>,
     pub processes: Arc<dyn crate::list::procs::ProcessView>,
     pub interactions: Arc<crate::interactions::InteractionStore>,
+    pub hook_states: crate::list::facts_files::SharedHookStates,
     pub preview: Option<Arc<dyn OtherPreviewSource>>,
     pub after_closed: Option<OtherAfterClosed>,
     pub(crate) registry: Option<std::sync::Weak<super::gateway::RuntimeRegistry>>,
@@ -634,6 +635,7 @@ impl OtherOptions {
             inbox,
             processes,
             interactions,
+            hook_states: crate::list::facts_files::SharedHookStates::default(),
             preview: None,
             after_closed: None,
             registry: None,
@@ -1290,7 +1292,7 @@ impl Observer {
             .bind(&binding)
             .map_err(crate::interactions::runtime_error)?;
         Ok(Self {
-            cache: Arc::new(std::sync::Mutex::new(Default::default())),
+            cache: Arc::new(std::sync::Mutex::new(observe::FileCache::new(options.hook_states.clone()))),
             memory: Default::default(),
             pending: None,
             binding,

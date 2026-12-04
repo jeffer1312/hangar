@@ -566,8 +566,9 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
     let mut file = File::open(path)?;
     let fid = match old {
         None => {
-            tx.execute("INSERT INTO files(path, project, session_id, ino, provider, config_dir, account, codex_account) VALUES (?,?,?,?,?,?,?,?)",
-                params![path, found.project, found.sid, ino, found.provider, found.config_dir, found.account, found.codex_account])?;
+            let file_name = super::db::file_name_of(path);
+            tx.execute("INSERT INTO files(path, project, session_id, ino, provider, config_dir, account, codex_account, file_name) VALUES (?,?,?,?,?,?,?,?,?)",
+                params![path, found.project, found.sid, ino, found.provider, found.config_dir, found.account, found.codex_account, file_name])?;
             tx.last_insert_rowid()
         }
         Some(k) => {

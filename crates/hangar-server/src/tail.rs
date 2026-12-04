@@ -341,51 +341,164 @@ pub fn last_committed(path: &Path, provider: Provider) -> std::io::Result<Option
     }
 }
 
-/// Um observador por pasta, compartilhado por todos os leitores de arquivos dela.
+/// Um único observador `notify` compartilhado por todos os leitores do servidor, com contagem de
+/// assinantes por pasta: evita uma thread inotify por diretório vigiado e solta o observador quando
+/// a última inscrição sai.
 #[derive(Clone, Default)]
-pub struct Watchers(Arc<Mutex<HashMap<PathBuf, DirWatch>>>);
+pub struct Watchers(Arc<WatchersInner>);
+
+#[derive(Default)]
+struct WatchersInner {
+    /// Trava externa: serializa `watch`/`unwatch`, criação e queda do observador.
+    /// O callback do `notify` nunca pega esta trava, apenas `subs`, evitando ABBA deadlock.
+    watcher: Mutex<Option<RecommendedWatcher>>,
+    subs: Arc<Mutex<SubsState>>,
+}
+
+#[derive(Default)]
+struct SubsState {
+    dirs: HashMap<PathBuf, DirWatch>,
+    /// Caminho canonicalizado → chaves originais em `dirs` (cobre symlinks e `/private/var` no macOS).
+    canon: HashMap<PathBuf, Vec<PathBuf>>,
+}
 
 struct DirWatch {
-    _watcher: RecommendedWatcher,
+    canon: Option<PathBuf>,
     subs: Vec<(OsString, Weak<Notify>)>,
 }
 
+impl SubsState {
+    fn notify_all(&self) {
+        for d in self.dirs.values() {
+            for (_, w) in &d.subs {
+                if let Some(w) = w.upgrade() {
+                    w.notify_one();
+                }
+            }
+        }
+    }
+
+    fn notify_path(&self, path: &Path) {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return };
+        if let Some(d) = self.dirs.get(parent) {
+            notify_matching(d, name);
+            return;
+        }
+        if let Some(keys) = self.canon.get(parent) {
+            for key in keys {
+                if let Some(d) = self.dirs.get(key) {
+                    notify_matching(d, name);
+                }
+            }
+        }
+    }
+
+    fn remove_dir(&mut self, dir: &Path) {
+        if let Some(entry) = self.dirs.remove(dir)
+            && let Some(canon) = entry.canon
+            && let Some(keys) = self.canon.get_mut(&canon)
+        {
+            keys.retain(|k| k != dir);
+            if keys.is_empty() {
+                self.canon.remove(&canon);
+            }
+        }
+    }
+
+    /// Remove assinantes cujos `Weak<Notify>` já caíram e devolve as pastas que ficaram vazias.
+    fn prune_dead(&mut self) -> Vec<PathBuf> {
+        let mut empty = Vec::new();
+        for (dir, entry) in &mut self.dirs {
+            entry.subs.retain(|(_, w)| w.strong_count() > 0);
+            if entry.subs.is_empty() {
+                empty.push(dir.clone());
+            }
+        }
+        for dir in &empty {
+            self.remove_dir(dir);
+        }
+        empty
+    }
+}
+
+fn notify_matching(d: &DirWatch, name: &std::ffi::OsStr) {
+    // Escrita de arquivo irmão (subagente) não acorda este leitor.
+    for (sub, w) in &d.subs {
+        if sub == name
+            && let Some(w) = w.upgrade()
+        {
+            w.notify_one();
+        }
+    }
+}
+
+fn lock_unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Watchers {
-    /// Inscreve o arquivo no observador da pasta dele. false = pasta inexistente ou observador
+    /// Inscreve o arquivo no observador compartilhado. false = pasta inexistente ou observador
     /// que não armou; quem chama relê no relógio e tenta de novo.
     pub fn subscribe(&self, file: &Path, wake: &Arc<Notify>) -> bool {
         let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return false };
-        let mut map = self.0.lock().unwrap();
-        if !map.contains_key(dir) {
-            let shared = Arc::downgrade(&self.0);
-            let key = dir.to_path_buf();
-            let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                let (Ok(ev), Some(shared)) = (res, shared.upgrade()) else { return };
-                // O notify 7 assina abrir/fechar: a leitura do próprio leitor o acordaria sem fim.
-                if ev.kind.is_access() {
-                    return;
-                }
-                let map = shared.lock().unwrap();
-                let Some(d) = map.get(&key) else { return };
-                // Escrita de arquivo irmão (subagente) não acorda este leitor.
-                for p in &ev.paths {
-                    let Some(n) = p.file_name() else { continue };
-                    for (sub, w) in &d.subs {
-                        if sub == n {
-                            if let Some(w) = w.upgrade() {
-                                w.notify_one();
+        let mut watcher_guard = lock_unpoison(&self.0.watcher);
+        let dead_dirs = lock_unpoison(&self.0.subs).prune_dead();
+        if let Some(w) = watcher_guard.as_mut() {
+            for dead in dead_dirs {
+                let _ = w.unwatch(&dead);
+            }
+        }
+        let already_watched = lock_unpoison(&self.0.subs).dirs.contains_key(dir);
+        if !already_watched {
+            if watcher_guard.is_none() {
+                let shared = Arc::downgrade(&self.0.subs);
+                let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                    let Some(shared) = shared.upgrade() else { return };
+                    match res {
+                        Ok(ev) if ev.need_rescan() => {
+                            if crate::warn_limit::allow(None, "tail_watch_overflow") {
+                                tracing::warn!(code = "tail_watch_overflow", "fila do observador de transcripts transbordou; acordando leitores");
+                            }
+                            lock_unpoison(&shared).notify_all();
+                        }
+                        // O notify 7 assina abrir/fechar: a leitura do próprio leitor o acordaria sem fim.
+                        Ok(ev) if ev.kind.is_access() => {}
+                        Ok(ev) => {
+                            let state = lock_unpoison(&shared);
+                            for p in &ev.paths {
+                                state.notify_path(p);
                             }
                         }
+                        Err(e) => {
+                            if crate::warn_limit::allow(None, "tail_watch_error") {
+                                tracing::warn!(code = "tail_watch_error", error = %e, "observador de transcripts relatou erro; acordando leitores");
+                            }
+                            lock_unpoison(&shared).notify_all();
+                        }
                     }
+                });
+                match watcher {
+                    Ok(w) => *watcher_guard = Some(w),
+                    Err(_) => return false,
                 }
-            });
-            let Ok(mut watcher) = watcher else { return false };
-            if watcher.watch(dir, RecursiveMode::NonRecursive).is_err() {
+            }
+            let Some(w) = watcher_guard.as_mut() else { return false };
+            if w.watch(dir, RecursiveMode::NonRecursive).is_err() {
+                let empty = lock_unpoison(&self.0.subs).dirs.is_empty();
+                let dropped = empty.then(|| watcher_guard.take()).flatten();
+                drop(watcher_guard);
+                drop(dropped);
                 return false;
             }
-            map.insert(dir.to_path_buf(), DirWatch { _watcher: watcher, subs: Vec::new() });
+            let canon = std::fs::canonicalize(dir).ok().filter(|c| c != dir);
+            let mut state = lock_unpoison(&self.0.subs);
+            if let Some(c) = &canon {
+                state.canon.entry(c.clone()).or_default().push(dir.to_path_buf());
+            }
+            state.dirs.insert(dir.to_path_buf(), DirWatch { canon, subs: Vec::new() });
         }
-        let d = map.get_mut(dir).expect("inserido acima");
+        let mut state = lock_unpoison(&self.0.subs);
+        let d = state.dirs.get_mut(dir).expect("inserido acima");
         d.subs.retain(|(_, w)| w.strong_count() > 0);
         d.subs.push((name.to_os_string(), Arc::downgrade(wake)));
         true
@@ -393,14 +506,39 @@ impl Watchers {
 
     pub fn unsubscribe(&self, file: &Path, wake: &Arc<Notify>) {
         let Some(dir) = file.parent() else { return };
-        let removed = {
-            let mut map = self.0.lock().unwrap();
-            let Some(d) = map.get_mut(dir) else { return };
-            d.subs.retain(|(_, w)| w.strong_count() > 0 && !std::ptr::eq(w.as_ptr(), Arc::as_ptr(wake)));
-            if d.subs.is_empty() { map.remove(dir) } else { None }
+        let mut watcher_guard = lock_unpoison(&self.0.watcher);
+        let (unwatch_dirs, all_empty) = {
+            let mut state = lock_unpoison(&self.0.subs);
+            let mut to_unwatch = Vec::new();
+            if let Some(d) = state.dirs.get_mut(dir) {
+                d.subs.retain(|(_, w)| w.strong_count() > 0 && !std::ptr::eq(w.as_ptr(), Arc::as_ptr(wake)));
+                if d.subs.is_empty() {
+                    state.remove_dir(dir);
+                    to_unwatch.push(dir.to_path_buf());
+                }
+            }
+            to_unwatch.extend(state.prune_dead());
+            (to_unwatch, state.dirs.is_empty())
         };
-        // Solta o observador fora da trava: o callback dele também a pega.
-        drop(removed);
+        if let Some(w) = watcher_guard.as_mut() {
+            for d in unwatch_dirs {
+                let _ = w.unwatch(&d);
+            }
+        }
+        // Solta o observador quando não resta nenhuma pasta vigiada, fora das travas.
+        let dropped = all_empty.then(|| watcher_guard.take()).flatten();
+        drop(watcher_guard);
+        drop(dropped);
+    }
+
+    #[cfg(test)]
+    fn watched_dir_count(&self) -> usize {
+        lock_unpoison(&self.0.subs).dirs.len()
+    }
+
+    #[cfg(test)]
+    fn has_watcher(&self) -> bool {
+        lock_unpoison(&self.0.watcher).is_some()
     }
 }
 
@@ -884,6 +1022,51 @@ mod tests {
         assert!(quiet.is_err(), "abrir e ler o arquivo acordou o leitor");
         write(&p, 3..4, "");
         tokio::time::timeout(Duration::from_secs(2), wake.notified()).await.expect("escrita acorda o leitor");
+    }
+
+    #[tokio::test]
+    async fn shared_watcher_routes_by_dir_and_drops_when_last_subscriber_leaves() {
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let file_a = dir_a.path().join("a.jsonl");
+        let sibling_a = dir_a.path().join("sibling.jsonl");
+        let file_b = dir_b.path().join("b.jsonl");
+        write(&file_a, 0..1, "");
+        write(&sibling_a, 0..1, "");
+        write(&file_b, 0..1, "");
+
+        let watchers = Watchers::default();
+        assert!(!watchers.has_watcher());
+        let wake_a = Arc::new(Notify::new());
+        let wake_b = Arc::new(Notify::new());
+        assert!(watchers.subscribe(&file_a, &wake_a));
+        assert!(watchers.subscribe(&file_b, &wake_b));
+        assert!(watchers.has_watcher());
+        assert_eq!(watchers.watched_dir_count(), 2);
+
+        // Escrita em arquivo irmão não acorda `a`, escrita em `b` só acorda `b`.
+        while tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_ok() {}
+        while tokio::time::timeout(Duration::from_millis(200), wake_b.notified()).await.is_ok() {}
+        write(&sibling_a, 1..2, "");
+        assert!(tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_err());
+
+        write(&file_b, 1..2, "");
+        tokio::time::timeout(Duration::from_secs(2), wake_b.notified()).await.expect("escrita em b acorda b");
+        assert!(tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_err());
+
+        watchers.unsubscribe(&file_a, &wake_a);
+        assert_eq!(watchers.watched_dir_count(), 1);
+        assert!(watchers.has_watcher());
+
+        watchers.unsubscribe(&file_b, &wake_b);
+        assert_eq!(watchers.watched_dir_count(), 0);
+        assert!(!watchers.has_watcher(), "último assinante solta o watcher compartilhado");
+
+        // Re-subscrição após queda total recria o watcher e volta a entregar eventos.
+        assert!(watchers.subscribe(&file_a, &wake_a));
+        assert!(watchers.has_watcher());
+        write(&file_a, 1..2, "");
+        tokio::time::timeout(Duration::from_secs(2), wake_a.notified()).await.expect("watcher recriado entrega escrita");
     }
 
     #[test]
