@@ -343,8 +343,9 @@ const DO_AUX = { JEV_TEXTO_BASE_URL: 'JEV_AUX_BASE_URL', JEV_TEXTO_API_KEY: 'JEV
 const envTexto = (env, k) => String((k in DO_AUX && !(k in env) ? env[DO_AUX[k]] : env[k]) ?? '').trim();
 
 // Crédito acabado ou chave recusada: a API não vai responder, e a ajuda cai para a sessão (o texto, para o comando local).
-const RECUSA_DA_CONTA = new Set([400, 401, 402, 403]);
-const contaRecusou = (err) => RECUSA_DA_CONTA.has(err?.status);
+// O 400 só conta com o corpo falando de crédito ou chave: contexto grande ou modelo errado é falha daquele pedido.
+const contaRecusou = (err) => [401, 402, 403].includes(err?.status)
+  || (err?.status === 400 && /credit|balance|billing|quota|api[ _-]?key|unauthori[sz]ed|permission/i.test(err.message));
 
 /** Um pedido ao endpoint compatível com a OpenAI; falha vira exceção com a chave mascarada e o `status` da resposta. */
 function chatCompletions({ base, chave, modelo, esforco, quem, maxTokens = 600, esquema = null, avisar = () => {} }) {
@@ -410,7 +411,7 @@ function escritorDeTexto(env = process.env, avisar = () => {}) {
     try {
       return await pedir(pedido);
     } catch (err) {
-      if (!contaRecusou(err)) erro(err.message);
+      if (!contaRecusou(err) || !executavel(cmd[0])) erro(err.message);
       recusou = true;
       const texto = `${err.message}; o texto sai do comando local (${cmd[0]})`;
       console.error(`hangar-preview: aviso: ${texto}`);

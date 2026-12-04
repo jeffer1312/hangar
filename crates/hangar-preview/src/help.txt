@@ -57,7 +57,7 @@ Identidade: sidecar da sessão no modo sem terminal; tmux no modo com terminal.
                           ou JEV_TEXTO_CMD). Com JEV_AUX_MODE=session ("a própria sessão" na
                           página Jev, ou sem auxiliar gravado), a dúvida volta para quem chamou,
                           sem modelo por API. A API que recusa por crédito ou chave (400 a 403)
-                          devolve a dúvida do mesmo jeito, e o texto cai no JEV_TEXTO_CMD
+                          devolve a dúvida do mesmo jeito, e o texto cai no JEV_TEXTO_CMD.
   confere <estado>        o Jev diz se a tela já mostra o estado (sai 0 = sim); use antes do shot.
                           Em dúvida, pergunta de novo mandando o print da página ao Jev
                           (objetivo faz o mesmo no passo em que a decisão sai fraca)
