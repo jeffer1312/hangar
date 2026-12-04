@@ -4,7 +4,7 @@ use std::thread;
 use hangar_runtime_queue::{
     Action, ClockSample, QueueActor, RequestId, State, Status, Store, acquire_lease, discard,
     has_pending_rows, list_runtime_states, load_state, state_exists, state_generation,
-    state_revision, try_state_exists, waiting_in, wal_db_path, wal_stats,
+    state_revision, try_state_exists, waiting_in, wal_db_path, wal_diagnostics, wal_stats,
 };
 use serde_json::json;
 
@@ -706,4 +706,41 @@ fn uninitialized_zero_byte_database_is_treated_as_absent_by_readonly_readers() {
     assert!(!has_pending_rows(&path).unwrap());
     assert_eq!(waiting_in(&path, 0.0).unwrap(), 0);
     assert!(list_runtime_states(&runtime).unwrap().is_empty());
+}
+
+#[test]
+fn wal_diagnostics_reports_sizes_sessions_and_commit_latency_buckets() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    let proj = dir.path().join("projection");
+    let path = runtime.join("diag.json");
+    let legacy_path = runtime.join("legacy-untouched.json");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(&legacy_path, b"{}").unwrap();
+
+    let mut store = Store::open(&path, &proj, State::new("k", 1, "s", vec![])).unwrap();
+    store
+        .exec(1, "e1", clock(1.0), append_action("e1", "oi", 1.0))
+        .unwrap();
+    store.flush().unwrap();
+
+    let diag = wal_diagnostics(&runtime);
+    assert!(diag.active_writer);
+    assert!(diag.db_bytes > 0);
+    assert_eq!(diag.sessions, 1);
+    assert_eq!(diag.legacy_json_count, 1);
+    let stats = diag.stats.expect("writer ativo devolve métricas");
+    assert!(stats.transactions >= 2);
+    assert!(stats.slots_written >= 2);
+    assert!(stats.max_batch_slots >= 1);
+    let bucket_sum = stats.commit_buckets.lt_1ms
+        + stats.commit_buckets.ms_1_to_5
+        + stats.commit_buckets.ms_5_to_20
+        + stats.commit_buckets.ms_20_to_50
+        + stats.commit_buckets.ms_50_to_200
+        + stats.commit_buckets.ge_200ms;
+    assert_eq!(bucket_sum, stats.transactions);
+    assert!(diag.avg_slots_per_tx.is_some_and(|v| v >= 1.0));
+    assert!(diag.commit_ms_avg.is_some());
+    assert!(diag.immediate_ms_max.is_some());
 }

@@ -141,7 +141,7 @@ async fn without_the_owner_token_every_route_refuses() {
     let unauthorized = json!({"detail": {"code": "erro_nao_autorizado", "params": {}, "msg": "unauthorized"}});
     let post = f.request(reqwest::Method::POST, "/api/diag", false).json(&json!([{"evento": "x"}])).send().await.unwrap();
     assert_eq!(json_of(post).await, (401, unauthorized.clone()));
-    for path in ["/api/diag", "/api/diag/arquivo"] {
+    for path in ["/api/diag", "/api/diag/arquivo", "/api/diag/queue"] {
         let reply = f.request(reqwest::Method::GET, path, false).send().await.unwrap();
         assert_eq!(json_of(reply).await, (401, unauthorized.clone()), "{path}");
     }
@@ -160,4 +160,47 @@ async fn login_guest_posts_to_the_owner_diary() {
     assert!(written.contains("\"evento\": \"g\"") && written.contains("\"origem\": \"tela\""), "{written}");
     let summary = crate::connect_port::get(connect, "/api/diag").bearer_auth(crate::connect_port::GUEST).send().await.unwrap();
     assert_eq!(summary.status(), 403);
+    let queue_diag = crate::connect_port::get(connect, "/api/diag/queue").bearer_auth(crate::connect_port::GUEST).send().await.unwrap();
+    assert_eq!(queue_diag.status(), 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn queue_wal_diagnostics_returns_wal_metrics_for_owner() {
+    let f = Fixture::start().await;
+    let (status, empty) = json_of(f.request(reqwest::Method::GET, "/api/diag/queue", true).send().await.unwrap()).await;
+    assert_eq!(status, 200);
+    assert_eq!(empty["active_writer"], false);
+    assert_eq!(empty["sessions"], 0);
+
+    let queue_dir = f.home.path().join(".claude/.hangar-queue");
+    let state_path = queue_dir.join("runtime/diag-s1.json");
+    let mut store = hangar_server::runtime::queue::Store::open(
+        &state_path,
+        &queue_dir,
+        hangar_server::runtime::queue::State::new("diag-s1", 1, "s1", vec![]),
+    )
+    .unwrap();
+    store
+        .exec(
+            1,
+            "a1",
+            hangar_server::runtime::protocol::ClockSample { monotonic_s: 0.0, epoch_s: 1.0 },
+            hangar_server::runtime::queue::Action::Append {
+                text: "oi".into(),
+                delivered: false,
+                ts: Some(1.0),
+                pre_transcript: false,
+                entry_id: Some("e1".into()),
+            },
+        )
+        .unwrap();
+
+    let (status, active) = json_of(f.request(reqwest::Method::GET, "/api/diag/queue", true).send().await.unwrap()).await;
+    assert_eq!(status, 200);
+    assert_eq!(active["active_writer"], true);
+    assert_eq!(active["sessions"], 1);
+    assert!(active["stats"]["transactions"].as_u64().unwrap() >= 2);
+    assert!(active["stats"]["slots_written"].as_u64().unwrap() >= 2);
+    assert!(active["commit_ms_avg"].is_number());
+    drop(store);
 }
