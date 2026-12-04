@@ -18,8 +18,16 @@ const OTHER_ADDRESS: &str = "erro_jev_aux_chave_outro_endereco";
 
 fn log(text: impl AsRef<str>) { tracing::warn!(target: "jev_aux", "{}", text.as_ref()); }
 
-/// Só `session` dispensa o auxiliar por API; vazio segue o auxiliar gravado.
-pub(crate) fn session_helps(mode: &Value) -> bool { mode.as_str().map(str::trim) == Some("session") }
+/// `session` dispensa o auxiliar por API; sem escolha, ele vale quando há endereço gravado (o de
+/// antes da configuração única conta), senão a dúvida volta para a sessão, na conta em que ela roda.
+pub(crate) fn session_helps(get: impl Fn(&str) -> Value) -> bool {
+    let text = |key: &str| get(key).as_str().map(str::trim).unwrap_or_default().to_owned();
+    match text("jev_aux_mode").as_str() {
+        "session" => true,
+        "api" => false,
+        _ => text("jev_aux_base_url").is_empty() && text("jev_texto_base_url").is_empty(),
+    }
+}
 
 #[derive(Deserialize)]
 struct ModelsBody {

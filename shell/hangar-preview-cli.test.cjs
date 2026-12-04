@@ -214,6 +214,102 @@ test('objetivo com o print recusado: o passo 1 fraco registra a falha, o passo 2
   assert.ok(corpos[3].questions.operacao, 'o passo 2 e o pedido normal do laco');
 });
 
+// Auxiliar por API sem crédito: a Anthropic responde 400 com esta frase, e o pedido não tem como dar certo.
+async function auxSemCredito() {
+  const pedidos = [];
+  const server = http.createServer((req, res) => {
+    let bruto = '';
+    req.on('data', (d) => { bruto += d; });
+    req.on('end', () => {
+      pedidos.push(bruto);
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const env = { JEV_AUX_MODE: '', JEV_TEXTO_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`, JEV_TEXTO_API_KEY: 'chave-aux', JEV_TEXTO_MODELO: 'modelo-aux' };
+  return { pedidos, env, fechar: () => server.close() };
+}
+
+// Jev falso que responde `respostas(n)` na n-ésima pergunta do laço.
+async function jevQueResponde(respostas) {
+  let n = 0;
+  const server = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      n += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ answers: respostas(n) }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const env = { JEV_ENDPOINT: `http://127.0.0.1:${server.address().port}/v1/systemone`, TYPESAFE_API_KEY: 'chave-teste', JEV_MODEL: '' };
+  return { env, fechar: () => server.close() };
+}
+
+const eventosDoTrajeto = (stdout) => {
+  const arquivo = stdout.match(/^trajeto: (.+)$/m)?.[1];
+  assert.ok(arquivo, stdout);
+  return fs.readFileSync(arquivo, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+};
+
+test('objetivo com o auxiliar sem credito: a duvida volta para a sessao e o motivo fica no trajeto', async () => {
+  const aux = await auxSemCredito();
+  const jevFalso = await jevQueResponde(() => ({ operacao: { choice: 'CLICK', confidence: 0.95 }, click_target: { choice: '_nenhum', confidence: 0.9 },
+    concluido: { noul: 0.05 }, arriscado: { noul: 0.01 } }));
+  const ctl = { ...ctlWithScreenshot(), texto: async () => 'Lista', avaliar: async () => 'ok', esperar: async () => 'ok' };
+  const srv = await subirServidor({ controladorDe: () => ctl, escrever: () => {} });
+  const home = homeComSidecar({ porta: srv.porta, token: srv.token, pid: process.pid });
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'hangar-preview-roteiro-'));
+
+  const r = await rodarCli(['objetivo', 'abrir o cadastro novo', '--pasta', pasta, '--sessao', 'sessaoteste'], { home, env: { ...jevFalso.env, ...aux.env } });
+  srv.fechar();
+  jevFalso.fechar();
+  aux.fechar();
+
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.ok(aux.pedidos.length >= 1, 'o auxiliar foi chamado');
+  assert.match(r.stdout, /a decisão volta para esta sessão/);
+  const avisos = eventosDoTrajeto(r.stdout).filter((e) => e.tipo === 'aviso');
+  assert.ok(avisos.some((e) => /credit balance is too low/.test(e.texto)), JSON.stringify(avisos));
+  assert.doesNotMatch(r.stdout + r.stderr, /chave-aux/);
+});
+
+test('objetivo com o modelo de texto sem credito: o valor do campo sai do comando local', async () => {
+  const aux = await auxSemCredito();
+  let preenchido = null;
+  const jevFalso = await jevQueResponde(() => (preenchido === null
+    ? { operacao: { choice: 'TYPE_TEXT', confidence: 0.95 }, type_text_target: { choice: 'e1', confidence: 0.95 },
+      concluido: { noul: 0.05 }, arriscado: { noul: 0.01 } }
+    : { operacao: { choice: 'DONE', confidence: 0.95 }, concluido: { noul: 0.95 }, arriscado: { noul: 0.01 } }));
+  const ctl = {
+    ...ctlWithScreenshot(),
+    snapshot: async () => '- RootWebArea "Cadastro"\n  - textbox "Apelido" [ref=@e1]',
+    texto: async () => (preenchido ? `Apelido ${preenchido}` : 'Cadastro'),
+    avaliar: async () => 'centralizado',
+    esperar: async () => 'ok',
+    preencher: async (_ref, texto) => { preenchido = texto; return 'ok'; },
+  };
+  const srv = await subirServidor({ controladorDe: () => ctl, escrever: () => {} });
+  const home = homeComSidecar({ porta: srv.porta, token: srv.token, pid: process.pid });
+  const pasta = fs.mkdtempSync(path.join(os.tmpdir(), 'hangar-preview-roteiro-'));
+  const local = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hangar-preview-cmd-')), 'escritor.cjs');
+  fs.writeFileSync(local, "process.stdout.write('Bia')\n");
+
+  const r = await rodarCli(['objetivo', 'preencher o apelido', '--pasta', pasta, '--sessao', 'sessaoteste'], {
+    home, env: { ...jevFalso.env, ...aux.env, JEV_TEXTO_CMD: `node ${local}` },
+  });
+  srv.fechar();
+  jevFalso.fechar();
+  aux.fechar();
+
+  assert.equal(preenchido, 'Bia', r.stderr + r.stdout);
+  assert.ok(aux.pedidos.length >= 1, 'o modelo de texto foi chamado antes');
+  assert.match(r.stderr, /credit balance is too low/);
+  const avisos = eventosDoTrajeto(r.stdout).filter((e) => e.tipo === 'aviso');
+  assert.ok(avisos.some((e) => /credit balance is too low/.test(e.texto)), JSON.stringify(avisos));
+});
+
 // Sem app nesta máquina (sem `_srv.json`), o servidor daqui repassa cada verbo ao app de outra máquina. O falso grava o
 // print do `shot` no caminho absoluto pedido, como o servidor de verdade faz na máquina da sessão.
 async function remoteServer() {

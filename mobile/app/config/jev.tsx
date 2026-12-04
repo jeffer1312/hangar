@@ -60,8 +60,9 @@ export default function Jev() {
   const url = textOf(cfg.current('jev_aux_base_url')).trim();
   // Servidor que não publica a escolha (mais antigo) fica só com o auxiliar por API, como antes.
   const modeSupported = 'jev_aux_mode' in cfg.fields;
-  // Só a escolha gravada ou no rascunho: vazio, o servidor segue com o auxiliar.
-  const bySession = modeSupported && textOf(cfg.current('jev_aux_mode')).trim() === 'session';
+  // Como o servidor: `session`, ou sem escolha e sem endereço do auxiliar.
+  const mode = textOf(cfg.current('jev_aux_mode')).trim();
+  const bySession = modeSupported && (mode === 'session' || (mode !== 'api' && !url));
   const model = textOf(cfg.current('jev_aux_modelo')).trim();
   const fetchKey = `${url}\n${textOf(cfg.draft.jev_aux_api_key).trim()}`;
   const fetchValid = fetchedFor === fetchKey;
@@ -129,7 +130,7 @@ export default function Jev() {
       <BlockHead title={m.browser_jev_aux_title()} help={m.browser_jev_aux_help()} />
       {modeSupported ? (
         <Box>
-          <RowShell icon="Bot" title={m.browser_jev_aux_mode()} help={bySession ? m.browser_jev_aux_mode_session_help() : ''}>
+          <RowShell icon="Bot" title={m.browser_jev_aux_mode()} help={bySession ? m.browser_jev_aux_mode_session_help() : m.browser_jev_aux_mode_api_help()}>
             <Segmented label={m.browser_jev_aux_mode()} value={bySession ? 'session' : 'api'}
               options={[{ v: 'session', label: m.browser_jev_aux_mode_session() }, { v: 'api', label: m.browser_jev_aux_mode_api() }]}
               onChange={(v) => cfg.stage('jev_aux_mode', v)} />

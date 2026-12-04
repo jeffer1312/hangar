@@ -342,7 +342,11 @@ const TEXTO_CMD_PADRAO = 'claude -p --model claude-haiku-4-5-20251001';
 const DO_AUX = { JEV_TEXTO_BASE_URL: 'JEV_AUX_BASE_URL', JEV_TEXTO_API_KEY: 'JEV_AUX_API_KEY', JEV_TEXTO_MODELO: 'JEV_AUX_MODELO' };
 const envTexto = (env, k) => String((k in DO_AUX && !(k in env) ? env[DO_AUX[k]] : env[k]) ?? '').trim();
 
-/** Um pedido ao endpoint compatível com a OpenAI; falha vira exceção com a chave mascarada. */
+// Crédito acabado ou chave recusada: a API não vai responder, e a ajuda cai para a sessão (o texto, para o comando local).
+const RECUSA_DA_CONTA = new Set([400, 401, 402, 403]);
+const contaRecusou = (err) => RECUSA_DA_CONTA.has(err?.status);
+
+/** Um pedido ao endpoint compatível com a OpenAI; falha vira exceção com a chave mascarada e o `status` da resposta. */
 function chatCompletions({ base, chave, modelo, esforco, quem, maxTokens = 600, esquema = null, avisar = () => {} }) {
   // Provedor que recusa `response_format` perde o esquema nesta execução e segue pelo pedido em texto.
   let comEsquema = Boolean(esquema);
@@ -374,7 +378,7 @@ function chatCompletions({ base, chave, modelo, esforco, quem, maxTokens = 600, 
       throw new Error(err?.name === 'TimeoutError' ? `${quem} não respondeu em 60 s`
         : `${quem} falhou: ${jev.semChave(String(err?.message), chave).slice(0, 200)}`);
     }
-    if (!r.ok) throw new Error(`${quem} recusou: ${r.status} ${jev.semChave(corpo, chave).slice(0, 200)}`);
+    if (!r.ok) throw Object.assign(new Error(`${quem} recusou: ${r.status} ${jev.semChave(corpo, chave).slice(0, 200)}`), { status: r.status });
     try {
       return JSON.parse(corpo).choices?.[0]?.message?.content ?? '';
     } catch (err) {
@@ -383,29 +387,35 @@ function chatCompletions({ base, chave, modelo, esforco, quem, maxTokens = 600, 
   };
 }
 
-function escritorDeTexto(env = process.env) {
-  if (envTexto(env, 'JEV_TEXTO_BASE_URL') && envTexto(env, 'JEV_TEXTO_API_KEY')) {
-    const pedir = chatCompletions({
-      base: envTexto(env, 'JEV_TEXTO_BASE_URL').replace(/\/$/, ''),
-      chave: envTexto(env, 'JEV_TEXTO_API_KEY'),
-      modelo: envTexto(env, 'JEV_TEXTO_MODELO') || 'gpt-4o-mini',
-      esforco: envTexto(env, 'JEV_AUX_ESFORCO'),
-      quem: 'o modelo de texto',
-    });
-    return async (pedido) => {
-      try {
-        return await pedir(pedido);
-      } catch (err) {
-        erro(err.message);
-      }
-    };
-  }
+function escritorDeTexto(env = process.env, avisar = () => {}) {
   const cmd = (envTexto(env, 'JEV_TEXTO_CMD') || TEXTO_CMD_PADRAO).split(/\s+/);
-  return async (pedido) => {
+  const local = async (pedido) => {
     try {
       return execFileSync(cmd[0], [...cmd.slice(1), pedido], { encoding: 'utf8', timeout: 60_000 });
     } catch (err) {
       erro(`o modelo de texto falhou (${cmd[0]}): ${String(err.message).slice(0, 200)}`);
+    }
+  };
+  if (!(envTexto(env, 'JEV_TEXTO_BASE_URL') && envTexto(env, 'JEV_TEXTO_API_KEY'))) return local;
+  const pedir = chatCompletions({
+    base: envTexto(env, 'JEV_TEXTO_BASE_URL').replace(/\/$/, ''),
+    chave: envTexto(env, 'JEV_TEXTO_API_KEY'),
+    modelo: envTexto(env, 'JEV_TEXTO_MODELO') || 'gpt-4o-mini',
+    esforco: envTexto(env, 'JEV_AUX_ESFORCO'),
+    quem: 'o modelo de texto',
+  });
+  let recusou = false;
+  return async (pedido) => {
+    if (recusou) return local(pedido);
+    try {
+      return await pedir(pedido);
+    } catch (err) {
+      if (!contaRecusou(err)) erro(err.message);
+      recusou = true;
+      const texto = `${err.message}; o texto sai do comando local (${cmd[0]})`;
+      console.error(`hangar-preview: aviso: ${texto}`);
+      avisar(texto);
+      return local(pedido);
     }
   };
 }
@@ -456,9 +466,10 @@ function problemaDoEscritor(env = process.env) {
  * Quem escolhe o passo quando o Jev fica sem alvo: só o modelo auxiliar configurado, nunca um
  * modelo fixo no código. Falta de endereço, chave ou modelo devolve o aviso no lugar do callback.
  * Com a ajuda pela sessão (`JEV_AUX_MODE=session`) não há callback nem aviso: a dúvida volta a quem chamou.
+ * Recusa da conta (crédito, chave) faz o mesmo a partir dali: `sessionHelps()` passa a valer.
  */
 function auxiliarDoObjetivo(env = process.env, avisar = () => {}) {
-  if (String(env.JEV_AUX_MODE ?? '').trim() === 'session') return { sessionHelps: true };
+  if (String(env.JEV_AUX_MODE ?? '').trim() === 'session') return { sessionHelps: () => true };
   const base = envTexto(env, 'JEV_TEXTO_BASE_URL').replace(/\/$/, '');
   const chave = envTexto(env, 'JEV_TEXTO_API_KEY');
   const modelo = envTexto(env, 'JEV_TEXTO_MODELO');
@@ -468,7 +479,22 @@ function auxiliarDoObjetivo(env = process.env, avisar = () => {}) {
   // Endereço do Jev no lugar do auxiliar: o aviso do escritor já diz o que corrigir.
   if (problemaDoEscritor(env)) return {};
   // Com raciocínio ligado, 600 tokens acabavam antes da resposta e o JSON vinha vazio.
-  return { ajudar: chatCompletions({ base, chave, modelo, esforco: envTexto(env, 'JEV_AUX_ESFORCO'), quem: 'o modelo auxiliar', maxTokens: 4000, esquema: jev.ESQUEMA_DO_AUXILIAR, avisar }) };
+  const pedir = chatCompletions({ base, chave, modelo, esforco: envTexto(env, 'JEV_AUX_ESFORCO'), quem: 'o modelo auxiliar', maxTokens: 4000, esquema: jev.ESQUEMA_DO_AUXILIAR, avisar });
+  let recusa = null;
+  const ajudar = async (pedido) => {
+    if (recusa) throw recusa;
+    try {
+      return await pedir(pedido);
+    } catch (err) {
+      if (!contaRecusou(err)) throw err;
+      recusa = err;
+      const texto = `${err.message}; a dúvida volta para a sessão`;
+      console.error(`hangar-preview: aviso: ${texto}`);
+      avisar(texto);
+      throw err;
+    }
+  };
+  return { ajudar, sessionHelps: () => recusa !== null };
 }
 
 const MAX_TRAJETOS = 50;
@@ -678,7 +704,7 @@ async function main() {
       reserva: flags.pasta ? [] : roteiro.reservaDe(flags.cwd || process.cwd()),
       maxPassos,
       permitirRisco: flags.permitirRisco === true,
-      escreverTexto: problema ? undefined : escritorDeTexto(),
+      escreverTexto: problema ? undefined : escritorDeTexto(process.env, (texto) => gravar({ tipo: 'aviso', texto })),
       ajudar,
       registrar: gravar,
       log: (linha) => {
@@ -711,7 +737,7 @@ async function main() {
     fechado = true;
     console.log(`\nparou: ${resultado.parou}`);
     // Parada por risco espera a ordem do usuário (permitir_risco), nunca o clique da sessão.
-    if (sessionHelps && resultado.sucesso !== true && !String(resultado.parou ?? '').startsWith('operacao arriscada')) {
+    if (sessionHelps?.() && resultado.sucesso !== true && !String(resultado.parou ?? '').startsWith('operacao arriscada')) {
       console.log('a decisão volta para esta sessão: veja a página com `shot` ou `snapshot --refs` e siga com click/fill, ou chame objetivo de novo com o que falta');
     }
     if (resultado.roteiro) console.log(`roteiro: ${resultado.roteiro}`);

@@ -547,8 +547,14 @@ impl ServerConfig {
 
     fn filled(&self, key: &str) -> bool { !text_of(&self.current(key)).trim().is_empty() }
 
-    /// Ajuda pela sessão só com a escolha gravada ou no rascunho: vazio, o servidor segue com o auxiliar.
-    fn aux_by_session(&self) -> bool { text_of(&self.current(AUX_MODE)).trim() == "session" }
+    /// Ajuda pela sessão como o servidor decide: `session`, ou sem escolha e sem endereço do auxiliar.
+    fn aux_by_session(&self) -> bool {
+        match text_of(&self.current(AUX_MODE)).trim() {
+            "session" => true,
+            "api" => false,
+            _ => text_of(&self.current("jev_aux_base_url")).trim().is_empty(),
+        }
+    }
 
     /// Chave guardada no servidor e que não sai no próximo Salvar.
     fn key_set(&self, key: &str) -> bool { self.secret_mask(key).is_some() && !self.removing(key) }
@@ -1585,7 +1591,7 @@ impl Hangar {
             line().child(div().text_sm().font_weight(FontWeight::MEDIUM).child(tr("server_jev_aux_mode")))
                 .child(div().flex().child(segments_with_hints("jev-aux-mode", &names, &[], usize::from(!by_session), 2, false, String::new(),
                     |this, n, _, cx| { this.server_config.stage(AUX_MODE, Value::String((if n == 0 { "session" } else { "api" }).into())); cx.notify(); }, cx)))
-                .when(by_session, |el| el.child(muted(tr("server_jev_aux_mode_session_help"))))
+                .child(muted(tr(if by_session { "server_jev_aux_mode_session_help" } else { "server_jev_aux_mode_api_help" })))
         });
         // A busca que achou um campo do auxiliar mostra o campo, mesmo com a ajuda pela sessão.
         let searched = ["server_jev_aux_endpoint", "server_jev_aux_key", "server_jev_aux_model", "server_jev_aux_effort"].iter().any(|k| self.search_hit(k));
@@ -2538,7 +2544,9 @@ mod tests {
         let mut s = ServerConfig::default();
         s.fields.insert(AUX_MODE.into(), json!({"valor": ""}));
         s.fields.insert("jev_aux_base_url".into(), json!({"valor": ""}));
-        assert!(!s.aux_by_session(), "vazio é o auxiliar de antes, como no servidor, mesmo sem endereço");
+        assert!(s.aux_by_session(), "sem escolha e sem endereço, a sessão ajuda, como no servidor");
+        s.fields.insert("jev_aux_base_url".into(), json!({"valor": "https://h/v1"}));
+        assert!(!s.aux_by_session(), "com endereço gravado, o auxiliar vem primeiro");
         s.stage(AUX_MODE, json!("session"));
         assert!(s.aux_by_session() && s.dirty(), "tocar em A própria sessão grava a escolha");
         s.stage(AUX_MODE, json!("api"));
