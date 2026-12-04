@@ -12,6 +12,8 @@ import { useIdentities } from '../features/pair/identities';
 import { SessionRow } from '../features/sessions/SessionRow';
 import { GroupBlockHeader, groupHex, SessionSectionCard, SessionSectionHeader } from '../features/sessions/SessionSection';
 import { useRowOptions } from '../stores/rowOptions';
+import { useAparencia } from '../stores/aparencia';
+import { orderRanks } from '../features/sessions/manualOrder';
 import { buildSessionSections, HIDDEN_SECTION_ID, sessionGroupKey } from '../features/sessions/sessionSections';
 import { setHiddenSectionOpen, useHiddenSectionOpen } from '../features/sessions/hiddenSectionPref';
 import * as m from '../paraglide/messages';
@@ -72,12 +74,14 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
   const servers = useMemo(() => crossMachine ? byServer.map((b) => b.server) : [], [crossMachine, byServer]);
   const { identities } = useIdentities(servers);
   const pairGroups = useMemo(() => groupGlobal(liveRows, identities), [liveRows, identities]);
+  const manualOrder = useAparencia((s) => s.sessionOrder === 'manual' ? s.manualOrder : null);
+  const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
   const groups = useMemo(() => {
     const current = liveRows.find((s) => s.name === atual && s.serverId === serverId);
     const currentServer = current?.outside?.localServerId ?? serverId;
     // Como na lista: as ocultas no fim, em "Ocultas (N)"; a aberta fica no lugar dela.
-    return buildSessionSections(liveRows, hiddenOpen ? 'expanded' : 'collapsed', 'server', search, collapsedGroups, currentServer, pairGroups, `${serverId}::${atual}`, identities);
-  }, [liveRows, atual, serverId, search, collapsedGroups, pairGroups, hiddenOpen, identities]);
+    return buildSessionSections(liveRows, hiddenOpen ? 'expanded' : 'collapsed', 'server', search, collapsedGroups, currentServer, pairGroups, `${serverId}::${atual}`, identities, undefined, ranks);
+  }, [liveRows, atual, serverId, search, collapsedGroups, pairGroups, hiddenOpen, identities, ranks]);
   const multipleServers = useMemo(() => new Set(liveRows.map((s) => s.serverId)).size > 1, [liveRows]);
   const toggleGroup = useCallback((id: string) => id === HIDDEN_SECTION_ID ? setHiddenSectionOpen(!hiddenOpen) : setCollapsedGroups((current) => {
     const next = new Set(current);

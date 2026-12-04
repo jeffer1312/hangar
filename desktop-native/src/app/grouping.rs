@@ -827,7 +827,11 @@ impl Hangar {
         let verdict = self.verdict(&origin, spot.as_ref());
         self.end_session_drag(cx);
         match verdict {
-            Some(Ok(DropAction::Join(target))) => self.request_group(origin, target, window, cx),
+            Some(Ok(DropAction::Join(target))) => {
+                // Quem arrasta só para mudar a posição descobre o atalho aqui.
+                self.offer_tip("reorder");
+                self.request_group(origin, target, window, cx)
+            }
             Some(Ok(DropAction::Leave)) => self.request_leave(origin, window, cx),
             _ => {}
         }

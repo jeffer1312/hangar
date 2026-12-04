@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 mod activity;
 mod session_tabs;
+mod manual_order;
 mod row_pieces;
 pub(crate) use row_pieces::flash_look;
 mod tab_preview;
@@ -198,7 +199,7 @@ pub(crate) mod setup;
 /// Variável do ambiente do script com o código de uso único do askpass (`setup::askpass`).
 pub(crate) const ASKPASS_CODE_ENV: &str = "HANGAR_ASKPASS_CODE";
 
-actions!(hangar, [FocusComposer, OpenSettings, CopyLastReply, FocusSettingsSearch, FindProjectFile, FindProjectText, NextSession, PreviousSession, ToggleDictation, NewChat, NewChatNoProject, OpenNewSession, CloseSession, RenameSession, OpenCosts, OpenMission, OpenSearch,
+actions!(hangar, [FocusComposer, OpenSettings, CopyLastReply, FocusSettingsSearch, FindProjectFile, FindProjectText, NextSession, PreviousSession, MoveSessionUp, MoveSessionDown, ToggleDictation, NewChat, NewChatNoProject, OpenNewSession, CloseSession, RenameSession, OpenCosts, OpenMission, OpenSearch,
     ToggleSidebar, CyclePermission, OpenWorktrees, OpenReviews, CycleToolLook, CycleNavigation]);
 
 const LIVE_THINKING: &str = "__thinking__";
@@ -10887,6 +10888,8 @@ impl Render for Hangar {
             .on_action(cx.listener(|this, _: &FindProjectText, window, cx| this.find_project_files(true, window, cx)))
             .on_action(cx.listener(|this, _: &NextSession, window, cx| this.step_session(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousSession, window, cx| this.step_session(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveSessionUp, window, cx| this.move_session(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveSessionDown, window, cx| this.move_session(1, window, cx)))
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.go_home(window, cx)))
             .on_action(cx.listener(|this, _: &NewChatNoProject, window, cx| this.new_chat_no_project(window, cx)))
             .on_action(cx.listener(|this, _: &OpenNewSession, window, cx| {

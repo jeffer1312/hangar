@@ -383,6 +383,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("sidebar_compact", ON_OFF),
     ("sidebar_height", &["full", "content"]),
     ("sidebar_group", &["none", "project", "machine"]),
+    ("session_order", &["auto", "manual"]),
     ("tabs_full", ON_OFF),
     ("list_group", &["none", "server", "project"]),
     ("list_organize", &["sessions", "conversations"]),

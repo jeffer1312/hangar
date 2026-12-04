@@ -46,7 +46,7 @@ impl Hangar {
     }
 
     fn tray_sessions<'a>(&'a self, key: &str) -> (Vec<&'a SessionInfo>, Vec<&'a SessionInfo>) {
-        tray_columns(self.sessions_of(key), key, self.selected_target().as_ref(), |name| self.sidebar.is_hidden(key, name))
+        tray_columns(self.sessions_of(key), key, self.selected_target().as_ref(), |name| self.sidebar.is_hidden(key, name), self.machine_ranks(key).as_ref())
     }
 
     /// As máquinas da bandeja: as ligadas; sem nenhuma, a ativa.
@@ -245,8 +245,16 @@ impl Hangar {
                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                         this.apply_appearance(appearance::Appearance { tab_preview: *on, ..appearance::get() }, true, cx);
                     }))))
+            .child(row("settings_session_order_manual_switch")
+                .child(Switch::new("machines-tray-manual-order").checked(appearance::get().manual_order)
+                    .accessibility_label(tr("settings_session_order_manual_switch"))
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_manual_order(*on, cx);
+                        this.redraw(panes::Area::Nav, cx);
+                    }))))
             .child(row("settings_tabs_working_first")
                 .child(Switch::new("machines-tray-tabs-working-first").checked(appearance::get().tabs_working_first)
+                    .disabled(appearance::get().manual_order)
                     .accessibility_label(tr("settings_tabs_working_first"))
                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                         this.apply_appearance(appearance::Appearance { tabs_working_first: *on, ..appearance::get() }, true, cx);
@@ -254,6 +262,7 @@ impl Hangar {
                     }))))
             .child(row("settings_tabs_recent_first")
                 .child(Switch::new("machines-tray-tabs-recent-first").checked(appearance::get().tabs_recent_first)
+                    .disabled(appearance::get().manual_order)
                     .accessibility_label(tr("settings_tabs_recent_first"))
                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                         this.apply_appearance(appearance::Appearance { tabs_recent_first: *on, ..appearance::get() }, true, cx);
@@ -517,10 +526,10 @@ fn matches_query(s: &SessionInfo, query: &str) -> bool {
 
 /// Uma máquina da bandeja, por nome: as da lista e, à parte, as ocultas. A oculta aberta fica com as da lista, como nas abas; a
 /// que está sendo fechada (`closing`) sai das duas.
-fn tray_columns<'a>(sessions: &'a [SessionInfo], key: &str, open: Option<&Target>, closing: impl Fn(&str) -> bool)
-    -> (Vec<&'a SessionInfo>, Vec<&'a SessionInfo>) {
+fn tray_columns<'a>(sessions: &'a [SessionInfo], key: &str, open: Option<&Target>, closing: impl Fn(&str) -> bool,
+    rank: Option<&HashMap<String, usize>>) -> (Vec<&'a SessionInfo>, Vec<&'a SessionInfo>) {
     let mut sorted: Vec<&SessionInfo> = sessions.iter().filter(|s| !closing(&s.name)).collect();
-    sorted.sort_by_cached_key(|s| sidebar::text_key(&s.name));
+    sorted.sort_by_cached_key(|s| (rank.and_then(|r| r.get(&s.name)).copied().unwrap_or(usize::MAX), sidebar::text_key(&s.name)));
     sorted.into_iter().partition(|s| sidebar::listed_on(s, &Target::new(key, &s.name), open))
 }
 
@@ -533,15 +542,15 @@ mod tests {
         let session = |name: &str, hidden: bool| SessionInfo { name: name.into(), hidden_from_list: hidden, ..Default::default() };
         let list = vec![session("zeta", true), session("api", false), session("Gama", true), session("beta", true), session("gone", true)];
         let names = |v: Vec<&SessionInfo>| v.into_iter().map(|s| s.name.clone()).collect::<Vec<_>>();
-        let (shown, hidden) = tray_columns(&list, "nb", None, |name| name == "gone");
+        let (shown, hidden) = tray_columns(&list, "nb", None, |name| name == "gone", None);
         assert_eq!(names(shown), ["api"]);
         assert_eq!(names(hidden), ["beta", "Gama", "zeta"], "a mesma ordem da barra lateral, sem caixa");
         let open = Target::new("nb", "zeta");
-        let (shown, hidden) = tray_columns(&list, "nb", Some(&open), |_| false);
+        let (shown, hidden) = tray_columns(&list, "nb", Some(&open), |_| false, None);
         assert_eq!(names(shown), ["api", "zeta"], "a oculta aberta fica na lista");
         assert_eq!(names(hidden), ["beta", "Gama", "gone"]);
         let only_hidden = vec![session("x", true)];
-        assert_eq!(names(tray_columns(&only_hidden, "dp", None, |_| false).1), ["x"], "máquina só com ocultas ainda tem o que mostrar");
+        assert_eq!(names(tray_columns(&only_hidden, "dp", None, |_| false, None).1), ["x"], "máquina só com ocultas ainda tem o que mostrar");
     }
 
     #[test]

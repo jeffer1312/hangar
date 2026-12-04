@@ -37,7 +37,9 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow, type PairAction } from './SessionRow';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
-import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sessionGroupKey, type SessionSection } from './sessionSections';
+import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, type SessionSection } from './sessionSections';
+import { movedOrder, orderRanks, seededOrder } from './manualOrder';
+import { haptic } from '../../ui/haptics';
 import { setHiddenSectionOpen, useHiddenSectionOpen } from './hiddenSectionPref';
 import { FilterChips, GroupBlockHeader, groupHex, SessionSectionCard, SessionSectionHeader } from './SessionSection';
 import { collapseAllKeys, filterByChip, listChips } from './listChips';
@@ -100,6 +102,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const servers = useMemo(() => ownServers(todos), [todos]);
   const agrupar = useAparencia((s) => s.agrupar);
   const organizar = useAparencia((s) => s.organizar);
+  const manualOrder = useAparencia((s) => (s.sessionOrder === 'manual' ? s.manualOrder : null));
+  const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
   const conversas = !home && organizar === 'conversations';
   const initialHomeOffset = useRef(homeView.contentOffset).current;
   const homeList = useRef<SectionList<AggSession, SessionSection>>(null);
@@ -276,7 +280,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       comServidor(s, () => {
         // o backend sanitiza o nome — mostra o que ficou, não o que foi digitado
         renameSession(s.name, novo)
-          .then((r) => toast.ok(r.name))
+          .then((r) => {
+            toast.ok(r.name);
+            useAparencia.getState().renameInOrder(pickKey(s.serverId, s.name), pickKey(s.serverId, r.name));
+          })
           .catch((e: unknown) => toast.erro(mensagemDe(e)));
       });
     },
@@ -430,8 +437,31 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // Chip que sumiu (etiqueta removida, máquina fora da lista) deixa de filtrar.
   const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
   const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
-  const sections = useMemo(() => buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks),
-    [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks]);
+  const sections = useMemo(() => buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks),
+    [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks]);
+  // Na ordem manual, quem pode subir ou descer na seção; na automática as duas ações ligam a manual.
+  const moveEdges = useMemo(() => {
+    const edges = new Map<string, readonly [boolean, boolean]>();
+    for (const blocks of sectionBlocks(sections)) blocks.forEach((block, i) => {
+      for (const key of block) edges.set(key, ranks ? [i > 0, i < blocks.length - 1] : [true, true]);
+    });
+    return edges;
+  }, [sections, ranks]);
+  // Em ref: a função fica a mesma entre rodadas da lista e não redesenha as linhas.
+  const moveView = useRef({ sections, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks });
+  moveView.current = { sections, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks };
+  const mover = useCallback((s: AggSession, step: -1 | 1) => {
+    const { sections, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks } = moveView.current;
+    const ap = useAparencia.getState();
+    const manual = ap.sessionOrder === 'manual';
+    // Passando para a manual, a ordem parte da que está na tela, e o passo vale na lista já sem as seções do topo.
+    const order = manual ? ap.manualOrder : seededOrder(ap.manualOrder, sectionBlocks(sections).flat(2));
+    const view = manual ? sections
+      : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));
+    ap.setManualOrder(movedOrder(order, sectionBlocks(view), pickKey(s.serverId, s.name), step) ?? order);
+    if (!manual) ap.setSessionOrder('manual');
+    haptic.selection();
+  }, []);
   const groupKeys = useMemo(() => (rowOptions.collapse_all && !conversas ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, conversas, sections, modo]);
   const allCollapsed = groupKeys.size > 0 && [...groupKeys].every((k) => recolhidos.has(k));
   // O balão da etiqueta aponta só o primeiro cabeçalho desenhado que abre a etiqueta (grupo `orq` ou só de leitura não abre).
@@ -718,6 +748,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               onWorkReview={proprios.has(item.serverId) && !item.outside ? openReview : undefined}
               onExcluir={excluir}
               onRenomear={setRenomeando}
+              onMove={moveEdges.has(key) ? mover : undefined}
+              canMoveUp={moveEdges.get(key)?.[0]}
+              canMoveDown={moveEdges.get(key)?.[1]}
               onResume={retomar}
               onReopen={proprios.has(item.serverId) ? reopen : undefined}
               onDismiss={proprios.has(item.serverId) ? dismiss : undefined}
