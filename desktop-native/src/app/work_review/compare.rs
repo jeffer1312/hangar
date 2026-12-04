@@ -10,6 +10,12 @@ const CHROME_W: f32 = 34.;
 /// Altura da janela que não é palco: título, faixa, navegação e respiros.
 const CHROME_H: f32 = 200.;
 const MAX_W: f32 = 980.;
+/// Na tela cheia: a margem mínima que o diálogo do kit guarda e a altura medida de título, faixa e navegação.
+const FULL_EDGE: f32 = 16.;
+const FULL_CHROME_H: f32 = 130.;
+
+/// Folga às bordas e altura que não é palco.
+fn margins(full: bool) -> (f32, f32) { if full { (FULL_EDGE, FULL_CHROME_H) } else { (EDGE, CHROME_H) } }
 
 pub(super) struct Pair { pub(super) title: String, pub(super) before: String, pub(super) after: String,
     /// Tamanho declarado pelo conector; sem ele, o da imagem de antes.
@@ -22,6 +28,8 @@ pub(super) struct Compare {
     labels: (String, String),
     /// Comparação de uma decisão: sem navegação entre pares.
     single: bool,
+    /// Palco do tamanho da janela, sem o teto de largura.
+    full: bool,
     /// Posição da divisória, de 0 a 100.
     split: f32,
     slider: Entity<SliderState>,
@@ -30,10 +38,12 @@ pub(super) struct Compare {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Palco que cabe na janela mantendo a proporção da imagem.
-pub(super) fn stage_size(viewport: (f32, f32), image: (f32, f32)) -> (f32, f32) {
-    let w = (MAX_W.min(viewport.0 - EDGE * 2.) - CHROME_W).max(160.);
-    let max_h = (viewport.1 - CHROME_H - EDGE * 2.).max(120.);
+/// Palco que cabe na janela mantendo a proporção da imagem; `full` tira o teto de largura.
+pub(super) fn stage_size(viewport: (f32, f32), image: (f32, f32), full: bool) -> (f32, f32) {
+    let (edge, chrome_h) = margins(full);
+    let room = viewport.0 - edge * 2.;
+    let w = (if full { room } else { MAX_W.min(room) } - CHROME_W).max(160.);
+    let max_h = (viewport.1 - chrome_h - edge * 2.).max(120.);
     let h = w * image.1 / image.0.max(1.);
     if h > max_h { (max_h * image.0 / image.1.max(1.), max_h) } else { (w, h) }
 }
@@ -59,7 +69,14 @@ impl Compare {
             (s.width.0 as f32, s.height.0 as f32)
         })).unwrap_or((16., 9.));
         let viewport = window.viewport_size();
-        stage_size((f32::from(viewport.width), f32::from(viewport.height)), image)
+        stage_size((f32::from(viewport.width), f32::from(viewport.height)), image, self.full)
+    }
+
+    /// O diálogo mede o palco no builder, que só roda quando a raiz redesenha.
+    fn toggle_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.full = !self.full;
+        window.refresh();
+        cx.notify();
     }
 
     fn set_split(&mut self, split: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -131,6 +148,7 @@ impl Render for Compare {
             .child(tag(self.labels.0.clone(), false))
             .child(tag(self.labels.1.clone(), true));
         let n = self.pairs.len();
+        let full_label = tr(if self.full { "video_exit_fullscreen" } else { "video_fullscreen" });
         let nav = (!self.single && n > 1).then(|| div().mt(px(8.)).flex().items_center().gap(px(6.)).text_xs().text_color(theme::muted())
             .child(tr_shared("work_review_position", &[("index", &(self.index + 1).to_string()), ("total", &n.to_string())]))
             .child(div().flex_1())
@@ -142,6 +160,10 @@ impl Render for Compare {
             .flex().flex_col()
             .child(div().flex().items_center().gap_2().mb(px(10.)).text_size(px(13.))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.pairs[self.index].title.clone()))
+                .child(Button::new("work-review-curtain-full").ghost().xsmall()
+                    .icon(if self.full { IconName::Minimize } else { IconName::Maximize })
+                    .tooltip(full_label.clone()).accessibility_label(full_label)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_full(window, cx))))
                 .child(Button::new("work-review-curtain-close").outline().xsmall().label(tr("close"))
                     .on_click(|_, window, cx| window.close_dialog(cx))))
             .child(stage)
@@ -163,13 +185,14 @@ pub(super) fn open(pairs: Vec<Pair>, index: usize, labels: (String, String), sin
         });
         // As imagens chegam no `Hangar`: a cortina redesenha junto.
         let images = cx.observe(&owner, |_, _, cx| cx.notify());
-        Compare { hangar: owner.downgrade(), pairs, index, labels, single, split: 50., slider, focus: cx.focus_handle(), stage: None,
+        Compare { hangar: owner.downgrade(), pairs, index, labels, single, full: false, split: 50., slider, focus: cx.focus_handle(), stage: None,
             _subscriptions: vec![slide, images] }
     });
     let shown = compare.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
-        let (w, h) = shown.update(cx, |compare, cx| compare.stage(window, cx));
-        let top = ((f32::from(window.viewport_size().height) - h - CHROME_H) / 2.).max(EDGE);
+        let ((w, h), full) = shown.update(cx, |compare, cx| (compare.stage(window, cx), compare.full));
+        let (edge, chrome_h) = margins(full);
+        let top = ((f32::from(window.viewport_size().height) - h - chrome_h) / 2.).max(edge);
         dialog.w(px(w + CHROME_W)).margin_top(px(top)).close_button(false).child(shown.clone())
     });
     let focus = compare.read(cx).focus.clone();
@@ -183,10 +206,14 @@ mod tests {
     #[test]
     fn stage_keeps_the_ratio_inside_the_window() {
         // Janela larga: o palco usa os 980 menos a borda do diálogo, e a altura segue 16:9.
-        assert_eq!(stage_size((1600., 1200.), (1600., 900.)), (946., 532.125));
+        assert_eq!(stage_size((1600., 1200.), (1600., 900.), false), (946., 532.125));
         // Janela baixa: a altura manda e a largura encolhe na mesma proporção.
-        let (w, h) = stage_size((1600., 600.), (1600., 900.));
+        let (w, h) = stage_size((1600., 600.), (1600., 900.), false);
         assert!((w - 625.778).abs() < 0.01 && h == 352., "{w}×{h}");
+        // Tela cheia: a largura vai até a margem do diálogo, sem os 980.
+        assert_eq!(stage_size((1600., 1200.), (1600., 900.), true), (1534., 862.875));
+        // Janela baixa em tela cheia: sobra mais altura que no diálogo comum.
+        assert_eq!(stage_size((1524., 742.), (1600., 900.), true).1, 580.);
     }
 
     #[test]

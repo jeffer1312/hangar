@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Modal, Pressable, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Image, type ImageLoadEventData } from 'expo-image';
 import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -29,8 +30,10 @@ const STEP = 0.1;
 export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
   const { theme } = useUnistyles();
   const window = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const item = items[index];
   const [box, setBox] = useState(0);
+  const [full, setFull] = useState(false);
   // A proporção vem da imagem que carregar, com a de antes na frente: item só com depois também tem tamanho.
   const [loaded, setLoaded] = useState<{ before?: number; after?: number }>({});
   const [pct, setPct] = useState(50);
@@ -45,8 +48,10 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
     const { width: w, height: h } = e.source;
     if (w > 0 && h > 0) setLoaded((prev) => (prev[key] === h / w ? prev : { ...prev, [key]: h / w }));
   };
-  // Em pé a largura manda; deitado, a altura da tela limita e a imagem encolhe centrada.
-  const imageWidth = box > 0 ? Math.min(box, (window.height * 0.62) / aspect) : 0;
+  // Em pé a largura manda; deitado, a altura da tela limita e a imagem encolhe centrada. Em tela cheia sobra só o
+  // espaço do título, da dica e da navegação.
+  const maxHeight = full ? window.height - insets.top - insets.bottom - 160 : window.height * 0.62;
+  const imageWidth = box > 0 ? Math.min(box, maxHeight / aspect) : 0;
   useEffect(() => { width.value = imageWidth; }, [imageWidth, width]);
 
   const pan = Gesture.Pan().minDistance(0)
@@ -70,11 +75,15 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
 
   return (
     <Modal visible transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
-      <GestureHandlerRootView style={styles.root}>
+      <GestureHandlerRootView style={[styles.root, full && styles.rootFull]}>
         <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel={m.native_close()} />
-        <View style={styles.card}>
+        <View style={[styles.card, full && [styles.cardFull, { paddingTop: insets.top, paddingBottom: insets.bottom }]]}>
           <View style={styles.top}>
             <Text style={styles.title} accessibilityRole="header">{item.title}</Text>
+            <Pressable onPress={() => { haptic.selection(); setFull((on) => !on); }} style={styles.iconButton} accessibilityRole="button"
+              accessibilityLabel={full ? m.native_video_exit_fullscreen() : m.native_video_fullscreen()}>
+              <Icon name={full ? 'Minimize2' : 'Maximize2'} size={18} color={theme.tokens.text.secondary} />
+            </Pressable>
             <Pressable onPress={onClose} style={styles.iconButton} accessibilityRole="button" accessibilityLabel={m.native_close()}>
               <Icon name="X" size={20} color={theme.tokens.text.secondary} />
             </Pressable>
@@ -124,9 +133,11 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
 
 const styles = StyleSheet.create((theme) => ({
   root: { flex: 1, justifyContent: 'center', padding: theme.base.space[4] },
+  rootFull: { padding: 0 },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: theme.ink.scrim },
   card: { gap: theme.base.space[2], padding: theme.base.space[3], borderRadius: theme.base.radius.md, borderWidth: 1,
     borderColor: theme.tokens.border.default, backgroundColor: theme.tokens.bg.surface },
+  cardFull: { flex: 1, justifyContent: 'center', borderRadius: 0, borderWidth: 0 },
   top: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   title: { flex: 1, ...theme.type.label, color: theme.tokens.text.primary },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
