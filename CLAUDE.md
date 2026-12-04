@@ -728,7 +728,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   do cliente do dono; a faixa aplica a rota de renomear. Sem modelo de organização escolhido, o
   modelo sai do catálogo da conta (padrão marcado; no Codex, o do `config.toml`); vazio registra `rename_suggestion_no_model`.
   Claude e Codex usam a conta da sessão; Kimi, Pi, omp e Antigravity usam a API externa da organização quando
-  ligada, senão a conta Claude padrão e depois a Codex padrão (o consumo cai nelas).
+  ligada e, com ela desligada ou falhando (menos vaga ocupada), a conta Claude padrão e depois a Codex padrão.
   Sugestão `fraca` (pouco contexto) se refaz na próxima mensagem da pessoa; "Outra" (`?again=1`) refaz
   na hora. A vida da sessão é conferida pela mesma fonte da leitura inicial. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#sugestão-de-nome-para-sessão-com-nome-genérico-28102026).

@@ -5292,8 +5292,8 @@ do motor e cobrava outra credencial. Catálogo vazio = sem sugestão, e a causa 
 trava compartilhada da conta enquanto roda. Erro do executor vira 204 e registro no diário
 (`rust.rename_suggestion`). O executor só roda a pedido do dono, por isso o gatilho é do cliente e
 não um trabalho de fundo. Kimi, Pi, omp e Antigravity não têm executor na conta da sessão: usam a API externa
-da organização quando ligada, senão a conta Claude padrão e depois a Codex padrão (decisão de 04/12/2026, em
-"Descrição da sessão no cabeçalho").
+da organização quando ligada e, com ela desligada ou falhando (menos vaga ocupada), a conta Claude padrão e
+depois a Codex padrão (decisão de 04/12/2026, em "Descrição da sessão no cabeçalho").
 
 **Sugestão fraca se refaz (29/10/2026).** O modelo responde o nome e, na segunda linha, `boa` ou
 `fraca` (pedido vago ou curto demais). A fraca grava `rename_weak_at` (quantos pedidos a conversa
@@ -6798,8 +6798,8 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   `boa` grava pelo mesmo caminho. O desktop pede ao abrir a conversa e a cada pedido novo, até 3 tentativas por
   vida da sessão; o Expo ainda não pede. Todo `PUT` (escrever ou apagar) marca `description_auto_done`, e o
   automático nunca sobrescreve nem volta depois disso. Executor: Claude e Codex usam a conta da sessão; Kimi,
-  Pi, omp e Antigravity usam a API externa da organização quando ligada, senão a conta Claude padrão e depois a
-  Codex padrão, com o consumo nelas. Os pedidos automáticos usam no máximo 2 das vagas do ditado.
+  Pi, omp e Antigravity usam a API externa da organização quando ligada e, com ela desligada ou falhando (menos
+  vaga ocupada, que encerra a tentativa), a conta Claude padrão e depois a Codex padrão, com o consumo nelas. Os pedidos automáticos usam no máximo 2 das vagas do ditado.
   **Por quê:** a descrição só nascia da sugestão de nome aceita, e sessões já nomeadas (PM, branch) ou com a
   sugestão recusada ficavam sem ela. O dono decidiu preencher sozinho e respeitar só o que ele escreveu ou
   apagou, e aceitou mandar a conversa dos agentes sem executor próprio à conta Claude ou Codex padrão, porque

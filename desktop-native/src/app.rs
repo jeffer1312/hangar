@@ -2844,10 +2844,7 @@ impl Hangar {
                         self.discover_plan();
                         // A primeira conta de subagentes espera a conversa chegar, como o `aoAquecer` do web.
                         if first || replaced { self.restart_subagent_count(cx); }
-                        if first || replaced {
-                            let rename_dispatched = if first { self.request_rename_suggestion() } else { false };
-                            self.request_auto_description(rename_dispatched);
-                        }
+                        if first || replaced { self.request_name_and_description(first); }
                         // Primeira página cheia: a janela inteira vem por baixo, sem aviso de carregando e sem o
                         // "Carregar anteriores" de uma janela que já está crescendo.
                         if first && limit < HISTORY_PAGE && self.has_older {
@@ -3660,8 +3657,7 @@ impl Hangar {
                 let asked = event.kind == "user_msg" && !event.queued();
                 self.chat.apply(event);
                 if asked && self.history_installed {
-                    let rename_dispatched = self.request_rename_suggestion();
-                    self.request_auto_description(rename_dispatched);
+                    self.request_name_and_description(true);
                 }
                 if self.chat.preview.text.is_empty() {
                     self.cancel_preview_drop();

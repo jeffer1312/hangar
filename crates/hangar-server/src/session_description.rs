@@ -288,18 +288,25 @@ fn quiet_auto(st: &AppState, name: &str, code: &str) -> Response {
 /// terminada na palavra "fraca" nem promover resposta sem veredito reconhecido).
 fn parse_auto_reply(output: &str) -> Option<(bool, String)> {
     let lines: Vec<&str> = output.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let at = lines.iter().position(|l| is_standalone_verdict(l))?;
-    let weak = standalone_verdict(lines[at])?;
-    // A frase vem depois do veredito; sem nada depois, é a ordem invertida e vale a linha logo antes dele.
-    // Assim um preâmbulo do modelo antes do veredito nunca vira a descrição.
-    let raw_line = lines[at + 1..].iter().copied().find(|l| !is_standalone_verdict(l))
-        .or_else(|| at.checked_sub(1).map(|i| lines[i]).filter(|l| !l.ends_with(':')))?;
+    let mut verdicts = lines.iter().enumerate().filter_map(|(i, l)| standalone_verdict(l).map(|weak| (i, weak)));
+    let (at, weak) = verdicts.next()?;
+    if verdicts.next().is_some() { return None; }
+    // A frase vem depois do veredito. Na ordem invertida só vale a linha com rótulo: sem ele, um preâmbulo do
+    // modelo ("Aqui está o resultado.") viraria a descrição para sempre.
+    let raw_line = match lines.get(at + 1) {
+        Some(line) => *line,
+        None => {
+            let before = *lines.get(at.checked_sub(1)?)?;
+            if strip_description_label(before).len() == before.len() { return None; }
+            before
+        }
+    };
     let stripped = strip_description_label(raw_line).trim().trim_matches(['`', '"', '\'', '*']);
     let fitted = hangar_session_open_policy::fit_description_suggestion(stripped)?;
     Some((weak, fitted))
 }
 
-fn standalone_verdict(line: &str) -> Option<bool> {
+pub(crate) fn standalone_verdict(line: &str) -> Option<bool> {
     let words: Vec<String> = line
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -312,10 +319,6 @@ fn standalone_verdict(line: &str) -> Option<bool> {
         [label, value] if matches!(label.as_str(), "qualidade" | "veredito") && value == "boa" => Some(false),
         _ => None,
     }
-}
-
-fn is_standalone_verdict(line: &str) -> bool {
-    standalone_verdict(line).is_some()
 }
 
 fn strip_description_label(line: &str) -> &str {
@@ -448,9 +451,11 @@ mod tests {
         assert_eq!(parse_auto_reply("boa\nCorrige a autenticação da API."), Some((false, "Corrige a autenticação da API.".into())));
         assert_eq!(parse_auto_reply("fraca\nSaudação inicial."), Some((true, "Saudação inicial.".into())));
         assert_eq!(parse_auto_reply("`Boa`\nDescrição: \"Ajusta o rodapé do app\""), Some((false, "Ajusta o rodapé do app".into())));
-        assert_eq!(parse_auto_reply("Corrige o login\nboa"), Some((false, "Corrige o login".into())));
-        assert_eq!(parse_auto_reply("Corrige a validação fraca\nboa"), Some((false, "Corrige a validação fraca".into())));
-        assert_eq!(parse_auto_reply("Corrige a validação fraca do login\nfraca"), Some((true, "Corrige a validação fraca do login".into())));
+        assert_eq!(parse_auto_reply("Descrição: Corrige o login\nboa"), Some((false, "Corrige o login".into())));
+        assert_eq!(parse_auto_reply("Descrição: Corrige a validação fraca\nboa"), Some((false, "Corrige a validação fraca".into())));
+        assert_eq!(parse_auto_reply("Descrição: Corrige a validação fraca do login\nfraca"), Some((true, "Corrige a validação fraca do login".into())));
+        assert_eq!(parse_auto_reply("Aqui está o resultado.\nboa"), None, "ordem invertida sem rótulo não vira descrição");
+        assert_eq!(parse_auto_reply("boa\nfraca\nSaudação inicial."), None, "vereditos contraditórios");
         assert_eq!(parse_auto_reply("Descrição sem veredito explícito"), None, "ausência de veredito nunca vira forte");
         assert_eq!(parse_auto_reply("Aqui está:\nboa\nCorrige o login do app"), Some((false, "Corrige o login do app".into())), "preâmbulo não vira descrição");
         assert_eq!(parse_auto_reply("Aqui está:\nboa"), None, "preâmbulo sem frase não vira descrição");

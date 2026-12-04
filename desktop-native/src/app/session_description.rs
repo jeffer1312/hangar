@@ -25,22 +25,19 @@ pub(super) struct SessionDescription {
     auto_asked: HashMap<super::rename_suggest::Life, (usize, usize)>,
 }
 
-/// Decide se vale disparar `POST /sessions/{name}/description` agora: só sessão editável sem descrição,
-/// quando `rename-suggestion` não acabou de sair nesta rodada, com pedido novo e até o limite de tentativas.
-fn should_request_auto(
-    editable: bool,
-    read_only: bool,
-    has_description: bool,
-    rename_dispatched: bool,
-    asked: usize,
-    previous: Option<(usize, usize)>,
-) -> bool {
+/// Decide se vale disparar `POST /sessions/{name}/description` agora: só sessão editável sem descrição, uma vez por
+/// abertura e de novo com pedido novo, até o limite de tentativas. Sem pedido na página carregada também tenta: o
+/// servidor lê a conversa inteira e responde 204 sem chamar o modelo quando não há pedido.
+fn should_request_auto(editable: bool, read_only: bool, has_description: bool, asked: usize, previous: Option<(usize, usize)>) -> bool {
     editable
         && !read_only
         && !has_description
-        && !rename_dispatched
-        && asked > 0
         && previous.is_none_or(|(last_asked, attempts)| attempts < AUTO_MAX_ATTEMPTS && asked > last_asked)
+}
+
+/// O pedido de preenchimento automático, depois do de nome quando os dois saem juntos.
+pub(super) async fn post_auto_description(api: &Api, name: &str) {
+    let _ = api.server_send(reqwest::Method::POST, &["sessions", name, "description"], None, 120).await;
 }
 
 /// O que o servidor grava: sem espaço nas pontas e cada trecho de espaços (quebra de linha também) virando um só; vazio
@@ -198,25 +195,33 @@ impl Hangar {
         self.write(new.clone(), Write::Description(text), cx);
     }
 
-    /// Pede ao servidor o preenchimento automático da descrição quando a sessão ainda não tem uma (inclusive
-    /// já nomeadas e em qualquer harness). 204 e falha ficam calados.
-    pub(super) fn request_auto_description(&mut self, rename_dispatched: bool) {
-        let Some(target) = self.selected_target() else { return };
-        let Some((can_edit, read_only, row_desc)) = self.target_session(&target).map(|s| (
+    /// Marca a tentativa e devolve o pedido de preenchimento automático da descrição quando a sessão ainda não tem uma
+    /// (inclusive já nomeadas e em qualquer harness).
+    pub(super) fn auto_description_due(&mut self) -> Option<(Api, String)> {
+        let target = self.selected_target()?;
+        let (can_edit, read_only, row_desc) = self.target_session(&target).map(|s| (
             editable(s), s.read_only(), s.description.clone(),
-        )) else { return };
+        ))?;
         let life = self.rename_life(&target);
-        if life.1.is_none() { return; }
+        life.1.as_ref()?;
         let asked = self.chat.events.iter().filter(|event| event.kind == "user_msg" && !event.queued()).count();
         let has_description = self.current_description(&target, row_desc.as_deref()).and_then(|d| normalize(&d)).is_some();
         let previous = self.session_description.auto_asked.get(&life).copied();
-        if !should_request_auto(can_edit, read_only, has_description, rename_dispatched, asked, previous) { return; }
-        let Some(api) = self.machine_api(&target.server) else { return };
+        if !should_request_auto(can_edit, read_only, has_description, asked, previous) { return None; }
+        let api = self.machine_api(&target.server)?;
         let attempts = previous.map_or(0, |(_, count)| count) + 1;
         self.session_description.auto_asked.insert(life, (asked, attempts));
-        self.runtime.spawn(async move {
-            let _ = api.server_send(reqwest::Method::POST, &["sessions", target.name.as_str(), "description"], None, 120).await;
-        });
+        Some((api, target.name))
+    }
+
+    /// Pede o nome (quando é a vez dele) e a descrição automática; os dois juntos saem em sequência, o nome primeiro,
+    /// e a descrição só roda se o nome não a tiver gravado (o servidor confere). 204 e falha ficam calados.
+    pub(super) fn request_name_and_description(&mut self, ask_name: bool) {
+        let describe = self.auto_description_due();
+        let describe = if ask_name { self.request_rename_suggestion(describe) } else { describe };
+        if let Some((api, name)) = describe {
+            self.runtime.spawn(async move { post_auto_description(&api, &name).await });
+        }
     }
 }
 
@@ -263,15 +268,14 @@ mod tests {
 
     #[test]
     fn auto_description_triggers_once_per_new_request_up_to_the_cap() {
-        assert!(should_request_auto(true, false, false, false, 1, None));
-        assert!(should_request_auto(true, false, false, false, 12, None), "sessão já em andamento com muitos pedidos ainda tenta");
-        assert!(!should_request_auto(true, false, false, false, 0, None), "sem pedido ainda");
-        assert!(!should_request_auto(true, false, true, false, 1, None), "já tem descrição");
-        assert!(!should_request_auto(true, false, false, true, 1, None), "rename-suggestion saiu nesta rodada");
-        assert!(!should_request_auto(false, false, false, false, 1, None), "não editável");
-        assert!(!should_request_auto(true, true, false, false, 1, None), "somente leitura");
-        assert!(!should_request_auto(true, false, false, false, 12, Some((12, 1))), "mesma quantidade de pedidos");
-        assert!(should_request_auto(true, false, false, false, 13, Some((12, 1))), "novo pedido tenta de novo se a anterior foi fraca");
-        assert!(!should_request_auto(true, false, false, false, 14, Some((13, AUTO_MAX_ATTEMPTS))), "passou do teto de tentativas");
+        assert!(should_request_auto(true, false, false, 1, None));
+        assert!(should_request_auto(true, false, false, 12, None), "sessão já em andamento com muitos pedidos ainda tenta");
+        assert!(should_request_auto(true, false, false, 0, None), "pedido fora da página carregada: o servidor lê a conversa");
+        assert!(!should_request_auto(true, false, true, 1, None), "já tem descrição");
+        assert!(!should_request_auto(false, false, false, 1, None), "não editável");
+        assert!(!should_request_auto(true, true, false, 1, None), "somente leitura");
+        assert!(!should_request_auto(true, false, false, 12, Some((12, 1))), "mesma quantidade de pedidos");
+        assert!(should_request_auto(true, false, false, 13, Some((12, 1))), "novo pedido tenta de novo se a anterior foi fraca");
+        assert!(!should_request_auto(true, false, false, 14, Some((13, AUTO_MAX_ATTEMPTS))), "passou do teto de tentativas");
     }
 }

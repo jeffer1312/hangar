@@ -105,9 +105,10 @@ fn weak_reply(output: &str) -> bool {
     after_name(output).find_map(verdict).unwrap_or(false)
 }
 
-/// O modelo confirmou explicitamente contexto forte (`boa`) depois do nome.
+/// O modelo confirmou contexto forte com um único `boa` em linha própria depois do nome; "Não é boa" não conta.
 fn strong_reply(output: &str) -> bool {
-    after_name(output).find_map(verdict) == Some(false)
+    let mut verdicts = after_name(output).filter_map(crate::session_description::standalone_verdict);
+    verdicts.next() == Some(false) && verdicts.next().is_none()
 }
 
 /// A descrição sugerida: a primeira linha depois do nome que não é o veredito, sem rótulo nem aspas e no
@@ -392,7 +393,7 @@ async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
     let (home, stored, weak_at) = (t.home, suggestion.clone(), weak.then_some(requests.count));
     let written = blocking(move || store(&home, &key, &stored, weak_at, described.as_deref())).await;
     match written {
-        Ok(Some(description)) => {
+        Ok(Some((suggestion, weak, description))) => {
             st.list.invalidate();
             suggestion_body(&suggestion, weak, description.as_deref())
         }
@@ -402,8 +403,9 @@ async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
 }
 
 /// Grava relendo o registro na hora: recusada ou renomeada enquanto o executor rodava, fica como está
-/// (`None`). A descrição sugerida só fica para a sessão ainda sem descrição nem decisão manual; `Some` traz a que ficou.
-fn store(home: &Path, key: &str, suggestion: &str, weak_at: Option<u32>, description: Option<&str>) -> io::Result<Option<Option<String>>> {
+/// (`None`). A descrição sugerida só fica para a sessão ainda sem descrição nem decisão manual; `Some` traz nome, força e
+/// descrição do registro como ficou, os mesmos que entram no índice.
+fn store(home: &Path, key: &str, suggestion: &str, weak_at: Option<u32>, description: Option<&str>) -> io::Result<Option<(String, bool, Option<String>)>> {
     let Some(mut spec) = read_spec(home, key)? else { return Ok(None) };
     if spec.rename_dismissed || spec.name_auto == Some(false) { return Ok(None); }
     let description = description.filter(|_| spec.description.is_none() && !spec.description_auto_done).map(str::to_owned);
@@ -415,15 +417,16 @@ fn store(home: &Path, key: &str, suggestion: &str, weak_at: Option<u32>, descrip
             open.remove(key);
             return Ok(None);
         };
-        if current.rename_dismissed || current.name_auto == Some(false) {
+        let Some(name) = current.rename_suggestion.clone().filter(|_| !current.rename_dismissed && current.name_auto != Some(false)) else {
             open.remove(key);
             return Ok(None);
-        }
+        };
+        let weak = current.rename_weak_at.is_some();
         let persisted = current
             .description_suggestion
             .filter(|_| current.description.is_none() && !current.description_auto_done);
-        open.insert(key.to_owned(), (suggestion.to_owned(), weak_at.is_some(), persisted.clone()));
-        Ok(Some(persisted))
+        open.insert(key.to_owned(), (name.clone(), weak, persisted.clone()));
+        Ok(Some((name, weak, persisted)))
     })
 }
 
@@ -724,18 +727,18 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let generic = spec(Some(true));
         record::write(home.path(), &generic).unwrap();
-        assert_eq!(store(home.path(), &generic.key, "login", None, Some("Ajusta o login")).unwrap(), Some(Some("Ajusta o login".into())));
+        assert_eq!(store(home.path(), &generic.key, "login", None, Some("Ajusta o login")).unwrap(), Some(("login".into(), false, Some("Ajusta o login".into()))));
         assert_eq!(record::read(home.path(), &generic.key).unwrap().unwrap().description_suggestion.as_deref(), Some("Ajusta o login"));
         let described = SessionSpec { key: "e".repeat(32), description: Some("Já descrita".into()), ..spec(Some(true)) };
         record::write(home.path(), &described).unwrap();
-        assert_eq!(store(home.path(), &described.key, "login", None, Some("Outra")).unwrap(), Some(None));
+        assert_eq!(store(home.path(), &described.key, "login", None, Some("Outra")).unwrap(), Some(("login".into(), false, None)));
         assert_eq!(record::read(home.path(), &described.key).unwrap().unwrap().description_suggestion, None);
         // Limpeza manual da descrição apaga `description_suggestion` no disco e impede `store` de ressuscitá-la.
         record::write_description(home.path(), &generic.key, None).unwrap();
         clear_description_suggestion(home.path(), &generic.key);
         let after_clear = record::read(home.path(), &generic.key).unwrap().unwrap();
         assert_eq!((after_clear.description, after_clear.description_suggestion, after_clear.description_auto_done), (None, None, true));
-        assert_eq!(store(home.path(), &generic.key, "login-2", None, Some("Tenta voltar")).unwrap(), Some(None));
+        assert_eq!(store(home.path(), &generic.key, "login-2", None, Some("Tenta voltar")).unwrap(), Some(("login-2".into(), false, None)));
         assert_eq!(record::read(home.path(), &generic.key).unwrap().unwrap().description_suggestion, None);
     }
 
