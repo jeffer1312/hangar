@@ -347,7 +347,7 @@ pub async fn message(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
         }
     }
     if provider == "codex" {
-        let Some(parent) = codex::parent_thread_id(&jsonl) else {
+        let Some(parent) = codex::parent_thread(&jsonl).ok().flatten() else {
             return refusal(StatusCode::CONFLICT, STALE_BINDING, "a conversa Codex não pôde ser conferida", &headers);
         };
         let Some(runtime) = st.state.runtime.get() else {
