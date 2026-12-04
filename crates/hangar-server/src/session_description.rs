@@ -278,7 +278,7 @@ async fn generate_and_store_auto(st: &AppState, home: &Path, key: &str, name: &s
     let Some(current) = current_rows.iter().find(|r| r.name == name) else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    if !crate::dictation::rename_suggestion::same_life(row, current) {
+    if !crate::dictation::rename_suggestion::same_life(row, current) || row.jsonl != current.jsonl {
         return StatusCode::NO_CONTENT.into_response();
     }
     let Some((false, description)) = parse_auto_reply(&output) else {
@@ -306,19 +306,41 @@ fn quiet_auto(st: &AppState, name: &str, code: &str) -> Response {
 }
 
 /// Extrai `(fraca, descrição)` da resposta de duas linhas do preenchimento automático.
+/// Exige veredito explícito (`boa` ou `fraca`) em linha própria (sem confundir uma frase normal
+/// terminada na palavra "fraca" nem promover resposta sem veredito reconhecido).
 fn parse_auto_reply(output: &str) -> Option<(bool, String)> {
-    let mut lines = output.lines().map(str::trim).filter(|l| !l.is_empty());
-    let first = lines.next()?;
-    let (weak, raw_line) = match crate::dictation::rename_suggestion::verdict(first) {
-        Some(weak) => (weak, lines.find(|l| crate::dictation::rename_suggestion::verdict(l).is_none())?),
-        None => {
-            let weak = lines.find_map(crate::dictation::rename_suggestion::verdict).unwrap_or(false);
-            (weak, first)
-        }
+    let lines: Vec<&str> = output.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let (first, rest) = lines.split_first()?;
+    let (weak, raw_line) = if let Some(weak) = standalone_verdict(first) {
+        let text = rest.iter().copied().find(|l| !is_standalone_verdict(l))?;
+        (weak, text)
+    } else {
+        // Ordem invertida (descrição na 1.ª linha, veredito explícito numa linha própria depois).
+        let weak = rest.iter().copied().find_map(standalone_verdict)?;
+        (weak, *first)
     };
     let stripped = strip_description_label(raw_line).trim().trim_matches(['`', '"', '\'', '*']);
     let fitted = hangar_session_open_policy::fit_description_suggestion(stripped)?;
     Some((weak, fitted))
+}
+
+fn standalone_verdict(line: &str) -> Option<bool> {
+    let words: Vec<String> = line
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    match words.as_slice() {
+        [single] if single == "fraca" => Some(true),
+        [single] if single == "boa" => Some(false),
+        [label, value] if matches!(label.as_str(), "qualidade" | "veredito") && value == "fraca" => Some(true),
+        [label, value] if matches!(label.as_str(), "qualidade" | "veredito") && value == "boa" => Some(false),
+        _ => None,
+    }
+}
+
+fn is_standalone_verdict(line: &str) -> bool {
+    standalone_verdict(line).is_some()
 }
 
 fn strip_description_label(line: &str) -> &str {
@@ -452,7 +474,9 @@ mod tests {
         assert_eq!(parse_auto_reply("fraca\nSaudação inicial."), Some((true, "Saudação inicial.".into())));
         assert_eq!(parse_auto_reply("`Boa`\nDescrição: \"Ajusta o rodapé do app\""), Some((false, "Ajusta o rodapé do app".into())));
         assert_eq!(parse_auto_reply("Corrige o login\nboa"), Some((false, "Corrige o login".into())));
+        assert_eq!(parse_auto_reply("Corrige a validação fraca\nboa"), Some((false, "Corrige a validação fraca".into())));
         assert_eq!(parse_auto_reply("Corrige a validação fraca do login\nfraca"), Some((true, "Corrige a validação fraca do login".into())));
+        assert_eq!(parse_auto_reply("Descrição sem veredito explícito"), None, "ausência de veredito nunca vira forte");
         assert_eq!(parse_auto_reply("boa"), None);
         assert_eq!(parse_auto_reply(""), None);
     }

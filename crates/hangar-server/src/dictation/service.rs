@@ -1,5 +1,12 @@
+use std::sync::{Arc, LazyLock};
+
 use super::{guards, model::*, prompts};
 use serde_json::{Value, json};
+
+/// Limita chamadas automáticas em segundo plano (nome/descrição) a no máximo 2 vagas simultâneas
+/// para nunca esgotar as 4 vagas de `dictation_slots` reservadas à organização interativa.
+static BACKGROUND_EXTERNAL_SLOTS: LazyLock<Arc<tokio::sync::Semaphore>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 
 pub async fn organize(
     state: &crate::routes::AppState,
@@ -144,6 +151,10 @@ pub(crate) async fn run_external_prompt(
     } else {
         config.llm_model.trim()
     };
+    let _bg_slot = BACKGROUND_EXTERNAL_SLOTS
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "dictation_busy")?;
     let deadline = tokio::time::Instant::now() + timeout;
     send_external_chat(state, config, endpoint, key, model, system_prompt, input, deadline)
         .await
@@ -229,6 +240,7 @@ async fn read_limited_body(
         let chunk = match tokio::time::timeout_at(deadline, response.chunk()).await {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => return Ok(buf),
+            Ok(Err(error)) if error.is_timeout() => return Err(("dictation_organization_timeout", None)),
             Ok(Err(_)) => return Err(("dictation_api_unreachable", Some(status))),
             Err(_) => return Err(("dictation_organization_timeout", None)),
         };
@@ -240,25 +252,25 @@ async fn read_limited_body(
 }
 
 fn external_failed(original: OrganizationResult, code: &str, status: Option<u16>) -> OrganizationResult {
-    if code == "dictation_busy" {
-        return original.failed(code, super::harness::detail(code));
+    match code {
+        "dictation_busy" | "dictation_organization_timeout" => original.failed(code, super::harness::detail(code)),
+        "dictation_organization_failed" => original.failed(
+            code,
+            "Não foi possível iniciar a organização; foi mantida a transcrição original.",
+        ),
+        _ => {
+            // Só a causa e o status vão ao diário: nunca a chave nem a transcrição.
+            tracing::warn!(code, status, "API externa de organização do ditado falhou");
+            let detail = match code {
+                "dictation_api_auth_rejected" => "A API de organização recusou a chave configurada; foi mantida a transcrição original.",
+                "dictation_api_rate_limited" => "A API de organização atingiu o limite de uso; foi mantida a transcrição original.",
+                "dictation_api_unavailable" => "A API de organização respondeu com erro; foi mantida a transcrição original.",
+                "dictation_api_unreachable" => "Não foi possível conectar à API de organização; foi mantida a transcrição original.",
+                _ => "A API de organização não devolveu texto válido; foi mantida a transcrição original.",
+            };
+            original.failed(code, detail)
+        }
     }
-    if code == "dictation_organization_timeout" {
-        return original.failed(code, super::harness::detail(code));
-    }
-    if code == "dictation_organization_failed" {
-        return original.failed(code, "Não foi possível iniciar a organização; foi mantida a transcrição original.");
-    }
-    // Só a causa e o status vão ao diário: nunca a chave nem a transcrição.
-    tracing::warn!(code, status, "API externa de organização do ditado falhou");
-    let detail = match code {
-        "dictation_api_auth_rejected" => "A API de organização recusou a chave configurada; foi mantida a transcrição original.",
-        "dictation_api_rate_limited" => "A API de organização atingiu o limite de uso; foi mantida a transcrição original.",
-        "dictation_api_unavailable" => "A API de organização respondeu com erro; foi mantida a transcrição original.",
-        "dictation_api_unreachable" => "Não foi possível conectar à API de organização; foi mantida a transcrição original.",
-        _ => "A API de organização não devolveu texto válido; foi mantida a transcrição original.",
-    };
-    original.failed(code, detail)
 }
 
 /// Sem ordem, o OpenRouter escolhe o provedor pelo preço e cai em quem leva 10x mais. Sufixo no modelo

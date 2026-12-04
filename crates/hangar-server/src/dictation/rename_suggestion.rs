@@ -104,6 +104,11 @@ fn weak_reply(output: &str) -> bool {
     after_name(output).find_map(verdict).unwrap_or(false)
 }
 
+/// O modelo confirmou explicitamente contexto forte (`boa`) depois do nome.
+fn strong_reply(output: &str) -> bool {
+    after_name(output).find_map(verdict) == Some(false)
+}
+
 /// A descrição sugerida: a primeira linha depois do nome que não é o veredito, sem rótulo nem aspas e no
 /// teto. A resposta só com nome e veredito (o formato antigo) fica sem descrição.
 fn description_reply(output: &str) -> Option<String> {
@@ -310,6 +315,19 @@ fn suggestion_body(suggestion: &str, weak: bool, description: Option<&str>) -> R
 /// Guardada e boa volta como está; fraca se refaz quando a conversa ganhou pedido depois dela.
 async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
     let t = match target(st, name).await { Ok(t) => t, Err(response) => return response };
+    let cwd = t.spec.as_ref().map(|s| s.cwd.as_str()).or(t.row.cwd.as_deref()).unwrap_or_default();
+    if !is_generic(t.spec.as_ref(), name, cwd) {
+        return refuse(StatusCode::CONFLICT, "erro_nome_nao_generico", "a sessão já tem um nome dado por alguém");
+    }
+    // Sem registro não há onde guardar a sugestão nem o "agora não".
+    let (Some(key), Some(spec)) = (t.key, t.spec) else { return quiet(st, name, "rename_suggestion_no_spec") };
+    if spec.rename_dismissed {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    // A boa guardada não depende da conversa nem da configuração: volta sem reler o transcript.
+    if let (Some(suggestion), None, false) = (&spec.rename_suggestion, spec.rename_weak_at, again) {
+        return suggestion_body(suggestion, false, spec.description_suggestion.as_deref().filter(|_| spec.description.is_none()));
+    }
     let config = match super::routes::configuration(st).await {
         Ok(config) => config,
         Err(()) => return if again {
@@ -321,19 +339,6 @@ async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
     };
     if !has_light_executor(st, &t.row.provider, &config).await {
         return StatusCode::NO_CONTENT.into_response();
-    }
-    let cwd = t.spec.as_ref().map(|s| s.cwd.as_str()).or(t.row.cwd.as_deref()).unwrap_or_default();
-    if !is_generic(t.spec.as_ref(), name, cwd) {
-        return refuse(StatusCode::CONFLICT, "erro_nome_nao_generico", "a sessão já tem um nome dado por alguém");
-    }
-    // Sem registro não há onde guardar a sugestão nem o "agora não".
-    let (Some(key), Some(spec)) = (t.key, t.spec) else { return quiet(st, name, "rename_suggestion_no_spec") };
-    if spec.rename_dismissed {
-        return StatusCode::NO_CONTENT.into_response();
-    }
-    // A boa guardada não depende da conversa: volta sem reler o transcript.
-    if let (Some(suggestion), None, false) = (&spec.rename_suggestion, spec.rename_weak_at, again) {
-        return suggestion_body(suggestion, false, spec.description_suggestion.as_deref().filter(|_| spec.description.is_none()));
     }
     // O pedido automático falha calado; o "Outra" foi um clique, e a falha dele aparece.
     let failed = |code: &'static str| if again {
@@ -357,20 +362,19 @@ async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
     }
     let previous = spec.rename_suggestion.as_deref();
     let generated = match generate(st, &t.row, &config, &requests, previous).await {
-        Ok(generated) => generated.and_then(|(s, weak, description)| free(&s, &t.taken).map(|s| (s, weak, description))),
+        Ok(generated) => generated.and_then(|(s, weak, strong, description)| free(&s, &t.taken).map(|s| (s, weak, strong, description))),
         Err(code) => return failed(code),
     };
-    let Some((suggestion, weak, description)) = generated.filter(|(s, _, _)| !again || Some(s.as_str()) != previous) else {
+    let Some((suggestion, weak, strong, description)) = generated.filter(|(s, _, _, _)| !again || Some(s.as_str()) != previous) else {
         return if again {
             refuse(StatusCode::CONFLICT, "rename_suggestion_same", "o modelo não achou outro nome para esta conversa")
         } else {
             StatusCode::NO_CONTENT.into_response()
         };
     };
-    // Quando a sugestão já tem contexto bom, preenche a descrição da sessão automaticamente antes de
-    // gravar a sugestão de nome, evitando gravação dupla de `description_suggestion` em disco e em `OPEN`.
+    // Só grava a descrição automaticamente quando o modelo confirmar explicitamente veredito `boa`.
     let mut described = description;
-    if !weak && let Some(text) = described.clone() {
+    if strong && let Some(text) = described.clone() {
         let (home_auto, key_auto) = (t.home.clone(), key.clone());
         match blocking(move || crate::session_description::store_auto(&home_auto, &key_auto, &text)).await {
             Ok(true) => {
@@ -402,10 +406,12 @@ fn store(home: &Path, key: &str, suggestion: &str, weak_at: Option<u32>, descrip
     let Some(mut spec) = read_spec(home, key)? else { return Ok(None) };
     if spec.rename_dismissed || spec.name_auto == Some(false) { return Ok(None); }
     let description = description.filter(|_| spec.description.is_none() && !spec.description_auto_done).map(str::to_owned);
-    (spec.rename_suggestion, spec.rename_weak_at, spec.description_suggestion) = (Some(suggestion.to_owned()), weak_at, description.clone());
+    (spec.rename_suggestion, spec.rename_weak_at, spec.description_suggestion) = (Some(suggestion.to_owned()), weak_at, description);
     record::write(home, &spec)?;
-    with_open(home, |open| open.insert(key.to_owned(), (suggestion.to_owned(), weak_at.is_some(), description.clone())));
-    Ok(Some(description))
+    // Relê o que `record::write` preservou/limpou sob `WRITING` para manter `OPEN` e a resposta fiéis ao disco.
+    let persisted = read_spec(home, key)?.and_then(|s| s.description_suggestion);
+    with_open(home, |open| open.insert(key.to_owned(), (suggestion.to_owned(), weak_at.is_some(), persisted.clone())));
+    Ok(Some(persisted))
 }
 
 /// Só Claude e Codex têm executor próprio na conta da sessão; os outros usam a API externa de
@@ -544,7 +550,7 @@ async fn generate(
     config: &super::model::OrganizationConfig,
     requests: &Requests,
     previous: Option<&str>,
-) -> Result<Option<(String, bool, Option<String>)>, &'static str> {
+) -> Result<Option<(String, bool, bool, Option<String>)>, &'static str> {
     let name = row.name.as_str();
     let input = prompt_input(row.branch.as_deref(), requests, previous);
     let output = run_light_prompt(st, row, config, PROMPT, &input, TIMEOUT).await?;
@@ -556,7 +562,7 @@ async fn generate(
         return Err("dictation_target_changed");
     }
     let suggestion = clean_suggestion(&output);
-    Ok((!suggestion.is_empty() && suggestion != name).then(|| (suggestion, weak_reply(&output), description_reply(&output))))
+    Ok((!suggestion.is_empty() && suggestion != name).then(|| (suggestion, weak_reply(&output), strong_reply(&output), description_reply(&output))))
 }
 
 async fn dismiss(st: &AppState, name: &str) -> Response {

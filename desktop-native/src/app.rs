@@ -2837,8 +2837,8 @@ impl Hangar {
                         self.discover_plan();
                         // A primeira conta de subagentes espera a conversa chegar, como o `aoAquecer` do web.
                         if first || replaced { self.restart_subagent_count(cx); }
-                        if first {
-                            let rename_dispatched = self.request_rename_suggestion();
+                        if first || replaced {
+                            let rename_dispatched = if first { self.request_rename_suggestion() } else { false };
                             self.request_auto_description(rename_dispatched);
                         }
                         // Primeira página cheia: a janela inteira vem por baixo, sem aviso de carregando e sem o

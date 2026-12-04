@@ -376,7 +376,7 @@ mod tests {
         let after = read(home.path(), &stale.key).unwrap().unwrap();
         assert_eq!((after.description.as_deref(), after.model.as_deref()), (Some("Tela de login"), Some("opus")));
         let live = claude_live(home.path(), &meta, "chat").unwrap();
-        assert_eq!((live.description.as_deref(), live.description_suggestion.as_deref()), (Some("Tela de login"), Some("sugerida")));
+        assert_eq!((live.description.as_deref(), live.description_suggestion.as_deref()), (Some("Tela de login"), None));
         assert!(write_description(home.path(), &stale.key, None).unwrap());
         assert_eq!(read(home.path(), &stale.key).unwrap().unwrap().description, None, "vazio apaga");
         assert!(!write_description(home.path(), &"d".repeat(32), Some("x")).unwrap(), "sem registro");
