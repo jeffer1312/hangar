@@ -141,10 +141,25 @@ async fn proxy_usage(env: &crate::accounts::environment::AccountEnvironment, bin
     let key = proxy::management_key(env).ok_or("cliproxy-sem-gerenciamento")?;
     if login::rejected(&key) { return Err("cliproxy-gerenciamento-recusado".into()); }
     let (name, account_id) = proxy::quota_identity(env, binding).map_err(|_| "cliproxy-credencial-indisponivel")?;
-    let port = base.port_or_known_default().ok_or("cliproxy-config-invalido")?;
-    let loopback = [std::net::SocketAddr::from(([127, 0, 0, 1], port)), std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port))];
-    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs("localhost", &loopback).timeout(Duration::from_secs(5)).build().map_err(|_| "sem-resposta")?;
+    let _port = base.port_or_known_default().ok_or("cliproxy-config-invalido")?;
+    // Porta 0 preserva a porta da URL (ou o padrão do esquema), permitindo compartilhar o cliente.
+    static PROXY_CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> = std::sync::OnceLock::new();
+    let client = PROXY_CLIENT
+        .get_or_init(|| {
+            let loopback = [
+                std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
+                std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+            ];
+            crate::http_client()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve_to_addrs("localhost", &loopback)
+                .timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|_| ())
+        })
+        .as_ref()
+        .map_err(|()| "sem-resposta")?;
     let mut credentials = base;
     credentials.set_path("/v8/management/credentials");
     credentials.query_pairs_mut().append_pair("name", &name);

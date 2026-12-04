@@ -491,7 +491,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
             fresh: request.placed && !guest, origin: None }),
         creator: request.creator.clone(), created_at: facts.now(), conversation: None,
         name_auto: Some(name_auto), rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
-        description: None, description_suggestion: None,
+        description: None, description_suggestion: None, description_auto_done: false,
         hooks_off: request.disable_hooks, auto_continue_off: false,
     };
     // Nascer já no plano sem terminal deixaria a sessão sem modo de base. O ilegível vale bypass, como o

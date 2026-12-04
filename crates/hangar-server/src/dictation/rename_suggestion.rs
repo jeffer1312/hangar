@@ -1,6 +1,7 @@
 //! Sugestão de nome para a sessão de nome genérico (`POST`/`DELETE /api/sessions/{name}/rename-suggestion`).
 //! O executor da organização do ditado nomeia pelo primeiro pedido e pela branch, a pedido do dono; a
-//! sugestão fica no spec e nunca é aplicada sozinha. Falha do executor não vai à tela, só ao diário.
+//! nome sugerido fica no spec e nunca é aplicado sozinho; a descrição que vem com veredito `boa` já é gravada
+//! (`session_description::store_auto`). Falha do executor não vai à tela, só ao diário.
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
@@ -104,6 +105,12 @@ fn weak_reply(output: &str) -> bool {
     after_name(output).find_map(verdict).unwrap_or(false)
 }
 
+/// O modelo confirmou contexto forte com um único `boa` em linha própria depois do nome; "Não é boa" não conta.
+fn strong_reply(output: &str) -> bool {
+    let mut verdicts = after_name(output).filter_map(crate::session_description::standalone_verdict);
+    verdicts.next() == Some(false) && verdicts.next().is_none()
+}
+
 /// A descrição sugerida: a primeira linha depois do nome que não é o veredito, sem rótulo nem aspas e no
 /// teto. A resposta só com nome e veredito (o formato antigo) fica sem descrição.
 fn description_reply(output: &str) -> Option<String> {
@@ -139,6 +146,18 @@ pub fn forget(home: &Path, key: &str) {
     let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(index) = all.get_mut(home) && index.contains_key(key) {
         Arc::make_mut(index).remove(key);
+    }
+}
+
+/// Remove apenas a descrição sugerida do índice em memória `OPEN` (quando a descrição da sessão já foi
+/// preenchida ou apagada pelo dono), mantendo o nome sugerido intacto.
+pub(crate) fn clear_description_suggestion(home: &Path, key: &str) {
+    let mut all = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(index) = all.get_mut(home)
+        && index.get(key).is_some_and(|(_, _, desc)| desc.is_some())
+        && let Some(entry) = Arc::make_mut(index).get_mut(key)
+    {
+        entry.2 = None;
     }
 }
 
@@ -298,9 +317,6 @@ fn suggestion_body(suggestion: &str, weak: bool, description: Option<&str>) -> R
 /// Guardada e boa volta como está; fraca se refaz quando a conversa ganhou pedido depois dela.
 async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
     let t = match target(st, name).await { Ok(t) => t, Err(response) => return response };
-    if !has_executor(&t.row.provider) {
-        return StatusCode::NO_CONTENT.into_response();
-    }
     let cwd = t.spec.as_ref().map(|s| s.cwd.as_str()).or(t.row.cwd.as_deref()).unwrap_or_default();
     if !is_generic(t.spec.as_ref(), name, cwd) {
         return refuse(StatusCode::CONFLICT, "erro_nome_nao_generico", "a sessão já tem um nome dado por alguém");
@@ -310,9 +326,21 @@ async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
     if spec.rename_dismissed {
         return StatusCode::NO_CONTENT.into_response();
     }
-    // A boa guardada não depende da conversa: volta sem reler o transcript.
+    // A boa guardada não depende da conversa nem da configuração: volta sem reler o transcript.
     if let (Some(suggestion), None, false) = (&spec.rename_suggestion, spec.rename_weak_at, again) {
         return suggestion_body(suggestion, false, spec.description_suggestion.as_deref().filter(|_| spec.description.is_none()));
+    }
+    let config = match super::routes::configuration(st).await {
+        Ok(config) => config,
+        Err(()) => return if again {
+            st.diag.report("rust.rename_suggestion", name, "dictation_rust_unavailable", "outra sugestao de nome nao gerada");
+            refuse(StatusCode::BAD_GATEWAY, "dictation_rust_unavailable", "não foi possível gerar outro nome")
+        } else {
+            quiet(st, name, "dictation_rust_unavailable")
+        },
+    };
+    if !has_light_executor(st, &t.row.provider, &config).await {
+        return StatusCode::NO_CONTENT.into_response();
     }
     // O pedido automático falha calado; o "Outra" foi um clique, e a falha dele aparece.
     let failed = |code: &'static str| if again {
@@ -335,21 +363,37 @@ async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
         if requests.count <= at { return suggestion_body(suggestion, true, spec.description_suggestion.as_deref().filter(|_| spec.description.is_none())); }
     }
     let previous = spec.rename_suggestion.as_deref();
-    let generated = match generate(st, &t.row, &requests, previous).await {
-        Ok(generated) => generated.and_then(|(s, weak, description)| free(&s, &t.taken).map(|s| (s, weak, description))),
+    let generated = match generate(st, &t.row, &config, &requests, previous, again).await {
+        Ok(generated) => generated.and_then(|(s, weak, strong, description)| free(&s, &t.taken).map(|s| (s, weak, strong, description))),
         Err(code) => return failed(code),
     };
-    let Some((suggestion, weak, description)) = generated.filter(|(s, _, _)| !again || Some(s.as_str()) != previous) else {
+    let Some((suggestion, weak, strong, description)) = generated.filter(|(s, _, _, _)| !again || Some(s.as_str()) != previous) else {
         return if again {
             refuse(StatusCode::CONFLICT, "rename_suggestion_same", "o modelo não achou outro nome para esta conversa")
         } else {
             StatusCode::NO_CONTENT.into_response()
         };
     };
-    let (home, stored, weak_at, described) = (t.home, suggestion.clone(), weak.then_some(requests.count), description.clone());
+    // Só grava a descrição automaticamente quando o modelo confirmar explicitamente veredito `boa`.
+    let mut described = description;
+    if strong && let Some(text) = described.clone() {
+        let (home_auto, key_auto) = (t.home.clone(), key.clone());
+        match blocking(move || crate::session_description::store_auto(&home_auto, &key_auto, &text)).await {
+            Ok(true) => {
+                crate::session_visibility::fill::forget(name);
+                described = None;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(session = %name, %error, "descrição automática via rename-suggestion não gravada");
+                st.diag.report("rust.session_description", name, "description_store_failed", "descricao automatica nao gravada");
+            }
+        }
+    }
+    let (home, stored, weak_at) = (t.home, suggestion.clone(), weak.then_some(requests.count));
     let written = blocking(move || store(&home, &key, &stored, weak_at, described.as_deref())).await;
     match written {
-        Ok(Some(description)) => {
+        Ok(Some((suggestion, weak, description))) => {
             st.list.invalidate();
             suggestion_body(&suggestion, weak, description.as_deref())
         }
@@ -359,22 +403,66 @@ async fn suggest(st: &AppState, name: &str, again: bool) -> Response {
 }
 
 /// Grava relendo o registro na hora: recusada ou renomeada enquanto o executor rodava, fica como está
-/// (`None`). A descrição sugerida só fica para a sessão ainda sem descrição; `Some` traz a que ficou.
-fn store(home: &Path, key: &str, suggestion: &str, weak_at: Option<u32>, description: Option<&str>) -> io::Result<Option<Option<String>>> {
+/// (`None`). A descrição sugerida só fica para a sessão ainda sem descrição nem decisão manual; `Some` traz nome, força e
+/// descrição do registro como ficou, os mesmos que entram no índice.
+fn store(home: &Path, key: &str, suggestion: &str, weak_at: Option<u32>, description: Option<&str>) -> io::Result<Option<(String, bool, Option<String>)>> {
     let Some(mut spec) = read_spec(home, key)? else { return Ok(None) };
     if spec.rename_dismissed || spec.name_auto == Some(false) { return Ok(None); }
-    let description = description.filter(|_| spec.description.is_none()).map(str::to_owned);
-    (spec.rename_suggestion, spec.rename_weak_at, spec.description_suggestion) = (Some(suggestion.to_owned()), weak_at, description.clone());
+    let description = description.filter(|_| spec.description.is_none() && !spec.description_auto_done).map(str::to_owned);
+    (spec.rename_suggestion, spec.rename_weak_at, spec.description_suggestion) = (Some(suggestion.to_owned()), weak_at, description);
     record::write(home, &spec)?;
-    with_open(home, |open| open.insert(key.to_owned(), (suggestion.to_owned(), weak_at.is_some(), description.clone())));
-    Ok(Some(description))
+    // Relê e publica em `OPEN` sob a mesma trava para evitar corrida com `clear_description_suggestion` ou `forget`.
+    with_open(home, |open| {
+        let Some(current) = read_spec(home, key)? else {
+            open.remove(key);
+            return Ok(None);
+        };
+        let Some(name) = current.rename_suggestion.clone().filter(|_| !current.rename_dismissed && current.name_auto != Some(false)) else {
+            open.remove(key);
+            return Ok(None);
+        };
+        let weak = current.rename_weak_at.is_some();
+        let persisted = current
+            .description_suggestion
+            .filter(|_| current.description.is_none() && !current.description_auto_done);
+        open.insert(key.to_owned(), (name.clone(), weak, persisted.clone()));
+        Ok(Some((name, weak, persisted)))
+    })
 }
 
-/// Só Claude e Codex têm executor da organização; nos outros não há o que gerar nem falha a registrar.
+/// Claude e Codex usam a conta da sessão; os demais caem no fallback de `run_light_prompt`.
 fn has_executor(provider: &str) -> bool { matches!(provider, "claude" | "codex") }
 
+fn external_api_enabled(config: &super::model::OrganizationConfig) -> bool {
+    super::model::OrganizationMode::saved(&config.dictation_organization_mode) == super::model::OrganizationMode::ExternalApi
+        && !config.llm_api_key.trim().is_empty()
+}
+
+/// Há algum executor disponível para rodar um prompt curto (nome ou descrição) para `provider`.
+pub(crate) async fn has_light_executor(st: &AppState, provider: &str, config: &super::model::OrganizationConfig) -> bool {
+    if has_executor(provider) || external_api_enabled(config) {
+        return true;
+    }
+    let accounts = st.accounts.clone();
+    tokio::task::spawn_blocking(move || !fallback_harnesses(&accounts).is_empty())
+        .await
+        .unwrap_or(false)
+}
+
+/// Contas padrão locais disponíveis (em ordem de tentativa) para provedores sem executor isolado.
+fn fallback_harnesses(accounts: &crate::accounts::AccountService) -> Vec<(&'static str, PathBuf)> {
+    let mut found = Vec::with_capacity(2);
+    if accounts.claude_command().is_some() && accounts.env.claude_base.is_dir() {
+        found.push(("claude", accounts.env.claude_base.clone()));
+    }
+    if accounts.codex_command().is_some() && accounts.env.codex_default.is_dir() {
+        found.push(("codex", accounts.env.codex_default.clone()));
+    }
+    found
+}
+
 /// A conversa que gerou a sugestão ainda é a da sessão, na mesma conta.
-fn same_life(before: &SessionRow, now: &SessionRow) -> bool {
+pub(crate) fn same_life(before: &SessionRow, now: &SessionRow) -> bool {
     let generation = |r: &SessionRow| r.lifecycle_id.clone().or_else(|| r.jsonl.clone());
     generation(before) == generation(now) && before.provider == now.provider && before.conta == now.conta
         && before.codex_home == now.codex_home
@@ -395,7 +483,7 @@ fn suggestion_model(configured: &str, account: Option<&str>, models: &[serde_jso
 }
 
 /// O que o modelo lê: branch, primeiro pedido, os últimos depois dele e o nome que não serviu.
-fn prompt_input(branch: Option<&str>, requests: &Requests, previous: Option<&str>) -> String {
+pub(crate) fn prompt_input(branch: Option<&str>, requests: &Requests, previous: Option<&str>) -> String {
     let mut input = format!("Branch: {}\nPrimeiro pedido:\n{}", branch.unwrap_or("-"), requests.first.as_deref().unwrap_or_default());
     if !requests.recent.is_empty() {
         input.push_str("\n\nÚltimos pedidos:");
@@ -405,14 +493,64 @@ fn prompt_input(branch: Option<&str>, requests: &Requests, previous: Option<&str
     input
 }
 
-/// `Ok(None)` = sem sugestão e sem falha (resposta vazia ou igual ao nome). O modo da organização do
-/// ditado não conta: ele nasce desligado e só vale para o ditado.
-async fn generate(st: &AppState, row: &SessionRow, requests: &Requests, previous: Option<&str>) -> Result<Option<(String, bool, Option<String>)>, &'static str> {
-    let name = row.name.as_str();
-    let config = super::routes::configuration(st).await.map_err(|()| "dictation_rust_unavailable")?;
-    // A rota é só do dono: é o pedido do dono que a conta do harness exige.
-    let request = OrganizationRequest { session: Some(name.into()), harness_allowed: true, ..Default::default() };
-    let context = context::for_row(st, row, &request)?;
+/// Limita chamadas automáticas em segundo plano (nome/descrição) a no máximo 2 vagas simultâneas
+/// para nunca esgotar as 4 vagas de `dictation_slots` reservadas à organização interativa.
+static BACKGROUND_LIGHT_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// Executa um prompt leve na conta da sessão (Claude/Codex), na API externa (quando ativa) ou nas contas
+/// padrão locais (Claude, depois Codex) para os demais provedores (Antigravity, Kimi, Pi, omp).
+pub(crate) async fn run_light_prompt(
+    st: &AppState,
+    row: &SessionRow,
+    config: &super::model::OrganizationConfig,
+    system_prompt: &str,
+    input: &str,
+    timeout: Duration,
+    background: bool,
+) -> Result<String, &'static str> {
+    // O clique do dono ("Outra") fica fora do teto: só o pedido automático cede a vez ao ditado.
+    let _bg_slot = if background { Some(BACKGROUND_LIGHT_SLOTS.try_acquire().map_err(|_| "dictation_busy")?) } else { None };
+    if has_executor(&row.provider) {
+        let request = OrganizationRequest { session: Some(row.name.clone()), harness_allowed: true, ..Default::default() };
+        let context = context::for_row(st, row, &request)?;
+        return run_harness_prompt(st, config, &context, system_prompt, input, timeout).await;
+    }
+    let mut last_err = "dictation_harness_unsupported";
+    if external_api_enabled(config) {
+        match super::service::run_external_prompt(st, config, system_prompt, input, timeout).await {
+            Ok(output) => return Ok(output),
+            Err("dictation_busy") => return Err("dictation_busy"),
+            Err(code) => last_err = code,
+        }
+    }
+    let accounts = st.accounts.clone();
+    let contexts = tokio::task::spawn_blocking(move || {
+        fallback_harnesses(&accounts)
+            .into_iter()
+            .map(|(provider, home)| context::account(provider, &home, &accounts.env))
+            .collect::<Vec<_>>()
+    }).await.map_err(|_| "dictation_context_unavailable")?;
+    for prepared in contexts {
+        let context = match prepared {
+            Ok(ctx) => ctx,
+            Err(code) => { last_err = code; continue; }
+        };
+        match run_harness_prompt(st, config, &context, system_prompt, input, timeout).await {
+            Ok(output) => return Ok(output),
+            Err(code) => last_err = code,
+        }
+    }
+    Err(last_err)
+}
+
+async fn run_harness_prompt(
+    st: &AppState,
+    config: &super::model::OrganizationConfig,
+    context: &context::Context,
+    system_prompt: &str,
+    input: &str,
+    timeout: Duration,
+) -> Result<String, &'static str> {
     let configured = if context.provider == "claude" { &config.dictation_claude_model } else { &config.dictation_codex_model };
     let account = if context.provider != "claude" && configured.is_empty() {
         let home = context.home.clone();
@@ -422,19 +560,33 @@ async fn generate(st: &AppState, row: &SessionRow, requests: &Requests, previous
     } else {
         None
     };
-    let (models, _) = st.dictation_models.get_context(&st.accounts, &st.dictation_slots, &context, false).await?;
+    let (models, _) = st.dictation_models.get_context(&st.accounts, &st.dictation_slots, context, false).await?;
     let model = suggestion_model(configured, account.as_deref(), &models)?;
+    harness::run_prompt(st, context, &model, system_prompt, input, timeout).await
+}
+
+/// `Ok(None)` = sem sugestão e sem falha (resposta vazia ou igual ao nome). O modo da organização do
+/// ditado não conta: ele nasce desligado e só vale para o ditado.
+async fn generate(
+    st: &AppState,
+    row: &SessionRow,
+    config: &super::model::OrganizationConfig,
+    requests: &Requests,
+    previous: Option<&str>,
+    again: bool,
+) -> Result<Option<(String, bool, bool, Option<String>)>, &'static str> {
+    let name = row.name.as_str();
     let input = prompt_input(row.branch.as_deref(), requests, previous);
-    let output = harness::run_prompt(st, &context, &model, PROMPT, &input, TIMEOUT).await?;
+    let output = run_light_prompt(st, row, config, PROMPT, &input, TIMEOUT, !again).await?;
     // Mesma fonte da leitura inicial: o retrato publicado reescreve a vida do Claude com terminal
     // (`k:<chave>` no lugar de `t:<nascimento>`) e nunca bateria com a descoberta.
     let rows = st.list.discover(Some(crate::state::monitor::wall_now())).await.map_err(|_| "dictation_target_missing")?;
     let current = rows.iter().find(|r| r.name == name).ok_or("dictation_target_missing")?;
-    if !same_life(row, current) {
+    if !same_life(row, current) || row.jsonl != current.jsonl {
         return Err("dictation_target_changed");
     }
     let suggestion = clean_suggestion(&output);
-    Ok((!suggestion.is_empty() && suggestion != name).then(|| (suggestion, weak_reply(&output), description_reply(&output))))
+    Ok((!suggestion.is_empty() && suggestion != name).then(|| (suggestion, weak_reply(&output), strong_reply(&output), description_reply(&output))))
 }
 
 async fn dismiss(st: &AppState, name: &str) -> Response {
@@ -519,6 +671,9 @@ mod tests {
             "message":{"role":"user","timestamp":1767225600000u64,"content":[{"type":"text","text":"pedido Pi"}]}});
         std::fs::write(&jsonl, format!("{pi}\n")).unwrap();
         assert_eq!(user_requests("pi", &jsonl), Ok(Requests { count: 1, first: Some("pedido Pi".into()), recent: vec![] }));
+        let agy = json!({"step_index":0,"type":"USER_INPUT","created_at":"2026-12-04T11:00:00Z","content":"arruma a descrição"});
+        std::fs::write(&jsonl, format!("{agy}\n")).unwrap();
+        assert_eq!(user_requests("antigravity", &jsonl), Ok(Requests { count: 1, first: Some("arruma a descrição".into()), recent: vec![] }));
     }
 
     #[test]
@@ -571,12 +726,19 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let generic = spec(Some(true));
         record::write(home.path(), &generic).unwrap();
-        assert_eq!(store(home.path(), &generic.key, "login", None, Some("Ajusta o login")).unwrap(), Some(Some("Ajusta o login".into())));
+        assert_eq!(store(home.path(), &generic.key, "login", None, Some("Ajusta o login")).unwrap(), Some(("login".into(), false, Some("Ajusta o login".into()))));
         assert_eq!(record::read(home.path(), &generic.key).unwrap().unwrap().description_suggestion.as_deref(), Some("Ajusta o login"));
         let described = SessionSpec { key: "e".repeat(32), description: Some("Já descrita".into()), ..spec(Some(true)) };
         record::write(home.path(), &described).unwrap();
-        assert_eq!(store(home.path(), &described.key, "login", None, Some("Outra")).unwrap(), Some(None));
+        assert_eq!(store(home.path(), &described.key, "login", None, Some("Outra")).unwrap(), Some(("login".into(), false, None)));
         assert_eq!(record::read(home.path(), &described.key).unwrap().unwrap().description_suggestion, None);
+        // Limpeza manual da descrição apaga `description_suggestion` no disco e impede `store` de ressuscitá-la.
+        record::write_description(home.path(), &generic.key, None).unwrap();
+        clear_description_suggestion(home.path(), &generic.key);
+        let after_clear = record::read(home.path(), &generic.key).unwrap().unwrap();
+        assert_eq!((after_clear.description, after_clear.description_suggestion, after_clear.description_auto_done), (None, None, true));
+        assert_eq!(store(home.path(), &generic.key, "login-2", None, Some("Tenta voltar")).unwrap(), Some(("login-2".into(), false, None)));
+        assert_eq!(record::read(home.path(), &generic.key).unwrap().unwrap().description_suggestion, None);
     }
 
     #[test]

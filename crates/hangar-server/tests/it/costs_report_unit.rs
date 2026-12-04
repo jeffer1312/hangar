@@ -178,7 +178,7 @@ fn subagents_join_parent_top_sessions_and_model_ties_choose_first() {
     assert_eq!(r.sessoes[99].session_id, "s99");
     let v = serde_json::to_value(&r.sessoes[0]).unwrap();
     assert_eq!(v.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(),
-        ["session_id", "source", "provider", "project", "model", "inicio", "fim", "subagentes", "input", "output", "cache_write", "cache_read", "cost", "custo_regravado"]);
+        ["session_id", "source", "provider", "project", "model", "inicio", "fim", "subagentes", "input", "output", "cache_write", "cache_read", "cost", "cost_input", "cost_output", "cost_cache_write", "cost_cache_read", "custo_regravado"]);
 }
 
 #[test]
@@ -193,6 +193,8 @@ fn missing_rates_keep_tokens_ignore_synthetic_names_and_zero_input_has_no_equiva
     assert_eq!(r.totals.input, 4_000_000);
     assert_eq!(r.totals.sessions, 4);
     assert_eq!(r.equivalente_cobrado, 0);
+    let unpriced = r.sessoes.iter().find(|s| s.session_id == "y").unwrap();
+    assert_eq!((unpriced.cost_input, unpriced.cost_output), (None, None), "sem tarifa, o custo por tipo não vira zero");
     close(r.totals.cost, 0.000003);
     assert_eq!(r.rates.len(), 1);
     let mut fractional = row("2026-10-03", "beta", "fractional");

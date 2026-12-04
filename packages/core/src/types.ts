@@ -675,7 +675,49 @@ export interface SessaoCusto {
   cache_write: number;
   cache_read: number;
   cost: number;
+  // Ausentes em servidor antigo.
+  cost_input?: number;
+  cost_output?: number;
+  cost_cache_write?: number;
+  cost_cache_read?: number;
   custo_regravado: number;
+}
+
+// Limite semanal (`/api/costs/week`): o uso de cada conta desde a renovação, somado entre as máquinas do dono.
+export interface CostsWeekSpent {
+  input: number;
+  output: number;
+  cache_write: number;
+  cache_read: number;
+  cost_input: number;
+  cost_output: number;
+  cost_cache_write: number;
+  cost_cache_read: number;
+  // Tokens de modelos sem preço na tabela; ausente em servidor antigo.
+  unpriced?: number;
+}
+
+export interface CostsWeekAccount {
+  id: string;
+  label: string;
+  provedor: string;
+  pct: number;
+  reset_ts: number;
+  inicio_ts: number;
+  lido_ts: number | null;
+  uso: CostsWeekSpent;
+}
+
+export interface CostsWeekMachine {
+  id: string;
+  estado: 'ok' | 'fora' | 'sem_versao' | 'aquecendo' | 'falhou';
+  local?: boolean;
+}
+
+export interface CostsWeek {
+  contas: CostsWeekAccount[];
+  maquinas: CostsWeekMachine[];
+  usd_brl: number | null;
 }
 
 // Mesmo carimbo de máquina do ComboLocal, pelo mesmo motivo.

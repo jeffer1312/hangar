@@ -256,7 +256,8 @@ impl Service {
             return false;
         };
         runtime.block_on(async {
-            let Ok(client) = reqwest::Client::builder()
+            let Ok(client) = crate::http_client()
+                .no_proxy()
                 .timeout(std::time::Duration::from_secs(3))
                 .build()
             else {
@@ -318,7 +319,7 @@ impl Service {
         let token=self.value("CP_AUTH_TOKEN").map_err(|_|native_error("ValueError"))?;
         let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error|native_io_error(&error))?;
         let api=runtime.block_on(async {
-            let client=reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(3)).read_timeout(std::time::Duration::from_secs(3)).build().map_err(|_|native_error("ValueError"))?;
+            let client=crate::http_client().no_proxy().connect_timeout(std::time::Duration::from_secs(3)).read_timeout(std::time::Duration::from_secs(3)).build().map_err(|_|native_error("ValueError"))?;
             let response=client.get(format!("http://127.0.0.1:{port}/api/client-api")).bearer_auth(token).send().await.map_err(|error|native_error(if error.is_timeout(){"TimeoutError"}else if error.is_builder(){"ValueError"}else{"URLError"}))?;
             if response.status()==reqwest::StatusCode::NOT_FOUND{return Ok(Some("1".into()));}
             if !response.status().is_success(){return Err(native_error("HTTPError"));}

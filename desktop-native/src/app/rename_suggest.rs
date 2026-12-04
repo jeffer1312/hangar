@@ -54,23 +54,26 @@ impl Hangar {
     }
 
     /// Pede a sugestão da aberta uma vez por sessão nesta vida do app, e a fraca de novo a cada pedido seu. 204 e falha
-    /// ficam calados: ninguém pediu nada.
-    pub(super) fn request_rename_suggestion(&mut self) {
-        let Some(target) = self.selected_target() else { return };
-        let Some(session) = self.target_session(&target) else { return };
+    /// ficam calados: ninguém pediu nada. Com o pedido de nome saindo, a descrição automática (`describe`) vai depois
+    /// dele, na mesma tarefa; sem ele, `describe` volta para quem chamou mandar sozinho.
+    pub(super) fn request_rename_suggestion(&mut self, describe: Option<(Api, String)>) -> Option<(Api, String)> {
+        let Some(target) = self.selected_target() else { return describe };
+        let Some(session) = self.target_session(&target) else { return describe };
         if session.read_only() || (session.rename_suggestion.is_some() && !session.rename_weak)
-            || !looks_generic(&session.name, session.cwd.as_deref().unwrap_or_default()) { return; }
+            || !looks_generic(&session.name, session.cwd.as_deref().unwrap_or_default()) { return describe; }
         let asked = self.chat.events.iter().filter(|event| event.kind == "user_msg" && !event.queued()).count();
-        if asked == 0 { return; }
+        if asked == 0 { return describe; }
         let life = self.rename_life(&target);
-        if life.1.is_none() { return; }
-        if self.rename_suggest.asked.get(&life).is_some_and(|&last| !session.rename_weak || asked <= last) { return; }
-        let Some(api) = self.machine_api(&target.server) else { return };
+        if life.1.is_none() { return describe; }
+        if self.rename_suggest.asked.get(&life).is_some_and(|&last| !session.rename_weak || asked <= last) { return describe; }
+        let Some(api) = self.machine_api(&target.server) else { return describe };
         self.rename_suggest.asked.insert(life, asked);
         self.runtime.spawn(async move {
             // O executor do ditado gera o nome; o prazo cobre a fila dele.
             let _ = api.server_send(reqwest::Method::POST, &["sessions", target.name.as_str(), "rename-suggestion"], None, 120).await;
+            if let Some((api, name)) = describe { super::session_description::post_auto_description(&api, &name).await; }
         });
+        None
     }
 
     /// Faixa da aberta, enquanto a linha traz a sugestão e ninguém disse "Agora não".

@@ -678,24 +678,39 @@ const FORK_DIRECTIVE: &str = "\nYour directive: ";
 static TEAMMATE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)^\s*<teammate-message\b[^>]*>\n?(.*?)\n?</teammate-message>\s*$").unwrap());
 
-type Stamp = (Option<std::time::SystemTime>, u64, Option<std::time::SystemTime>);
+type FileStamp = (std::time::SystemTime, u64);
+type ClaudeStamp = (FileStamp, Option<FileStamp>);
+
+/// Teto de entradas nos caches de resumo de subagentes: sessões ativas acumulam dezenas de subagentes.
+const SUBAGENT_CAP: usize = SESSION_CAP * 4;
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = path.metadata().ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn system_time_secs(t: std::time::SystemTime) -> f64 {
+    t.duration_since(std::time::UNIX_EPOCH).ok().map_or(0.0, |d| d.as_secs_f64())
+}
 
 /// Resumo por (arquivo, cauda); a lista é pedida a cada 5 s enquanto a sessão trabalha e só o
 /// arquivo que cresceu precisa ser relido.
-static CLAUDE_AGENTS: LazyLock<Mutex<Capped<(PathBuf, usize), (Stamp, Map<String, Value>)>>> =
-    LazyLock::new(|| Mutex::new(Capped::new(SESSION_CAP)));
+static CLAUDE_AGENTS: LazyLock<Mutex<Capped<(PathBuf, usize), (ClaudeStamp, Map<String, Value>)>>> =
+    LazyLock::new(|| Mutex::new(Capped::new(SUBAGENT_CAP)));
 
 fn read_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
-    let modified = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
-    let stamp: Stamp = (modified(f), f.metadata().map_or(0, |m| m.len()), modified(&f.with_extension("meta.json")));
+    let stamp = file_stamp(f).map(|main| (main, file_stamp(&f.with_extension("meta.json"))));
     let key = (f.to_path_buf(), tail);
-    if let Some((seen, agent)) = CLAUDE_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).get(&key)
+    if let Some(stamp) = stamp
+        && let Some((seen, agent)) = CLAUDE_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).get(&key)
         && *seen == stamp
     {
         return Some(agent.clone());
     }
     let agent = parse_agent_claude(f, tail)?;
-    CLAUDE_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (stamp, agent.clone()));
+    if let Some(stamp) = stamp {
+        CLAUDE_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (stamp, agent.clone()));
+    }
     Some(agent)
 }
 
@@ -796,9 +811,19 @@ const AGY_DIED_MARK: &[u8] = b"encountered an error";
 /// Folga entre o aviso do sistema e a última escrita do subagente que morreu.
 const AGY_REVIVED_AFTER_SECS: f64 = 60.0;
 
+static AGY_DIED: LazyLock<Mutex<Capped<PathBuf, (FileStamp, HashMap<String, f64>)>>> =
+    LazyLock::new(|| Mutex::new(Capped::new(SESSION_CAP)));
+
 /// Subagentes que o sistema avisou ao principal terem morrido (cota, rede), com a hora do último aviso: eles não gravam
 /// erro no próprio transcript.
 fn agy_died(parent: &Path) -> HashMap<String, f64> {
+    let stamp = file_stamp(parent);
+    if let Some(stamp) = stamp
+        && let Some((seen, died)) = AGY_DIED.lock().unwrap_or_else(PoisonError::into_inner).get(parent)
+        && *seen == stamp
+    {
+        return died.clone();
+    }
     let file = match File::open(parent) {
         Ok(file) => file,
         Err(error) => {
@@ -807,11 +832,13 @@ fn agy_died(parent: &Path) -> HashMap<String, f64> {
         }
     };
     let mut died = HashMap::new();
+    let mut complete = true;
     for line in BufReader::new(file).split(b'\n') {
         let line = match line {
             Ok(line) => line,
             Err(error) => {
                 tracing::warn!(code = "agy_parent_unreadable", kind = ?error.kind(), "subagents: leitura do transcript do principal do Antigravity parou");
+                complete = false;
                 break;
             }
         };
@@ -820,6 +847,9 @@ fn agy_died(parent: &Path) -> HashMap<String, f64> {
         let Some(id) = value["content"].as_str().and_then(crate::transcript::agy_failed_subagent) else { continue };
         let at = value["created_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0.0, |t| t.timestamp() as f64);
         died.insert(id, at);
+    }
+    if complete && let Some(stamp) = stamp {
+        AGY_DIED.lock().unwrap_or_else(PoisonError::into_inner).insert(parent.to_path_buf(), (stamp, died.clone()));
     }
     died
 }
@@ -831,14 +861,23 @@ fn mark_died(agent: &mut Map<String, Value>, transcript: &Path, died_at: f64) {
     agent.insert("state".into(), json!("failed"));
 }
 
-fn read_agent_agy(brain: &Path, descriptor: &Value, id: &str, tail: usize, killed: bool) -> Option<(Map<String, Value>, PathBuf)> {
-    let f = hangar_antigravity::paths::transcript_in(brain, id)?;
-    let Ok(file) = File::open(&f) else { return Some((unreadable(id, mtime(&f)), f)) };
-    let mut stream = crate::transcript::AgyStream::for_transcript(Some(&f));
+#[derive(Clone)]
+struct AgyCached {
+    base: Map<String, Value>,
+    errored: bool,
+    mtime: f64,
+}
+
+static AGY_AGENTS: LazyLock<Mutex<Capped<(PathBuf, usize), (FileStamp, AgyCached)>>> =
+    LazyLock::new(|| Mutex::new(Capped::new(SUBAGENT_CAP)));
+
+fn parse_agent_agy(f: &Path, id: &str, tail: usize, file_mtime: f64) -> Option<AgyCached> {
+    let file = File::open(f).ok()?;
+    let mut stream = crate::transcript::AgyStream::for_transcript(Some(f));
     let mut acc = Acc::default();
     let mut errored = false;
     for line in BufReader::new(file).split(b'\n') {
-        let Ok(line) = line else { return Some((unreadable(id, mtime(&f)), f)) };
+        let line = line.ok()?;
         let Some(value) = decode_line(&line) else { continue };
         errored = value["type"] == "ERROR_MESSAGE";
         for ev in stream.feed(&value) {
@@ -854,13 +893,40 @@ fn read_agent_agy(brain: &Path, descriptor: &Value, id: &str, tail: usize, kille
             }
         }
     }
-    acc.agent_type = descriptor["typeName"].as_str().map(str::to_owned);
-    let mut m = acc.into_map(id, mtime(&f), tail);
-    if let Some(role) = descriptor["role"].as_str().filter(|r| !r.trim().is_empty()) { m.insert("nickname".into(), role.into()); }
-    let ended = if killed { Some("finished") } else if errored { Some("failed") } else { None };
+    Some(AgyCached { base: acc.into_map(id, file_mtime, tail), errored, mtime: file_mtime })
+}
+
+fn read_agent_agy(brain: &Path, descriptor: &Value, id: &str, tail: usize, killed: bool) -> Option<(Map<String, Value>, PathBuf)> {
+    let f = hangar_antigravity::paths::transcript_in(brain, id)?;
+    let stamp = file_stamp(&f);
+    let key = (f.clone(), tail);
+    let cached = if let Some(stamp) = stamp
+        && let Some((seen, parsed)) = AGY_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).get(&key)
+        && *seen == stamp
+    {
+        parsed.clone()
+    } else {
+        let file_mtime = stamp.map_or_else(|| mtime(&f), |(t, _)| system_time_secs(t));
+        let Some(parsed) = parse_agent_agy(&f, id, tail, file_mtime) else {
+            return Some((unreadable(id, file_mtime), f));
+        };
+        if let Some(stamp) = stamp {
+            AGY_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (stamp, parsed.clone()));
+        }
+        parsed
+    };
+    // `descriptor` e `killed` vêm do JSON de estado fora do transcript e podem mudar sem reescrever o JSONL.
+    let mut m = cached.base;
+    if let Some(agent_type) = descriptor["typeName"].as_str() {
+        m.insert("agentType".into(), Value::String(agent_type.to_owned()));
+    }
+    if let Some(role) = descriptor["role"].as_str().filter(|r| !r.trim().is_empty()) {
+        m.insert("nickname".into(), role.into());
+    }
+    let ended = if killed { Some("finished") } else if cached.errored { Some("failed") } else { None };
     if let Some(state) = ended {
         m.insert("state".into(), json!(state));
-        m.insert("endedAt".into(), json!(ms_iso(Some(&json!(mtime(&f) * 1000.0)))));
+        m.insert("endedAt".into(), json!(ms_iso(Some(&json!(cached.mtime * 1000.0)))));
     }
     Some((m, f))
 }
@@ -883,11 +949,31 @@ fn truthy(v: Option<&Value>) -> Option<&Value> {
     v.filter(|v| !matches!(v, Value::Null | Value::Bool(false)) && v.as_f64() != Some(0.0) && v.as_str() != Some(""))
 }
 
+static KIMI_AGENTS: LazyLock<Mutex<Capped<(PathBuf, usize), (FileStamp, Map<String, Value>)>>> =
+    LazyLock::new(|| Mutex::new(Capped::new(SUBAGENT_CAP)));
+
 fn read_agent_kimi(d: &Path, tail: usize) -> Option<Map<String, Value>> {
     let f = d.join("wire.jsonl");
+    let stamp = file_stamp(&f);
+    let key = (f.clone(), tail);
+    if let Some(stamp) = stamp
+        && let Some((seen, agent)) = KIMI_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).get(&key)
+        && *seen == stamp
+    {
+        return Some(agent.clone());
+    }
+    let file_mtime = stamp.map_or_else(|| mtime(&f), |(t, _)| system_time_secs(t));
+    let agent = parse_agent_kimi(d, &f, tail, file_mtime)?;
+    if let Some(stamp) = stamp {
+        KIMI_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (stamp, agent.clone()));
+    }
+    Some(agent)
+}
+
+fn parse_agent_kimi(d: &Path, f: &Path, tail: usize, file_mtime: f64) -> Option<Map<String, Value>> {
     let mut acc = Acc::default();
     let mut ended = false;
-    for r in objects(&f)? {
+    for r in objects(f)? {
         let r = r?;
         let when = ms_iso(truthy(r.get("time")).or(r.get("created_at")));
         if !when.is_empty() {
@@ -926,7 +1012,7 @@ fn read_agent_kimi(d: &Path, tail: usize) -> Option<Map<String, Value>> {
             _ => {}
         }
     }
-    let mut m = acc.into_map(&file_name(d), mtime(&f), tail);
+    let mut m = acc.into_map(&file_name(d), file_mtime, tail);
     // O Kimi diz sozinho que o subagente acabou (`turn.ended` no próprio wire).
     m.insert("finished".into(), Value::Bool(ended));
     Some(m)
@@ -1020,11 +1106,31 @@ fn pi_run_dir(task: &Path) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
+static PI_AGENTS: LazyLock<Mutex<Capped<(PathBuf, usize), (FileStamp, Map<String, Value>)>>> =
+    LazyLock::new(|| Mutex::new(Capped::new(SUBAGENT_CAP)));
+
 fn read_agent_pi(task: &Path, run: &Path, tail: usize) -> Option<Map<String, Value>> {
     let f = run.join("session.jsonl");
+    let stamp = file_stamp(&f);
+    let key = (f.clone(), tail);
+    if let Some(stamp) = stamp
+        && let Some((seen, agent)) = PI_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).get(&key)
+        && *seen == stamp
+    {
+        return Some(agent.clone());
+    }
+    let file_mtime = stamp.map_or_else(|| mtime(&f), |(t, _)| system_time_secs(t));
+    let agent = parse_agent_pi(task, &f, tail, file_mtime)?;
+    if let Some(stamp) = stamp {
+        PI_AGENTS.lock().unwrap_or_else(PoisonError::into_inner).insert(key, (stamp, agent.clone()));
+    }
+    Some(agent)
+}
+
+fn parse_agent_pi(task: &Path, f: &Path, tail: usize, file_mtime: f64) -> Option<Map<String, Value>> {
     let mut acc = Acc::default();
     let mut last: (Option<String>, Option<String>) = (None, None);
-    for r in objects(&f)? {
+    for r in objects(f)? {
         let r = r?;
         if let Some(ts) = s(&r, "timestamp") {
             acc.when(ts.to_owned());
@@ -1061,7 +1167,7 @@ fn read_agent_pi(task: &Path, run: &Path, tail: usize) -> Option<Map<String, Val
         }
     }
     let finished = last.0.as_deref() == Some("assistant") && last.1.as_deref().is_some_and(|r| PI_ENDED.contains(&r));
-    let mut m = acc.into_map(&file_name(task), mtime(&f), tail);
+    let mut m = acc.into_map(&file_name(task), file_mtime, tail);
     // O pai do Pi nunca cita o taskId: sem isto todo subagente ficaria "rodando" pra sempre.
     m.insert("finished".into(), Value::Bool(finished));
     Some(m)
@@ -1495,5 +1601,91 @@ mod tests {
         assert_eq!(target_of("/api/sessions/a/subagents/x1"), Some(("a".into(), Some("x1".into()))));
         assert_eq!(target_of("/api/sessions/a/subagentsX"), None);
         assert_eq!(target_of("/api/sessions/a/subagents/x/y"), None);
+    }
+
+    #[test]
+    fn agy_kimi_and_pi_caches_hit_on_unchanged_stamp_and_invalidate_on_change() {
+        const PARENT: &str = "11111111-1111-4111-8111-111111111111";
+        const SUB: &str = "22222222-2222-4222-8222-222222222222";
+        let root = tempfile::tempdir().unwrap();
+        let brain = root.path();
+
+        // Antigravity: `agy_died` e `read_agent_agy` usam cache por (mtime, len) e refletem `killed`/`descriptor`.
+        let parent_dir = brain.join(PARENT).join(".system_generated");
+        let parent_jsonl = parent_dir.join("logs/transcript_full.jsonl");
+        let sub_jsonl = brain.join(SUB).join(".system_generated/logs/transcript_full.jsonl");
+        let desc_path = parent_dir.join("subagents").join(format!("{SUB}.json"));
+        write(&parent_jsonl, &[json!({"step_index": 0, "type": "USER_INPUT", "content": "oi"})]);
+        std::fs::create_dir_all(desc_path.parent().unwrap()).unwrap();
+        std::fs::write(&desc_path, json!({"conversationId": SUB, "subagentDescriptor": {"typeName": "self", "role": "RoleA"}, "state": "SUBAGENT_STATE_ALIVE"}).to_string()).unwrap();
+        write(&sub_jsonl, &[
+            json!({"step_index": 0, "type": "USER_INPUT", "content": "faça"}),
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "passo 1"}),
+        ]);
+
+        let first = list_subagents("antigravity", &parent_jsonl);
+        assert_eq!((first[0]["nickname"].as_str(), first[0]["lastText"].as_str(), first[0].get("state")), (Some("RoleA"), Some("passo 1"), None));
+        assert!(AGY_DIED.lock().unwrap().peek(&parent_jsonl).is_some());
+        assert!(AGY_AGENTS.lock().unwrap().peek(&(sub_jsonl.clone(), LIST_TAIL)).is_some());
+
+        // Mudar `<id>.json` (role + KILLED) sem tocar no transcript deve refletir imediatamente usando o cache.
+        std::fs::write(&desc_path, json!({"conversationId": SUB, "subagentDescriptor": {"typeName": "research", "role": "RoleB"}, "state": "SUBAGENT_STATE_KILLED"}).to_string()).unwrap();
+        let updated_meta = list_subagents("antigravity", &parent_jsonl);
+        assert_eq!(
+            (updated_meta[0]["agentType"].as_str(), updated_meta[0]["nickname"].as_str(), updated_meta[0]["state"].as_str()),
+            (Some("research"), Some("RoleB"), Some("finished")),
+        );
+
+        // Crescer o transcript do subagente invalida o cache e traz o novo texto.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&sub_jsonl).unwrap();
+        std::io::Write::write_all(&mut f, format!("{}\n", json!({"step_index": 2, "type": "PLANNER_RESPONSE", "content": "passo 2"})).as_bytes()).unwrap();
+        drop(f);
+        let after_append = list_subagents("antigravity", &parent_jsonl);
+        assert_eq!(after_append[0]["lastText"], "passo 2");
+
+        // Crescer o transcript do pai com aviso de erro invalida `AGY_DIED`.
+        std::fs::write(&desc_path, json!({"conversationId": SUB, "subagentDescriptor": {"typeName": "research", "role": "RoleB"}, "state": "SUBAGENT_STATE_ALIVE"}).to_string()).unwrap();
+        let notice = format!("<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-26T14:07:22Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent X (self) with id \"{SUB}\" encountered an error and has either stopped or failed to start execution: RESOURCE_EXHAUSTED\n</SYSTEM_MESSAGE>");
+        let mut pf = std::fs::OpenOptions::new().append(true).open(&parent_jsonl).unwrap();
+        std::io::Write::write_all(&mut pf, format!("{}\n", json!({"step_index": 1, "type": "SYSTEM_MESSAGE", "created_at": "2026-11-26T14:07:22Z", "content": notice})).as_bytes()).unwrap();
+        drop(pf);
+        std::fs::File::options().write(true).open(&sub_jsonl).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(chrono::DateTime::parse_from_rfc3339("2026-11-26T14:07:20Z").unwrap().timestamp() as u64)).unwrap();
+        assert_eq!(list_subagents("antigravity", &parent_jsonl)[0]["state"], "failed");
+        assert!(AGY_DIED.lock().unwrap().peek(&parent_jsonl).is_some_and(|(_, died)| died.contains_key(SUB)));
+
+        // Kimi: popula cache e invalida ao anexar `turn.ended`.
+        let wire = brain.join("k/agents/main/wire.jsonl");
+        let sub_wire = brain.join("k/agents/agent-0/wire.jsonl");
+        write(&wire, &[]);
+        write(&sub_wire, &[json!({"type": "turn.prompt", "input": [{"type": "text", "text": "trabalha"}]})]);
+        assert_eq!(list_subagents("kimi", &wire)[0]["finished"], false);
+        let kimi_stamp = file_stamp(&sub_wire).unwrap();
+        // Sobrescreve o conteúdo com mesmo tamanho e mtime: prova que a leitura veio do cache sem reabrir.
+        std::fs::write(&sub_wire, vec![b' '; kimi_stamp.1 as usize]).unwrap();
+        std::fs::File::options().write(true).open(&sub_wire).unwrap().set_modified(kimi_stamp.0).unwrap();
+        assert_eq!(list_subagents("kimi", &wire)[0]["prompt"], "trabalha");
+        write(&sub_wire, &[
+            json!({"type": "turn.prompt", "input": [{"type": "text", "text": "trabalha"}]}),
+            json!({"type": "turn.ended", "time": 1_760_000_001_000_i64}),
+        ]);
+        assert_eq!(list_subagents("kimi", &wire)[0]["finished"], true);
+
+        // Pi: popula cache e invalida ao anexar resposta final.
+        let pi = brain.join("p.jsonl");
+        let pi_sub = brain.join("p/task1/run-1/session.jsonl");
+        write(&pi, &[]);
+        write(&pi_sub, &[json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "faz"}]}})]);
+        assert_eq!(list_subagents("pi", &pi)[0]["finished"], false);
+        let pi_stamp = file_stamp(&pi_sub).unwrap();
+        std::fs::write(&pi_sub, vec![b' '; pi_stamp.1 as usize]).unwrap();
+        std::fs::File::options().write(true).open(&pi_sub).unwrap().set_modified(pi_stamp.0).unwrap();
+        assert_eq!(list_subagents("pi", &pi)[0]["prompt"], "faz");
+        write(&pi_sub, &[
+            json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": "faz"}]}}),
+            json!({"type": "message", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "ok"}]}}),
+        ]);
+        let pi_after = list_subagents("pi", &pi);
+        assert_eq!((pi_after[0]["finished"].clone(), pi_after[0]["lastText"].clone()), (json!(true), json!("ok")));
     }
 }

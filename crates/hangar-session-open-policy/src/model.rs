@@ -392,6 +392,10 @@ pub struct SessionSpec {
     /// Descrição que o modelo sugeriu junto com o nome; some com o nome sugerido (renomear ou "agora não").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description_suggestion: Option<String>,
+    /// A descrição já foi definida (manualmente, apagada pelo dono ou preenchida automaticamente): o
+    /// preenchimento automático não volta a rodar nem sobrescreve o que o dono apagou.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub description_auto_done: bool,
     /// Nasceu sem hooks (`SessionOpenRequest::disable_hooks`): a reabertura mantém.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hooks_off: bool,
