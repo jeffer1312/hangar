@@ -76,6 +76,18 @@ pub(super) async fn drain(
     } else {
         initial.cloned()
     };
+    // Pergunta aberta na tela (ex.: `agy`, que não grava no transcript), overlay ou caixa ocupada:
+    // recusa antes do `Claim`, senão a fila alterna `delivered: true -> false` a cada ciclo e a mensagem pisca no chat.
+    if let Some(refused) = enriched
+        .as_ref()
+        .and_then(|frame| drive::preflight(target, frame))
+    {
+        if refused.stage == crate::terminal_input::DeliveryStage::Composer {
+            episode.composer_checked(false);
+        }
+        episode.record(target, options, refused.stage, &refused.code);
+        return Ok(native);
+    }
     let path = target.transcript.clone();
     let provider = target.provider.as_str();
     let conversation = target.binding.conversation.clone();

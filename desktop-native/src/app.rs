@@ -819,10 +819,13 @@ pub struct Hangar {
     loading: bool,
     history_started: bool,
     history_installed: bool,
+    /// Próximo `/history` substitui os eventos no lugar (reset ou troca de harness), sem esvaziar a tela antes.
+    replace_on_history: bool,
+    replace_retry: u8,
     stream_caught_up: bool,
     /// Retido até o stream assentar, para o estado, o mod e a fila não empurrarem a conversa depois.
     held_history: Option<Envelope>,
-    pending_chat: Vec<ChatUpdate>,
+    pending_chat: Vec<(ChatUpdate, Instant)>,
     history_limit: usize,
     has_older: bool,
     etag: Option<String>,
@@ -1447,7 +1450,7 @@ impl Hangar {
             chat: Chat::default(), list_task: None, session_task: None, history_task: None,
             address, token, unsaved_connection: None, connection_focus, root_focus, composer, composer_placeholder: String::new(), _input_subscription: input_subscription, _keyboard_subscription: keyboard_subscription,
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
-            history_installed: false, stream_caught_up: false, held_history: None, pending_chat: Vec::new(),
+            history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, held_history: None, pending_chat: Vec::new(),
             history_limit: 400, has_older: false, etag: None, error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
@@ -1875,6 +1878,8 @@ impl Hangar {
         self.loading = false;
         self.history_started = false;
         self.history_installed = false;
+        self.replace_on_history = false;
+        self.replace_retry = 0;
         (self.stream_caught_up, self.held_history) = (false, None);
         self.pending_chat.clear();
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
@@ -1966,6 +1971,8 @@ impl Hangar {
         self.chat_open_started(opens_chat);
         self.history_started = false;
         self.history_installed = false;
+        self.replace_on_history = false;
+        self.replace_retry = 0;
         (self.stream_caught_up, self.held_history) = (false, None);
         self.pending_chat.clear();
         self.chat_online = false;
@@ -2113,8 +2120,8 @@ impl Hangar {
 
     /// Mais 400 eventos para trás: pelo botão ou pela rolagem que chega ao topo.
     pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
-        // Zero é o histórico inteiro, já carregado pela busca.
-        if self.history_limit == 0 { return; }
+        // Zero é o histórico inteiro, já carregado pela busca; substituição pendente primeiro instala o histórico novo.
+        if self.history_limit == 0 || self.replace_on_history { return; }
         self.history_limit = self.history_limit.saturating_add(400);
         self.etag = None;
         self.load_history(cx);
@@ -2455,10 +2462,14 @@ impl Hangar {
                 if is_chat {
                     api::open_trace(|| "sse online".into());
                     self.system_notifications.reset_stream();
-                    self.pending_chat.retain(|update| !matches!(update, ChatUpdate::State(_)));
+                    self.pending_chat.retain(|(update, _)| !matches!(update, ChatUpdate::State(_)));
                     self.chat_online = true;
                     self.error = None;
-                    if !self.history_started { self.load_history(cx); }
+                    if !self.history_started {
+                        let keep_hidden = self.replace_on_history && (!self.chat.events.is_empty() || !self.row_ids.is_empty());
+                        self.load_history(cx);
+                        if keep_hidden { self.loading = false; }
+                    }
                     if self.held_history.is_some() { self.arm_history_hold(window, cx); }
                 } else {
                     let back = !self.list_online;
@@ -2607,13 +2618,35 @@ impl Hangar {
                 match result {
                     Ok(history) => {
                         self.etag = history.etag;
+                        let mut replaced = false;
                         if let Some(events) = history.events {
                             self.has_older = limit > 0 && events.len() >= limit;
                             if let Some(key) = self.selected_key() && let Some(arrived) = self.delivery.confirm_history(&key, &events) {
                                 self.uncertain_arrived(&key, arrived, window, cx);
                             }
-                            self.seed_input_history(&events, !self.has_older);
-                            self.chat.merge_history(events);
+                            // Troca de harness em curso ainda pode devolver lista vazia por um instante: mantém o que está na tela.
+                            let mid_handoff = self.replace_on_history && events.is_empty()
+                                && self.selected.as_ref().is_some_and(in_active_handoff);
+                            if !mid_handoff { self.seed_input_history(&events, !self.has_older); }
+                            if self.replace_on_history {
+                                if mid_handoff {
+                                    self.history_started = false;
+                                    self.schedule_replace_retry(window, cx);
+                                } else {
+                                    self.replace_on_history = false;
+                                    self.replace_retry = 0;
+                                    replaced = true;
+                                    let cleared = events.is_empty();
+                                    self.chat.replace_history(events);
+                                    if cleared {
+                                        self.rich.clear();
+                                        self.pages.clear(cx);
+                                        self.follow_reset();
+                                    }
+                                }
+                            } else {
+                                self.chat.merge_history(events);
+                            }
                             api::open_trace(|| "history merged".into());
                             if self.chat.preview.text.is_empty() {
                                 self.cancel_preview_drop();
@@ -2624,14 +2657,18 @@ impl Hangar {
                         // A janela inteira que veio por baixo da primeira página.
                         keep_end = !first && limit == HISTORY_PAGE;
                         self.history_installed = true;
-                        for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
+                        if !self.replace_on_history {
+                            for (update, received_at) in std::mem::take(&mut self.pending_chat) {
+                                self.apply_chat_update(update, received_at, window, cx);
+                            }
+                        }
                         api::open_trace(|| "pending applied".into());
                         // Stream que caiu enquanto a página vinha: o aviso dele fica.
                         if self.chat_online { self.error = None; }
                         self.ensure_commands(false, cx);
                         self.discover_plan();
                         // A primeira conta de subagentes espera a conversa chegar, como o `aoAquecer` do web.
-                        if first { self.restart_subagent_count(cx); }
+                        if first || replaced { self.restart_subagent_count(cx); }
                         if first { self.request_rename_suggestion(); }
                         // Primeira página cheia: a janela inteira vem por baixo, sem aviso de carregando e sem o
                         // "Carregar anteriores" de uma janela que já está crescendo.
@@ -2666,11 +2703,19 @@ impl Hangar {
                                 });
                             }
                         }
-                        // Primeira página que falhou antes do stream conectar: o `Online` pede de novo.
-                        if !self.chat_online && !self.history_installed { self.history_started = false; }
-                        else {
+                        // Substituição de histórico que falhou: mantém `replace_on_history` e `pending_chat` retidos
+                        // (para nunca aplicar quadros do novo harness sobre as mensagens antigas) e lê de novo.
+                        if self.replace_on_history {
+                            self.history_started = false;
+                            self.schedule_replace_retry(window, cx);
+                        } else if !self.chat_online && !self.history_installed {
+                            // Primeira página que falhou antes do stream conectar: o `Online` pede de novo.
+                            self.history_started = false;
+                        } else {
                             self.history_installed = true;
-                            for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
+                            for (update, received_at) in std::mem::take(&mut self.pending_chat) {
+                                self.apply_chat_update(update, received_at, window, cx);
+                            }
                         }
                         self.error = Some(Self::failure(&error));
                     }
@@ -2958,13 +3003,30 @@ impl Hangar {
         let gone = servers::left_list(&self.sessions, &sessions);
         let closed = !gone.is_empty();
         self.sessions = sessions;
-        // Rascunho digitado antes do histórico existir vai à chave dele também fora da seleção: reaberta, a sessão o acha.
+        // Rascunho e anexos adicionados antes do histórico existir vão à chave dele também fora da seleção: reaberta, a sessão os acha.
         if let Some(server) = self.server.clone() {
             for session in &self.sessions {
-                // Destino com texto (mesma vida religada) fica como está, e o de antes não se perde.
-                if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session)
-                    && !self.drafts.contains_key(&to)
-                    && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to, draft); }
+                // Destino com texto ou anexos (mesma vida religada) fica como está, e o de antes não se perde.
+                if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session) {
+                    let mut moved_uploads = false;
+                    if !self.drafts.contains_key(&to)
+                        && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
+                    if !self.attachments.contains_key(&to) {
+                        if let Some(list) = self.attachments.remove(&from) {
+                            self.attachments.insert(to.clone(), list);
+                            moved_uploads = true;
+                        }
+                        if !self.uploading.contains_key(&to)
+                            && let Some(batch) = self.uploading.remove(&from) {
+                            self.uploading.insert(to.clone(), batch);
+                            moved_uploads = true;
+                        }
+                    }
+                    // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
+                    if moved_uploads || self.delivery.pending(&from) {
+                        self.delivery.rekey(&from, &to);
+                    }
+                }
             }
         }
         self.recents_sessions_changed(closed, cx);
@@ -3002,17 +3064,127 @@ impl Hangar {
     /// Devolve a antiga, que a abertura ainda preenche com o campo e deve sair depois.
     fn follow_transcript(&mut self, old: &SessionInfo, new: &SessionInfo, cx: &mut Context<Self>) -> Option<SessionKey> {
         if new.jsonl == old.jsonl || new.lifecycle_id != old.lifecycle_id { return None; }
+        self.rekey_session_state(old, new, cx)
+    }
+
+    fn rekey_session_state(&mut self, old: &SessionInfo, new: &SessionInfo, cx: &mut Context<Self>) -> Option<SessionKey> {
         let server = self.session_server()?;
-        let (from, to) = (SessionKey::for_open_chat(&server, old)?, SessionKey::new(&server, new)?);
+        let (from, to) = (SessionKey::for_open_chat(&server, old)?, SessionKey::for_open_chat(&server, new)?);
+        if from == to { return None; }
         self.delivery.rekey(&from, &to);
-        if let Some(list) = self.attachments.remove(&from) { self.attachments.insert(to.clone(), list); }
+        // O destino pode já ter o lote que a lista moveu ao nascer o transcript: junta, sem perder nenhum.
+        if let Some(list) = self.attachments.remove(&from) { self.attachments.entry(to.clone()).or_default().extend(list); }
         self.rekey_context_refs(&from, &to);
-        if let Some(batch) = self.uploading.remove(&from) { self.uploading.insert(to.clone(), batch); }
+        if let Some(batch) = self.uploading.remove(&from) { self.uploading.entry(to.clone()).or_default().extend(batch); }
         if let Some((on, _)) = self.sidebar.grouping.send_to_group.as_mut().filter(|(on, _)| *on == from) { *on = to.clone(); }
         self.drafts.remove(&from);
         let draft = self.composer_draft(cx);
         self.drafts.insert(to, draft);
         Some(from)
+    }
+
+    /// Substituição de histórico pendente (GET falhou ou veio vazio no meio da troca): lê de novo com espera crescente,
+    /// sem desistir, para os quadros retidos em `pending_chat` não ficarem presos. Stream fora: o `Online` lê de novo.
+    fn schedule_replace_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat_online { return; }
+        let delay = Duration::from_secs(2u64 << self.replace_retry.min(4));
+        self.replace_retry = self.replace_retry.saturating_add(1);
+        let (selection, revision) = (self.selection, self.revision);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                if this.selection == selection && this.revision == revision
+                    && this.chat_online && this.replace_on_history && !this.history_started
+                {
+                    let has_rows = !this.chat.events.is_empty() || !this.row_ids.is_empty();
+                    this.load_history(cx);
+                    if has_rows { this.loading = false; }
+                }
+            });
+        }).detach();
+    }
+
+    /// Troca de harness ou nascimento do primeiro transcript na mesma conversa: mantém as mensagens na tela,
+    /// reconecta o stream e substitui o histórico no lugar quando a resposta chegar (só entra o aviso da troca).
+    pub(super) fn rebind_open_session(&mut self, session: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.selected.clone();
+        let moved = old.as_ref().and_then(|old| self.rekey_session_state(old, &session, cx));
+        if let Some(key) = self.selected_key() {
+            self.answered_tools.retain(|(owner, _)| owner != &key);
+            self.answering.remove(&key);
+            self.plugin_presentations.remove(&key);
+            self.plugin_body_scrolls.remove(&key);
+        }
+        self.selection += 1;
+        self.revision += 1;
+        self.held_history = None;
+        self.close_recent();
+        self.queue.on_select();
+        self.find.reset();
+        self.reset_subagent_count();
+        self.dossier = None;
+        self.media_panel.release();
+        if let Some(t) = self.session_task.take() { t.abort(); }
+        if let Some(t) = self.history_task.take() { t.abort(); }
+        self.system_notifications.reset_stream();
+        self.turn_seen = None;
+        self.stats = None;
+        self.confirm = None;
+        self.terminal_suggestion.clear();
+        self.plugin_band = Value::Null;
+        self.plugin_panes.clear();
+        self.plugin_shown = None;
+        self.plugin_columns = None;
+        self.plugin_source = None;
+        self.plugin_caps.clear();
+        self.plugin_local_tab = None;
+        self.plugin_tabs_seen = None;
+        self.plugin_hovered.clear();
+        self.plugin_fields.clear();
+        self.controls.on_select();
+        self.reset_details();
+        self.cancel_preview_drop();
+        self.clear_visible_preview();
+        self.chat.clear_transient();
+        self.chat.state.state = session.state.clone();
+        self.chat.state.question = session.question.clone();
+        if let Some(ask) = list_form(&session) { self.chat.update_ask(Some(ask)); }
+        self.queue_panel_changed(window, cx);
+        self.pending_chat.clear();
+        self.error = None;
+        let has_rows = !self.chat.events.is_empty() || !self.row_ids.is_empty();
+        self.replace_on_history = has_rows;
+        self.replace_retry = 0;
+        self.history_started = false;
+        self.history_installed = has_rows;
+        self.stream_caught_up = has_rows;
+        self.chat_online = false;
+        self.etag = None;
+        if has_rows { self.history_limit = self.history_limit.max(HISTORY_PAGE); }
+        self.selected = Some(session.clone());
+        self.sync_artifacts_owner(cx);
+        if old.as_ref().is_some_and(|o| o.provider != session.provider)
+            || session.engine.as_deref().is_some_and(|e| !e.is_empty())
+            || session.uses_engine_account()
+        {
+            self.load_session_accounts(cx);
+        }
+        self.refresh_shortcut_terms(&session.name);
+        if session.readable() || session.waiting_for_first_input() {
+            if let Some(api) = self.session_api() {
+                let tx = self.tx.clone();
+                let connection = self.connection;
+                let selection = self.selection;
+                self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
+            }
+            self.load_history(cx);
+            if has_rows { self.loading = false; }
+        }
+        if let Some(from) = moved { self.drafts.remove(&from); }
+        self.sync_activity(cx);
+        self.load_run_state();
+        self.load_project_shortcuts();
+        cx.notify();
     }
 
     /// A sessão aberta acompanha a lista da máquina dela: dados novos, transcript trocado ou sumiço.
@@ -3023,6 +3195,7 @@ impl Hangar {
         // Trocando de conta, a sessão some e volta noutro transcript: a conversa fica na tela até a resposta e até a lista
         // trazê-la de volta; sumida por mais que o prazo depois da resposta, vale o "sessão encerrada" de sempre.
         // Resposta perdida (conexão trocada no meio) não segura a tela além do prazo do próprio pedido.
+        let mut moving_timed_out = false;
         if let Some(t) = target.as_ref() && let Some((sent, answered)) = self.sidebar.moving.get(t).copied() {
             let back = list.iter().any(|s| s.name == t.name);
             let settled = match answered {
@@ -3030,16 +3203,32 @@ impl Hangar {
                 None => sent.elapsed() > Duration::from_secs(crate::api::REOPEN_SECONDS),
             };
             if !settled { return; }
+            moving_timed_out = !back;
             self.sidebar.moving.remove(t);
         }
         if let Some(old) = self.selected.clone() {
             match list.iter().find(|s| s.name == old.name).cloned() {
+                // Troca de harness em execução (seletor ou automático): atualiza só o progresso da troca e preserva
+                // a identidade vinculada para que, ao concluir, `rebind_open_session` sempre dispare com o `old` real.
+                Some(mut new) if in_active_handoff(&new) => {
+                    new.provider = old.provider;
+                    new.jsonl = old.jsonl;
+                    new.tracked = old.tracked;
+                    new.transfer_id = old.transfer_id;
+                    new.lifecycle_id = old.lifecycle_id;
+                    self.selected = Some(new);
+                }
                 Some(new) if new.jsonl != old.jsonl || new.tracked != old.tracked
+                    || new.provider != old.provider || new.transfer_id != old.transfer_id
                     || new.waiting_for_first_input() != old.waiting_for_first_input()
                     || new.waiting_for_first_input() && new.lifecycle_id != old.lifecycle_id => {
-                    let moved = self.follow_transcript(&old, &new, cx);
-                    self.open_session(self.open_api.clone(), new, window, cx);
-                    if let Some(from) = moved { self.drafts.remove(&from); }
+                    if is_seamless_rebind(&old, &new) {
+                        self.rebind_open_session(new, window, cx);
+                    } else {
+                        let moved = self.follow_transcript(&old, &new, cx);
+                        self.open_session(self.open_api.clone(), new, window, cx);
+                        if let Some(from) = moved { self.drafts.remove(&from); }
+                    }
                 }
                 Some(new) => {
                     let before = self.selected_key();
@@ -3051,6 +3240,12 @@ impl Hangar {
                     self.sync_artifacts_owner(cx);
                     // Recentes listados para a chave de antes: com outra chave, a lista some da tela mas seguiria aberta.
                     if self.selected_key() != before { self.close_recent(); }
+                }
+                None if in_active_handoff(&old) && !moving_timed_out => {
+                    if let Some(t) = target.as_ref() {
+                        let now = Instant::now();
+                        self.sidebar.moving.entry(t.clone()).or_insert((now, Some(now)));
+                    }
                 }
                 None => {
                     self.close_terminal(false, window, cx);
@@ -3184,8 +3379,8 @@ impl Hangar {
             Ok(update) => update,
             Err(_) => { self.error = Some(tr("invalid_response")); return (false, Changed::Screen); }
         };
-        if !self.history_installed && !matches!(update, ChatUpdate::Reset) {
-            self.pending_chat.push(update);
+        if (!self.history_installed || self.replace_on_history) && !matches!(update, ChatUpdate::Reset) {
+            self.hold_chat_update(update);
             return (true, Changed::Nothing);
         }
         if self.in_tab_preview {
@@ -3201,11 +3396,47 @@ impl Hangar {
             ChatUpdate::Preview(_) | ChatUpdate::Thinking(_) | ChatUpdate::LiveTool(_) => Changed::Tail,
             _ => Changed::Rows,
         };
-        self.apply_chat_update(update, window, cx);
+        self.apply_chat_update(update, Instant::now(), window, cx);
         (true, changed)
     }
 
-    fn apply_chat_update(&mut self, update: ChatUpdate, window: &mut Window, cx: &mut Context<Self>) {
+    /// Retido até o histórico: quadro que substitui o anterior por inteiro toma o lugar dele, sem atravessar mensagem nem
+    /// quadro vazio, para a fila não crescer com a prévia ao vivo enquanto o `/history` falha. Estado repetido fica com a
+    /// primeira chegada, que conta para o aviso de fim de turno.
+    fn hold_chat_update(&mut self, update: ChatUpdate) {
+        let kind = |update: &ChatUpdate| match update {
+            ChatUpdate::Preview(preview) if !preview.text.is_empty() => Some(0),
+            ChatUpdate::Thinking(text) if !text.is_empty() => Some(1),
+            ChatUpdate::LiveTool(Some(_)) => Some(2),
+            ChatUpdate::CommandOutput(_) => Some(3),
+            ChatUpdate::State(_) => Some(4),
+            _ => None,
+        };
+        if let Some(new) = kind(&update) {
+            for index in (0..self.pending_chat.len()).rev() {
+                let held = &self.pending_chat[index].0;
+                let Some(old) = kind(held) else { break };
+                // O estado que encerra o turno é quem tira a ferramenta ao vivo: não se junta por cima dela.
+                if new == 4 && old == 2 { break; }
+                if old != new { continue; }
+                let replaced = match (held, &update) {
+                    (ChatUpdate::State(before), ChatUpdate::State(after)) => {
+                        if before == after { return; }
+                        false
+                    }
+                    // Prévia mais curta que é começo da anterior é ignorada na aplicação: a anterior fica.
+                    (ChatUpdate::Preview(before), ChatUpdate::Preview(after)) =>
+                        !(after.text.len() < before.text.len() && before.text.starts_with(&after.text)),
+                    _ => true,
+                };
+                if replaced { self.pending_chat.remove(index); }
+                break;
+            }
+        }
+        self.pending_chat.push((update, Instant::now()));
+    }
+
+    fn apply_chat_update(&mut self, update: ChatUpdate, received_at: Instant, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             // Nota que já existia com o total novo: sem ela na tela, entraria como nota nova no fim da conversa. Aplicada
             // depois do histórico (fica em `pending_chat` enquanto ele carrega).
@@ -3231,7 +3462,7 @@ impl Hangar {
                 if self.chat.state.state != "working" { self.defer_preview_drop(cx); }
             }
             ChatUpdate::State(state) => {
-                let notice = self.system_notifications.advance(&state.state, Instant::now());
+                let notice = self.system_notifications.advance(&state.state, received_at);
                 if self.history_installed && self.chat_online && self.system_notifications.finished.is_some() && !window.is_window_active() {
                     if let (Some(message), Some(session), Some(prefs)) = (notice, &self.selected, &self.system_notifications.prefs) {
                         if !prefs.suppressed(&session.name, chrono::Local::now().time()) {
@@ -3245,10 +3476,10 @@ impl Hangar {
                 let resumed = self.chat.state.state == "awaiting_input" && state.state == "working";
                 let turned = (self.chat.state.state == "working") != (state.state == "working");
                 // A duração sai do começo antes de ele ser zerado: é ela que a linha final mostra.
-                if finished { self.chat.turn_done = Some(turn_done_text(self.turn_start())); }
+                if finished { self.chat.turn_done = Some(turn_done_text(self.turn_start(), received_at)); }
                 else if state.state == "working" { self.chat.turn_done = None; }
                 // Estado vazio é a conversa recém-aberta: o turno já corria, e quem conta é o último envio.
-                if turned { self.turn_seen = (state.state == "working" && !self.chat.state.state.is_empty()).then(Instant::now); }
+                if turned { self.turn_seen = (state.state == "working" && !self.chat.state.state.is_empty()).then_some(received_at); }
                 if state.state == "working" { self.sent_until = None; }
                 // A escolha enviada já teve efeito quando a sessão sai da pergunta ou passa a outra.
                 if (state.state != "awaiting_input" || state.interaction_id != self.chat.state.interaction_id)
@@ -3330,8 +3561,10 @@ impl Hangar {
                 self.plugin_hovered.clear();
                 self.plugin_fields.clear();
                 if let Some(task) = self.history_task.take() { task.abort(); }
-                self.chat = Chat::default();
-                // A troca de conversa esvazia a fila: a mensagem em edição saiu dela.
+                let had_rows = !self.chat.events.is_empty() || !self.row_ids.is_empty();
+                // Mantém a conversa visível enquanto o histórico novo vem: na troca de harness só entra o aviso,
+                // e no /clear a lista esvazia de uma vez quando o histórico vazio chega.
+                self.chat.clear_transient();
                 self.queue_panel_changed(window, cx);
                 self.turn_seen = None;
                 self.stats = None;
@@ -3340,17 +3573,13 @@ impl Hangar {
                 self.cancel_preview_drop();
                 self.clear_visible_preview();
                 self.pending_chat.clear();
+                self.replace_on_history = had_rows;
+                self.replace_retry = 0;
                 self.history_started = false;
-                self.history_installed = false;
-                self.loading = false;
-                self.has_older = false;
-                self.rich.clear();
-                row_patch::reset_rows(&mut self.row_ids, &mut self.arrived, &mut self.tree_folds);
-                self.pages.clear(cx);
-                self.list_state.reset(0);
-                self.follow_reset();
+                self.history_installed = had_rows;
                 self.etag = None;
                 self.load_history(cx);
+                if had_rows { self.loading = false; }
             }
         }
     }
@@ -4690,6 +4919,8 @@ impl Hangar {
 
     /// Devolve se a pergunta mudou.
     fn sync_transcript_question(&mut self) -> bool {
+        // Os eventos na tela são da conversa que está sendo substituída: a pergunta deles já não vale.
+        if self.replace_on_history { return false; }
         let provider = self.provider().0.to_owned();
         if matches!(provider.as_str(), "pi" | "omp" | "kimi") {
             let derived = interaction::ask_from_events(&self.chat.events, &provider)
@@ -6355,8 +6586,9 @@ impl Hangar {
         let creating = new_chat && self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating);
         let can_create = new_chat && self.new_chat.as_ref().is_some_and(|view| { let view = view.read(cx); view.can_create(cx) || view.waits_only_for_agy_login(cx) });
         let key = self.composer_key();
-        // A tela sem sessão anexa e dita antes de a sessão existir; os anexos sobem depois que ela nasce.
-        let attachable = readable || (new_chat && key.is_some());
+        let waiting_first = self.selected.as_ref().is_some_and(SessionInfo::waiting_for_first_input);
+        // A tela sem sessão e sessões aguardando o primeiro envio anexam e ditam antes de o transcript existir.
+        let attachable = (readable || waiting_first || new_chat) && key.is_some();
         let text = self.composer.read(cx).value().to_string();
         let uploading = key.as_ref().and_then(|key| self.uploading.get(key)).map(|batch| {
             let done = key.as_ref().and_then(|key| self.attachments.get(key)).map(|list| list.iter()
@@ -6406,7 +6638,7 @@ impl Hangar {
         // Desenhado na prévia da aba, o campo é o dela: ações e colar chegam antes dos ouvintes de tecla da prévia, que
         // trocam a conversa, e trocam aqui mesmo para não agirem na sessão principal.
         let preview = self.in_tab_preview;
-        let editable = readable || self.selected.as_ref().is_some_and(SessionInfo::waiting_for_first_input) || new_chat || reopen;
+        let editable = readable || waiting_first || new_chat || reopen;
         let textarea = Textarea::new(&self.composer).accessibility_id("composer-input").appearance(false).disabled(!editable || creating || resuming).on_paste(move |item, window, cx| {
             paste_target.update(cx, |this, cx| { if preview { this.enter_tab_preview_event(window, cx); } this.paste(item, cx) }).unwrap_or(false)
         });
@@ -6580,7 +6812,7 @@ impl Hangar {
         let attach = attach.disabled(!attachable || uploading.is_some())
             .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
         let recent_btn = popup::anchor(div(), "attach-recent").child(recent
-            .disabled(!readable || uploading.is_some()).selected(self.recent.is_some()).on_click(cx.listener(|this, _, _, cx| this.open_recent(cx))));
+            .disabled(!(readable || waiting_first) || uploading.is_some()).selected(self.recent.is_some()).on_click(cx.listener(|this, _, _, cx| this.open_recent(cx))));
         let (microphone, dictation_style, dictation_strip) = self.render_dictation(attachable, cx);
         // Âncora aqui, não no `composer_mic`: a miniatura das novidades usa o mesmo botão e não é a peça da tela.
         let microphone = popup::anchor(div(), crate::tour::anchors::DICTATION_TOGGLE).child(microphone);
@@ -8488,11 +8720,12 @@ pub(crate) fn cache_chip_at(cache: crate::chat::LastCache, now: f64) -> Stateful
 }
 
 /// "Trabalhou por 7s · 14:59"; conversa aberta no meio do turno não sabe quando ele começou, e fica só a hora.
-fn turn_done_text(start: Option<Instant>) -> String {
-    let now = chrono::Local::now();
+/// `end`: quando o fim do turno chegou, que vem antes de ser aplicado se ficou retido esperando o histórico.
+fn turn_done_text(start: Option<Instant>, end: Instant) -> String {
+    let now = chrono::Local::now() - chrono::Duration::from_std(end.elapsed()).unwrap_or_default();
     let clock = clock(Some(now.timestamp() as f64)).unwrap_or_default();
     match start {
-        Some(start) => tr("turn_done").replace("{time}", &chrome::format_elapsed(start.elapsed())).replace("{clock}", &clock),
+        Some(start) => tr("turn_done").replace("{time}", &chrome::format_elapsed(end.saturating_duration_since(start))).replace("{clock}", &clock),
         None => tr("turn_done_clock").replace("{clock}", &clock),
     }
 }
@@ -8893,9 +9126,9 @@ impl Hangar {
                 content = content.child(div().flex_1().p_6().flex().flex_col().items_start().gap_3().text_sm().text_color(theme::warning())
                     .child(selected.problema.as_deref().and_then(problem_text).unwrap_or_default())
                     .child(div().flex().items_center().gap_2().children(buttons)));
-            } else if let Some(card) = prethread {
+            } else if self.row_ids.is_empty() && let Some(card) = prethread {
                 content = content.child(card);
-            } else if selected.waiting_for_first_input() {
+            } else if self.row_ids.is_empty() && selected.waiting_for_first_input() {
                 let sent = self.selected_key().is_some_and(|key| {
                     matches!(self.delivery.outcome(&key), Some(SendOutcome::Delivered | SendOutcome::Queued))
                 });
@@ -8903,7 +9136,7 @@ impl Hangar {
                     else if selected.provider == "antigravity" { tr("chat_send_first_antigravity") }
                     else { tr_shared("chat_envie_primeira_kimi", &[]) };
                 content = content.child(self.render_empty_chat_with(tr("empty_chat"), hint));
-            } else if !selected.readable() {
+            } else if self.row_ids.is_empty() && !selected.readable() {
                 let hint = tr(if selected.tracked == Some(false) { "untracked" } else { "starting" });
                 content = content.child(self.render_empty_chat_with(agent_name(&selected.provider).to_owned(), hint));
             } else {
@@ -8911,7 +9144,7 @@ impl Hangar {
                     content = content.child(render_history_skeleton());
                 } else if self.has_older || self.loading {
                     content = content.child(in_column(div().py_2().flex().gap_2().items_center()
-                        .when(self.has_older, |el| el.child(Button::new("older").small().outline().label(tr("older")).disabled(self.loading)
+                        .when(self.has_older, |el| el.child(Button::new("older").small().outline().label(tr("older")).disabled(self.loading || self.replace_on_history)
                             .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))))
                         .when(self.has_older, |el| el.child(div().text_xs().text_color(theme::muted()).child(format!("{} {}", tr("history_window"), self.history_limit))))
                         .when(self.loading, |el| el.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))))));
@@ -9297,7 +9530,8 @@ impl Hangar {
         } else { None };
         // A faixa da troca não cede ao cartão nem ao plano: o Cancelar segue à vista com a pergunta aberta, e a falha
         // aparece acima das ações do plano.
-        let handoff_band = if readable && !read_only { self.render_handoff_band(cx) } else { None };
+        let waiting_first = self.selected.as_ref().is_some_and(SessionInfo::waiting_for_first_input);
+        let handoff_band = if (readable || waiting_first || !self.row_ids.is_empty()) && !read_only { self.render_handoff_band(cx) } else { None };
         let plan_bar = if readable && !read_only && card.is_none() && !docked {
             self.render_plan_bar(busy, cx).or_else(|| self.render_headless_plan(cx)).or_else(|| self.render_plan_preview(cx))
                 .or_else(|| self.render_rename_suggestion(cx))
@@ -10207,6 +10441,25 @@ impl Render for Hangar {
     }
 }
 
+/// Troca de agente em andamento (seletor, modal ou limite): mantém a conversa na tela até ela concluir.
+fn in_active_handoff(session: &SessionInfo) -> bool {
+    session.handoff.as_ref().is_some_and(|h| h.state == hangar_api::session::HandoffState::Running)
+        || matches!(session.transfer_phase.as_deref(), Some("preparing" | "source_stopped" | "imported" | "publishing"))
+}
+
+/// Mesma conversa trocando de harness ou recebendo o primeiro transcript: atualiza no lugar sem piscar.
+fn is_seamless_rebind(old: &SessionInfo, new: &SessionInfo) -> bool {
+    if old.name != new.name || new.state == "dead" || !(new.readable() || new.waiting_for_first_input()) {
+        return false;
+    }
+    let same_transfer = new.transfer_id.is_some() && new.transfer_id != old.transfer_id;
+    let harness_or_transfer = same_transfer
+        || in_active_handoff(old)
+        || (new.provider != old.provider && new.lifecycle_id == old.lifecycle_id);
+    let first_transcript = old.waiting_for_first_input() && new.readable() && old.lifecycle_id == new.lifecycle_id;
+    harness_or_transfer || first_transcript
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -10795,5 +11048,60 @@ mod tests {
             // A soma de 1/hz em ponto flutuante pode ficar um fio abaixo de 160.
             assert!((159..=160).contains(&shown), "{hz} Hz: {shown} caracteres em 1 s");
         }
+    }
+
+    #[test]
+    fn harness_switch_and_first_transcript_rebind_without_clearing_the_screen() {
+        use super::{SessionInfo, in_active_handoff, is_seamless_rebind};
+        let base = |provider: &str, jsonl: Option<&str>| SessionInfo {
+            name: "PMedico".into(),
+            provider: provider.into(),
+            state: "idle".into(),
+            tracked: Some(jsonl.is_some()),
+            jsonl: jsonl.map(str::to_owned),
+            lifecycle_id: Some("k:life-1".into()),
+            ..Default::default()
+        };
+        let claude = base("claude", Some("/p/a.jsonl"));
+        let mut codex = base("codex", Some("/p/rollout.jsonl"));
+        codex.transfer_id = Some("tr-1".into());
+        assert!(is_seamless_rebind(&claude, &codex), "troca de harness deve rebindar no lugar");
+
+        let mut agy_after_transfer = base("antigravity", None);
+        agy_after_transfer.transfer_id = Some("tr-2".into());
+        assert!(is_seamless_rebind(&claude, &agy_after_transfer), "troca para Antigravity sem jsonl ainda deve rebindar no lugar");
+
+        let agy_first_msg = base("antigravity", Some("/brain/id/transcript_full.jsonl"));
+        assert!(is_seamless_rebind(&agy_after_transfer, &agy_first_msg), "primeiro transcript na mesma vida deve rebindar no lugar");
+
+        let cleared_claude = base("claude", Some("/p/b.jsonl"));
+        assert!(!is_seamless_rebind(&claude, &cleared_claude), "/clear no mesmo harness não entra como troca de harness");
+
+        let mut failed_handoff = claude.clone();
+        failed_handoff.handoff = Some(hangar_api::session::Handoff {
+            state: hangar_api::session::HandoffState::Failed,
+            provider: "codex".into(),
+            model: None,
+            effort: None,
+            account: "codex:/home/u/.codex".into(),
+            code: Some("session_transfer_context_budget_exceeded".into()),
+        });
+        assert!(!is_seamless_rebind(&failed_handoff, &cleared_claude), "handoff falhado não transforma /clear em rebind");
+
+        let mut recreated_other = base("codex", Some("/p/other.jsonl"));
+        recreated_other.lifecycle_id = Some("k:life-2".into());
+        assert!(!is_seamless_rebind(&claude, &recreated_other), "sessão recriada com outro harness sem transfer_id não faz rebind");
+
+        let mut running = claude.clone();
+        running.handoff = Some(hangar_api::session::Handoff {
+            state: hangar_api::session::HandoffState::Running,
+            provider: "codex".into(),
+            model: Some("gpt-6.2-sol".into()),
+            effort: Some("high".into()),
+            account: "codex:/home/u/.codex".into(),
+            code: None,
+        });
+        assert!(in_active_handoff(&running));
+        assert!(!in_active_handoff(&claude));
     }
 }

@@ -163,8 +163,10 @@ export interface ChatApi {
   openAsk: (payload: AskQuestionPayload, piId?: string | null) => void;
   closeAsk: () => void;
   markAskDismissed: () => void;
+  // Geração da conversa (incrementada em reset/rebind) para descartar respostas atrasadas como `steerSession`.
+  generation: () => number;
   // Resposta do "mandar agora": marca as entregues e, com a fila já baixada, tira as bolhas na hora.
-  applySteer: (result: { promoted?: boolean; queued_ids?: string[] }) => void;
+  applySteer: (result: { promoted?: boolean; queued_ids?: string[] }, expectedGen?: number) => void;
   // Painel "Na fila". Entrar na edição devolve o texto do composer; toda saída dela passa por `dropQueueEdit`, que
   // deixa em `queueEditExit` o texto do campo (sem ele, o rascunho guardado).
   startQueueEdit: (id: string, draft: string) => string;
@@ -226,8 +228,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let foreground = foregroundAtual;
   // Com base carregada a volta pede só a cauda; sem ela (primeira carga falhou, reset) recarrega tudo.
   let baseLoaded = false;
+  let replaceOnHistory = false;
   // Conversa trocada: os ids guardados por envio anterior a isto eram da outra.
   let resetAt = 0;
+  let convGen = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   // Conexão aberta sem o evento `queue` no retrato (a sessão voltou ao Python): a lista antiga do servidor sai.
   let queueAbsentTimer: ReturnType<typeof setTimeout> | undefined;
@@ -401,17 +405,22 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   async function loadHistory(): Promise<void> {
     const { g, signal } = novaLeitura();
+    const replacing = replaceOnHistory;
     const cachedEvents = new Set(useChatStore.getState().events);
     try {
       const target = destino();
       if (!target) throw new Error(m.chat_servidor_removido());
       const tail = await getHistory(name, TAIL_FIRST, signal, undefined, target);
       if (g !== histGen) return;
-      // O SSE continua chegando durante o GET, inclusive logo após /clear.
-      const merged = mergeHistoryWithLiveRetiring(tail, useChatStore.getState().events,
-        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
+      replaceOnHistory = false;
+      // O SSE continua chegando durante o GET, inclusive logo após /clear ou troca de harness.
+      const base = replacing
+        ? useChatStore.getState().events.filter((event) => !cachedEvents.has(event))
+        : useChatStore.getState().events;
+      const merged = mergeHistoryWithLiveRetiring(tail, base,
+        { cachedEvents: replacing ? new Set() : cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
       for (const id of merged.retired) retiredQueuedIds.add(id);
-      aplicarEvents(tail.length ? merged.events : useChatStore.getState().events.filter(event => !cachedEvents.has(event)));
+      aplicarEvents(tail.length ? merged.events : base.filter((event) => replacing || !cachedEvents.has(event)));
       baseLoaded = true;
       useChatStore.setState({ error: '', olderFailed: '' });
       // Histórico antigo NÃO vem automático (diferente da PWA): entra sob demanda no
@@ -425,6 +434,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
           ? err.message
           : m.chat_nao_carregou_historico();
       useChatStore.setState({ error: msg, loading: false });
+      // Na troca de harness o SSE só abre depois do histórico novo: sem esta nova leitura, nada mais reconecta.
+      if (replaceOnHistory) {
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => { if (alive && foreground && g === histGen) sincronizar(); }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, SSE_RETRY_MAX_MS);
+      }
     }
   }
 
@@ -470,7 +485,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const load = baseLoaded ? syncTail() : loadHistory();
     const g = histGen;
     void load.then(() => {
-      if (alive && foreground && g === histGen && !es && !useChatStore.getState().sseRecusado) connectSSE();
+      if (alive && foreground && g === histGen && !es && !replaceOnHistory && !useChatStore.getState().sseRecusado) connectSSE();
     });
   }
 
@@ -903,12 +918,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     });
 
     es.addEventListener('reset', () => {
+      convGen++;
       pluginUiRaw = null;
       useChatStore.setState({ pluginUi: null, pluginUiError: null });
       // Transcript trocado (/clear): ids do arquivo antigo não valem mais — zera e recarrega.
       lastEventId = null;
       etag = null;
       baseLoaded = false;
+      replaceOnHistory = false;
       resetAt = Date.now();
       retiredQueuedIds.clear();
       prevState = null;
@@ -941,6 +958,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         queuePanel: null,
         queueEdit: null,
         queueEditExit: null,
+        queueBusy: false,
+        queueError: null,
         error: '',
         olderFailed: '',
         loading: true,
@@ -1010,16 +1029,19 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     }
     clearTimeout(queueErrorTimer);
     useChatStore.setState({ queueBusy: true, queueError: null });
+    // A troca de conversa libera a fila: o fim de uma ação de antes não mexe na trava nem no aviso da nova.
+    const gen = convGen;
     try {
       await run(target);
       return true;
     } catch (err) {
+      if (gen !== convGen) return false;
       const message = formataErro(err) ?? (err instanceof Error ? err.message : String(err));
       onError?.(message);
       showQueueError(message);
       return false;
     } finally {
-      useChatStore.setState({ queueBusy: false });
+      if (gen === convGen) useChatStore.setState({ queueBusy: false });
     }
   }
 
@@ -1043,6 +1065,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   };
 
   function resetConversation() {
+    convGen++;
     identity = undefined;
     histGen++;
     histAbort?.abort();
@@ -1051,18 +1074,77 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     clearTimeout(retryTimer);
     clearTimeout(queueAbsentTimer);
     clearTimeout(pensamentoTimer);
+    pensamentoTimer = undefined;
     clearTimeout(ferramentaTimer);
+    ferramentaTimer = undefined;
     cancelPreviewDrop();
     dropQueuedPreview();
     lastEventId = null;
     etag = null;
     baseLoaded = false;
+    replaceOnHistory = false;
     resetAt = Date.now();
     retiredQueuedIds.clear();
     prevState = null;
     previewMd = false;
     previewFull = false;
     publishEvents([], 'rebuild', { ...useChatStore.getInitialState(), eventsRevision: useChatStore.getState().eventsRevision + 1 });
+    sincronizar();
+  }
+
+  function rebindConversation() {
+    convGen++;
+    histGen++;
+    sseAttempt++;
+    histAbort?.abort();
+    es?.close();
+    es = null;
+    clearTimeout(retryTimer);
+    retryDelay = SSE_RETRY_MIN_MS;
+    clearTimeout(queueAbsentTimer);
+    clearTimeout(pensamentoTimer);
+    pensamentoTimer = undefined;
+    clearTimeout(ferramentaTimer);
+    ferramentaTimer = undefined;
+    cancelPreviewDrop();
+    dropQueuedPreview();
+    lastEventId = null;
+    etag = null;
+    baseLoaded = false;
+    replaceOnHistory = true;
+    resetAt = Date.now();
+    retiredQueuedIds.clear();
+    prevState = null;
+    previewMd = false;
+    previewFull = false;
+    useChatStore.setState({
+      sseRecusado: false,
+      pluginUi: null,
+      pluginUiError: null,
+      pensamento: '',
+      ferramenta: null,
+      turnSeen: null,
+      stateEvent: null,
+      commandOutput: {},
+      statusLine: null,
+      stats: null,
+      preview: '',
+      previewMd: false,
+      previewFull: false,
+      askPayload: null,
+      livePages: [],
+      askOpen: false,
+      askPiId: null,
+      askPiDismissed: null,
+      queuePanel: null,
+      queueEdit: null,
+      queueEditExit: null,
+      queueBusy: false,
+      queueError: null,
+      error: '',
+      olderFailed: '',
+      loading: false,
+    });
     sincronizar();
   }
 
@@ -1073,14 +1155,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       // Só o Antigravity volta a `jsonl: null` num `/clear`; nos outros a linha sem transcript é um vão passageiro.
       const cleared = Boolean(identity?.jsonl) && next.jsonl === null && next.tracked === false
         && (next.provider || identity?.provider) === 'antigravity';
-      if (identity && (cleared
+      const harnessChanged = Boolean(identity?.provider && next.provider && next.provider !== identity.provider);
+      if (identity && harnessChanged) rebindConversation();
+      else if (identity && (cleared
           || identity.jsonl && next.jsonl && next.jsonl !== identity.jsonl
-          || identity.lifecycle_id && next.lifecycle_id && next.lifecycle_id !== identity.lifecycle_id
-          || identity.provider && next.provider && next.provider !== identity.provider)) resetConversation();
+          || identity.lifecycle_id && next.lifecycle_id && next.lifecycle_id !== identity.lifecycle_id)) resetConversation();
       else if (!identity?.jsonl && next.jsonl && baseLoaded && alive && foreground) void loadHistory();
       // Linha sem um campo não apaga o que já se sabia: o próximo valor diferente ainda reinicia a conversa.
-      // Só `jsonl: null` com `tracked: false` (/clear voltando para Opening sem arquivo novo) zera o jsonl guardado.
-      identity = { jsonl: cleared ? null : (next.jsonl || identity?.jsonl), tracked: next.tracked ?? identity?.tracked,
+      // Só `/clear` voltando para Opening sem arquivo novo ou troca de harness limpa o jsonl anterior.
+      identity = { jsonl: (cleared || harnessChanged) ? (next.jsonl ?? null) : (next.jsonl || identity?.jsonl), tracked: next.tracked ?? identity?.tracked,
         lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider,
         headless: next.headless ?? identity?.headless };
     },
@@ -1210,9 +1293,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       useChatStore.setState({ askOpen: false, askPayload: null, ...(askPiId ? { askPiDismissed: askPiId, askPiId: null } : {}) });
     },
     showDeliveryFeedback,
+    generation: () => convGen,
     // O user_msg real só chega no fim do turno: sem tirar as "queued-" aqui, o chip seguia aceso
     // sobre uma fila que já foi.
-    applySteer(result) {
+    applySteer(result, expectedGen) {
+      if (replaceOnHistory || (expectedGen !== undefined && expectedGen !== convGen)) return;
       const sent = new Set(result.queued_ids ?? []);
       let events = useChatStore.getState().events;
       if (sent.size) events = events.map((e) => (sent.has(e.id) ? { ...e, queued_delivered: true } : e));

@@ -815,12 +815,17 @@ impl ImportClient {
         record: &TransferRecord,
         limit: usize,
         codex_version: String,
+        context_overrides: &[String],
     ) -> Result<Self, TransferError> {
         let store = store(&service.env.home);
         let mut private = store.runtime(&record.id)?;
         let mut command = service
             .codex_command()
             .ok_or_else(|| error("session_transfer_native_unavailable"))?;
+        let context_args: Vec<String> = context_overrides
+            .iter()
+            .flat_map(|value| ["-c".to_owned(), value.clone()])
+            .collect();
         command
             .args([
                 "app-server",
@@ -828,6 +833,7 @@ impl ImportClient {
                 "-c",
                 &format!("tool_output_token_limit={limit}"),
             ])
+            .args(&context_args)
             .env_clear()
             .envs(service.env.codex(account))
             .env("CP_SESSION_NAME", &record.name)
@@ -1323,8 +1329,9 @@ impl RuntimeRegistry {
             if record.source.as_ref().is_none_or(|source|source.digest!=context.source_digest) {return Err(error("session_transfer_source_changed"));}
             hangar_conversation_transfer::verify_source(record.source.as_ref().unwrap())?;
             record.source.as_mut().unwrap().selected_uuids=context.selected_uuids.iter().cloned().collect();store.save(&record)?;
-            let options=ImportOptions{cwd:current.spec.cwd.clone(),account_home:account.home.to_string_lossy().into_owned(),account_id:account.id.clone(),transfer_id:record.id.clone(),model:request.model,effort:request.effort,permission_mode:permission.into(),collaboration_mode:collaboration.into()};
-            let mut client=ImportClient::open(service,models,&account,&record,hangar_codex_transfer::import_output_limit(&context),codex_version).await?;
+            let context_overrides=crate::runtime::codex_launch::context_overrides(&account.home,&crate::runtime::codex_launch::runtime_config(&service.env));
+            let options=ImportOptions{cwd:current.spec.cwd.clone(),account_home:account.home.to_string_lossy().into_owned(),account_id:account.id.clone(),transfer_id:record.id.clone(),model:request.model,effort:request.effort,permission_mode:permission.into(),collaboration_mode:collaboration.into(),extended_context:!context_overrides.is_empty()};
+            let mut client=ImportClient::open(service,models,&account,&record,hangar_codex_transfer::import_output_limit(&context),codex_version,&context_overrides).await?;
             let imported=async {
                 client.request("initialize",json!({"clientInfo":{"name":"hangar","title":null,"version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await?;
                 client.client.notify("initialized",json!({})).await.map_err(|_|error("session_transfer_native_unavailable"))?;
@@ -2345,7 +2352,7 @@ esac
             home: home.join(".codex"),
             is_default: true,
         };
-        let failure = ImportClient::open(service, Default::default(), &account, &record, 1, "0.0.0".into())
+        let failure = ImportClient::open(service, Default::default(), &account, &record, 1, "0.0.0".into(), &[])
             .await
             .err()
             .unwrap();

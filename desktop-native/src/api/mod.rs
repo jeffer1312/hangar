@@ -333,6 +333,21 @@ fn media_wait(status: Option<u16>, body: Option<&Value>) -> MediaWait {
     }
 }
 
+fn format_context_tokens(count: u64) -> String {
+    if count >= 999_500 {
+        let tenths = count.saturating_add(50_000) / 100_000;
+        if tenths.is_multiple_of(10) {
+            format!("{}M", tenths / 10)
+        } else {
+            format!("{}.{}M", tenths / 10, tenths % 10)
+        }
+    } else if count >= 1_000 {
+        format!("{}k", count.saturating_add(500) / 1_000)
+    } else {
+        count.to_string()
+    }
+}
+
 fn failure_detail(body: Option<Value>, status: u16) -> String {
     body.and_then(|value| value.get("detail").and_then(|detail| match detail {
         Value::String(message) => Some(message.clone()),
@@ -342,6 +357,21 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
                 return Some(msg.map_or_else(|| code.to_owned(), |msg| format!("{code}: {msg}")));
             }
             if let Some(code) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("session_transfer_")) {
+                if code == "session_transfer_context_budget_exceeded"
+                    && let Some(raw_params) = fields.get("params").and_then(Value::as_object)
+                    && let (Some(estimated), Some(limit)) = (
+                        raw_params.get("estimated").and_then(Value::as_u64),
+                        raw_params.get("limit").and_then(Value::as_u64),
+                    )
+                {
+                    let params = std::collections::HashMap::from([
+                        ("estimated".to_owned(), format_context_tokens(estimated)),
+                        ("limit".to_owned(), format_context_tokens(limit)),
+                    ]);
+                    if let Some(message) = crate::i18n::tr_web("session_transfer_context_budget_exceeded_detail", &params) {
+                        return Some(message);
+                    }
+                }
                 let params = fields.get("params").and_then(Value::as_object).map(|p| p.iter()
                     .filter(|(key, _)| matches!(key.as_str(), "model" | "effort" | "account" | "phase" | "limit" | "estimated"))
                     .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect()).unwrap_or_default();
@@ -1801,6 +1831,12 @@ mod tests {
                 assert!(catalog[code].as_str().unwrap().contains(expected));
             }
         }
+        let detailed = failure_detail(Some(json!({"detail": {"code": "session_transfer_context_budget_exceeded",
+            "msg": "private-payload", "params": {"estimated": 512_000, "limit": 450_000}}})), 409);
+        assert!(detailed.contains("512k") && detailed.contains("450k"), "{detailed}");
+        let plain = failure_detail(Some(json!({"detail": {"code": "session_transfer_context_budget_exceeded",
+            "msg": "private-payload", "params": {}}})), 409);
+        assert!(!plain.contains("{estimated}") && !plain.contains("{limit}"), "{plain}");
     }
 
     #[test]
