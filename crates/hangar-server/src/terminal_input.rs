@@ -1058,49 +1058,79 @@ impl TerminalDriver {
         result
     }
     pub async fn prompt(&self, text: &str, id: &str) -> DeliveryResult {
-        self.prompt_with_facts(text, id, None).await
+        match self.prompt_inner(text, id, None, true, true).await {
+            NoKeysOutcome::Done(result) => result,
+            NoKeysOutcome::Fallback { .. } => unreachable!("fallback permitido"),
+        }
     }
     /// `initial_facts`: reaproveita os fatos que o executor acabou de ler, evitando um segundo `capture-pane`
     /// antes do fast-lane do plugin (que ainda confere a vida do pane dentro do `publish`).
     pub async fn prompt_with_facts(&self, text: &str, id: &str, initial_facts: Option<InputFacts>) -> DeliveryResult {
-        if !valid_text(text) || text.trim().is_empty() { return DeliveryResult::new(Disposition::Rejected, DeliveryStage::Validate, "invalid_text"); }
+        match self.prompt_inner(text, id, initial_facts, true, true).await {
+            NoKeysOutcome::Done(result) => result,
+            NoKeysOutcome::Fallback { .. } => unreachable!("fallback permitido"),
+        }
+    }
+    /// Tenta só os caminhos sem tecla (socket nativo ou fast-lane `PluginMode::User`), reaproveitando os fatos
+    /// já lidos. Devolve `Fallback` se precisar cair no composer/teclado, para o executor rodar o `focus_guard` antes.
+    pub async fn prompt_without_keys(&self, text: &str, id: &str, initial_facts: InputFacts) -> NoKeysOutcome {
+        self.prompt_inner(text, id, Some(initial_facts), true, false).await
+    }
+    /// Continuação depois de o `focus_guard` liberar o foco: relê fatos frescos antes de tocar no composer.
+    pub async fn prompt_after_focus_guard(&self, text: &str, id: &str, allow_plugin: bool) -> DeliveryResult {
+        match self.prompt_inner(text, id, None, allow_plugin, true).await {
+            NoKeysOutcome::Done(result) => result,
+            NoKeysOutcome::Fallback { .. } => unreachable!("fallback permitido"),
+        }
+    }
+    async fn prompt_inner(&self, text: &str, id: &str, initial_facts: Option<InputFacts>, mut allow_plugin: bool, allow_keys: bool) -> NoKeysOutcome {
+        if !valid_text(text) || text.trim().is_empty() { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Rejected, DeliveryStage::Validate, "invalid_text")); }
         let _serial = self.serial.lock().await;
         let mut facts = match initial_facts {
             Some(f) if f.binding == self.binding => f,
-            _ => match self.verify().await { Ok(f) => f, Err(e) => return Self::failed(e, DeliveryStage::Identity) },
+            _ => match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) },
         };
         if let Some(native) = facts.native.as_ref().filter(|_| recognized_message(text).is_some()) {
             let mid = native.message_id.as_deref().unwrap_or(id);
             let envelope = native_envelope(native, text, mid);
-            if let Err(e) = self.verify().await { return Self::failed(e, DeliveryStage::Identity); }
-            if self.services.writing().await.is_err() { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Native, "write_journal"); }
+            if let Err(e) = self.verify().await { return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)); }
+            if self.services.writing().await.is_err() { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Native, "write_journal")); }
             let outcome = self.io.socket(native, envelope).await.unwrap_or(WriteOutcome::Unknown);
             if outcome != WriteOutcome::NotWritten {
                 let mut result = DeliveryResult::new(if outcome == WriteOutcome::Written { Disposition::Accepted } else { Disposition::Unknown }, DeliveryStage::Native, "native_write");
-                result.native = true; result.message_id = Some(mid.into()); return result;
+                result.native = true; result.message_id = Some(mid.into()); return NoKeysOutcome::Done(result);
             }
         }
         for _ in 0..self.limits.ready_attempts.max(1) {
-            if facts.open_question { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open"); }
+            if facts.open_question { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open")); }
             if facts.ready { break; }
             self.settle().await;
-            facts = match self.verify().await { Ok(f) => f, Err(e) => return Self::failed(e, DeliveryStage::Identity) };
+            facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
         }
-        if !facts.ready { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "not_ready"); }
-        let idle = facts.idle;
-        let mut allow_plugin = true;
+        if !facts.ready { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "not_ready")); }
+        let mut idle = facts.idle;
         // Fast-lane `PluginMode::User`: entrega direto pelo hook do plugin sem capturar nem guardar o composer.
         // O rascunho que a pessoa está digitando no terminal fica lá, intocado, sem Ctrl+S nem `composer_busy`.
-        if facts.plugin_live && !text.trim_start().starts_with('/') && user_mode(&facts, text, false) {
+        if allow_plugin && facts.plugin_live && !text.trim_start().starts_with('/') && user_mode(&facts, text, false) {
             match self.publish_user(text, id).await {
                 PluginUserOutcome::Accepted(mut result) => {
                     result.consumed = idle;
-                    return result;
+                    return NoKeysOutcome::Done(result);
                 }
-                PluginUserOutcome::Fallback => allow_plugin = false,
-                PluginUserOutcome::Stop(result) => return result,
+                PluginUserOutcome::Fallback => {
+                    allow_plugin = false;
+                    if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin }; }
+                    // O publish pode ter esperado o rearm ou a recusa do plugin: reconfere antes de tocar no composer.
+                    facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
+                    if facts.open_question || !facts.ready {
+                        return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "input_unavailable"));
+                    }
+                    idle = facts.idle;
+                }
+                PluginUserOutcome::Stop(result) => return NoKeysOutcome::Done(result),
             }
         }
+        if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin }; }
         // Os fatos acabaram de ser conferidos, e toda escrita adiante confere de novo antes: essa conferência
         // fecha a leitura do composer, e uma troca de vida no meio não chega a escrever.
         let draft = match self.composer_capture_unverified().await.and_then(|(screen, typed)| Self::composer(&screen, &typed)) {
@@ -1111,21 +1141,21 @@ impl TerminalDriver {
             Err(e) if e.code == SUBAGENT_COMPOSER => self.return_to_main().await,
             other => other,
         };
-        let draft = match draft { Ok(d) => d, Err(e) => return Self::failed(e, DeliveryStage::Composer) };
+        let draft = match draft { Ok(d) => d, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Composer)) };
         if draft.is_empty() {
             let mut result = self.deliver(text, id, draft, None, None, allow_plugin).await;
             result.consumed = idle && result.disposition == Disposition::Accepted;
-            return result;
+            return NoKeysOutcome::Done(result);
         }
         // O guardado tem uma vaga só: ocupado, o Ctrl+S jogaria fora o que já estava nele.
-        if draft.stashed { return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Composer, "composer_busy"); }
+        if draft.stashed { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Composer, "composer_busy")); }
         let mut result = match self.stash_draft(&draft).await {
             Ok(before) => self.deliver(text, id, before, Some(&draft), None, allow_plugin).await,
             Err(e) => Self::failed(e, DeliveryStage::Composer),
         };
         result.consumed = idle && result.disposition == Disposition::Accepted;
         result.draft = Some(self.settle_draft(&draft, result.disposition).await);
-        result
+        NoKeysOutcome::Done(result)
     }
     /// Entrega direta pelo plugin em modo `User` (sem tocar no composer nem apertar tecla).
     async fn publish_user(&self, text: &str, id: &str) -> PluginUserOutcome {
@@ -1158,6 +1188,9 @@ impl TerminalDriver {
         match reply {
             Ok(PluginReply::Unavailable | PluginReply::NotWritten) => PluginUserOutcome::Fallback,
             Ok(PluginReply::Accepted) => PluginUserOutcome::Accepted(DeliveryResult::new(Disposition::Accepted, DeliveryStage::Plugin, "plugin_accepted")),
+            // Todo `Err` de `services.publish` ocorre antes de enviar ao waiter (`self.check` ou troca de vida):
+            // adia sem erguer `terminal_write_barrier`.
+            Err(e) => PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Identity, e.0)),
             _ => PluginUserOutcome::Stop(DeliveryResult::new(Disposition::Unknown, DeliveryStage::Plugin, "plugin_uncertain")),
         }
     }
@@ -1183,6 +1216,7 @@ impl TerminalDriver {
                         if self.prove_filled(text, &before).await { return self.submit(text, &before, draft, expected).await; }
                         return self.partial(text, &before, DeliveryStage::InputProof).await;
                     }
+                    Err(e) => return DeliveryResult::new(Disposition::Deferred, DeliveryStage::Identity, e.0),
                     _ => return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Plugin, "plugin_uncertain"),
                 }
             }
@@ -1663,6 +1697,11 @@ impl TerminalDriver {
         DeliveryResult::new(Disposition::Unknown, DeliveryStage::Answer, "answer_unproved")
     }
 }
+pub enum NoKeysOutcome {
+    Done(DeliveryResult),
+    Fallback { allow_plugin: bool },
+}
+
 enum PluginUserOutcome {
     Accepted(DeliveryResult),
     Fallback,

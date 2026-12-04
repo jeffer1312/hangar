@@ -367,6 +367,62 @@ async fn terminal_input_plugin_user_fast_lane_refusal_falls_back_to_stash_and_ke
  assert_eq!(services.published.lock().unwrap()[0].mode,PluginMode::User);
  assert_eq!(keys(&io),["C-s","pode continuar","\r"]);
 }
+#[tokio::test]
+async fn terminal_input_plugin_user_pre_write_error_defers_without_unknown() {
+ struct FailingPublish { inner: Services }
+ impl TerminalServices for FailingPublish {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn publish<'a>(&'a self, _: &'a TerminalBinding, _: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+   Box::pin(async { Err(ServiceError("terminal_conversation_changed")) })
+  }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let services=Arc::new(FailingPublish { inner: Services::new() });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ let initial=services.inner.facts.lock().unwrap().clone();
+ let result=driver(io.clone(),services).prompt_with_facts("mensagem","pre-write-err",Some(initial)).await;
+ assert_eq!(result.disposition,Disposition::Deferred,"erro pré-escrita nunca ergue terminal_write_barrier");
+ assert_eq!(result.stage,DeliveryStage::Identity);
+ assert_eq!(result.code,"terminal_conversation_changed");
+ assert!(io.writes().is_empty());
+}
+#[tokio::test]
+async fn terminal_input_plugin_user_fallback_rechecks_facts_before_touching_composer() {
+ struct OpensQuestionOnPublish { inner: Services }
+ impl TerminalServices for OpensQuestionOnPublish {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn publish<'a>(&'a self, b: &'a TerminalBinding, r: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+   self.inner.facts.lock().unwrap().open_question = true;
+   self.inner.publish(b, r)
+  }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("rascunho")]));
+ let services=Arc::new(OpensQuestionOnPublish { inner: Services::new() });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ *services.inner.reply.lock().unwrap()=PluginReply::NotWritten;
+ let result=driver(io.clone(),services).prompt("pode continuar","fallback-recheck").await;
+ assert_eq!(result.disposition,Disposition::Deferred);
+ assert_eq!(result.code,"input_unavailable");
+ assert!(io.writes().is_empty(),"não manda Ctrl+S nem Escape quando abriu pergunta durante o publish");
+ assert!(!io.calls.lock().unwrap().iter().any(|r|r.args.iter().any(|a|a=="capture-pane")));
+}
+#[tokio::test]
+async fn terminal_input_prompt_without_keys_returns_fallback_without_touching_composer() {
+ let io=Arc::new(FakeIo::new(vec![screen("rascunho")]));
+ let services=Arc::new(Services::new());
+ services.facts.lock().unwrap().plugin_live=true;
+ services.facts.lock().unwrap().plugin_user=true;
+ *services.reply.lock().unwrap()=PluginReply::NotWritten;
+ let initial=services.facts.lock().unwrap().clone();
+ let outcome=driver(io.clone(),services).prompt_without_keys("pode continuar","no-keys-fallback",initial).await;
+ assert!(matches!(outcome,NoKeysOutcome::Fallback { allow_plugin: false }));
+ assert!(io.writes().is_empty());
+ assert!(!io.calls.lock().unwrap().iter().any(|r|r.args.iter().any(|a|a=="capture-pane")));
+}
 #[test]
 fn terminal_input_review_matches_per_question_not_cross_question_substrings() {
  let a=vec![option_answer(0,"first"),option_answer(1,"second")];

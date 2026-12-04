@@ -117,6 +117,21 @@ fn receipt_payload(mut action: Value) -> Value {
     action
 }
 
+struct LimitCounter { written: usize, limit: usize }
+impl io::Write for LimitCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
+        if self.written > self.limit { return Err(io::Error::other("limit")); }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
+fn exceeds_json_limit(value: &Value, limit: usize) -> bool {
+    let mut counter = LimitCounter { written: 0, limit };
+    serde_json::to_writer(&mut counter, value).is_err() && counter.written > limit
+}
+
 fn shrink_receipt_payload(action: &mut Value) -> bool {
     if action["kind"] == "set_runtime_state" {
         let changed = !action["state"].is_null();
@@ -130,7 +145,7 @@ fn shrink_receipt_payload(action: &mut Value) -> bool {
     }
     // Intenção grande (ex.: frame com imagem em base64) já mora na operação; no recibo basta o hash.
     if action["kind"] == "prepare" && !action["payload"].is_string()
-        && serde_json::to_vec(&action["payload"]).is_ok_and(|bytes| bytes.len() > PREPARE_RECEIPT_INLINE_LIMIT) {
+        && exceeds_json_limit(&action["payload"], PREPARE_RECEIPT_INLINE_LIMIT) {
         action["payload"] = Value::String(fingerprint(&action["payload"]));
         return true;
     }

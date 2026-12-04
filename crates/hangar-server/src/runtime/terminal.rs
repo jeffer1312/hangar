@@ -1269,10 +1269,22 @@ impl Executor {
                         // o próximo tique tenta de novo.
                         // Só quando a entrega vai apertar tecla: o modo `User` e a nativa não passam pelo teclado,
                         // e a guarda só custaria leituras e atraso.
-                        "input"=>match if facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text))) {None} else {self.focus_guard(root,facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|f.plugin_live))).await} {
-                            Some(code)=>DeliveryResult {disposition:input::Disposition::Deferred,stage:input::DeliveryStage::Composer,cleanup:input::Cleanup::NotNeeded,
-                                native:false,message_id:None,code:code.into(),draft:None,consumed:false},
-                            None=>driver.prompt_with_facts(text,&publication,ok.cloned()).await,
+                        "input"=>{
+                            let plugin_live=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|f.plugin_live));
+                            let fast_no_keys=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text)));
+                            let fast=if fast_no_keys && let Some(Ok(initial))=facts {
+                                driver.prompt_without_keys(text,&publication,initial).await
+                            }else{input::NoKeysOutcome::Fallback {allow_plugin:true}};
+                            match fast {
+                                input::NoKeysOutcome::Done(result)=>result,
+                                // Se o caminho sem tecla caiu no fallback (ex.: plugin desconectou ou recusou),
+                                // confere o foco em mod antes de tocar no composer/teclado e relê fatos frescos.
+                                input::NoKeysOutcome::Fallback {allow_plugin}=>match self.focus_guard(root,plugin_live).await {
+                                    Some(code)=>DeliveryResult {disposition:input::Disposition::Deferred,stage:input::DeliveryStage::Composer,cleanup:input::Cleanup::NotNeeded,
+                                        native:false,message_id:None,code:code.into(),draft:None,consumed:false},
+                                    None=>driver.prompt_after_focus_guard(text,&publication,allow_plugin).await,
+                                },
+                            }
                         },
                         "steer"|"steer_queue"=>driver.steer().await,
                         "key"|"navigation_key"=>driver.key(payload["key"].as_str().unwrap(),false).await,
