@@ -220,6 +220,12 @@ impl TerminalServices for Services {
     fn abandon_publication<'a>(&'a self,publication_id:&'a str)->ServiceFuture<'a,()> {Box::pin(async move {
         self.local.abandon_publication(&self.target,publication_id)
     })}
+    fn wait_plugin_ready<'a>(&'a self,mode:input::PluginMode)->ServiceFuture<'a,bool> {Box::pin(async move {
+        self.local.wait_plugin_ready(&self.target,&self.target.binding,&mode).await
+    })}
+    fn publication_dispatched_at<'a>(&'a self,publication_id:&'a str)->ServiceFuture<'a,Option<f64>> {Box::pin(async move {
+        self.local.publication_dispatched_at(&self.target,publication_id)
+    })}
     fn transcript_mark<'a>(&'a self)->ServiceFuture<'a,Option<u64>> {Box::pin(async move {
         let path=self.target.transcript.clone();
         tokio::task::spawn_blocking(move||std::fs::metadata(path).ok().map(|m|m.len())).await.map_err(|_|ServiceError("terminal_transcript_unavailable"))
@@ -227,6 +233,10 @@ impl TerminalServices for Services {
     fn transcript_enqueued<'a>(&'a self,mark:u64,text:&'a str)->ServiceFuture<'a,bool> {Box::pin(async move {
         let (path,text)=(self.target.transcript.clone(),text.to_owned());
         tokio::task::spawn_blocking(move||crate::terminal_input::enqueued_since(&path,mark,&text)).await.map_err(|_|ServiceError("terminal_transcript_unavailable"))
+    })}
+    fn transcript_enqueued_after<'a>(&'a self,mark:u64,since:f64,text:&'a str)->ServiceFuture<'a,bool> {Box::pin(async move {
+        let (path,text)=(self.target.transcript.clone(),text.to_owned());
+        tokio::task::spawn_blocking(move||crate::terminal_input::enqueued_since_after(&path,mark,Some(since),&text)).await.map_err(|_|ServiceError("terminal_transcript_unavailable"))
     })}
     fn prompt_started<'a>(&'a self,since:f64,text:&'a str)->ServiceFuture<'a,bool> {Box::pin(async move {
         let (dir,conversation,text)=(self.target.metadata.config_dir.clone(),self.target.binding.conversation.clone(),text.to_owned());
@@ -1310,10 +1320,22 @@ impl Executor {
                         // o próximo tique tenta de novo.
                         // Só quando a entrega vai apertar tecla: o modo `User` e a nativa não passam pelo teclado,
                         // e a guarda só custaria leituras e atraso.
-                        "input"=>match if facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text))) {None} else {self.focus_guard(root,facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|f.plugin_live))).await} {
-                            Some(code)=>DeliveryResult {disposition:input::Disposition::Deferred,stage:input::DeliveryStage::Composer,cleanup:input::Cleanup::NotNeeded,
-                                native:false,message_id:None,code:code.into(),draft:None,consumed:false},
-                            None=>driver.prompt(text,&publication).await,
+                        "input"=>{
+                            let plugin_live=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|f.plugin_live));
+                            let fast_no_keys=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text)));
+                            let fast=if fast_no_keys && let Some(Ok(initial))=facts {
+                                driver.prompt_without_keys(text,&publication,initial).await
+                            }else{input::NoKeysOutcome::Fallback {allow_plugin:true,allow_native:true}};
+                            match fast {
+                                input::NoKeysOutcome::Done(result)=>result,
+                                // Se o caminho sem tecla caiu no fallback (ex.: plugin desconectou ou recusou),
+                                // confere o foco em mod antes de tocar no composer/teclado e relê fatos frescos.
+                                input::NoKeysOutcome::Fallback {allow_plugin,allow_native}=>match self.focus_guard(root,plugin_live).await {
+                                    Some(code)=>DeliveryResult {disposition:input::Disposition::Deferred,stage:input::DeliveryStage::Composer,cleanup:input::Cleanup::NotNeeded,
+                                        native:false,message_id:None,code:code.into(),draft:None,consumed:false},
+                                    None=>driver.prompt_after_focus_guard(text,&publication,allow_plugin,allow_native).await,
+                                },
+                            }
                         },
                         "steer"|"steer_queue"=>driver.steer().await,
                         "key"|"navigation_key"=>driver.key(payload["key"].as_str().unwrap(),false).await,

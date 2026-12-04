@@ -4,7 +4,7 @@ import { type Bridge, askResend, clearBridge, instance, lastState, setBridge } f
 // A largada divide o `session.start` com o state.ts por MATCHER — dois hooks no
 // mesmo evento sem matcher o engine recusa. O filtro não é enfeite: sem prompt
 // box (`-p`, SDK) não há o que entregar.
-const REARM_MS = 50;
+const REARM_MS = 10;
 // Sem o long-poll a espera cairia num `$.clock.sleep`, o único `$` que CONSOME
 // o orçamento de 10 s do hook; a chamada HTTP em voo não consome nada.
 const BACKOFF_MS = 2000;
@@ -270,7 +270,7 @@ async function pull($: EngineInterface, ponte: Bridge, discovered = false) {
         if (!session_id || await $.session.id() === session_id) await $.prompt.submit({ text });
       }
     } else {
-      // 403 é token de outra vida da sessão: insistir de 50 ms bateria no backend para sempre. A sessão reabrindo
+      // 403 é token de outra vida da sessão: insistir em `REARM_MS` bateria no backend para sempre. A sessão reabrindo
       // volta em segundos, porque a ponte é a prova da conversa sem o registro nativo.
       espera = r.status === 409 ? wait409(r.text) : BACKOFF_MS;
       // Chave do `whoami` recusada: o backend trocou (reinício, Python → Rust) e ela morreu com ele. Insistir nela

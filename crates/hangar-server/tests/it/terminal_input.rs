@@ -335,6 +335,249 @@ async fn terminal_input_plugin_user_refusal_sends_text_and_enter_once() {
  assert_eq!(writes[0].args.last().unwrap(),"pode continuar");
  assert_eq!(writes[1].args.last().unwrap(),"\r");
 }
+#[tokio::test]
+async fn terminal_input_plugin_user_fast_lane_keeps_user_draft_and_avoids_capture() {
+ // Mesmo com rascunho digitado e outro guardado no terminal, o fast-lane `PluginMode::User` entrega sem tocar no composer.
+ let io=Arc::new(FakeIo::new(vec![stashed("rascunho do usuario")]));
+ let services=Arc::new(Services::new());
+ services.facts.lock().unwrap().plugin_live=true;
+ services.facts.lock().unwrap().plugin_user=true;
+ *services.reply.lock().unwrap()=PluginReply::Accepted;
+ let initial=services.facts.lock().unwrap().clone();
+ let result=driver(io.clone(),services.clone()).prompt_with_facts("mensagem da fila","fast-1",Some(initial)).await;
+ assert_eq!(result.disposition,Disposition::Accepted);
+ assert!(result.consumed);
+ assert_eq!(result.draft,None);
+ assert_eq!(services.published.lock().unwrap().len(),1);
+ assert_eq!(services.published.lock().unwrap()[0].mode,PluginMode::User);
+ assert!(io.writes().is_empty(),"sem Ctrl+S nem Enter");
+ assert!(!io.calls.lock().unwrap().iter().any(|r|r.args.iter().any(|a|a=="capture-pane")),"reaproveita os fatos sem capture-pane");
+}
+#[tokio::test]
+async fn terminal_input_plugin_user_fast_lane_refusal_falls_back_to_stash_and_keyboard() {
+ let io=Arc::new(FakeIo::new(vec![screen("rascunho"),stashed(""),stashed("pode continuar"),screen("rascunho")]));
+ let services=Arc::new(Services::new());
+ services.facts.lock().unwrap().plugin_live=true;
+ services.facts.lock().unwrap().plugin_user=true;
+ *services.reply.lock().unwrap()=PluginReply::NotWritten;
+ let result=driver(io.clone(),services.clone()).prompt("pode continuar","fast-fallback").await;
+ assert_eq!(result.disposition,Disposition::Accepted);
+ assert_eq!(result.draft,Some(DraftOutcome::Returned));
+ assert_eq!(services.published.lock().unwrap().len(),1,"não tenta o plugin uma segunda vez depois da recusa");
+ assert_eq!(services.published.lock().unwrap()[0].mode,PluginMode::User);
+ assert_eq!(keys(&io),["C-s","pode continuar","\r"]);
+}
+#[tokio::test]
+async fn terminal_input_plugin_user_pre_write_error_defers_without_unknown() {
+ struct FailingPublish { inner: Services }
+ impl TerminalServices for FailingPublish {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn publish<'a>(&'a self, _: &'a TerminalBinding, _: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+   Box::pin(async { Err(ServiceError("terminal_conversation_changed")) })
+  }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let services=Arc::new(FailingPublish { inner: Services::new() });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ let initial=services.inner.facts.lock().unwrap().clone();
+ let result=driver(io.clone(),services).prompt_with_facts("mensagem","pre-write-err",Some(initial)).await;
+ assert_eq!(result.disposition,Disposition::Deferred,"erro pré-escrita nunca ergue terminal_write_barrier");
+ assert_eq!(result.stage,DeliveryStage::Identity);
+ assert_eq!(result.code,"terminal_conversation_changed");
+ assert!(io.writes().is_empty());
+}
+#[tokio::test]
+async fn terminal_input_plugin_user_fallback_rechecks_facts_before_touching_composer() {
+ struct OpensQuestionOnPublish { inner: Services }
+ impl TerminalServices for OpensQuestionOnPublish {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn publish<'a>(&'a self, b: &'a TerminalBinding, r: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+   self.inner.facts.lock().unwrap().open_question = true;
+   self.inner.publish(b, r)
+  }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("rascunho")]));
+ let services=Arc::new(OpensQuestionOnPublish { inner: Services::new() });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ *services.inner.reply.lock().unwrap()=PluginReply::NotWritten;
+ let result=driver(io.clone(),services).prompt("pode continuar","fallback-recheck").await;
+ assert_eq!(result.disposition,Disposition::Deferred);
+ assert_eq!(result.code,"input_unavailable");
+ assert!(io.writes().is_empty(),"não manda Ctrl+S nem Escape quando abriu pergunta durante o publish");
+ assert!(!io.calls.lock().unwrap().iter().any(|r|r.args.iter().any(|a|a=="capture-pane")));
+}
+#[tokio::test]
+async fn terminal_input_prompt_without_keys_returns_fallback_without_touching_composer() {
+ let io=Arc::new(FakeIo::new(vec![screen("rascunho")]));
+ let services=Arc::new(Services::new());
+ services.facts.lock().unwrap().plugin_live=true;
+ services.facts.lock().unwrap().plugin_user=true;
+ *services.reply.lock().unwrap()=PluginReply::NotWritten;
+ let initial=services.facts.lock().unwrap().clone();
+ let outcome=driver(io.clone(),services).prompt_without_keys("pode continuar","no-keys-fallback",initial).await;
+ assert!(matches!(outcome,NoKeysOutcome::Fallback { allow_plugin: false, allow_native: true }));
+ assert!(io.writes().is_empty());
+ assert!(!io.calls.lock().unwrap().iter().any(|r|r.args.iter().any(|a|a=="capture-pane")));
+}
+#[tokio::test(start_paused = true)]
+async fn terminal_input_plugin_user_never_accepts_owner_prompt_before_handoff() {
+ // Enquanto `publication_dispatched_at` for `None` (antes do handoff efetivo ao `/pull`),
+ // `prompt_started` do próprio dono não pode aceitar a publicação da fila.
+ struct PreHandoffOwnerPrompt { inner: Services, observed: Arc<tokio::sync::Notify>, release: Arc<tokio::sync::Notify>, checks: Mutex<usize> }
+ impl TerminalServices for PreHandoffOwnerPrompt {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn publish<'a>(&'a self, _: &'a TerminalBinding, _: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+   let release = self.release.clone();
+   Box::pin(async move { release.notified().await; Ok(PluginReply::Unavailable) })
+  }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+  fn publication_dispatched_at<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, Option<f64>> {
+   *self.checks.lock().unwrap() += 1;
+   self.observed.notify_one();
+   Box::pin(async { Ok(None) })
+  }
+  fn prompt_started<'a>(&'a self, _: f64, _: &'a str) -> ServiceFuture<'a, bool> { Box::pin(async { Ok(true) }) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let observed=Arc::new(tokio::sync::Notify::new());
+ let release=Arc::new(tokio::sync::Notify::new());
+ let services=Arc::new(PreHandoffOwnerPrompt { inner: Services::new(), observed: observed.clone(), release: release.clone(), checks: Mutex::new(0) });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ let initial=services.inner.facts.lock().unwrap().clone();
+ let drv=driver(io.clone(),services.clone());
+ let mut fut=Box::pin(drv.prompt_without_keys("mesmo texto","op-pre-handoff",initial));
+ let (outcome, _) = tokio::join!(
+  &mut fut,
+  async {
+   tokio::time::timeout(Duration::from_secs(1), observed.notified()).await.expect("tique de prova consultou publication_dispatched_at");
+   release.notify_one();
+  }
+ );
+ assert!(*services.checks.lock().unwrap() >= 1, "os tiques de prova conferiram o handoff");
+ assert!(matches!(outcome,NoKeysOutcome::Fallback { allow_plugin: false, allow_native: true }),"não aceita antes do handoff");
+ assert!(io.writes().is_empty());
+}
+#[tokio::test(start_paused = true)]
+async fn terminal_input_plugin_user_transcript_proof_ignores_entry_written_between_mark_and_handoff() {
+ // Mesmo depois de o handoff acontecer (`publication_dispatched_at = Some(handoff)`), uma entrada
+ // gravada pelo dono no intervalo entre `mark` e `handoff` não pode satisfazer `transcript_enqueued_after`.
+ struct BetweenMarkAndHandoff { inner: Services, observed: Arc<tokio::sync::Notify>, release: Arc<tokio::sync::Notify>, handoff: f64, owner_entry_ts: f64, seen_since: Mutex<Vec<f64>> }
+ impl TerminalServices for BetweenMarkAndHandoff {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn publish<'a>(&'a self, _: &'a TerminalBinding, _: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+   let release = self.release.clone();
+   Box::pin(async move { release.notified().await; Ok(PluginReply::Unavailable) })
+  }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+  fn transcript_mark<'a>(&'a self) -> ServiceFuture<'a, Option<u64>> { Box::pin(async { Ok(Some(10)) }) }
+  fn publication_dispatched_at<'a>(&'a self, _: &'a str) -> ServiceFuture<'a, Option<f64>> {
+   let handoff = self.handoff;
+   Box::pin(async move { Ok(Some(handoff)) })
+  }
+  fn transcript_enqueued_after<'a>(&'a self, _mark: u64, since: f64, _text: &'a str) -> ServiceFuture<'a, bool> {
+   self.seen_since.lock().unwrap().push(since);
+   self.observed.notify_one();
+   let ok = self.owner_entry_ts > (since * 1000.0).floor() / 1000.0;
+   Box::pin(async move { Ok(ok) })
+  }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let observed=Arc::new(tokio::sync::Notify::new());
+ let release=Arc::new(tokio::sync::Notify::new());
+ let handoff = 4_000_000_000.600;
+ let services=Arc::new(BetweenMarkAndHandoff { inner: Services::new(), observed: observed.clone(), release: release.clone(), handoff, owner_entry_ts: 4_000_000_000.570, seen_since: Mutex::new(vec![]) });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ let initial=services.inner.facts.lock().unwrap().clone();
+ let drv=driver(io.clone(),services.clone());
+ let mut fut=Box::pin(drv.prompt_without_keys("mesmo texto","op-between",initial));
+ let (outcome, _) = tokio::join!(
+  &mut fut,
+  async {
+   tokio::time::timeout(Duration::from_secs(1), observed.notified()).await.expect("tique de prova consultou transcript_enqueued_after");
+   release.notify_one();
+  }
+ );
+ let seen = services.seen_since.lock().unwrap().clone();
+ assert!(!seen.is_empty() && seen.iter().all(|&s| s >= handoff), "transcript_enqueued_after recebeu o timestamp do handoff");
+ assert!(matches!(outcome,NoKeysOutcome::Fallback { allow_plugin: false, allow_native: true }),"entrada anterior ao handoff não aceita a publicação");
+}
+#[tokio::test]
+async fn terminal_input_plugin_user_rechecks_facts_after_wait_plugin_ready_and_open_question_after_ready_loop() {
+ // 1) Última iteração do loop de prontidão devolve `ready=true` com `open_question=true`: nunca publica.
+ struct OpenQuestionOnLastCheck { inner: Services, calls: Mutex<usize> }
+ impl TerminalServices for OpenQuestionOnLastCheck {
+  fn facts<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> {
+   let mut n = self.calls.lock().unwrap();
+   *n += 1;
+   let mut f = self.inner.facts.lock().unwrap().clone();
+   if *n == 1 { f.ready = false; } else { f.ready = true; f.open_question = true; }
+   Box::pin(async move { Ok(f) })
+  }
+  fn publish<'a>(&'a self, b: &'a TerminalBinding, r: PluginRequest) -> ServiceFuture<'a, PluginReply> { self.inner.publish(b, r) }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let services=Arc::new(OpenQuestionOnLastCheck { inner: Services::new(), calls: Mutex::new(0) });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ *services.inner.reply.lock().unwrap()=PluginReply::Accepted;
+ let mut limits = InputLimits { settle: Duration::ZERO, ready_attempts: 1, proof_attempts: 2, ..InputLimits::default() };
+ limits.ready_attempts = 1;
+ let drv=TerminalDriver::new(binding(), services.clone(), io.clone(), limits);
+ let r=drv.prompt("nao envia", "op-open-q").await;
+ assert_eq!((r.disposition, r.code.as_str()), (Disposition::Deferred, "question_open"));
+ assert!(services.inner.published.lock().unwrap().is_empty());
+
+ // 2) Terminal passa a `working` (ou abre pergunta) durante `wait_plugin_ready`: `publish_user` cai em Fallback sem publicar.
+ struct ChangedDuringRearm { inner: Services, changed: Mutex<bool> }
+ impl TerminalServices for ChangedDuringRearm {
+  fn facts<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { self.inner.facts(b) }
+  fn wait_plugin_ready<'a>(&'a self, _: PluginMode) -> ServiceFuture<'a, bool> {
+   *self.changed.lock().unwrap() = true;
+   self.inner.facts.lock().unwrap().idle = false;
+   Box::pin(async { Ok(true) })
+  }
+  fn publish<'a>(&'a self, b: &'a TerminalBinding, r: PluginRequest) -> ServiceFuture<'a, PluginReply> { self.inner.publish(b, r) }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+ }
+ let services=Arc::new(ChangedDuringRearm { inner: Services::new(), changed: Mutex::new(false) });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ *services.inner.reply.lock().unwrap()=PluginReply::Accepted;
+ let initial=services.inner.facts.lock().unwrap().clone();
+ let outcome=driver(io, services.clone()).prompt_without_keys("mudou no rearm", "op-rearm-change", initial).await;
+ assert!(*services.changed.lock().unwrap());
+ assert!(matches!(outcome, NoKeysOutcome::Fallback { allow_plugin: false, allow_native: true }));
+ assert!(services.inner.published.lock().unwrap().is_empty());
+
+ // 3) Sessão começa com `idle=false` em `prompt_inner` e passa a `idle=true` antes de `deliver`:
+ // `publish_user` aceita com `consumed=true` e `prompt_inner` preserva esse valor.
+ struct BecomesIdleBeforeDeliver { inner: Services, calls: Mutex<usize> }
+ impl TerminalServices for BecomesIdleBeforeDeliver {
+  fn facts<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> {
+   let mut n = self.calls.lock().unwrap();
+   *n += 1;
+   let mut f = self.inner.facts.lock().unwrap().clone();
+   f.idle = *n >= 2;
+   Box::pin(async move { Ok(f) })
+  }
+  fn publish<'a>(&'a self, b: &'a TerminalBinding, r: PluginRequest) -> ServiceFuture<'a, PluginReply> { self.inner.publish(b, r) }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let services=Arc::new(BecomesIdleBeforeDeliver { inner: Services::new(), calls: Mutex::new(0) });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ *services.inner.reply.lock().unwrap()=PluginReply::Accepted;
+ let r=driver(io, services.clone()).prompt("ficou ociosa", "op-idle-transition").await;
+ assert_eq!((r.disposition, r.code.as_str(), r.consumed), (Disposition::Accepted, "plugin_accepted", true));
+}
 #[test]
 fn terminal_input_review_matches_per_question_not_cross_question_substrings() {
  let a=vec![option_answer(0,"first"),option_answer(1,"second")];
@@ -1119,22 +1362,26 @@ async fn terminal_input_slash_accepts_when_the_prompt_hooks_start_without_a_seco
  assert_eq!(io.writes().iter().filter(|w|w.args.last().is_some_and(|a|a=="\r")).count(),1);
 }
 /// Conta as leituras de fatos; a partir da leitura `stale_from` a conversa é outra (o pane trocou de vida).
-struct Counted { inner: Services, calls: Mutex<usize>, stale_from: usize }
-impl Counted { fn new(stale_from: usize) -> Self { let inner = Services::new(); { let mut f = inner.facts.lock().unwrap(); f.plugin_live = true; f.plugin_user = true; } *inner.reply.lock().unwrap() = PluginReply::Accepted; Self { inner, calls: Mutex::new(0), stale_from } } }
+struct Counted { inner: Services, calls: Mutex<usize>, calls_at_publish: Mutex<Option<usize>>, stale_from: usize }
+impl Counted { fn new(stale_from: usize) -> Self { let inner = Services::new(); { let mut f = inner.facts.lock().unwrap(); f.plugin_live = true; } *inner.reply.lock().unwrap() = PluginReply::Filled; Self { inner, calls: Mutex::new(0), calls_at_publish: Mutex::new(None), stale_from } } }
 impl TerminalServices for Counted {
  fn facts<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> { Box::pin(async move {
   let mut calls = self.calls.lock().unwrap(); *calls += 1;
   let mut facts = self.inner.facts.lock().unwrap().clone();
   if *calls >= self.stale_from { facts.binding.conversation = "other".into(); }
   Ok(facts) }) }
- fn publish<'a>(&'a self, b: &'a TerminalBinding, r: PluginRequest) -> ServiceFuture<'a, PluginReply> { self.inner.publish(b, r) }
+ fn publish<'a>(&'a self, b: &'a TerminalBinding, r: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+  *self.calls_at_publish.lock().unwrap() = Some(*self.calls.lock().unwrap());
+  self.inner.publish(b, r)
+ }
  fn permission_guard<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, ()> { Box::pin(async { Ok(()) }) }
 }
 #[tokio::test]
 async fn terminal_input_composer_is_read_right_after_the_verified_facts() {
- let io = Arc::new(FakeIo::new(vec![screen("")])); let s = Arc::new(Counted::new(usize::MAX));
+ // Caminho que usa o composer (`Fill`): lê fatos antes do composer e confere de novo antes do publish.
+ let io = Arc::new(FakeIo::new(vec![screen(""), screen("long original message"), screen("")])); let s = Arc::new(Counted::new(usize::MAX));
  assert_eq!(driver(io.clone(), s.clone()).prompt("long original message", "id").await.disposition, Disposition::Accepted);
- assert_eq!(*s.calls.lock().unwrap(), 2, "a leitura do começo e a da entrega");
+ assert_eq!(*s.calls_at_publish.lock().unwrap(), Some(2), "a leitura do começo e a da entrega");
 }
 #[tokio::test]
 async fn terminal_input_life_changed_after_the_composer_read_publishes_nothing() {
