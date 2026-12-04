@@ -1,16 +1,15 @@
-//! Agrupamento plano de turno (estilo T3 Code): reúne pensamentos e chamadas intercaladas de um turno numa linha
-//! limpa sem cartão/borda, com cérebro animado enquanto trabalha ao vivo, prévia de 4 linhas fechada e rolagem com
-//! teto fixo quando aberta.
+//! Agrupamento plano de turno: reúne pensamentos e chamadas intercaladas de um turno numa linha limpa sem borda,
+//! com cérebro animado apenas ao vivo e rolagem limitada quando aberto.
 use super::*;
 use crate::conversation::Family;
 use std::collections::HashSet;
 
-/// Teto da lista de passos fechados (equivalente ao `min(18rem, 50dvh)` + folga de 2 linhas do T3 Code).
+/// Teto da lista de passos quando todos os itens estão fechados.
 const LIST_BASE_MAX: f32 = 288. + 48.;
 /// Teto da lista quando algum passo interno (pensamento ou ferramenta) está aberto.
 const LIST_EXPANDED_MAX: f32 = 540.;
-/// Teto do texto completo de um pensamento aberto (equivalente ao `max-h-96` do T3 Code).
-const THOUGHT_MAX_H: f32 = 384.;
+/// Teto do texto completo de um pensamento aberto.
+pub(super) const THOUGHT_MAX_H: f32 = 384.;
 /// Teto do pensamento em streaming dentro da timeline mista aberta.
 const LIVE_THOUGHT_MAX_H: f32 = 240.;
 
@@ -36,6 +35,27 @@ pub(super) struct CapsuleSummary {
     pub first_ts: Option<f64>,
 }
 
+/// `ToolSearch` bem-sucedido fica fora do resumo e da lista; se falhar, aparece como ação com erro.
+pub(super) fn is_hidden_tool(
+    events: &[ChatEvent],
+    tool: Tool,
+    failed_call: impl Fn(usize) -> bool,
+) -> bool {
+    let ev = &events[tool.call];
+    if ev.tool_name.as_deref() != Some("ToolSearch") { return false; }
+    let is_err = tool.result.is_some_and(|r| events[r].is_error == Some(true)) || failed_call(tool.call);
+    !is_err
+}
+
+/// Caminho bruto de leitura para deduplicar sem a normalização de espaços de `summarize_input`.
+fn raw_read_path(ev: &ChatEvent) -> Option<&str> {
+    let map = ev.tool_input.as_ref()?;
+    ["file_path", "path", "filepath", "notebook_path"]
+        .into_iter()
+        .filter_map(|key| map.get(key).and_then(serde_json::Value::as_str))
+        .find(|value| !value.is_empty())
+}
+
 /// Conta pensamentos, famílias de ações, falhas e duração total de um turno agrupado.
 pub(super) fn summarize_capsule(
     events: &[ChatEvent],
@@ -54,7 +74,7 @@ pub(super) fn summarize_capsule(
         }
     };
 
-    for tool in parts {
+    for &tool in parts {
         let ev = &events[tool.call];
         track_ts(ev.ts);
         if let Some(res) = tool.result { track_ts(events[res].ts); }
@@ -64,15 +84,15 @@ pub(super) fn summarize_capsule(
             }
             continue;
         }
-        if ev.tool_name.as_deref() == Some("ToolSearch") { continue; }
+        if is_hidden_tool(events, tool, &failed_call) { continue; }
         actions += 1;
         let is_err = tool.result.is_some_and(|r| events[r].is_error == Some(true)) || failed_call(tool.call);
         if is_err { failed += 1; }
         match conversation::family(ev.tool_name.as_deref()) {
-            Family::Read => {
-                let target = conversation::summarize_input(ev.tool_name.as_deref(), ev.tool_input.as_ref());
-                if target.is_empty() { pathless_reads += 1; } else { read_files.insert(target); }
-            }
+            Family::Read => match raw_read_path(ev) {
+                Some(path) => { read_files.insert(path.to_owned()); }
+                None => pathless_reads += 1,
+            },
             Family::Search => searches += 1,
             Family::Edit | Family::Create => edits += 1,
             Family::Run => commands += 1,
@@ -178,18 +198,20 @@ pub(super) fn capsule_is_open(toggled: bool) -> bool {
     (!appearance::get().thinking_collapsed) ^ toggled
 }
 
-/// Botão "Copiar raciocínio" com confirmação temporária "Copiado" por 1,5 s.
+/// Botão "Copiar raciocínio" com confirmação temporária; resolve o texto só no clique para evitar alocar a cada frame.
 #[derive(IntoElement)]
 struct CopyReasoningButton {
     id: SharedString,
-    text: String,
+    hangar: Entity<Hangar>,
+    row: String,
 }
 
 impl RenderOnce for CopyReasoningButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let copied = window.use_keyed_state(self.id.clone(), cx, |_, _| (false, 0u64));
         let done = copied.read(cx).0;
-        let payload = self.text;
+        let hangar = self.hangar;
+        let row = self.row;
         Button::new(self.id)
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
                 .hover(theme::hover()).active(theme::hover()))
@@ -201,7 +223,9 @@ impl RenderOnce for CopyReasoningButton {
                     if done { theme::accent_text() } else { theme::muted() }))
                 .child(tr(if done { "capsule_copied" } else { "capsule_copy_reasoning" })))
             .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(payload.clone()));
+                let payload = hangar.update(cx, |this, cx| this.capsule_reasoning(&row, cx));
+                if payload.is_empty() { return; }
+                cx.write_to_clipboard(ClipboardItem::new_string(payload));
                 let epoch = copied.update(cx, |state, cx| {
                     state.0 = true;
                     state.1 = state.1.wrapping_add(1);
@@ -255,8 +279,27 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Monta o texto completo do raciocínio sob demanda no clique de "Copiar raciocínio".
+    pub(super) fn capsule_reasoning(&mut self, row: &str, cx: &mut Context<Self>) -> String {
+        if let Some(text) = self.capsule_reasoning_in_search_preview(row, cx) { return text; }
+        if let Some(text) = self.capsule_reasoning_in_tab_preview(row, cx) { return text; }
+        self.capsule_reasoning_here(row)
+    }
+
+    pub(super) fn capsule_reasoning_here(&self, row: &str) -> String {
+        let Some(Item::Group { tools, .. }) = self.conversation.items.iter()
+            .find(|item| matches!(item, Item::Group { id, .. } if id == row)) else {
+            return String::new();
+        };
+        let live = tools.first().is_some_and(|t| self.running(t.call));
+        let is_last_group = self.prefix_items().last()
+            .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
+        let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
+        collect_reasoning_with_live(&self.chat.events, tools, absorbed_live.then_some(self.chat.live_thinking.as_str()))
+    }
+
     /// Bloco plano ao vivo isolado (`LIVE_THINKING` antes de existir grupo no turno): clicável para alternar entre
-    /// prévia de 4 linhas e texto completo em alto contraste rolável (teto de 384 px).
+    /// prévia recolhida e texto completo rolável (`THOUGHT_MAX_H`).
     pub(super) fn render_live_capsule(&mut self, live_slice: &str, cx: &mut Context<Self>) -> AnyElement {
         let open = capsule_is_open(self.expanded.contains(LIVE_THINKING));
         let working = self.chat.state.state == "working";
@@ -297,15 +340,15 @@ impl Hangar {
         div().w_full().flex().flex_col().child(header).children(body).into_any_element()
     }
 
-    /// Bloco plano de turno: uma linha fechada com cérebro de alto contraste, prévia de 4 linhas + cérebro animado ao
-    /// vivo, abertura direta quando só tem pensamentos, ou lista com teto de altura quando há ferramentas.
+    /// Bloco plano de turno: uma linha fechada com cérebro de alto contraste, prévia recolhida ao vivo, abertura
+    /// direta quando só tem pensamentos, ou lista com teto de altura quando há ferramentas.
     pub(super) fn render_capsule_group(&mut self, row: &str, parts: &[Tool], cx: &mut Context<Self>) -> AnyElement {
         let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call));
         let open = capsule_is_open(self.expanded.contains(row));
         let live = parts.first().is_some_and(|t| self.running(t.call));
         let is_last_group = self.prefix_items().last()
             .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
-        let absorbed_live = live && is_last_group && !self.chat.live_thinking.is_empty();
+        let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
 
         let headline = capsule_headline(&summary, live);
         let meta_items = capsule_meta_items(&summary);
@@ -400,20 +443,20 @@ impl Hangar {
             Some(strip)
         }).flatten();
 
-        // Corpo expandido: abertura direta quando só tem pensamentos (regra T3), ou lista com teto fixo no turno misto.
+        let filter = self.capsule_filters.get(row).copied().unwrap_or_default();
+        // Corpo expandido: abertura direta quando só tem pensamentos, ou lista rolável no turno misto.
         let body: Option<Div> = open.then(|| {
             if summary.actions == 0 {
                 return self.render_thoughts_only_body(row, parts, absorbed_live, cx);
             }
-            let filter = self.capsule_filters.get(row).copied().unwrap_or_default();
             let has_both = summary.thoughts > 0 && summary.actions > 0;
-            let visible: Vec<Tool> = parts.iter().copied().filter(|t| {
+            let visible: Vec<Tool> = parts.iter().copied().filter(|&t| {
                 let ev = &self.chat.events[t.call];
                 if ev.kind == "thinking" {
                     let non_empty = ev.text.as_deref().is_some_and(|s| !s.trim().is_empty());
                     non_empty && matches!(filter, CapsuleFilter::All | CapsuleFilter::Thoughts)
                 } else {
-                    ev.tool_name.as_deref() != Some("ToolSearch")
+                    !is_hidden_tool(&self.chat.events, t, |call| self.agent_failed(call))
                         && matches!(filter, CapsuleFilter::All | CapsuleFilter::Actions)
                 }
             }).collect();
@@ -451,13 +494,11 @@ impl Hangar {
             }
 
             if thought_count > 0 {
-                let all_reasoning = collect_reasoning_with_live(&self.chat.events, parts, absorbed_live.then_some(self.chat.live_thinking.as_str()));
-                if !all_reasoning.is_empty() {
-                    toolbar = toolbar.child(CopyReasoningButton {
-                        id: SharedString::from(format!("capsule-copy-{row}")),
-                        text: all_reasoning,
-                    });
-                }
+                toolbar = toolbar.child(CopyReasoningButton {
+                    id: SharedString::from(format!("capsule-copy-{row}")),
+                    hangar: cx.entity(),
+                    row: row.to_owned(),
+                });
             }
 
             let show_live_step = absorbed_live && matches!(filter, CapsuleFilter::All | CapsuleFilter::Thoughts);
@@ -496,22 +537,25 @@ impl Hangar {
             }
 
             div().pt(px(4.)).pb(px(4.)).flex().flex_col().gap(px(8.))
-                .when(has_both || summary.thoughts > 0, |el| el.child(toolbar))
+                .when(has_both || thought_count > 0, |el| el.child(toolbar))
                 .child(steps)
         });
 
-        // Arquivos enviados ao usuário (`SendUserFile`) seguem à vista fora do bloco fechado, como no Terminal.
-        let sent_outside: Vec<AnyElement> = (!open).then(|| {
-            parts.iter().filter_map(|t| {
+        // Arquivos enviados ao usuário (`SendUserFile`) seguem à vista sempre que o passo de ação não está visível.
+        let actions_visible = open && summary.actions > 0 && matches!(filter, CapsuleFilter::All | CapsuleFilter::Actions);
+        let mut sent_outside: Vec<AnyElement> = Vec::new();
+        if !actions_visible {
+            for t in parts {
                 let call = &self.chat.events[t.call];
-                if !sends_files(call) { return None; }
+                if !sends_files(call) { continue; }
                 let refs = tool_file_refs(call);
-                if refs.is_empty() { return None; }
+                if refs.is_empty() { continue; }
                 let key = call.id.clone();
                 let ts = t.result.and_then(|i| self.chat.events[i].ts).or(call.ts);
-                Some(div().pl(px(37.)).pt(px(4.)).child(self.render_refs(&format!("{row}-{key}-sent"), refs, ts, cx)).into_any_element())
-            }).collect()
-        }).unwrap_or_default();
+                sent_outside.push(div().pl(px(37.)).pt(px(4.))
+                    .child(self.render_refs(&format!("{row}-{key}-sent"), refs, ts, cx)).into_any_element());
+            }
+        }
 
         div().w_full().flex().flex_col()
             .child(header)
@@ -521,17 +565,19 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// Grupo só de pensamentos (sem ferramentas): abre direto em `theme::text()` rolável até 384 px (regra T3).
+    /// Grupo só de pensamentos (sem ferramentas): abre direto em `theme::text()` rolável (`THOUGHT_MAX_H`).
     fn render_thoughts_only_body(&mut self, row: &str, parts: &[Tool], absorbed_live: bool, cx: &mut Context<Self>) -> Div {
         let mut trace = div().id(SharedString::from(format!("capsule-trace-{row}")))
             .pl(px(37.)).pr(px(4.)).pt(px(2.)).pb(px(6.))
             .max_h(px(THOUGHT_MAX_H)).overflow_y_scroll()
             .flex().flex_col().gap(px(10.));
+        let mut has_any = absorbed_live;
         for tool in parts {
             let ev = &self.chat.events[tool.call];
             if ev.kind != "thinking" { continue; }
             let raw = ev.text.as_deref().unwrap_or("").trim();
             if raw.is_empty() { continue; }
+            has_any = true;
             let key = format!("{}:thought", ev.id);
             let view = self.text_view(&key, row, safe_markdown(raw), cx);
             trace = trace.child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()));
@@ -542,13 +588,13 @@ impl Hangar {
             let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&text[start..]), cx);
             trace = trace.child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()));
         }
-        let all_reasoning = collect_reasoning_with_live(&self.chat.events, parts, absorbed_live.then_some(self.chat.live_thinking.as_str()));
         div().flex().flex_col().gap(px(4.))
             .child(trace)
-            .when(!all_reasoning.is_empty(), |el| {
+            .when(has_any, |el| {
                 el.child(div().pl(px(33.)).flex().child(CopyReasoningButton {
                     id: SharedString::from(format!("capsule-copy-{row}")),
-                    text: all_reasoning,
+                    hangar: cx.entity(),
+                    row: row.to_owned(),
                 }))
             })
     }
@@ -559,7 +605,7 @@ impl Hangar {
         if ev.kind == "thinking" {
             let id = ev.id.clone();
             let raw = ev.text.clone().unwrap_or_default();
-            let (title, body) = split_thought_headline(&raw);
+            let (title, _) = split_thought_headline(&raw);
             let collapsed_label = title.clone().unwrap_or_else(|| flat_preview(&raw));
             let expand_key = format!("{row}#thought-{id}");
             let expanded = self.expanded.contains(&expand_key);
@@ -581,9 +627,9 @@ impl Hangar {
                         .child(chrome::small_icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::faint()))))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
 
+            // Renderiza o Markdown original intacto para preservar cercas de código ou títulos no início do bloco.
             let detail = expanded.then(|| {
-                let full_md = if body.is_empty() { raw } else { body };
-                let view = self.text_view(&format!("{id}:thought"), row, safe_markdown(&full_md), cx);
+                let view = self.text_view(&format!("{id}:thought"), row, safe_markdown(&raw), cx);
                 div().id(SharedString::from(format!("capsule-thought-scroll-{id}")))
                     .pl(px(4.)).pt(px(2.)).pb(px(4.))
                     .max_h(px(THOUGHT_MAX_H)).overflow_y_scroll()
@@ -734,5 +780,30 @@ mod tests {
             Tool { call: 3, result: None },
         ];
         assert_eq!(collect_reasoning_text(&events, &parts), "First thought\n\nSecond thought");
+    }
+
+    #[test]
+    fn summarize_capsule_keeps_failed_tool_search_and_deduplicates_raw_paths() {
+        let events = vec![
+            call("c1", "Read", json!({"file_path": "/tmp/a b.rs"}), 1.0),
+            res("r1", false, 2.0),
+            call("c2", "Read", json!({"file_path": "/tmp/a  b.rs"}), 3.0),
+            res("r2", false, 4.0),
+            call("c3", "ToolSearch", json!({"query": "ok"}), 5.0),
+            res("r3", false, 6.0),
+            call("c4", "ToolSearch", json!({"query": "boom"}), 7.0),
+            res("r4", true, 8.0),
+        ];
+        let parts = vec![
+            Tool { call: 0, result: Some(1) },
+            Tool { call: 2, result: Some(3) },
+            Tool { call: 4, result: Some(5) },
+            Tool { call: 6, result: Some(7) },
+        ];
+        let s = summarize_capsule(&events, &parts, |_| false);
+        assert_eq!(s.reads, 2, "caminhos com quantidade diferente de espaços são arquivos distintos");
+        assert_eq!((s.actions, s.failed), (3, 1), "ToolSearch com sucesso fica oculto, mas falha entra na conta");
+        assert!(super::is_hidden_tool(&events, parts[2], |_| false));
+        assert!(!super::is_hidden_tool(&events, parts[3], |_| false));
     }
 }

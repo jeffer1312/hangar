@@ -510,20 +510,37 @@ impl SubConversation {
                                     .text_size(px(11.5)).text_color(theme::muted()).child(super::chrome::format_elapsed(d))))
                                 .child(super::chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))))
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx)));
-                    let lines: Vec<AnyElement> = if open {
-                        let visible: Vec<&ToolRow> = tools.iter().filter(|t| {
-                            let ev = &self.events[t.call];
-                            if ev.kind == "thinking" { conversation::is_visible_thinking(ev) }
-                            else { ev.tool_name.as_deref() != Some("ToolSearch") }
-                        }).collect();
-                        let len = visible.len();
-                        visible.into_iter().enumerate().map(|(n, t)| self.render_tree_part(t, n + 1 == len, cx)).collect()
-                    } else { Vec::new() };
+                    let body: Option<AnyElement> = if open {
+                        if cap_summary.actions == 0 {
+                            let mut trace = div().id(SharedString::from(format!("sub-capsule-trace-{id}")))
+                                .pl(px(37.)).pr(px(4.)).pt(px(2.)).pb(px(6.))
+                                .max_h(px(super::capsule_look::THOUGHT_MAX_H)).overflow_y_scroll()
+                                .flex().flex_col().gap(px(10.));
+                            for t in &tools {
+                                let ev = &self.events[t.call];
+                                if !conversation::is_visible_thinking(ev) { continue; }
+                                let raw = ev.text.as_deref().unwrap_or("").trim();
+                                let view = self.text(format!("{}:thought", ev.id), safe_markdown(raw), cx);
+                                trace = trace.child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()));
+                            }
+                            Some(trace.into_any_element())
+                        } else {
+                            let visible: Vec<&ToolRow> = tools.iter().filter(|t| {
+                                let ev = &self.events[t.call];
+                                if ev.kind == "thinking" { conversation::is_visible_thinking(ev) }
+                                else { !super::capsule_look::is_hidden_tool(&self.events, Tool { call: t.call, result: t.result }, |_| false) }
+                            }).collect();
+                            let len = visible.len();
+                            let lines: Vec<AnyElement> = visible.into_iter().enumerate()
+                                .map(|(n, t)| self.render_tree_part(t, n + 1 == len, cx)).collect();
+                            Some(div().id(SharedString::from(format!("sub-capsule-list-{id}")))
+                                .pl(px(8.)).pt(px(2.)).pb(px(4.)).max_h(px(336.)).overflow_y_scroll()
+                                .flex().flex_col().children(lines).into_any_element())
+                        }
+                    } else { None };
                     div().w_full().flex().flex_col()
                         .child(header)
-                        .when(open, |el| el.child(div().id(SharedString::from(format!("sub-capsule-list-{id}")))
-                            .pl(px(8.)).pt(px(2.)).pb(px(4.)).max_h(px(336.)).overflow_y_scroll()
-                            .flex().flex_col().children(lines)))
+                        .children(body)
                         .into_any_element()
                 } else { match appearance::get().tool_look {
                 // A conversa do subagente é lida depois: o grupo da Árvore abre só no clique.

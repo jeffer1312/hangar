@@ -312,6 +312,12 @@ impl Hangar {
         true
     }
 
+    pub(super) fn capsule_reasoning_in_tab_preview(&mut self, row: &str, cx: &mut Context<Self>) -> Option<String> {
+        if self.in_tab_preview || !self.tab_preview_owns(row) { return None; }
+        let row = row.to_owned();
+        self.in_tab_preview_slot(cx, |this, _| this.capsule_reasoning_here(&row))
+    }
+
     /// Dono que o ditado teria dentro da prévia aberta (a sessão dela).
     pub(super) fn tab_preview_dictation_owner(&mut self, cx: &mut Context<Self>) -> Option<SessionOwner> {
         self.tab_preview.as_ref()?;

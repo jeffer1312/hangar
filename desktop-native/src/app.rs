@@ -2835,6 +2835,9 @@ impl Hangar {
                         // A janela inteira que veio por baixo da primeira página.
                         keep_end = !first && limit == HISTORY_PAGE;
                         self.history_installed = true;
+                        // Reconstrói a projeção após troca de histórico antes de drenar `pending_chat`, para que
+                        // `sync_tail_rows` nunca leia índices antigos sobre a nova lista de eventos.
+                        if replaced { self.sync_rows(cx); }
                         if !self.replace_on_history {
                             for (update, received_at) in std::mem::take(&mut self.pending_chat) {
                                 self.apply_chat_update(update, received_at, window, cx);
@@ -5190,7 +5193,8 @@ impl Hangar {
             && matches!(self.conversation.items.get(items - 1),
                 Some(Item::Group { tools, .. }) if tools.first().is_some_and(|t| self.running(t.call))
                     && conversation::has_visible_thinking(&self.chat.events, tools));
-        let absorbs_live = cap_live_last && !self.chat.live_thinking.is_empty();
+        let has_live_thinking = !self.chat.live_thinking.trim().is_empty();
+        let absorbs_live = cap_live_last && has_live_thinking;
         let had_cap_live = items > 0 && self.row_signatures.get(items - 1).is_some_and(|s| s.contains("|cap-live"));
         let base_from = rebuilt.map_or(items, |delta| delta.from).min(items).min(self.row_ids.len());
         let from = if (cap_live_last || had_cap_live) && items > 0 { base_from.min(items - 1) } else { base_from };
@@ -5232,7 +5236,7 @@ impl Hangar {
         if local_send { ids.push(send_flight::LOCAL_SEND.into()); signatures.push(String::new()); }
         let keep_live_thinking = self.chat.state.state == "working"
             || self.row_ids.iter().any(|id| id == LIVE_THINKING);
-        if !self.chat.live_thinking.is_empty() && !absorbs_live && keep_live_thinking {
+        if has_live_thinking && !absorbs_live && keep_live_thinking {
             ids.push(LIVE_THINKING.into());
             signatures.push(format!("cap:{}", self.chat.live_thinking.len()));
         }
@@ -6100,9 +6104,9 @@ impl Hangar {
     }
 
     fn render_live_thinking(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let text = self.chat.live_thinking.clone();
-        let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
-        self.render_live_capsule(&text[start..], cx)
+        let start = self.chat.live_thinking.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
+        let tail = self.chat.live_thinking[start..].to_owned();
+        self.render_live_capsule(&tail, cx)
     }
 
     fn render_live_tool(&self) -> AnyElement {

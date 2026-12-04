@@ -619,6 +619,7 @@ impl Viewer {
     /// Copia a imagem à vista para a área de transferência em PNG (com as marcações gravadas se houver traços).
     fn copy_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.shown, Shown::Image(_)) || self.burning || self.copying { return; }
+        self.commit_drawing();
         self.finish_note(cx);
         if !self.marks.is_empty() {
             self.burned(window, cx, |this, bytes, _, _, cx| this.write_image_clipboard(bytes, cx));

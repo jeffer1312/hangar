@@ -186,7 +186,7 @@ impl Incremental {
                 "tool_result" if !self.orphans.contains(&i) => continue,
                 "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
                 "thinking" if merge => {
-                    if super::is_visible_thinking(event) || view.merge_thinking {
+                    if super::is_visible_thinking(event) || (view.merge_thinking && !view.thinking_capsule) {
                         run.push(Tool { call: i, result: None });
                     }
                     continue;

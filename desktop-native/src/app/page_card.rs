@@ -62,11 +62,19 @@ fn result_value(result: &str) -> Option<Value> {
         serde_json::from_str::<Value>(&texts.concat()).ok()
             .or_else(|| texts.iter().find_map(|t| serde_json::from_str::<Value>(t).ok().filter(Value::is_object)))
     };
+    let stream_value = |s: &str| {
+        serde_json::Deserializer::from_str(s).into_iter::<Value>().next()
+            .and_then(Result::ok)
+            .filter(|v| v.is_object() || v.is_array())
+    };
     let value: Value = serde_json::from_str(result).ok()
-        // Antigravity anexa `[Resource offloaded to file://…]` na linha seguinte ao JSON do rascunho.
-        .or_else(|| serde_json::Deserializer::from_str(result.trim_start()).into_iter::<Value>().next()
-            .and_then(Result::ok).filter(|v| v.is_object() || v.is_array()))
-        .or_else(|| result.lines().find_map(|line| serde_json::from_str::<Value>(line.trim()).ok().filter(Value::is_object)))?;
+        // Resultados com texto antes ou depois do JSON (como `[Resource offloaded …]` ou prefixo de status).
+        .or_else(|| stream_value(result.trim_start()))
+        .or_else(|| {
+            result.char_indices()
+                .filter(|&(_, ch)| ch == '{' || ch == '[')
+                .find_map(|(idx, _)| stream_value(&result[idx..]))
+        })?;
     Some(match value {
         Value::Array(blocks) => join(&blocks)?,
         Value::Object(ref o) if o.get("hangar_page").is_none() && o.get("content").is_some_and(Value::is_array) => {
@@ -1145,7 +1153,11 @@ mod tests {
         let agy_draft = "{\"draft\":{\"id\":\"c\"}}\n[Resource offloaded to file:///tmp/media_0.png]";
         assert!(page_failure(name, agy_draft).is_none(), "rascunho do Antigravity com sufixo de anexo não é falha");
         let prefixed_draft = "404 note\n{\"draft\":{\"id\":\"d\"}}";
-        assert!(page_failure(name, prefixed_draft).is_none(), "prefixo escalar não bloqueia o fallback por linha");
+        assert!(page_failure(name, prefixed_draft).is_none(), "prefixo escalar não bloqueia o fallback");
+        let multiline_prefixed = "404 note\n{\n  \"draft\": {\n    \"id\": \"e\"\n  }\n}\n[Resource offloaded to file:///tmp/x.png]";
+        assert!(page_failure(name, multiline_prefixed).is_none(), "objeto multilinha após prefixo é reconhecido");
+        let prefixed_array = "note\n[{\"type\":\"text\",\"text\":\"{\\\"draft\\\":{\\\"id\\\":\\\"f\\\"}}\"}]";
+        assert!(page_failure(name, prefixed_array).is_none(), "array MCP após prefixo é reconhecido");
         assert!(page_failure("Read", "erro").is_none());
     }
 

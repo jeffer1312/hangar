@@ -178,9 +178,9 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
             // Sinal sintético de fim de tarefa em segundo plano: não é saída de ferramenta.
             "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
             // Na Árvore ou com a cápsula de turno ligada, o raciocínio entra no grupo junto das chamadas.
-            // Pensamento vazio (ex.: bloco redacted) não entra no `run` da cápsula, senão viraria ferramenta fantasma.
+            // Com cápsula ligada, pensamento vazio (ex.: bloco redacted) é descartado em todos os estilos.
             "thinking" if merge => {
-                if is_visible_thinking(event) || view.merge_thinking {
+                if is_visible_thinking(event) || (view.merge_thinking && !view.thinking_capsule) {
                     run.push(Tool { call: i, result: None });
                 }
                 continue;
@@ -1331,7 +1331,7 @@ mod tests {
     fn blank_thinking_does_not_become_phantom_tool_in_capsule_view() {
         let blank = ChatEvent { kind: "thinking".into(), id: "t0".into(), text: Some("   \n ".into()), ..Default::default() };
         let events = vec![blank.clone(), call("c1", "k1", "Read"), answered("r1", "k1", "ok")];
-        for look in [ToolLook::Classic, ToolLook::Chips, ToolLook::Terminal, ToolLook::ClaudeDesktop] {
+        for look in [ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop] {
             let view = View::for_look_with_capsule(look, ThinkingTools::Search, false, true);
             let only_blank = super::build(std::slice::from_ref(&blank), view, &HashSet::new());
             assert!(only_blank.is_empty(), "pensamento vazio não pode virar item em {look:?}");

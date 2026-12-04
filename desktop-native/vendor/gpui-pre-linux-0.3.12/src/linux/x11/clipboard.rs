@@ -22,6 +22,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{HashMap, hash_map::Entry},
+    os::fd::AsRawFd,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -104,11 +105,17 @@ thread_local! {
 // `SelectionNotify`. Multiple seconds long.
 const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
 const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
+const INCR_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const HANDOVER_IDLE_TIMEOUT: Duration = Duration::from_millis(500);
+const HANDOVER_MAX_DURATION: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
     Idle,
-    InProgress,
+    InProgress {
+        last_activity: Instant,
+        active_incr: usize,
+    },
     Finished,
 }
 
@@ -201,7 +208,7 @@ struct IncrTransfer {
     bytes: Vec<u8>,
     offset: usize,
     chunk_size: usize,
-    started: Instant,
+    last_progress: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -693,17 +700,18 @@ impl Inner {
         &self,
         event: SelectionRequestEvent,
         incr_transfers: &mut HashMap<(Window, Atom), IncrTransfer>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let selection = match self.kind_of(event.selection) {
             Some(kind) => kind,
             None => {
                 log::warn!(
                     "Received a selection request to a selection other than the CLIPBOARD, PRIMARY or SECONDARY. This is unexpected."
                 );
-                return Ok(());
+                return Ok(false);
             }
         };
 
+        let mut started_incr = false;
         let success;
         // we are asked for a list of supported conversion targets
         if event.target == self.atoms.TARGETS {
@@ -753,7 +761,7 @@ impl Inner {
                             .clamp(1, 256 * 1024);
                         if data.bytes.len() > max_chunk {
                             let now = Instant::now();
-                            incr_transfers.retain(|_, t| now.duration_since(t.started) < Duration::from_secs(30));
+                            incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
                             let size = data.bytes.len().min(u32::MAX as usize) as u32;
                             let started = self
                                 .server
@@ -781,9 +789,10 @@ impl Inner {
                                         bytes: data.bytes.clone(),
                                         offset: 0,
                                         chunk_size: max_chunk,
-                                        started: now,
+                                        last_progress: now,
                                     },
                                 );
+                                started_incr = true;
                                 true
                             } else {
                                 false
@@ -840,7 +849,8 @@ impl Inner {
             )
             .map_err(into_unknown)?;
 
-        self.server.conn.flush().map_err(into_unknown)
+        self.server.conn.flush().map_err(into_unknown)?;
+        Ok(started_incr)
     }
 
     fn ask_clipboard_manager_to_request_our_data(&self) -> Result<()> {
@@ -882,29 +892,79 @@ impl Inner {
             .map_err(into_unknown)?;
         self.server.conn.flush().map_err(into_unknown)?;
 
-        *handover_state = ManagerHandoverState::InProgress;
-        let max_handover_duration = Duration::from_millis(100);
+        let started = Instant::now();
+        *handover_state = ManagerHandoverState::InProgress {
+            last_activity: started,
+            active_incr: 0,
+        };
 
-        // Note that we are using a parking_lot condvar here, which doesn't wake up
-        // spuriously
-        let result = self
-            .handover_cv
-            .wait_for(&mut handover_state, max_handover_duration);
-
-        if *handover_state == ManagerHandoverState::Finished {
-            return Ok(());
+        // Mantém o handover vivo enquanto blocos INCR avançam, limitando ociosidade e tempo total.
+        loop {
+            match *handover_state {
+                ManagerHandoverState::Finished => return Ok(()),
+                ManagerHandoverState::InProgress {
+                    last_activity,
+                    active_incr,
+                } => {
+                    let idle_limit = if active_incr > 0 {
+                        HANDOVER_IDLE_TIMEOUT
+                    } else {
+                        Duration::from_millis(100)
+                    };
+                    let idle_left = idle_limit.saturating_sub(last_activity.elapsed());
+                    let total_left = HANDOVER_MAX_DURATION.saturating_sub(started.elapsed());
+                    let wait = idle_left.min(total_left);
+                    if wait.is_zero() {
+                        log::warn!(
+                            "Could not hand the clipboard contents over to the clipboard manager. The request timed out."
+                        );
+                        return Ok(());
+                    }
+                    let _ = self.handover_cv.wait_for(&mut handover_state, wait);
+                }
+                ManagerHandoverState::Idle => {
+                    return Err(Error::unknown(
+                        "The handover returned to idle unexpectedly while waiting.",
+                    ));
+                }
+            }
         }
-        if result.timed_out() {
-            log::warn!(
-                "Could not hand the clipboard contents over to the clipboard manager. The request timed out."
-            );
-            return Ok(());
-        }
-
-        Err(Error::unknown(
-            "The handover was not finished and the condvar didn't time out, yet the condvar wait ended. This should be unreachable.",
-        ))
     }
+}
+
+/// Aguarda o próximo evento X11 sem prender indefinidamente quando há transferências INCR pendentes,
+/// permitindo liberar buffers abandonados após `INCR_IDLE_TIMEOUT`.
+fn next_server_event(
+    conn: &RustConnection,
+    incr_transfers: &HashMap<(Window, Atom), IncrTransfer>,
+) -> Result<Option<Event>> {
+    if incr_transfers.is_empty() {
+        return conn.wait_for_event().map(Some).map_err(into_unknown);
+    }
+    if let Some(event) = conn.poll_for_event().map_err(into_unknown)? {
+        return Ok(Some(event));
+    }
+    let now = Instant::now();
+    let next_expiry = incr_transfers
+        .values()
+        .map(|t| INCR_IDLE_TIMEOUT.saturating_sub(now.duration_since(t.last_progress)))
+        .min()
+        .unwrap_or(Duration::ZERO);
+    if next_expiry.is_zero() {
+        return Ok(None);
+    }
+    let timeout_ms = next_expiry.as_millis().clamp(1, i32::MAX as u128) as i32;
+    let mut pfd = libc::pollfd {
+        fd: conn.stream().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` aponta para uma struct válida na pilha com o descritor vivo da conexão X11; `nfds == 1`.
+    let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    if ready <= 0 {
+        return Ok(None);
+    }
+    conn.poll_for_event().map_err(into_unknown)
 }
 
 fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>> {
@@ -929,7 +989,22 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
     let mut incr_transfers: HashMap<(Window, Atom), IncrTransfer> = HashMap::new();
 
     loop {
-        match context.server.conn.wait_for_event().map_err(into_unknown)? {
+        let Some(event) = next_server_event(&context.server.conn, &incr_transfers)? else {
+            let now = Instant::now();
+            incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
+            let mut handover_state = context.handover_state.lock();
+            if let ManagerHandoverState::InProgress { active_incr, .. } = &mut *handover_state {
+                *active_incr = incr_transfers.len();
+                if written && notified && incr_transfers.is_empty() {
+                    handover_finished(&context, handover_state);
+                } else {
+                    drop(handover_state);
+                    context.handover_cv.notify_all();
+                }
+            }
+            continue;
+        };
+        match event {
             Event::DestroyNotify(_) => {
                 // This window is being destroyed.
                 log::trace!("Clipboard server window is being destroyed x_x");
@@ -962,24 +1037,39 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     context.atom_name(event.target),
                 );
                 // Someone is requesting the clipboard content from us.
-                if let Err(err) = context.handle_selection_request(event, &mut incr_transfers) {
-                    log::warn!("X11 clipboard selection request failed: {err}");
-                    continue;
-                }
+                let started_incr = match context.handle_selection_request(event, &mut incr_transfers) {
+                    Ok(started_incr) => started_incr,
+                    Err(err) => {
+                        log::warn!("X11 clipboard selection request failed: {err}");
+                        continue;
+                    }
+                };
 
                 // if we are in the progress of saving to the clipboard manager
                 // make sure we save that we have finished writing
-                let handover_state = context.handover_state.lock();
-                if *handover_state == ManagerHandoverState::InProgress {
-                    // Only set written, when the actual contents were written,
-                    // not just a response to what TARGETS we have.
-                    if event.target != context.atoms.TARGETS {
+                let mut handover_state = context.handover_state.lock();
+                if let ManagerHandoverState::InProgress {
+                    last_activity,
+                    active_incr,
+                } = &mut *handover_state
+                {
+                    *last_activity = Instant::now();
+                    *active_incr = incr_transfers.len();
+                    if started_incr {
+                        drop(handover_state);
+                        context.handover_cv.notify_all();
+                    } else if event.target != context.atoms.TARGETS {
                         log::trace!("The contents were written to the clipboard manager.");
                         written = true;
-                        // if we have written and notified, make sure to notify that we are done
-                        if notified {
+                        if notified && incr_transfers.is_empty() {
                             handover_finished(&context, handover_state);
+                        } else {
+                            drop(handover_state);
+                            context.handover_cv.notify_all();
                         }
+                    } else {
+                        drop(handover_state);
+                        context.handover_cv.notify_all();
                     }
                 }
             }
@@ -994,14 +1084,20 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     );
                     continue;
                 }
-                let handover_state = context.handover_state.lock();
-                if *handover_state == ManagerHandoverState::InProgress {
+                let mut handover_state = context.handover_state.lock();
+                if let ManagerHandoverState::InProgress {
+                    last_activity,
+                    active_incr,
+                } = &mut *handover_state
+                {
                     // Note that some clipboard managers send a selection notify
                     // before even sending a request for the actual contents.
                     // (That's why we use the "notified" & "written" flags)
                     log::trace!(
                         "The clipboard manager indicated that it's done requesting the contents from us."
                     );
+                    *last_activity = Instant::now();
+                    *active_incr = incr_transfers.len();
                     notified = true;
 
                     // One would think that we could also finish if the property
@@ -1010,13 +1106,18 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     // immediately get a SelectionNotify with property set to 0,
                     // but following that, we also get a valid SelectionRequest
                     // from the clipboard manager.
-                    if written {
+                    if written && incr_transfers.is_empty() {
                         handover_finished(&context, handover_state);
+                    } else {
+                        drop(handover_state);
+                        context.handover_cv.notify_all();
                     }
                 }
             }
             Event::PropertyNotify(event) if event.state == Property::DELETE => {
                 let key = (event.window, event.atom);
+                let mut completed_incr = false;
+                let mut progressed_incr = false;
                 let finished = if let Some(transfer) = incr_transfers.get_mut(&key) {
                     if transfer.offset < transfer.bytes.len() {
                         let end = (transfer.offset + transfer.chunk_size).min(transfer.bytes.len());
@@ -1034,12 +1135,14 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                             .and_then(|_| context.server.conn.flush());
                         if sent.is_ok() {
                             transfer.offset = end;
+                            transfer.last_progress = Instant::now();
+                            progressed_incr = true;
                             false
                         } else {
                             true
                         }
                     } else {
-                        let _ = context
+                        completed_incr = context
                             .server
                             .conn
                             .change_property8(
@@ -1049,7 +1152,8 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                                 transfer.target,
                                 &[],
                             )
-                            .and_then(|_| context.server.conn.flush());
+                            .and_then(|_| context.server.conn.flush())
+                            .is_ok();
                         true
                     }
                 } else {
@@ -1057,6 +1161,26 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                 };
                 if finished {
                     incr_transfers.remove(&key);
+                }
+                if progressed_incr || finished {
+                    let mut handover_state = context.handover_state.lock();
+                    if let ManagerHandoverState::InProgress {
+                        last_activity,
+                        active_incr,
+                    } = &mut *handover_state
+                    {
+                        *last_activity = Instant::now();
+                        *active_incr = incr_transfers.len();
+                        if completed_incr {
+                            written = true;
+                        }
+                        if written && notified && incr_transfers.is_empty() {
+                            handover_finished(&context, handover_state);
+                        } else {
+                            drop(handover_state);
+                            context.handover_cv.notify_all();
+                        }
+                    }
                 }
             }
             _event => {
