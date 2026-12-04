@@ -34,6 +34,7 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
   const item = items[index];
   const [box, setBox] = useState(0);
   const [full, setFull] = useState(false);
+  const [stageHeight, setStageHeight] = useState(0);
   // A proporção vem da imagem que carregar, com a de antes na frente: item só com depois também tem tamanho.
   const [loaded, setLoaded] = useState<{ before?: number; after?: number }>({});
   const [pct, setPct] = useState(50);
@@ -48,10 +49,10 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
     const { width: w, height: h } = e.source;
     if (w > 0 && h > 0) setLoaded((prev) => (prev[key] === h / w ? prev : { ...prev, [key]: h / w }));
   };
-  // Em pé a largura manda; deitado, a altura da tela limita e a imagem encolhe centrada. Em tela cheia sobra só o
-  // espaço do título, da dica e da navegação.
-  const maxHeight = full ? window.height - insets.top - insets.bottom - 160 : window.height * 0.62;
-  const imageWidth = box > 0 ? Math.min(box, maxHeight / aspect) : 0;
+  // Em pé a largura manda; deitado, a altura da tela limita e a imagem encolhe centrada. Em tela cheia o palco estica
+  // e a altura medida dele é o limite.
+  const maxHeight = full ? stageHeight : window.height * 0.62;
+  const imageWidth = box > 0 && maxHeight > 0 ? Math.min(box, maxHeight / aspect) : 0;
   useEffect(() => { width.value = imageWidth; }, [imageWidth, width]);
 
   const pan = Gesture.Pan().minDistance(0)
@@ -68,7 +69,13 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
     setPct(Math.round(next * 100));
   };
   const step = (dir: 1 | -1) => { haptic.selection(); onIndex((index + dir + items.length) % items.length); };
-  const onLayout = (e: LayoutChangeEvent) => setBox(Math.round(e.nativeEvent.layout.width));
+  const onLayout = (e: LayoutChangeEvent) => {
+    setBox(Math.round(e.nativeEvent.layout.width));
+    setStageHeight(Math.round(e.nativeEvent.layout.height));
+  };
+  const pad = theme.base.space[3];
+  const safe = { paddingTop: Math.max(pad, insets.top), paddingBottom: Math.max(pad, insets.bottom),
+    paddingLeft: Math.max(pad, insets.left), paddingRight: Math.max(pad, insets.right) };
   if (!item) return null;
   const imageHeight = imageWidth * aspect;
   const many = items.length > 1;
@@ -77,10 +84,10 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
     <Modal visible transparent animationType="fade" statusBarTranslucent onRequestClose={onClose}>
       <GestureHandlerRootView style={[styles.root, full && styles.rootFull]}>
         <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel={m.native_close()} />
-        <View style={[styles.card, full && [styles.cardFull, { paddingTop: insets.top, paddingBottom: insets.bottom }]]}>
+        <View style={[styles.card, full && [styles.cardFull, safe]]}>
           <View style={styles.top}>
             <Text style={styles.title} accessibilityRole="header">{item.title}</Text>
-            <Pressable onPress={() => { haptic.selection(); setFull((on) => !on); }} style={styles.iconButton} accessibilityRole="button"
+            <Pressable onPress={() => { haptic.selection(); setStageHeight(0); setFull((on) => !on); }} style={styles.iconButton} accessibilityRole="button"
               accessibilityLabel={full ? m.native_video_exit_fullscreen() : m.native_video_fullscreen()}>
               <Icon name={full ? 'Minimize2' : 'Maximize2'} size={18} color={theme.tokens.text.secondary} />
             </Pressable>
@@ -88,7 +95,7 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
               <Icon name="X" size={20} color={theme.tokens.text.secondary} />
             </Pressable>
           </View>
-          <View onLayout={onLayout} style={styles.stage}>
+          <View onLayout={onLayout} style={[styles.stage, full && styles.stageFull]}>
             {imageWidth > 0 ? (
               <GestureDetector gesture={pan}>
                 <View style={[styles.curtain, { width: imageWidth, height: imageHeight }]}
@@ -137,11 +144,12 @@ const styles = StyleSheet.create((theme) => ({
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: theme.ink.scrim },
   card: { gap: theme.base.space[2], padding: theme.base.space[3], borderRadius: theme.base.radius.md, borderWidth: 1,
     borderColor: theme.tokens.border.default, backgroundColor: theme.tokens.bg.surface },
-  cardFull: { flex: 1, justifyContent: 'center', borderRadius: 0, borderWidth: 0 },
+  cardFull: { flex: 1, borderRadius: 0, borderWidth: 0 },
   top: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   title: { flex: 1, ...theme.type.label, color: theme.tokens.text.primary },
   iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   stage: { alignItems: 'center' },
+  stageFull: { flex: 1, justifyContent: 'center' },
   curtain: { position: 'relative', overflow: 'hidden', borderRadius: theme.base.radius.sm, borderWidth: 1,
     borderColor: theme.tokens.border.default, backgroundColor: theme.tokens.bg.base },
   clip: { position: 'absolute', top: 0, bottom: 0, right: 0, overflow: 'hidden' },
