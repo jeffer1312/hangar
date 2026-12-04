@@ -3419,15 +3419,17 @@ impl Hangar {
                 // O estado que encerra o turno é quem tira a ferramenta ao vivo: não se junta por cima dela.
                 if new == 4 && old == 2 { break; }
                 if old != new { continue; }
-                match (held, &update) {
+                let replaced = match (held, &update) {
                     (ChatUpdate::State(before), ChatUpdate::State(after)) => {
                         if before == after { return; }
+                        false
                     }
                     // Prévia mais curta que é começo da anterior é ignorada na aplicação: a anterior fica.
-                    (ChatUpdate::Preview(before), ChatUpdate::Preview(after))
-                        if after.text.len() < before.text.len() && before.text.starts_with(&after.text) => {}
-                    _ => { self.pending_chat.remove(index); }
-                }
+                    (ChatUpdate::Preview(before), ChatUpdate::Preview(after)) =>
+                        !(after.text.len() < before.text.len() && before.text.starts_with(&after.text)),
+                    _ => true,
+                };
+                if replaced { self.pending_chat.remove(index); }
                 break;
             }
         }
