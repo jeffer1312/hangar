@@ -2,12 +2,12 @@
 //! quadro gravado numa textura do device da GPUI, e a entrada do painel vira `Input.*`.
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     future::Future,
     pin::pin,
     rc::Rc,
     sync::{
-        Arc, Condvar, Mutex, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -42,17 +42,112 @@ fn page_size(metadata: &Value) -> Option<(f32, f32)> {
 /// Um quadro chegado: base64, número para a confirmação e o tamanho da página.
 type Arrived = (String, Value, Option<(f32, f32)>);
 
-/// Dividido com a thread de leitura do pipe, que só guarda o quadro, e com a que o decodifica: nada passa pela interface.
+/// Limite de threads de decodificação divididas entre todos os `Engine`s (abas do painel e páginas da conversa).
+const FRAME_WORKERS: usize = 2;
+
+/// Pool compartilhado de decodificação de quadros PNG: mantém poucas threads fixas em vez de uma por aba/cartão.
+struct FramePool {
+    state: Mutex<PoolState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct PoolState {
+    ready: VecDeque<Arc<Surface>>,
+    /// Avança em todo `hide`/`close`: cada worker ocioso encolhe os próprios buffers quando a fila esvazia.
+    shrink_epoch: u64,
+    #[cfg(test)]
+    stop: bool,
+    #[cfg(test)]
+    shrinks_done: u64,
+}
+
+impl FramePool {
+    fn shared() -> Arc<Self> {
+        static SHARED: OnceLock<Arc<FramePool>> = OnceLock::new();
+        SHARED.get_or_init(|| {
+            let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(FRAME_WORKERS));
+            let (pool, _handles) = Self::spawn(workers);
+            pool
+        }).clone()
+    }
+
+    fn spawn(workers: usize) -> (Arc<Self>, Vec<std::thread::JoinHandle<()>>) {
+        let pool = Arc::new(Self { state: Mutex::default(), wake: Condvar::new() });
+        let mut handles = Vec::with_capacity(workers.max(1));
+        for index in 0..workers.max(1) {
+            let worker = pool.clone();
+            match std::thread::Builder::new().name(format!("chromium-frames-{index}")).spawn(move || worker.worker_loop()) {
+                Ok(handle) => handles.push(handle),
+                Err(e) => eprintln!("[nav] sem thread para os quadros: {e}"),
+            }
+        }
+        (pool, handles)
+    }
+
+    fn push(&self, surface: Arc<Surface>) {
+        lock(&self.state).ready.push_back(surface);
+        self.wake.notify_one();
+    }
+
+    fn request_shrink(&self) {
+        let mut state = lock(&self.state);
+        state.shrink_epoch = state.shrink_epoch.wrapping_add(1);
+        drop(state);
+        self.wake.notify_all();
+    }
+
+    #[cfg(test)]
+    fn shutdown(&self, handles: Vec<std::thread::JoinHandle<()>>) {
+        lock(&self.state).stop = true;
+        self.wake.notify_all();
+        for handle in handles { let _ = handle.join(); }
+    }
+
+    fn worker_loop(&self) {
+        // Buffers do worker, reaproveitados entre quadros e superfícies: um quadro do painel tem megabytes.
+        let (mut bytes, mut pixels) = (Vec::new(), Vec::new());
+        let mut shrunk = 0u64;
+        loop {
+            let surface = {
+                let mut state = lock(&self.state);
+                loop {
+                    if let Some(surface) = state.ready.pop_front() { break surface; }
+                    if state.shrink_epoch != shrunk {
+                        bytes.clear();
+                        bytes.shrink_to(0);
+                        pixels.clear();
+                        pixels.shrink_to(0);
+                        shrunk = state.shrink_epoch;
+                        #[cfg(test)]
+                        { state.shrinks_done += 1; }
+                    }
+                    #[cfg(test)]
+                    if state.stop { return; }
+                    state = self.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+            surface.decode_one(&mut bytes, &mut pixels);
+        }
+    }
+}
+
+#[cfg(test)]
+type TestUpload = Arc<dyn Fn(&str, &mut Vec<u8>, &mut Vec<u8>) -> Result<(), String> + Send + Sync>;
+
+/// Dividido com a thread de leitura do pipe, que só guarda o quadro, e com o pool que o decodifica: nada passa pela interface.
 struct Surface {
     shown: Mutex<Option<Shown>>,
     slot: Mutex<Slot>,
-    wake: Condvar,
     /// A textura foi recriada (primeiro quadro, outro tamanho): um desenho guardado ainda aponta para a antiga.
     replaced: AtomicBool,
     events: async_channel::Sender<Event>,
     /// Confirma um quadro ao Chromium. Ele só manda o próximo com poucos sem confirmação, então confirmar depois de
     /// desenhar faz a página produzir quadros no ritmo da tela, e nenhum quando a janela não desenha.
     ack: Acker,
+    pool: Arc<FramePool>,
+    #[cfg(test)]
+    test_upload: Option<TestUpload>,
 }
 
 #[derive(Default)]
@@ -61,13 +156,15 @@ struct Slot {
     data: Option<Arrived>,
     /// Há um `Event::Frame` que a tela ainda não desenhou: o próximo quadro espera, sem decodificar à toa.
     unseen: bool,
+    /// Esta superfície já está na fila do pool ou sendo decodificada agora: impede dois workers no mesmo alvo.
+    scheduled: bool,
+    /// Avança em `hide`/`close`: descarta quadro cuja decodificação já estava em voo antes de esconder.
+    hide_gen: u64,
     /// Número do quadro decodificado, confirmado quando a tela o desenhar.
     drawn: Option<Value>,
     /// Quadros trocados antes de decodificar, confirmados junto com o próximo desenho: confirmar na hora liberaria o
     /// Chromium a mandar outro, e ele seguiria a todo vapor com a tela parada.
     owed: Vec<Value>,
-    /// Página escondida: solta a capacidade dos buffers de decodificação na thread de quadros.
-    shrink: bool,
     closed: bool,
 }
 
@@ -107,86 +204,141 @@ mod trace {
 
 impl Surface {
     fn new(events: async_channel::Sender<Event>, ack: Acker) -> Arc<Self> {
-        let surface = Arc::new(Surface {
-            shown: Mutex::new(None), slot: Mutex::default(), wake: Condvar::new(), replaced: AtomicBool::new(false), events, ack,
-        });
-        let worker = surface.clone();
-        if let Err(e) = std::thread::Builder::new().name("chromium-frames".into()).spawn(move || worker.decode_loop()) {
-            eprintln!("[nav] sem thread para os quadros: {e}");
-        }
-        surface
+        Self::in_pool(events, ack, FramePool::shared())
     }
 
-    /// Na thread de leitura do pipe: guarda e acorda quem decodifica.
-    fn frame(&self, mut params: Value) {
+    fn in_pool(events: async_channel::Sender<Event>, ack: Acker, pool: Arc<FramePool>) -> Arc<Self> {
+        Arc::new(Surface {
+            shown: Mutex::new(None), slot: Mutex::default(), replaced: AtomicBool::new(false), events, ack, pool,
+            #[cfg(test)] test_upload: None,
+        })
+    }
+
+    /// Na thread de leitura do pipe: guarda no slot único e agenda no pool compartilhado se pronta.
+    fn frame(self: &Arc<Self>, mut params: Value) {
         let id = params["sessionId"].take();
         let Some(Value::String(data)) = params.get_mut("data").map(Value::take) else { return (self.ack)(id) };
         trace::add(&trace::ARRIVED, 1);
         let page = page_size(&params["metadata"]);
-        let mut slot = lock(&self.slot);
-        if let Some((_, old, _)) = slot.data.replace((data, id, page)) { slot.owed.push(old); }
-        drop(slot);
-        self.wake.notify_one();
+        let push = {
+            let mut slot = lock(&self.slot);
+            if slot.closed { return; }
+            if let Some((_, old, _)) = slot.data.replace((data, id, page)) { slot.owed.push(old); }
+            if !slot.unseen && !slot.scheduled {
+                slot.scheduled = true;
+                true
+            } else {
+                false
+            }
+        };
+        if push { self.pool.push(Arc::clone(self)); }
     }
 
-    fn decode_loop(&self) {
-        // Buffers da thread, reaproveitados de um quadro para o outro: um quadro do painel tem megabytes.
-        let (mut bytes, mut pixels) = (Vec::new(), Vec::new());
-        loop {
-            let (data, id, page) = {
-                let mut slot = lock(&self.slot);
-                loop {
-                    if slot.closed { return; }
-                    if std::mem::take(&mut slot.shrink) {
-                        bytes.clear();
-                        bytes.shrink_to(0);
-                        pixels.clear();
-                        pixels.shrink_to(0);
-                    }
-                    if let Some(next) = slot.next() { break next; }
-                    slot = self.wake.wait(slot).unwrap_or_else(PoisonError::into_inner);
-                }
+    /// Decodifica um único quadro desta superfície numa thread do pool compartilhado.
+    fn decode_one(self: &Arc<Self>, bytes: &mut Vec<u8>, pixels: &mut Vec<u8>) {
+        let (data, id, page, generation) = {
+            let mut slot = lock(&self.slot);
+            if slot.closed {
+                slot.scheduled = false;
+                return;
+            }
+            let Some((data, id, page)) = slot.next() else {
+                slot.scheduled = false;
+                return;
             };
-            let started = std::time::Instant::now();
-            match self.upload(&data, page, &mut bytes, &mut pixels) {
-                Ok(()) => {
-                    trace::add(&trace::DECODED, 1);
-                    trace::add(&trace::DECODE_US, started.elapsed().as_micros() as u64);
+            (data, id, page, slot.hide_gen)
+        };
+        let started = std::time::Instant::now();
+        #[cfg(test)]
+        let uploaded = match &self.test_upload {
+            Some(f) => f(&data, bytes, pixels),
+            None => self.upload(&data, page, bytes, pixels),
+        };
+        #[cfg(not(test))]
+        let uploaded = self.upload(&data, page, bytes, pixels);
+        match uploaded {
+            Ok(()) => {
+                let stale = {
                     let mut slot = lock(&self.slot);
-                    slot.unseen = true;
-                    if let Some(old) = slot.drawn.replace(id) { slot.owed.push(old); }
-                    drop(slot);
+                    if slot.closed || slot.hide_gen != generation {
+                        // Mantém `scheduled = true` até descartar a textura recém-escrita em `shown`.
+                        Some(!slot.closed)
+                    } else {
+                        trace::add(&trace::DECODED, 1);
+                        trace::add(&trace::DECODE_US, started.elapsed().as_micros() as u64);
+                        slot.scheduled = false;
+                        slot.unseen = true;
+                        if let Some(old) = slot.drawn.replace(id.clone()) { slot.owed.push(old); }
+                        None
+                    }
+                };
+                if let Some(should_ack) = stale {
+                    *lock(&self.shown) = None;
+                    let push = {
+                        let mut slot = lock(&self.slot);
+                        slot.scheduled = false;
+                        if !slot.closed && !slot.unseen && slot.data.is_some() { slot.scheduled = true; true } else { false }
+                    };
+                    if should_ack { (self.ack)(id); }
+                    if push { self.pool.push(Arc::clone(self)); }
+                } else {
                     let _ = self.events.try_send(Event::Frame);
                 }
-                Err(e) => { eprintln!("[nav] quadro do Chromium descartado: {e}"); (self.ack)(id); }
+            }
+            Err(e) => {
+                eprintln!("[nav] quadro do Chromium descartado: {e}");
+                let (should_ack, push) = {
+                    let mut slot = lock(&self.slot);
+                    slot.scheduled = false;
+                    let push = if !slot.closed && !slot.unseen && slot.data.is_some() { slot.scheduled = true; true } else { false };
+                    (!slot.closed, push)
+                };
+                if should_ack { (self.ack)(id); }
+                if push { self.pool.push(Arc::clone(self)); }
             }
         }
     }
 
     /// A tela desenhou: confirma o quadro ao Chromium e libera o próximo para decodificar.
-    fn seen(&self) {
-        let (drawn, owed) = { let mut slot = lock(&self.slot); slot.unseen = false; (slot.drawn.take(), std::mem::take(&mut slot.owed)) };
+    fn seen(self: &Arc<Self>) {
+        let (drawn, owed, push) = {
+            let mut slot = lock(&self.slot);
+            slot.unseen = false;
+            let drawn = slot.drawn.take();
+            let owed = std::mem::take(&mut slot.owed);
+            let push = if !slot.closed && !slot.scheduled && slot.data.is_some() { slot.scheduled = true; true } else { false };
+            (drawn, owed, push)
+        };
         if drawn.is_some() { trace::add(&trace::PAINTED, 1); }
         for id in drawn.into_iter().chain(owed) { (self.ack)(id); }
-        self.wake.notify_one();
+        if push { self.pool.push(Arc::clone(self)); }
     }
 
-    /// Página fora da tela: solta a textura na GPU, descarta quadro ainda na fila e encolhe os buffers da thread.
+    /// Página fora da tela: solta a textura na GPU, descarta quadro ainda na fila e pede encolhimento dos buffers do pool.
     fn hide(&self) {
         *lock(&self.shown) = None;
         let (pending, drawn, owed) = {
             let mut slot = lock(&self.slot);
             slot.unseen = false;
-            slot.shrink = true;
+            slot.hide_gen = slot.hide_gen.wrapping_add(1);
             (slot.data.take().map(|(_, id, _)| id), slot.drawn.take(), std::mem::take(&mut slot.owed))
         };
         for id in pending.into_iter().chain(drawn).chain(owed) { (self.ack)(id); }
-        self.wake.notify_one();
+        self.pool.request_shrink();
     }
 
     fn close(&self) {
-        lock(&self.slot).closed = true;
-        self.wake.notify_one();
+        *lock(&self.shown) = None;
+        {
+            let mut slot = lock(&self.slot);
+            slot.closed = true;
+            slot.unseen = false;
+            slot.hide_gen = slot.hide_gen.wrapping_add(1);
+            slot.data = None;
+            slot.drawn = None;
+            slot.owed.clear();
+        }
+        self.pool.request_shrink();
     }
 
     fn upload(&self, data: &str, page: Option<(f32, f32)>, bytes: &mut Vec<u8>, pixels: &mut Vec<u8>) -> Result<(), String> {
@@ -303,6 +455,24 @@ impl Context {
     fn id(&self) -> Option<&str> { match self { Context::Profile => None, Context::Own(id) | Context::Proxied(id) => Some(id) } }
 }
 
+/// Espera o Chromium confirmar a volta do estado `frozen` para `active`; pronto na hora quando já estava ativa.
+pub struct Wake(Option<futures::channel::oneshot::Receiver<()>>);
+
+impl Wake {
+    pub fn ready() -> Self { Self(None) }
+}
+
+impl Future for Wake {
+    type Output = ();
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let Some(rx) = self.0.as_mut() else { return std::task::Poll::Ready(()) };
+        match std::pin::Pin::new(rx).poll(cx) {
+            std::task::Poll::Ready(_) => { self.0 = None; std::task::Poll::Ready(()) }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
 pub struct Engine {
     session: Rc<Session>,
     /// Edita o estado da barra e o manda ao painel se mudou.
@@ -323,6 +493,12 @@ pub struct Engine {
     pressed: Cell<bool>,
     /// A página caiu ou se soltou com o Chromium vivo.
     dead: Rc<Cell<bool>>,
+    /// Página oculta em descanso (`Page.setWebLifecycleState("frozen")`): acorda antes de mostrar, navegar ou agir.
+    asleep: Rc<Cell<bool>>,
+    /// Geração do descanso: impede que erro atrasado de um `frozen` desfaça um `wake` mais recente.
+    sleep_gen: Rc<Cell<u64>>,
+    /// Retorno ao estado `active` em voo: chamadores seguintes aguardam a mesma confirmação, sem duplicar CDP.
+    waking: Rc<RefCell<Option<Vec<futures::channel::oneshot::Sender<()>>>>>,
     /// Página e site da conversa: a escala do processo, em que o quadro sai; o painel segue a da janela.
     page_scale: Option<f32>,
     /// Zoom da tela cheia: a página vê `1/zoom` do espaço em densidade `zoom` vezes maior; o quadro não muda de tamanho.
@@ -502,7 +678,8 @@ impl Starter {
                 }
                 Engine {
                 session, publish, state, announced, target: target.to_owned(), window, decoration, executor: self.executor.clone(), background: self.background.clone(),
-                surface, dead, page_scale: (!panel).then(|| browser.scale() as f32), context, placed: Cell::new(None), resizes: Rc::default(), visible: Rc::default(),
+                surface, dead, asleep: Rc::new(Cell::new(false)), sleep_gen: Rc::new(Cell::new(0)), waking: Rc::default(),
+                page_scale: (!panel).then(|| browser.scale() as f32), context, placed: Cell::new(None), resizes: Rc::default(), visible: Rc::default(),
                 pressed: Cell::new(false), zoom: Cell::new(1.), exceptions, downloads,
             }}),
             Err(e) => { surface.close(); Err(e) }
@@ -812,8 +989,10 @@ impl Engine {
     /// A página que viraria aba não cabe (o painel já tem o máximo): o endereço dela abre nesta, e ela fecha.
     pub fn open_here(&self, target: &str) {
         let browser = self.session.browser().clone();
+        let wake = self.wake();
         let (info, session, target) = (browser.call(None, "Target.getTargetInfo", json!({"targetId": target})), Rc::downgrade(&self.session), target.to_owned());
         self.executor.spawn(async move {
+            wake.await;
             let url = info.await.ok().and_then(|i| i["targetInfo"]["url"].as_str().map(str::to_owned));
             if let (Some(url), Some(session)) = (url.filter(|u| !u.is_empty() && u != "about:blank"), session.upgrade()) {
                 drop(session.call("Page.navigate", json!({"url": url})));
@@ -869,9 +1048,11 @@ impl Engine {
 
     /// Sessão própria para a tela remota do celular: o screencast dela tem o tamanho do aparelho, sem mexer no do painel.
     pub fn viewer_session(&self) -> impl Future<Output = Result<Rc<Session>, String>> + use<> {
-        let (attach, background) = (Session::attach_async(self.session.browser(), &self.target), self.background.clone());
+        let wake = self.wake();
+        let (browser, target, background) = (self.session.browser().clone(), self.target.clone(), self.background.clone());
         async move {
-            let session = answer(&background, "Target.attachToTarget", attach).await?;
+            wake.await;
+            let session = answer(&background, "Target.attachToTarget", Session::attach_async(&browser, &target)).await?;
             answer(&background, "Page.enable", session.call("Page.enable", json!({}))).await?;
             Ok(Rc::new(session))
         }
@@ -879,30 +1060,105 @@ impl Engine {
 
     fn send(&self, method: &str, params: Value) { drop(self.session.call(method, params)); }
 
+    /// Página está congelada ou esperando o Chromium confirmar a volta a `active`.
+    pub fn is_asleep(&self) -> bool { self.asleep.get() || self.waking.borrow().is_some() }
+
+    /// Página oculta e ociosa: solta o foco emulado e congela o ciclo de vida (`frozen`) para parar JS e timers.
+    /// Quem for mostrar, navegar ou agir acorda antes (`wake`): aba congelada nunca pode navegar.
+    pub fn sleep(&self) {
+        if self.visible.get() || !self.alive() || self.is_asleep() { return; }
+        self.asleep.set(true);
+        let generation = self.sleep_gen.get().wrapping_add(1);
+        self.sleep_gen.set(generation);
+        drop(self.session.call("Emulation.setFocusEmulationEnabled", json!({"enabled": false})));
+        let freeze = self.session.call("Page.setWebLifecycleState", json!({"state": "frozen"}));
+        let (asleep, sleep_gen, session, background) = (self.asleep.clone(), self.sleep_gen.clone(), Rc::downgrade(&self.session), self.background.clone());
+        self.executor.spawn(async move {
+            if let Err(e) = answer(&background, "Page.setWebLifecycleState", freeze).await
+                && sleep_gen.get() == generation && asleep.replace(false) {
+                eprintln!("[nav] aba oculta nao congelou: {e}");
+                if let Some(session) = session.upgrade() {
+                    drop(session.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true})));
+                }
+            }
+        }).detach();
+    }
+
+    /// Acorda a página congelada e devolve `Wake`, que só completa após o Chromium confirmar `active` e foco emulado.
+    /// Seguro descartar sem `.await`: a tarefa interna conclui a volta e libera outros chamadores que aguardem.
+    pub fn wake(&self) -> Wake {
+        if let Some(waiters) = self.waking.borrow_mut().as_mut() {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            waiters.push(tx);
+            return Wake(Some(rx));
+        }
+        if !self.asleep.replace(false) { return Wake::ready(); }
+        self.sleep_gen.set(self.sleep_gen.get().wrapping_add(1));
+        let (tx, rx) = futures::channel::oneshot::channel();
+        *self.waking.borrow_mut() = Some(vec![tx]);
+        let active = self.session.call("Page.setWebLifecycleState", json!({"state": "active"}));
+        let focus = self.session.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
+        let (waking, background) = (self.waking.clone(), self.background.clone());
+        self.executor.spawn(async move {
+            if let Err(e) = answer(&background, "Page.setWebLifecycleState", active).await {
+                eprintln!("[nav] aba oculta nao acordou: {e}");
+            }
+            if let Err(e) = answer(&background, "Emulation.setFocusEmulationEnabled", focus).await {
+                eprintln!("[nav] foco emulado nao voltou ao acordar: {e}");
+            }
+            if let Some(waiters) = waking.borrow_mut().take() {
+                for tx in waiters { let _ = tx.send(()); }
+            }
+        }).detach();
+        Wake(Some(rx))
+    }
+
     /// Roda um script na página sem esperar o resultado.
     pub fn evaluate(&self, expression: &str) { self.send("Runtime.evaluate", json!({"expression": expression})); }
+
+    async fn finish_load(call: impl Future<Output = Result<Value, String>>, publish: Publish, target: String) {
+        // Falha de rede: o Chromium mostra a página de erro dele, e a barra o motivo.
+        // ABORTED = a página não saiu do lugar (download, 204, navegação trocada por outra); BLOCKED_BY_CLIENT já
+        // virou aviso no `Fetch.requestPaused`. Nenhum dos dois traz página de erro que limpe o erro depois.
+        let error = match call.await {
+            Ok(r) => r["errorText"].as_str().filter(|e| !e.is_empty() && !e.ends_with("ERR_ABORTED") && !e.ends_with("ERR_BLOCKED_BY_CLIENT"))
+                .map(|e| crate::browser::model::load_error(e, &target)),
+            Err(e) => Some(crate::browser::model::load_error(&e, &target)),
+        };
+        if let Some(error) = error { publish(&|page| { page.loading = false; page.error = Some(error.clone()); }); }
+    }
 
     pub fn load(&self, url: &str) {
         // `0.0.0.0` vira `localhost` antes de navegar: a página fica com a origem e os cookies de `localhost`.
         let local = matches!(self.context, Context::Proxied(_)).then(|| crate::socks::localhost_url(url)).flatten();
-        let url = local.as_deref().unwrap_or(url);
-        let (call, publish, target) = (self.session.call("Page.navigate", json!({"url": url})), self.publish.clone(), url.to_owned());
-        self.executor.spawn(async move {
-            // Falha de rede: o Chromium mostra a página de erro dele, e a barra o motivo.
-            // ABORTED = a página não saiu do lugar (download, 204, navegação trocada por outra); BLOCKED_BY_CLIENT já
-            // virou aviso no `Fetch.requestPaused`. Nenhum dos dois traz página de erro que limpe o erro depois.
-            let error = match call.await {
-                Ok(r) => r["errorText"].as_str().filter(|e| !e.is_empty() && !e.ends_with("ERR_ABORTED") && !e.ends_with("ERR_BLOCKED_BY_CLIENT"))
-                    .map(|e| crate::browser::model::load_error(e, &target)),
-                Err(e) => Some(crate::browser::model::load_error(&e, &target)),
-            };
-            if let Some(error) = error { publish(&|page| { page.loading = false; page.error = Some(error.clone()); }); }
-        }).detach();
+        let target = local.as_deref().unwrap_or(url).to_owned();
+        let publish = self.publish.clone();
+        if self.is_asleep() {
+            let (wake, session) = (self.wake(), Rc::downgrade(&self.session));
+            self.executor.spawn(async move {
+                wake.await;
+                let Some(session) = session.upgrade() else { return };
+                Self::finish_load(session.call("Page.navigate", json!({"url": target})), publish, target).await;
+            }).detach();
+        } else {
+            let call = self.session.call("Page.navigate", json!({"url": target}));
+            self.executor.spawn(Self::finish_load(call, publish, target)).detach();
+        }
     }
 
     pub fn back(&self) { self.history_step(-1); }
     pub fn forward(&self) { self.history_step(1); }
-    pub fn reload(&self) { self.send("Page.reload", json!({})); }
+    pub fn reload(&self) {
+        if self.is_asleep() {
+            let (wake, session) = (self.wake(), Rc::downgrade(&self.session));
+            self.executor.spawn(async move {
+                wake.await;
+                if let Some(session) = session.upgrade() { drop(session.call("Page.reload", json!({}))); }
+            }).detach();
+        } else {
+            self.send("Page.reload", json!({}));
+        }
+    }
     pub fn stop(&self) { self.send("Page.stopLoading", json!({})); }
 
     /// Exceções da página da conversa desde que o motor nasceu; o painel não conta.
@@ -917,12 +1173,14 @@ impl Engine {
     }
 
     fn history_step(&self, step: i64) {
-        let (call, session) = (self.session.call("Page.getNavigationHistory", json!({})), Rc::downgrade(&self.session));
+        let (wake, session) = (self.wake(), Rc::downgrade(&self.session));
         self.executor.spawn(async move {
-            let Ok(h) = call.await else { return };
+            wake.await;
+            let Some(session) = session.upgrade() else { return };
+            let Ok(h) = session.call("Page.getNavigationHistory", json!({})).await else { return };
             let index = h["currentIndex"].as_i64().unwrap_or(0) + step;
             let Some(entry) = usize::try_from(index).ok().and_then(|i| h["entries"].get(i)) else { return };
-            if let Some(session) = session.upgrade() { drop(session.call("Page.navigateToHistoryEntry", json!({"entryId": entry["id"]}))); }
+            drop(session.call("Page.navigateToHistoryEntry", json!({"entryId": entry["id"]})));
         }).detach();
     }
 
@@ -974,6 +1232,7 @@ impl Engine {
         let first = !self.visible.replace(true);
         if resized { self.placed.set(Some((bounds.size, scale))); }
         if first || resized {
+            if first && self.is_asleep() { drop(self.wake()); }
             let fit = self.fit(bounds.size, scale);
             let turn = self.resizes.get() + 1;
             self.resizes.set(turn);
@@ -1591,4 +1850,271 @@ mod tests {
         }
     }
 
+    /// Pool compartilhado: várias superfícies dividem as threads do pool, cada uma descarta quadros antigos no slot
+    /// único, segura o próximo decode até `seen()` (backpressure com ack), encolhe os buffers ao esconder e libera
+    /// `Arc<Surface>` no `close()`.
+    #[test]
+    fn shared_frame_pool_serves_multiple_surfaces_with_single_slot_backpressure_and_clean_close() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        let (pool, handles) = super::FramePool::spawn(2);
+        let decoded: Arc<Mutex<Vec<(&'static str, String)>>> = Arc::default();
+        let make = |name: &'static str| {
+            let acks: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+            let ack_out = acks.clone();
+            let (events, received) = async_channel::unbounded();
+            let mut s = super::Surface {
+                shown: Mutex::new(None),
+                slot: Mutex::default(),
+                replaced: std::sync::atomic::AtomicBool::new(false),
+                events,
+                ack: Box::new(move |id| ack_out.lock().unwrap().push(id)),
+                pool: pool.clone(),
+                test_upload: None,
+            };
+            let decoded_out = decoded.clone();
+            s.test_upload = Some(Arc::new(move |data, bytes, pixels| {
+                bytes.clear();
+                bytes.extend_from_slice(data.as_bytes());
+                pixels.resize(4096, 7);
+                decoded_out.lock().unwrap().push((name, data.to_owned()));
+                Ok(())
+            }));
+            (Arc::new(s), received, acks)
+        };
+
+        let (a, rx_a, acks_a) = make("a");
+        let (b, rx_b, acks_b) = make("b");
+        a.frame(json!({"sessionId": 1, "data": "a1"}));
+        b.frame(json!({"sessionId": 10, "data": "b1"}));
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let wait_event = |rx: &async_channel::Receiver<crate::browser::Event>| {
+            rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), rx.recv()).await })
+                .expect("timeout esperando Event::Frame")
+                .expect("canal de eventos fechou")
+        };
+        assert!(matches!(wait_event(&rx_a), crate::browser::Event::Frame));
+        assert!(matches!(wait_event(&rx_b), crate::browser::Event::Frame));
+        assert!(acks_a.lock().unwrap().is_empty(), "backpressure: só confirma depois de seen()");
+        assert!(acks_b.lock().unwrap().is_empty());
+
+        // Enquanto `a` não desenhou (`unseen = true`), a2 é sobrescrito por a3 no slot único sem decodificar a2.
+        a.frame(json!({"sessionId": 2, "data": "a2"}));
+        a.frame(json!({"sessionId": 3, "data": "a3"}));
+        a.seen();
+        assert_eq!(*acks_a.lock().unwrap(), [json!(1), json!(2)], "seen() confirma o desenhado e o substituído");
+        assert!(matches!(wait_event(&rx_a), crate::browser::Event::Frame));
+        let a_frames: Vec<String> = decoded.lock().unwrap().iter().filter(|(n, _)| *n == "a").map(|(_, d)| d.clone()).collect();
+        assert_eq!(a_frames, ["a1", "a3"], "a2 foi descartado antes do decode");
+
+        // `hide()` confirma pendentes e dispara o encolhimento nos workers ociosos (verificado após `shutdown`).
+        let before_shrink = super::lock(&pool.state).shrinks_done;
+        a.hide();
+        b.hide();
+        assert_eq!(*acks_a.lock().unwrap(), [json!(1), json!(2), json!(3)]);
+        assert_eq!(*acks_b.lock().unwrap(), [json!(10)]);
+
+        // `close()` e drop não retêm `Arc<Surface>` no pool; o `shutdown` garante que os workers drenaram e encolheram.
+        let weak_a = Arc::downgrade(&a);
+        let weak_b = Arc::downgrade(&b);
+        a.close();
+        b.close();
+        drop((a, b));
+        pool.shutdown(handles);
+        assert!(super::lock(&pool.state).shrinks_done > before_shrink, "workers devem encolher buffers após hide()/close()");
+        assert!(weak_a.upgrade().is_none() && weak_b.upgrade().is_none(), "pool não deve reter Surface após close()");
+    }
+
+    /// Descanso de aba oculta no Linux: `sleep()` solta foco e congela; `wake()` acorda na ordem certa, unifica
+    /// esperas concorrentes e `load()` só manda `Page.navigate` depois da confirmação de `active`.
+    #[::gpui::test]
+    fn sleep_freezes_hidden_engine_and_load_waits_for_wake_before_navigating(cx: &mut ::gpui::TestAppContext) {
+        use std::{cell::{Cell, RefCell}, rc::Rc};
+
+        let (session, reader) = super::Session::contract_peer("S");
+        let (events, _received) = async_channel::unbounded();
+        let (pool, handles) = super::FramePool::spawn(1);
+        let surface = super::Surface::in_pool(events, Box::new(|_| {}), pool.clone());
+        let engine = super::Engine {
+            session: session.clone(),
+            publish: Rc::new(|_| {}),
+            state: Rc::new(RefCell::new(crate::browser::model::PageState::default())),
+            target: "MAIN".into(),
+            window: 1,
+            decoration: 0.,
+            executor: cx.foreground_executor().clone(),
+            background: cx.background_executor.clone(),
+            surface,
+            placed: Cell::new(None),
+            resizes: Rc::default(),
+            visible: Rc::new(Cell::new(false)),
+            pressed: Cell::new(false),
+            dead: Rc::new(Cell::new(false)),
+            asleep: Rc::new(Cell::new(false)),
+            sleep_gen: Rc::new(Cell::new(0)),
+            waking: Rc::default(),
+            page_scale: None,
+            zoom: Cell::new(1.),
+            announced: super::Popups::default(),
+            context: super::Context::Profile,
+            exceptions: Rc::new(Cell::new(0)),
+            downloads: None,
+        };
+
+        engine.sleep();
+        assert!(engine.is_asleep());
+        // `load()` numa aba dormindo acorda primeiro e NÃO manda `Page.navigate` antes da confirmação de `active`.
+        engine.load("https://site.test/novo");
+        let second_wake = engine.wake();
+        let woke = Rc::new(Cell::new(false));
+        let woke_flag = woke.clone();
+        cx.foreground_executor().spawn(async move { second_wake.await; woke_flag.set(true); }).detach();
+        cx.run_until_parked();
+        assert!(!woke.get(), "wake só termina depois das respostas do Chromium");
+
+        // Respostas: Emulation.setFocusEmulationEnabled(false), Page.setWebLifecycleState(frozen),
+        // Page.setWebLifecycleState(active), Emulation.setFocusEmulationEnabled(true).
+        for _ in 0..4 { session.contract_answer(json!({})); }
+        cx.run_until_parked();
+        assert!(woke.get());
+        assert!(!engine.is_asleep());
+        // Agora `Page.navigate` saiu; responde para encerrar `finish_load`.
+        session.contract_answer(json!({}));
+        cx.run_until_parked();
+
+        drop((engine, session));
+        pool.shutdown(handles);
+        let sent: Vec<(String, serde_json::Value)> = super::super::pipe::written(reader).into_iter()
+            .filter(|m| m["sessionId"] == "S")
+            .map(|m| (m["method"].as_str().unwrap_or("").to_owned(), m["params"].clone()))
+            .collect();
+        assert_eq!(sent, [
+            ("Emulation.setFocusEmulationEnabled".into(), json!({"enabled": false})),
+            ("Page.setWebLifecycleState".into(), json!({"state": "frozen"})),
+            ("Page.setWebLifecycleState".into(), json!({"state": "active"})),
+            ("Emulation.setFocusEmulationEnabled".into(), json!({"enabled": true})),
+            ("Page.navigate".into(), json!({"url": "https://site.test/novo"})),
+        ]);
+    }
+
+    /// Prova de ponta a ponta no Chromium real (`chrome-headless-shell` ou `HANGAR_CHROMIUM`):
+    /// `snapshot` desliga `Accessibility` e preserva `@eN`/`click`, `sleep()` congela timers JS, `wake().await`
+    /// devolve navegação/`click`/`snapshot`/`shot`, e múltiplos `Engine`s compartilham no máximo `FRAME_WORKERS`
+    /// threads `chromium-frames-*`.
+    #[test]
+    #[ignore = "sobe o Chromium da máquina"]
+    fn hidden_tab_sleep_wake_accessibility_and_shared_pool_work_in_real_chromium() {
+        use std::{cell::RefCell, io::{Read, Write}, net::{TcpListener, TcpStream}, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
+        use crate::browser::control::{CdpPage, Controller, EVENTS, Reply};
+
+        super::launch::find().unwrap();
+        let home = std::env::temp_dir().join(format!("hangar-struct-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        // SAFETY: antes de subir o Chromium; o binário já foi resolvido com o HOME real.
+        unsafe { std::env::set_var("XDG_CONFIG_HOME", home.join("config")); std::env::set_var("HOME", &home); }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while let Ok((mut stream, _)) = listener.accept() {
+                    if stop.load(Ordering::Relaxed) { break; }
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut req = [0u8; 1024];
+                    let n = stream.read(&mut req).unwrap_or(0);
+                    let path = std::str::from_utf8(&req[..n]).unwrap_or("").split_whitespace().nth(1).unwrap_or("/");
+                    let body = format!(
+                        "<!doctype html><html><head><title>Page {path}</title></head><body>\
+                        <button id='btn' onclick='window.__clicks=(window.__clicks||0)+1'>Acao {path}</button>\
+                        <input id='inp' type='text' placeholder='Nome'>\
+                        <script>window.__ticks=0;setInterval(()=>{{window.__ticks++;}},40);</script></body></html>"
+                    );
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            })
+        };
+
+        let outcome: Rc<RefCell<Option<Result<(), String>>>> = Rc::default();
+        let out = outcome.clone();
+        gpui_kit::platform::headless().run(move |cx| {
+            let (executor, background) = (cx.foreground_executor().clone(), cx.background_executor().clone());
+            let starter = move || super::Starter { executor: executor.clone(), background: background.clone() };
+            cx.spawn(async move |cx| {
+                *out.borrow_mut() = Some(scenario(starter, base).await);
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+        stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(addr);
+        let _ = server.join();
+        let _ = std::fs::remove_dir_all(&home);
+        outcome.take().expect("o cenario nao terminou").unwrap();
+
+        async fn scenario(starter: impl Fn() -> super::Starter, base: String) -> Result<(), String> {
+            let background = starter().background;
+            let (events, _rx) = async_channel::unbounded();
+            // Abre 4 Engines para provar que o pool não cria 1 thread por Engine.
+            let mut engines = Vec::new();
+            for _ in 0..4 { engines.push(starter().start(events.clone()).await?); }
+            let frame_threads = std::fs::read_dir("/proc/self/task").map_err(|e| e.to_string())?.flatten()
+                .filter_map(|e| std::fs::read_to_string(e.path().join("comm")).ok())
+                .filter(|c| c.trim().starts_with("chromium-frames"))
+                .count();
+            if frame_threads == 0 || frame_threads > super::FRAME_WORKERS {
+                return Err(format!("esperava 1..={} threads chromium-frames, achou {frame_threads}", super::FRAME_WORKERS));
+            }
+
+            let engine = &engines[0];
+            let cdp = engine.cdp();
+            let ctl = Rc::new(Controller::new(CdpPage { cdp: cdp.clone(), executor: background.clone() }, true));
+            for event in EVENTS {
+                let weak = Rc::downgrade(&ctl);
+                let _ = cdp.on(event, move |p| if let Some(c) = weak.upgrade() { c.on_event(event, &p); });
+            }
+            ctl.start().await;
+
+            let text = |r: Reply| match r { Reply::Text(t) => Ok(t), Reply::Error(_, e) => Err(e), Reply::Png(_) => Err("png inesperado".into()) };
+            let url1 = format!("{base}/um");
+            text(ctl.run("goto", &[url1]).await)?;
+            let snap1 = text(ctl.run("snapshot", &[]).await)?;
+            if !snap1.contains("Acao /um") || !snap1.contains("@e1") { return Err(format!("snapshot 1 inesperado: {snap1}")); }
+            let click1 = text(ctl.run("click", &["@e1".into()]).await)?;
+            if !click1.starts_with("ok:") { return Err(format!("click 1 falhou: {click1}")); }
+            let fill1 = text(ctl.run("fill", &["@e2".into(), "Hangar".into()]).await)?;
+            if !fill1.starts_with("ok:") { return Err(format!("fill 1 falhou: {fill1}")); }
+
+            // Dorme e verifica que os timers JS realmente congelaram.
+            let before = cdp.call("Runtime.evaluate", json!({"expression": "window.__ticks", "returnByValue": true})).await?["result"]["value"].as_i64().unwrap_or(0);
+            engine.sleep();
+            background.timer(Duration::from_millis(600)).await;
+            // Acorda e espera `active` antes de consultar/navegar/clicar.
+            engine.wake().await;
+            let right_after = cdp.call("Runtime.evaluate", json!({"expression": "window.__ticks", "returnByValue": true})).await?["result"]["value"].as_i64().unwrap_or(0);
+            if right_after - before > 3 {
+                return Err(format!("timers não congelaram durante sleep: antes={before}, logo depois={right_after}"));
+            }
+            background.timer(Duration::from_millis(300)).await;
+            let awake = cdp.call("Runtime.evaluate", json!({"expression": "window.__ticks", "returnByValue": true})).await?["result"]["value"].as_i64().unwrap_or(0);
+            if awake <= right_after {
+                return Err(format!("timers não voltaram após wake: logo depois={right_after}, depois={awake}"));
+            }
+
+            // Navegação, snapshot, click e shot após acordar.
+            let url2 = format!("{base}/dois");
+            text(ctl.run("goto", &[url2]).await)?;
+            let snap2 = text(ctl.run("snapshot", &[]).await)?;
+            if !snap2.contains("Acao /dois") { return Err(format!("snapshot 2 inesperado: {snap2}")); }
+            let click2 = text(ctl.run("click", &["@e1".into()]).await)?;
+            if !click2.starts_with("ok:") { return Err(format!("click 2 após wake falhou: {click2}")); }
+            match ctl.run("shot", &[]).await {
+                Reply::Png(bytes) if bytes.len() > 100 => {}
+                other => return Err(format!("shot após wake falhou: {}", matches!(other, Reply::Png(_)))),
+            }
+            Ok(())
+        }
+    }
 }

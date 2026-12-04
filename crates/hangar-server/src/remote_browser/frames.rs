@@ -1,4 +1,4 @@
-//! Screencast com confirmação integral; captura periódica quando falta compositor.
+//! Screencast com confirmação integral; captura sob demanda quando a página está parada ou falta compositor.
 use super::{
     cdp::Cdp,
     input,
@@ -6,7 +6,13 @@ use super::{
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+
+const FALLBACK_AFTER: Duration = Duration::from_millis(1500);
+const ACTIVITY_FALLBACK_AFTER: Duration = Duration::from_millis(400);
+const INITIAL_RETRY_WAIT: Duration = Duration::from_millis(400);
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(5);
+
 pub(super) struct View {
     pub size: (Value, Value),
     pub width: i64,
@@ -16,6 +22,7 @@ pub(super) async fn run(
     cdp: &Cdp,
     output: &Output,
     view: &Arc<Mutex<View>>,
+    activity: &Arc<Notify>,
 ) -> Result<(), Failure> {
     cdp.cmd("Page.enable", json!({}), Duration::from_secs(10))
         .await?;
@@ -31,20 +38,42 @@ pub(super) async fn run(
         "maxWidth": width, "maxHeight": width, "everyNthFrame": 5,
     }), Duration::from_secs(10)).await?;
     let mut last = None;
-    let mut wait = Duration::from_millis(1500);
+    let mut fallback_at = Some(tokio::time::Instant::now() + FALLBACK_AFTER);
+    let mut retry_wait = INITIAL_RETRY_WAIT;
     loop {
-        let event = match tokio::time::timeout(wait, cdp.event()).await {
-            Ok(value) => value,
-            Err(_) => {
-                screenshot(cdp, output, view).await?;
-                wait = Duration::from_millis(10);
+        let fallback = async {
+            match fallback_at {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
+        let event = tokio::select! {
+            biased;
+            event = cdp.event() => event,
+            () = activity.notified() => {
+                // Só arma captura quando a página já assentou sem screencast: se o compositor estiver ativo,
+                // o próprio `Page.screencastFrame` chega antes e cancela este prazo.
+                if fallback_at.is_none() {
+                    fallback_at = Some(tokio::time::Instant::now() + ACTIVITY_FALLBACK_AFTER);
+                }
+                continue;
+            }
+            () = fallback => {
+                if screenshot(cdp, output, view).await? {
+                    fallback_at = None;
+                    retry_wait = INITIAL_RETRY_WAIT;
+                } else {
+                    fallback_at = Some(tokio::time::Instant::now() + retry_wait);
+                    retry_wait = (retry_wait * 2).min(MAX_RETRY_WAIT);
+                }
                 continue;
             }
         };
         let p = &event["params"];
         match event["method"].as_str() {
             Some("Page.screencastFrame") => {
-                wait = Duration::from_millis(1500);
+                fallback_at = Some(tokio::time::Instant::now() + FALLBACK_AFTER);
+                retry_wait = INITIAL_RETRY_WAIT;
                 cdp.send(
                     "Page.screencastFrameAck",
                     json!({"sessionId":p["sessionId"]}),
@@ -70,6 +99,9 @@ pub(super) async fn run(
             Some("Page.frameNavigated") => {
                 if !input::truth(&p["frame"]["parentId"]) {
                     send(output, json!({"t":"url","url":p["frame"]["url"]})).await?;
+                    if fallback_at.is_none() {
+                        fallback_at = Some(tokio::time::Instant::now() + ACTIVITY_FALLBACK_AFTER);
+                    }
                 }
             }
             Some("Inspector.detached") => {
@@ -85,7 +117,7 @@ pub(super) async fn run(
         }
     }
 }
-async fn screenshot(cdp: &Cdp, output: &Output, view: &Arc<Mutex<View>>) -> Result<(), Failure> {
+async fn screenshot(cdp: &Cdp, output: &Output, view: &Arc<Mutex<View>>) -> Result<bool, Failure> {
     let quality = view.lock().await.quality.max(55);
     match cdp
         .cmd(
@@ -99,13 +131,17 @@ async fn screenshot(cdp: &Cdp, output: &Output, view: &Arc<Mutex<View>>) -> Resu
             if input::truth(&result["result"]["data"]) {
                 let size = view.lock().await.size.clone();
                 send(output,json!({"t":"q","d":result["result"]["data"],"w":size.0,"h":size.1,"lento":true})).await?;
+                Ok(true)
+            } else {
+                Ok(false)
             }
         }
         Err(error) if error.transport_closed => {
-            return Err(Failure::connection("o navegador desta sessão fechou"));
+            Err(Failure::connection("o navegador desta sessão fechou"))
         }
-        Err(error) => tracing::debug!(target:"hangar.navsock", "navsock: print falhou: {}", error.repr),
+        Err(error) => {
+            tracing::debug!(target:"hangar.navsock", "navsock: print falhou: {}", error.repr);
+            Ok(false)
+        }
     }
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    Ok(())
 }

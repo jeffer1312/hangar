@@ -289,6 +289,9 @@ pub struct Controller<P: Page> {
     /// A interceptação ligada pelo `upload` ficou de pé (verbo cortado no meio): o próximo verbo a desliga, senão o
     /// WebView2 nunca mais mostra o seletor para a pessoa.
     intercept_left_on: Cell<bool>,
+    /// `Accessibility` ligado pelo `snapshot` ficou de pé (verbo cortado por teto ou diálogo): o próximo verbo o
+    /// desliga para o Blink não manter o `AXObjectCache` em toda mutação de DOM.
+    accessibility_left_on: Cell<bool>,
 }
 
 fn push(list: &mut VecDeque<String>, line: String) {
@@ -314,14 +317,14 @@ pub(crate) fn without_query(url: &str) -> &str { url.split(['?', '#']).next().un
 impl<P: Page> Controller<P> {
     pub fn new(page: P, hidden: bool) -> Self {
         Self { page, turn: Mutex::new(()), watching: Cell::new(false), wanted_hidden: Cell::new(hidden), paused: Cell::new(false), picking: Cell::new(false), on_activity: RefCell::new(None), on_layout: RefCell::new(None), on_page_error: RefCell::new(None), dialog_open: RefCell::new(None), strip_shown: Cell::new(false), settle: Cell::new(false), dialog_answered: Cell::new(false), dialog_signal: RefCell::new(None), on_dialog_answer: RefCell::new(None), in_flight: RefCell::new(None), pressed: RefCell::new(None), secret_sent: Cell::new(false), input_sent: Cell::new(None), failure: Cell::new(None), awaiting_chooser: Cell::new(false),
-            intercept_always: Cell::new(cfg!(target_os = "linux")), intercept_left_on: Cell::new(false), state: RefCell::new(State { refs: HashMap::new(), console: VecDeque::new(),
+            intercept_always: Cell::new(cfg!(target_os = "linux")), intercept_left_on: Cell::new(false), accessibility_left_on: Cell::new(false), state: RefCell::new(State { refs: HashMap::new(), console: VecDeque::new(),
             network: VecDeque::new(), inflight: HashSet::new(), requests: HashMap::new(), dialog: None, last_network: Instant::now(), noise: HashSet::new(), theme: "sistema", layout: Layout::Desktop,
             hidden: false, scale: None, navigated: false, navs: 0, enabled: HashSet::new(), marked: HashSet::new(), secrets: Vec::new(),
             chooser: None, extension_requests: HashSet::new() }) }
     }
 
     /// Algum verbo segurando a vez agora (um `wait` longo, por exemplo).
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn busy(&self) -> bool { self.turn.try_lock().is_none() }
 
     /// Aplica o pedido mais novo, não o do nascimento: o painel pode aparecer enquanto os domínios ligam.
@@ -614,6 +617,7 @@ impl<P: Page> Controller<P> {
             self.after_navigation().await;
             if self.watching.get() { self.drop_quiet().await; }
             if self.intercept_left_on.get() { self.release_chooser().await; }
+            if self.accessibility_left_on.get() { self.disable_accessibility().await; }
         }
         match verb {
             "snapshot" => self.snapshot_verb(args).await.map(Reply::Text),
@@ -652,6 +656,7 @@ impl<P: Page> Controller<P> {
                 Either::Left((result, _)) => result,
                 Either::Right(_) => {
                     let _ = within(&self.page, 500, self.unmark()).await;
+                    if self.accessibility_left_on.get() { let _ = within(&self.page, 500, self.disable_accessibility()).await; }
                     let (kind, message, _) = self.dialog_open.borrow().clone().unwrap_or_default();
                     Ok(Reply::Text(format!("ok: {verb} parou: a pagina abriu um dialogo {kind}: “{message}”. Responda com: {}", Self::dialog_hint(&kind))))
                 }
@@ -669,6 +674,7 @@ impl<P: Page> Controller<P> {
                 let release = self.pressed.borrow_mut().take();
                 if let Some((method, release)) = release { let _ = within(&self.page, 500, self.page.call(method, release)).await; }
                 let _ = within(&self.page, 500, self.unmark()).await;
+                if self.accessibility_left_on.get() { let _ = within(&self.page, 500, self.disable_accessibility()).await; }
                 Ok(if self.secret_sent.get() {
                     Reply::Text(format!("erro: erro_cofre_incerto: {verb} não confirmou em {ms} ms; o valor pode ter sido digitado{}", stuck_at(stuck.as_deref())))
                 } else if let Some(effect) = self.input_sent.get() {
@@ -728,11 +734,31 @@ impl<P: Page> Controller<P> {
         }
     }
 
+    /// Liga `Accessibility` só pela leitura da árvore, fora de `state.enabled`: sem desligar, o Blink mantém o
+    /// `AXObjectCache` atualizado em toda mutação de DOM.
+    async fn enable_accessibility(&self) -> Result<(), String> {
+        self.accessibility_left_on.set(true);
+        if let Err(e) = self.call("Accessibility.enable", json!({})).await {
+            self.accessibility_left_on.set(false);
+            return Err(format!("Accessibility.enable falhou: {e}"));
+        }
+        Ok(())
+    }
+
+    async fn disable_accessibility(&self) {
+        match self.call("Accessibility.disable", json!({})).await {
+            Ok(_) => self.accessibility_left_on.set(false),
+            Err(e) => eprintln!("[nav] Accessibility.disable falhou: {e}"),
+        }
+    }
+
     async fn snapshot(&self) -> Result<Vec<String>, String> { self.tree(false).await }
 
     async fn tree(&self, refs_only: bool) -> Result<Vec<String>, String> {
-        self.enable("Accessibility").await?;
-        let mut tree = self.call("Accessibility.getFullAXTree", json!({})).await?;
+        self.enable_accessibility().await?;
+        let reply = self.call("Accessibility.getFullAXTree", json!({})).await;
+        self.disable_accessibility().await;
+        let mut tree = reply?;
         let mut nodes = tree["nodes"].take();
         {
             let marked = &self.state.borrow().marked;
@@ -2717,5 +2743,47 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
             "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0",
         });
         assert_eq!(desktop_agent(&webview), json!({"userAgent": ""}));
+    }
+
+    #[test]
+    fn snapshot_disables_accessibility_after_each_read_and_keeps_refs_working() {
+        let c = ctl(|m, p| Ok(match m {
+            "Accessibility.getFullAXTree" => tree(),
+            "DOM.getBoxModel" => boxed(),
+            "Runtime.evaluate" if is_probe_read(p) => json!({"result": {"value": 1}}),
+            _ => json!({}),
+        }));
+        assert_eq!(text(block_on(c.run("snapshot", &[]))), "- RootWebArea \"x\"\n  - button \"Ok\" [ref=@e1]");
+        assert_eq!(text(block_on(c.run("click", &s(&["@e1"])))), "ok: click @e1");
+        assert_eq!(text(block_on(c.run("snapshot", &[]))), "- RootWebArea \"x\"\n  - button \"Ok\" [ref=@e1]");
+        let ax: Vec<String> = methods(&c).into_iter().filter(|m| m.starts_with("Accessibility.")).collect();
+        assert_eq!(ax, [
+            "Accessibility.enable",
+            "Accessibility.getFullAXTree",
+            "Accessibility.disable",
+            "Accessibility.getPartialAXTree",
+            "Accessibility.enable",
+            "Accessibility.getFullAXTree",
+            "Accessibility.disable",
+        ]);
+    }
+
+    #[test]
+    fn snapshot_error_and_timeout_still_disable_accessibility() {
+        let c = ctl(|m, _| match m {
+            "Accessibility.getFullAXTree" => Err("sem arvore".into()),
+            _ => Ok(json!({})),
+        });
+        assert!(text(block_on(c.run("snapshot", &[]))).contains("sem arvore"));
+        let ax: Vec<String> = methods(&c).into_iter().filter(|m| m.starts_with("Accessibility.")).collect();
+        assert_eq!(ax, ["Accessibility.enable", "Accessibility.getFullAXTree", "Accessibility.disable"]);
+
+        // Cortado pelo teto no meio de `getFullAXTree`: desliga no corte e não deixa ligado para o próximo verbo.
+        let stuck = Controller::new(fake(|m, _| match m {
+            "Page.getNavigationHistory" => Ok(json!({"currentIndex": 0, "entries": [{"url": "http://a/"}]})),
+            _ => Ok(json!({})),
+        }, "Accessibility.getFullAXTree"), false);
+        assert!(text(block_on(stuck.run("snapshot", &[]))).contains("preso em Accessibility.getFullAXTree"));
+        assert!(methods(&stuck).iter().any(|m| m == "Accessibility.disable"), "corte do teto desliga Accessibility");
     }
 }
