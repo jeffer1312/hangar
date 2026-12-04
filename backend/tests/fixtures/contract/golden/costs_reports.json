@@ -971,6 +971,10 @@
      "cache_write": 5000,
      "cache_read": 20000,
      "cost": 1.42075,
+     "cost_input": 1.375,
+     "cost_output": 0.0045000000000000005,
+     "cost_cache_write": 0.03125,
+     "cost_cache_read": 0.01,
      "custo_regravado": 0.0
     },
     {
@@ -987,6 +991,10 @@
      "cache_write": 1180,
      "cache_read": 1560,
      "cost": 0.011738,
+     "cost_input": 0.001442,
+     "cost_output": 0.00209,
+     "cost_cache_write": 0.0067,
+     "cost_cache_read": 0.001506,
      "custo_regravado": 0.0
     },
     {
@@ -1003,6 +1011,10 @@
      "cache_write": 2550,
      "cache_read": 100,
      "cost": 0.0117225,
+     "cost_input": 0.00040500000000000003,
+     "cost_output": 0.000825,
+     "cost_cache_write": 0.0104625,
+     "cost_cache_read": 3e-05,
      "custo_regravado": 0.0036600000000000005
     },
     {
@@ -1019,6 +1031,10 @@
      "cache_write": 100,
      "cache_read": 300,
      "cost": 0.0049875,
+     "cost_input": 0.0025,
+     "cost_output": 0.0021,
+     "cost_cache_write": 0.0003125,
+     "cost_cache_read": 7.5e-05,
      "custo_regravado": 0.0
     },
     {
@@ -1035,6 +1051,10 @@
      "cache_write": 20,
      "cache_read": 110,
      "cost": 0.00064,
+     "cost_input": 0.00025,
+     "cost_output": 0.00030000000000000003,
+     "cost_cache_write": 6.25e-05,
+     "cost_cache_read": 2.75e-05,
      "custo_regravado": 0.0
     },
     {
@@ -1051,6 +1071,10 @@
      "cache_write": 0,
      "cache_read": 30,
      "cost": 0.00039600000000000003,
+     "cost_input": 0.00024,
+     "cost_output": 0.00015000000000000001,
+     "cost_cache_write": 0.0,
+     "cost_cache_read": 6e-06,
      "custo_regravado": 0.0
     },
     {
@@ -1067,6 +1091,10 @@
      "cache_write": 18,
      "cache_read": 105,
      "cost": 0.0001451,
+     "cost_input": 2.8800000000000002e-05,
+     "cost_output": 4.25e-05,
+     "cost_cache_write": 1.08e-05,
+     "cost_cache_read": 6.3e-05,
      "custo_regravado": 0.0
     },
     {
@@ -1083,6 +1111,10 @@
      "cache_write": 15,
      "cache_read": 50,
      "cost": 8.2e-05,
+     "cost_input": 1.8e-05,
+     "cost_output": 2.5e-05,
+     "cost_cache_write": 9e-06,
+     "cost_cache_read": 3e-05,
      "custo_regravado": 0.0
     },
     {
@@ -2030,6 +2062,10 @@
      "cache_write": 5000,
      "cache_read": 20000,
      "cost": 1.42075,
+     "cost_input": 1.375,
+     "cost_output": 0.0045000000000000005,
+     "cost_cache_write": 0.03125,
+     "cost_cache_read": 0.01,
      "custo_regravado": 0.0
     },
     {
@@ -2046,6 +2082,10 @@
      "cache_write": 1180,
      "cache_read": 1560,
      "cost": 0.011738,
+     "cost_input": 0.001442,
+     "cost_output": 0.00209,
+     "cost_cache_write": 0.0067,
+     "cost_cache_read": 0.001506,
      "custo_regravado": 0.0
     },
     {
@@ -2062,6 +2102,10 @@
      "cache_write": 100,
      "cache_read": 300,
      "cost": 0.0049875,
+     "cost_input": 0.0025,
+     "cost_output": 0.0021,
+     "cost_cache_write": 0.0003125,
+     "cost_cache_read": 7.5e-05,
      "custo_regravado": 0.0
     },
     {
@@ -2078,6 +2122,10 @@
      "cache_write": 850,
      "cache_read": 0,
      "cost": 0.0032925,
+     "cost_input": 3.0000000000000004e-05,
+     "cost_output": 7.500000000000001e-05,
+     "cost_cache_write": 0.0031875,
+     "cost_cache_read": 0.0,
      "custo_regravado": 0.0
     },
     {
@@ -2094,6 +2142,10 @@
      "cache_write": 20,
      "cache_read": 110,
      "cost": 0.00064,
+     "cost_input": 0.00025,
+     "cost_output": 0.00030000000000000003,
+     "cost_cache_write": 6.25e-05,
+     "cost_cache_read": 2.75e-05,
      "custo_regravado": 0.0
     },
     {
@@ -2110,6 +2162,10 @@
      "cache_write": 0,
      "cache_read": 30,
      "cost": 0.00039600000000000003,
+     "cost_input": 0.00024,
+     "cost_output": 0.00015000000000000001,
+     "cost_cache_write": 0.0,
+     "cost_cache_read": 6e-06,
      "custo_regravado": 0.0
     },
     {
@@ -2126,6 +2182,10 @@
      "cache_write": 18,
      "cache_read": 105,
      "cost": 0.0001451,
+     "cost_input": 2.8800000000000002e-05,
+     "cost_output": 4.25e-05,
+     "cost_cache_write": 1.08e-05,
+     "cost_cache_read": 6.3e-05,
      "custo_regravado": 0.0
     },
     {
@@ -2142,6 +2202,10 @@
      "cache_write": 15,
      "cache_read": 50,
      "cost": 8.2e-05,
+     "cost_input": 1.8e-05,
+     "cost_output": 2.5e-05,
+     "cost_cache_write": 9e-06,
+     "cost_cache_read": 3e-05,
      "custo_regravado": 0.0
     },
     {
