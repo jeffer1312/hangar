@@ -854,6 +854,8 @@ pub struct Discovery {
 
 struct Cached {
     at: Instant,
+    /// Fim da busca: quem esperou por ela aproveita o resultado.
+    done: Instant,
     generation: u64,
     scan: Discovery,
 }
@@ -1118,7 +1120,8 @@ fn rescan(key: &[String], locations: &[String], roots: &[String], asked: Instant
     };
     let _turn = turn.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(c) = DISCOVERY.lock().unwrap_or_else(|error| error.into_inner()).get(key)
-        && c.at >= asked
+        && c.done >= asked
+        && c.generation == GENERATION.load(Ordering::Relaxed)
     {
         return c.scan.clone();
     }
@@ -1136,7 +1139,7 @@ fn rescan(key: &[String], locations: &[String], roots: &[String], asked: Instant
     if cache.len() >= 16 {
         cache.clear();
     }
-    cache.insert(key.to_vec(), Cached { at, generation, scan: scan.clone() });
+    cache.insert(key.to_vec(), Cached { at, done: Instant::now(), generation, scan: scan.clone() });
     scan
 }
 
