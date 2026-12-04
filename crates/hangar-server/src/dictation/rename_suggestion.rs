@@ -430,8 +430,7 @@ fn store(home: &Path, key: &str, suggestion: &str, weak_at: Option<u32>, descrip
     })
 }
 
-/// Só Claude e Codex têm executor próprio na conta da sessão; os outros usam a API externa de
-/// organização (quando ativa) ou tentam as contas padrão locais (Claude, depois Codex).
+/// Claude e Codex usam a conta da sessão; os demais caem no fallback de `run_light_prompt`.
 fn has_executor(provider: &str) -> bool { matches!(provider, "claude" | "codex") }
 
 fn external_api_enabled(config: &super::model::OrganizationConfig) -> bool {

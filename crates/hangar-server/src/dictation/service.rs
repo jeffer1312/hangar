@@ -90,16 +90,7 @@ async fn organize_before_deadline(
     if key.trim().is_empty() {
         return original.failed("dictation_api_key_missing", "Configure a chave da API de organização em Configurações → Voz; foi mantida a transcrição original.");
     }
-    let endpoint = if url.trim().is_empty() {
-        "https://api.groq.com/openai/v1"
-    } else {
-        url.trim()
-    };
-    let model = if model.trim().is_empty() {
-        "openai/gpt-oss-120b"
-    } else {
-        model.trim()
-    };
+    let (endpoint, model) = external_target(url, model);
     let system_prompt = prompts::with_references(style, original.recent_messages.as_deref());
     let output = match send_external_chat(state, config, endpoint, key, model, &system_prompt, raw, deadline).await {
         Ok(output) => output,
@@ -134,20 +125,21 @@ pub(crate) async fn run_external_prompt(
     if key.is_empty() {
         return Err("dictation_api_key_missing");
     }
-    let endpoint = if config.llm_base_url.trim().is_empty() {
-        "https://api.groq.com/openai/v1"
-    } else {
-        config.llm_base_url.trim()
-    };
-    let model = if config.llm_model.trim().is_empty() {
-        "openai/gpt-oss-120b"
-    } else {
-        config.llm_model.trim()
-    };
+    let (endpoint, model) = external_target(&config.llm_base_url, &config.llm_model);
     let deadline = tokio::time::Instant::now() + timeout;
     send_external_chat(state, config, endpoint, key, model, system_prompt, input, deadline)
         .await
         .map_err(|(code, _)| code)
+}
+
+/// Endereço e modelo da API externa, com os padrões quando a configuração está vazia: o ditado e os pedidos
+/// curtos (nome, descrição) caem no mesmo destino.
+fn external_target<'a>(url: &'a str, model: &'a str) -> (&'a str, &'a str) {
+    let (url, model) = (url.trim(), model.trim());
+    (
+        if url.is_empty() { "https://api.groq.com/openai/v1" } else { url },
+        if model.is_empty() { "openai/gpt-oss-120b" } else { model },
+    )
 }
 
 const EXTERNAL_BODY_LIMIT: usize = 1024 * 1024;
