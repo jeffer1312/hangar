@@ -140,9 +140,11 @@ fn tokens(data: &Value) -> String {
     // A porcentagem do Claude Code conta sobre a janela de compactação, que pode ser menor que a do
     // modelo; o usado sai dos tokens da conversa, e a porcentagem só serve quando eles não vêm.
     let current = |key: &str| js::number(field(data, &["context_window", "current_usage", key]));
-    let used = match (window("current_usage"), window("remaining_percentage"), window("context_window_size")) {
-        (Some(_), _, _) => Some(["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].map(current).iter().filter(|n| n.is_finite()).sum()),
-        (None, Some(remaining), Some(size)) => Some(js::round((1.0 - js::number(Some(remaining)) / 100.0) * js::number(Some(size)))),
+    let counted: Vec<f64> = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
+        .map(current).into_iter().filter(|n| n.is_finite()).collect();
+    let used = match (counted.is_empty(), window("remaining_percentage"), window("context_window_size")) {
+        (false, _, _) => Some(counted.iter().sum()),
+        (true, Some(remaining), Some(size)) => Some(js::round((1.0 - js::number(Some(remaining)) / 100.0) * js::number(Some(size)))),
         _ => None,
     };
     let usage = match (used, window("context_window_size")) {
