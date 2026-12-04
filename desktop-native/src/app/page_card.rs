@@ -399,20 +399,30 @@ impl Pages {
         }
     }
 
-    /// Conversa com página: o Chromium das páginas sobe já, em paralelo ao resto, e não no primeiro desenho do cartão
-    /// (que pode nem estar à vista). Sem página, ele é solto e nada sobe.
-    pub fn warm(&mut self, wanted: bool, window: &Window, cx: &App) {
+    /// Sobe o Chromium das páginas sob demanda, enquanto um cartão `html_render` visível busca seu HTML.
+    fn warm_on_demand(&mut self, cx: &App) {
         #[cfg(target_os = "linux")]
         {
-            if !wanted || !self.live { self.warm = None; return; }
-            if self.warm.is_some() { return; }
-            match Engine::warm_pages(window, cx) {
+            if !self.live || self.warm.is_some() { return; }
+            match Engine::warm_pages(cx) {
                 Ok(warm) => self.warm = Some(warm),
                 Err(error) => eprintln!("[pagina] Chromium não subiu antes da página: {error}"),
             }
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (wanted, window, cx);
+        let _ = cx;
+    }
+
+    /// Solta a alça pré-aquecida quando não há cartão `html_render` carregando: os motores ativos seguram o próprio
+    /// `Rc<Browser>` e, quando o último cai, o processo `chromium-pages` encerra.
+    fn release_warm_if_idle(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            // HTML já chegou e o motor ainda não nasceu também é carregando: o motor sobe no próximo desenho.
+            let loading_page = self.views.values().any(|v| v.live && v.page.url.is_none() && !v.collapsed && !v.parked
+                && (v.busy || (v.html.is_some() && v.running.is_none())));
+            if !loading_page { self.warm = None; }
+        }
     }
 
     /// Conversa trocada ou recarregada: nada da anterior é reaproveitado (a página pode ter expirado). Os motores caem
@@ -422,10 +432,15 @@ impl Pages {
         self.views.clear();
         self.budget.clear();
         self.paint.away.borrow_mut().clear();
+        #[cfg(target_os = "linux")]
+        { self.warm = None; }
     }
 
     /// Tela cheia fechou: a vaga dela volta para os cartões.
-    pub fn unpin(&mut self) { self.budget.unpin(); }
+    pub fn unpin(&mut self) {
+        self.budget.unpin();
+        self.release_warm_if_idle();
+    }
 
     /// Conversa refeita: sai quem não tem mais linha.
     pub fn retain_rows(&mut self, keep: impl Fn(&String) -> bool, cx: &mut App) {
@@ -434,6 +449,7 @@ impl Pages {
         release(gone, cx);
         let views = &self.views;
         self.budget.order.retain(|id| views.contains_key(id));
+        self.release_warm_if_idle();
     }
 }
 
@@ -574,6 +590,7 @@ impl Hangar {
             Miss::Expired => view.state = ViewState::Expired,
             Miss::Other => { eprintln!("[pagina] {id}: {}", error.detail); view.state = ViewState::Error; }
         }
+        self.pages.release_warm_if_idle();
     }
 
     /// Busca o que falta para a página aparecer: o HTML e o motor (viva) ou a imagem no tema atual (estática).
@@ -586,6 +603,7 @@ impl Hangar {
         if view.live {
             if view.html.is_none() && view.page.url.is_none() {
                 view.busy = true;
+                self.pages.warm_on_demand(cx);
                 let (page_id, name) = (id.to_owned(), key.name.clone());
                 let task = self.runtime.spawn(async move { api.page(&name, &page_id, &[], &[("raw", "1")]).await });
                 let id = id.to_owned();
@@ -671,15 +689,16 @@ impl Hangar {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn page_engine_ready(&mut self, id: String, engine: Result<Rc<Engine>, String>, received: async_channel::Receiver<crate::browser::Event>, cx: &mut Context<Self>) {
         let (api, runtime) = (self.session_api(), self.runtime.clone());
-        let Some(view) = self.pages.views.get_mut(&id) else { return };
+        let Some(view) = self.pages.views.get_mut(&id) else { self.pages.release_warm_if_idle(); return };
         view.busy = false;
         // Recolhida enquanto o motor nascia: ele cai aqui mesmo.
-        if view.collapsed { return; }
+        if view.collapsed { self.pages.release_warm_if_idle(); return; }
         let engine = match engine {
             Ok(engine) => engine,
             Err(error) => {
                 eprintln!("[pagina] motor da página {id} falhou: {error}");
                 view.live = false;
+                self.pages.release_warm_if_idle();
                 cx.notify();
                 return;
             }
@@ -693,6 +712,7 @@ impl Hangar {
         let tally = api.map(|api| ErrorTally { engine: engine.clone(), api, runtime });
         view.running = Some(Running { engine, _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: tally });
         view.state = ViewState::Ready;
+        self.pages.release_warm_if_idle();
         if let Some(old) = self.pages.budget.touch(&id) { self.park_page(&old, cx); }
         cx.notify();
     }
@@ -798,6 +818,7 @@ impl Hangar {
             (view.parked, view.pressed) = (false, false);
             self.pages.budget.order.retain(|x| x != id);
             self.pages.paint.away.borrow_mut().remove(id);
+            self.pages.release_warm_if_idle();
             release(cover.into_iter().collect(), cx);
         }
         self.remeasure_page(id);

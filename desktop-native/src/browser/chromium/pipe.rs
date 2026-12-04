@@ -270,11 +270,13 @@ impl Browser {
     /// espera. Para a interface não congelar enquanto o Chromium nasce.
     pub fn shared_async(executor: &ForegroundExecutor, background: &BackgroundExecutor, kind: Kind) -> Result<Rc<Browser>, String> {
         if let Some(browser) = Self::current(kind) { return Ok(browser); }
-        let bin = launch::find()?;
+        // As páginas da conversa não fazem login: usam o shell leve quando instalado, mesmo com `full_chrome` ligado.
+        let full = kind == Kind::Panel && crate::appearance::get().full_chrome;
+        let bin = launch::find_for(full)?;
         let profile = Self::profile(kind)?;
         // Cookies trazidos do Chrome são do perfil do painel; o das páginas nem guarda login.
         let carry = (kind == Kind::Panel).then(|| super::carry::prepare(&profile)).flatten();
-        let browser = Self::spawn(bin, &profile, kind.scale(), executor)?;
+        let browser = Self::spawn(bin, &profile, kind, executor)?;
         let handshake = browser.handshake(bin, background, kind).boxed_local().shared();
         if let Some(copy) = carry {
             let (ready, weak, background) = (handshake.clone(), Rc::downgrade(&browser), background.clone());
@@ -356,8 +358,10 @@ impl Browser {
     }
 
     /// Processo, thread de leitura e entrega dos eventos; nenhuma espera pelo CDP.
-    fn spawn(bin: &Path, profile: &Path, scale: u32, executor: &ForegroundExecutor) -> Result<Rc<Browser>, String> {
-        let launched = launch::spawn(bin, profile, scale).map_err(|e| format!("o Chromium ({}) nao abriu: {e}", bin.display()))?;
+    fn spawn(bin: &Path, profile: &Path, kind: Kind, executor: &ForegroundExecutor) -> Result<Rc<Browser>, String> {
+        let scale = kind.scale();
+        let launched = launch::spawn(bin, profile, scale, kind == Kind::Panel)
+            .map_err(|e| format!("o Chromium ({}) nao abriu: {e}", bin.display()))?;
         let wire = Wire::new(launched.writer, Some(launched.child));
         let (events, received) = async_channel::unbounded::<Value>();
         let reading = wire.clone();
@@ -878,7 +882,7 @@ impl Port {
     /// Chromium de verdade num perfil descartável, sem a interface: os eventos dela são descartados.
     #[cfg(test)]
     pub(in crate::browser) fn launch(profile: &Path) -> (Port, Child) {
-        let launched = launch::spawn(launch::find().unwrap(), profile, Kind::Panel.scale()).unwrap();
+        let launched = launch::spawn(launch::find().unwrap(), profile, Kind::Panel.scale(), true).unwrap();
         let wire = Wire::new(launched.writer, None);
         // O processo fica com o teste; o fim dele não vai ao diário de quem roda.
         wire.asked.store(true, Ordering::SeqCst);
@@ -1134,9 +1138,9 @@ mod tests {
     #[test]
     #[ignore = "sobe o Chromium da máquina"]
     fn page_mode_png_frames_keep_the_transparent_background() {
-        let bin = launch::find().unwrap();
+        let bin = launch::find_for(false).unwrap();
         let profile = std::env::temp_dir().join(format!("hangar-page-proof-{}", std::process::id()));
-        let launched = launch::spawn(bin, &profile, Kind::Pages.scale()).unwrap();
+        let launched = launch::spawn(bin, &profile, Kind::Pages.scale(), false).unwrap();
         let wire = Wire::new(launched.writer, None);
         wire.asked.store(true, Ordering::SeqCst);
         let (events, _received) = async_channel::unbounded();

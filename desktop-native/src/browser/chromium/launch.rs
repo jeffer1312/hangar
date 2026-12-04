@@ -17,8 +17,13 @@ const SYSTEM: [&str; 4] = ["google-chrome-stable", "google-chrome", "chromium", 
 /// Achado uma vez por processo e por escolha: roda a cada desenho do menu do painel. A troca vale para o próximo
 /// Chromium que subir.
 pub fn find() -> Result<&'static Path, String> {
+    find_for(crate::appearance::get().full_chrome)
+}
+
+/// Com `full = false` (padrão ou `Kind::Pages`), prefere o `chrome-headless-shell` baixado mesmo quando a configuração
+/// pede o Chrome completo para o painel.
+pub fn find_for(full: bool) -> Result<&'static Path, String> {
     static FOUND: [OnceLock<Result<PathBuf, String>>; 2] = [OnceLock::new(), OnceLock::new()];
-    let full = crate::appearance::get().full_chrome;
     FOUND[full as usize].get_or_init(|| {
         let found = search(env::var_os("HANGAR_CHROMIUM").map(PathBuf::from), downloaded(), env::var_os("PATH"), full);
         // Sem o shell baixado o Chrome completo entra no lugar, com o gerenciador de senhas que prende o login: fica no
@@ -76,7 +81,9 @@ fn is_shell(bin: &Path) -> bool {
 
 /// `scale`: a escala de todo quadro do processo. A densidade emulada por alvo (`setDeviceMetricsOverride`) muda o
 /// `devicePixelRatio` da página, mas o screencast continua saindo nesta.
-pub fn args(bin: &Path, profile: &Path, scale: u32) -> Vec<String> {
+/// `keep_background_active`: mantém timers e renderers acordados em segundo plano (necessário para o painel que o agente
+/// dirige fora da tela; dispensável nos cartões `html_render`).
+pub fn args(bin: &Path, profile: &Path, scale: u32, keep_background_active: bool) -> Vec<String> {
     let mut args = vec![
         "--remote-debugging-pipe".into(),
         format!("--user-data-dir={}", profile.display()),
@@ -84,10 +91,12 @@ pub fn args(bin: &Path, profile: &Path, scale: u32) -> Vec<String> {
         "--no-default-browser-check".into(),
         // Escala fixa, não a do monitor: o processo nasce às vezes com a janela escondida, que ainda não sabe a escala.
         format!("--force-device-scale-factor={scale}"),
-        // Sem isto a página do agente, que ninguém está olhando, para de rodar timers e de pintar.
-        "--disable-background-timer-throttling".into(),
-        "--disable-renderer-backgrounding".into(),
-        "--disable-backgrounding-occluded-windows".into(),
+        // Desativa serviços de fundo do Chrome que consomem RAM sem afetar cookies, login ou sites.
+        "--disable-component-update".into(),
+        "--disable-background-networking".into(),
+        "--disable-sync".into(),
+        "--metrics-recording-only".into(),
+        "--no-pings".into(),
         // Cookies cifrados com a chave fixa nos dois motores: pelo chaveiro do sistema cada um usa uma chave, e trocar de
         // motor nas configurações deslogaria tudo.
         "--password-store=basic".into(),
@@ -99,6 +108,12 @@ pub fn args(bin: &Path, profile: &Path, scale: u32) -> Vec<String> {
         // site de fora continua exigindo certificado válido.
         "--allow-insecure-localhost".into(),
     ];
+    if keep_background_active {
+        // Sem isto a página do agente, que ninguém está olhando, para de rodar timers e de pintar.
+        args.push("--disable-background-timer-throttling".into());
+        args.push("--disable-renderer-backgrounding".into());
+        args.push("--disable-backgrounding-occluded-windows".into());
+    }
     if !is_shell(bin) { args.insert(0, "--headless".into()); }
     args
 }
@@ -110,7 +125,7 @@ pub struct Launched {
     pub writer: PipeWriter,
 }
 
-pub fn spawn(bin: &Path, profile: &Path, scale: u32) -> io::Result<Launched> {
+pub fn spawn(bin: &Path, profile: &Path, scale: u32, keep_background_active: bool) -> io::Result<Launched> {
     // O perfil guarda cookies e sessões logadas: só o dono entra.
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -121,7 +136,7 @@ pub fn spawn(bin: &Path, profile: &Path, scale: u32) -> io::Result<Launched> {
     let (reader, their_out) = io::pipe()?;
     let (fd_in, fd_out) = (their_in.as_raw_fd(), their_out.as_raw_fd());
     let mut command = Command::new(bin);
-    command.args(args(bin, profile, scale)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log_file());
+    command.args(args(bin, profile, scale, keep_background_active)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log_file());
     // SAFETY: só chamadas async-signal-safe entre o fork e o exec.
     unsafe {
         command.pre_exec(move || {
@@ -183,14 +198,25 @@ mod tests {
     #[test]
     fn only_the_full_chrome_asks_for_headless() {
         let profile = Path::new("/p");
-        assert_eq!(args(Path::new("/usr/bin/google-chrome-stable"), profile, 1)[0], "--headless");
-        let shell = args(Path::new("/x/chrome-headless-shell"), profile, 1);
-        assert!(!shell.contains(&"--headless".to_string()));
-        assert!(shell.contains(&"--force-device-scale-factor=1".to_string()));
-        assert!(args(Path::new("/x/chrome-headless-shell"), profile, 2).contains(&"--force-device-scale-factor=2".to_string()));
-        assert!(shell.contains(&"--password-store=basic".to_string()));
-        assert!(shell.contains(&"--disable-features=FedCm".to_string()));
-        assert!(shell.contains(&"--allow-insecure-localhost".to_string()));
-        assert!(!shell.iter().any(|a| a == "--ignore-certificate-errors"));
+        assert_eq!(args(Path::new("/usr/bin/google-chrome-stable"), profile, 1, true)[0], "--headless");
+        let panel = args(Path::new("/x/chrome-headless-shell"), profile, 1, true);
+        assert!(!panel.contains(&"--headless".to_string()));
+        assert!(panel.contains(&"--force-device-scale-factor=1".to_string()));
+        assert!(panel.contains(&"--password-store=basic".to_string()));
+        assert!(panel.contains(&"--disable-blink-features=AutomationControlled".to_string()));
+        assert!(panel.contains(&"--disable-features=FedCm".to_string()));
+        assert!(panel.contains(&"--allow-insecure-localhost".to_string()));
+        assert!(!panel.iter().any(|a| a == "--ignore-certificate-errors"));
+        for flag in ["--disable-component-update", "--disable-background-networking", "--disable-sync", "--metrics-recording-only", "--no-pings"] {
+            assert!(panel.iter().any(|a| a == flag), "flag segura ausente no painel: {flag}");
+        }
+        for flag in ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] {
+            assert!(panel.iter().any(|a| a == flag), "painel mantém segundo plano ativo: {flag}");
+        }
+        let pages = args(Path::new("/x/chrome-headless-shell"), profile, 2, false);
+        assert!(pages.contains(&"--force-device-scale-factor=2".to_string()));
+        for flag in ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] {
+            assert!(!pages.iter().any(|a| a == flag), "páginas não mantêm segundo plano ativo: {flag}");
+        }
     }
 }

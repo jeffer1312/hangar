@@ -233,10 +233,14 @@ fn fit(picture: DynamicImage, w: u32, h: u32, effect: Option<(crate::effects::Ba
     pixels
 }
 
+pub(crate) fn image_bytes(image: &RenderImage) -> usize {
+    (0..image.frame_count()).filter_map(|n| image.as_bytes(n)).map(<[u8]>::len).sum()
+}
+
 // Falha pesa pouco mas pesa: link quebrado repetido também não cresce sem fim.
 fn cost(state: &MediaState) -> usize {
     match state {
-        MediaState::Image(image) => (0..image.frame_count()).filter_map(|n| image.as_bytes(n)).map(<[u8]>::len).sum(),
+        MediaState::Image(image) => image_bytes(image),
         MediaState::Failed(_) => 1024,
         MediaState::Loading => 0,
     }
@@ -316,11 +320,32 @@ impl<K: Eq + Hash + Clone + std::fmt::Debug> MediaCache<K> {
         evicted
     }
 
+    /// Tira a entrada, qualquer que seja o estado; devolve a imagem para liberar do atlas.
+    pub fn remove(&mut self, key: &K) -> Option<Arc<RenderImage>> {
+        let entry = self.map.remove(key)?;
+        self.bytes -= cost(&entry.state);
+        match entry.state { MediaState::Image(image) => Some(image), _ => None }
+    }
+
     /// Tira a falha guardada para a próxima leitura buscar de novo. Só a falha: imagem ou busca em curso ficam.
     pub fn retry(&mut self, key: &K) -> bool {
         if !self.map.get(key).is_some_and(|entry| matches!(entry.state, MediaState::Failed(_))) { return false; }
         if let Some(entry) = self.map.remove(key) { self.bytes -= cost(&entry.state); }
         true
+    }
+
+    /// Mantém apenas as chaves que satisfazem `keep` e devolve as imagens removidas para liberar do atlas da GPU. Busca
+    /// em curso fica (não pesa): sem ela, voltar à sessão antes da resposta buscaria a mesma imagem de novo.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) -> Vec<Arc<RenderImage>> {
+        let mut evicted = Vec::new();
+        let bytes = &mut self.bytes;
+        self.map.retain(|key, entry| {
+            if keep(key) || matches!(entry.state, MediaState::Loading) { return true; }
+            *bytes -= cost(&entry.state);
+            if let MediaState::Image(image) = &entry.state { evicted.push(image.clone()); }
+            false
+        });
+        evicted
     }
 
     /// Esvazia tudo (inclusive o que estava "Carregando") e devolve as imagens para liberar.
@@ -337,6 +362,19 @@ mod tests {
     use core::prelude::v1::test;
 
     fn picture(side: u32) -> MediaState { MediaState::Image(Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(side, side))]))) }
+
+    #[test]
+    fn retain_keeps_fetches_in_flight_so_coming_back_does_not_fetch_again() {
+        let mut cache = MediaCache::with_budget(1 << 20);
+        cache.start("carregando");
+        assert!(cache.insert("pronta", picture(4)).is_empty());
+        let dropped = cache.retain(|_| false);
+        assert_eq!(dropped.len(), 1, "a imagem pronta sai para o atlas soltar");
+        assert!(cache.contains(&"carregando"));
+        assert!(!cache.contains(&"pronta"));
+        assert!(cache.remove(&"carregando").is_none(), "busca em curso não tem imagem a soltar");
+        assert!(!cache.contains(&"carregando"));
+    }
 
     #[test]
     fn reveal_grows_from_the_center_and_ends_opaque() {
@@ -365,6 +403,18 @@ mod tests {
         assert_eq!(evicted.len(), 1);
         assert!(cache.contains(&0) && cache.contains(&1) && !cache.contains(&2));
         assert!(cache.bytes <= BUDGET);
+    }
+
+    #[test]
+    fn retain_drops_unmatched_entries_and_updates_byte_accounting() {
+        let mut cache = MediaCache::new();
+        cache.insert(("s1", 1), picture(16));
+        cache.insert(("s2", 1), picture(16));
+        cache.insert(("s2", 2), MediaState::Failed("err".into()));
+        let evicted = cache.retain(|(session, _)| *session == "s1");
+        assert_eq!(evicted.len(), 1);
+        assert!(cache.contains(&("s1", 1)) && !cache.contains(&("s2", 1)) && !cache.contains(&("s2", 2)));
+        assert_eq!(cache.bytes, 16 * 16 * 4);
     }
 
     #[test]

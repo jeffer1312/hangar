@@ -156,6 +156,29 @@ fn codex_busy(target: &OtherTarget, frame: &OtherFrame) -> Option<DeliveryResult
     composer(target, frame).filter(|current| !current.is_empty())
         .map(|_| result(Disposition::Deferred, DeliveryStage::Composer, Cleanup::NotNeeded, "composer_busy"))
 }
+/// Recusas já decididas pela tela capturada, antes de reivindicar a fila ou esperar prontidão.
+pub fn preflight(target: &OtherTarget, frame: &OtherFrame) -> Option<DeliveryResult> {
+    if let Some(refused) = codex_busy(target, frame) {
+        return Some(refused);
+    }
+    if blocked(target, frame) {
+        return Some(result(
+            Disposition::Deferred,
+            DeliveryStage::Ready,
+            Cleanup::NotNeeded,
+            "input_unavailable",
+        ));
+    }
+    if ready(target, frame) && composer(target, frame).is_some_and(|before| !before.is_empty()) {
+        return Some(result(
+            Disposition::Deferred,
+            DeliveryStage::Composer,
+            Cleanup::NotNeeded,
+            "composer_busy",
+        ));
+    }
+    None
+}
 async fn cleanup_own(
     target: &OtherTarget,
     io: &dyn OtherIo,

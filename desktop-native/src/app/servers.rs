@@ -286,9 +286,9 @@ impl Hangar {
 
     pub(super) fn server_entry(&self, key: &str) -> Option<&ServerEntry> { self.servers.iter().find(|s| norm(&s.address) == key) }
 
-    /// Sessões que saíram de uma lista boa da máquina `server`: a lista de comandos delas não é mais lida. A aberta
-    /// nessa máquina fica, porque trocando de conta ela some da lista e volta; a de mesmo nome em outra não a segura.
-    pub(super) fn forget_closed(&mut self, server: &str, gone: &[String]) {
+    /// Sessões que saíram de uma lista boa da máquina `server`: lista de comandos, histórico enviado e navegadores saem. A
+    /// aberta nessa máquina fica, porque trocando de conta ela some da lista e volta; a de mesmo nome em outra não a segura.
+    pub(super) fn forget_closed(&mut self, server: &str, gone: &[String], cx: &mut Context<Self>) {
         if gone.is_empty() { return; }
         let open = self.selected.as_ref().filter(|_| self.open_server() == server).map(|s| s.name.clone());
         let closed = |key: &String| commands_of_closed(key, server, gone, open.as_deref());
@@ -297,6 +297,7 @@ impl Hangar {
         let moving = &self.sidebar.moving;
         let renaming = &self.sidebar.renaming;
         self.input_history.retain(|target, _| !history_of_closed(target, server, gone, open.as_deref(), moving.contains_key(target), renaming.contains(target)));
+        self.forget_closed_browsers(server, gone, cx);
     }
 
     /// Clique numa sessão de outra máquina: abre nela sem trocar o servidor ativo; lista ainda não lida abre quando chegar.

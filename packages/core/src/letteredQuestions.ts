@@ -82,11 +82,12 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
       if (last?.length) last[last.length - 1] = end;
     }
   }
-  // Só a sequência que começa em A conta; uma letra solta não é escolha.
+  // Letras seguidas a partir da primeira, seja qual for (A-B, C-D); uma letra solta não é escolha.
   const out: [number, LetteredQuestion][] = [];
   groups.forEach((group, i) => {
+    const first = group.letters[0]?.charCodeAt(0) ?? 0;
     let run = 0;
-    while (run < group.letters.length && group.letters[run] === String.fromCharCode(65 + run)) run++;
+    while (run < group.letters.length && group.letters[run].charCodeAt(0) === first + run) run++;
     if (run >= 2) out.push([ends[i][run - 1], { number: group.number, letters: group.letters.slice(0, run) }]);
   });
   // Uma pergunta só não leva número: o número vinha de uma lista comum antes dela ("1. fiz X").

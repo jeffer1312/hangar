@@ -181,6 +181,7 @@ impl ServerHost {
         if let Err(error) = super::record::remove(&self.env.home, &opened.key) {
             tracing::warn!(kind = ?error.kind(), "registro da sessão do convidado ficou para trás");
         }
+        self.st.side.hubs.forget_pages(&name);
         self.st.list.forget(&name);
         self.st.list.invalidate();
         // A causa que vale é o dono não gravado; a worktree que ficou só vai ao log.
@@ -263,6 +264,8 @@ impl OpenHost for ServerHost {
 
     fn release_name<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), OpenError>> {
         Box::pin(async move {
+            // Nome reaproveitado: os cartões da vida que acabou não reaparecem na nova.
+            self.st.side.hubs.forget_pages(name);
             self.st.list.forget(name);
             // A marca de filha sem pai era da vida que acabou; a falha fica no diário e não impede abrir.
             crate::groups::link_orphans::reused(&self.st, name).await;
