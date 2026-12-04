@@ -872,6 +872,9 @@ static SCAN_POOL: LazyLock<std::result::Result<rayon::ThreadPool, rayon::ThreadP
         .num_threads(DISCOVERY_THREADS)
         .thread_name(|i| format!("busca-repos-{i}"))
         .build()
+        .inspect_err(|error| {
+            tracing::warn!(code = "worktree_discovery_pool_failed", %error, "busca de repositórios no pool de todos os núcleos");
+        })
 });
 const DISCOVERY_THREADS: usize = 2;
 /// Repositório novo fora do Hangar é raro; a lista velha responde e a busca refaz por trás.
@@ -1122,8 +1125,14 @@ fn rescan(key: &[String], locations: &[String], roots: &[String], asked: Instant
     // Mudança durante a busca deixa o resultado já velho.
     let generation = GENERATION.load(Ordering::Relaxed);
     let at = Instant::now();
-    let scan = scan_repositories(locations, roots, DISCOVERY_BUDGET);
+    let mut scan = scan_repositories(locations, roots, DISCOVERY_BUDGET);
     let mut cache = DISCOVERY.lock().unwrap_or_else(|error| error.into_inner());
+    // Busca que não chegou ao fim não tira da lista o que a anterior achou.
+    if scan.partial && let Some(old) = cache.get(key) {
+        scan.repos.extend(old.scan.repos.iter().cloned());
+        scan.repos.sort();
+        scan.repos.dedup();
+    }
     if cache.len() >= 16 {
         cache.clear();
     }
@@ -1147,10 +1156,12 @@ fn refresh_behind(key: Vec<String>, locations: Vec<String>, roots: Vec<String>) 
     let done = Done(key.clone());
     let asked = Instant::now();
     // Sem thread a lista velha continua valendo e o próximo pedido tenta de novo.
-    let _ = std::thread::Builder::new().name("busca-repos".into()).spawn(move || {
+    if let Err(error) = std::thread::Builder::new().name("busca-repos".into()).spawn(move || {
         let _done = done;
         rescan(&key, &locations, &roots, asked);
-    });
+    }) {
+        tracing::warn!(code = "worktree_discovery_thread_failed", error = %error.kind(), "busca de repositórios por trás não começou");
+    }
 }
 
 #[cfg(test)]
@@ -1788,6 +1799,23 @@ mod tests {
         refresh_discovery(&roots, Duration::ZERO);
         wait_for_refresh(&roots);
         assert_eq!(discover_within(&roots, fresh).repos, vec![a, b, c], "a tela de worktrees renova a lista");
+    }
+
+    #[test]
+    fn an_incomplete_search_behind_keeps_the_repositories_it_did_not_reach() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("projects");
+        let a = new_repo(&root.join("a"));
+        // Raiz que não existe deixa toda busca desta lista incompleta.
+        let roots = [text(&root), text(&root.join("ausente"))];
+        assert_eq!(discover_within(&roots, Duration::from_secs(600)).repos, vec![a.clone()]);
+        std::fs::remove_dir_all(root.join("a")).unwrap();
+        let b = new_repo(&root.join("b"));
+        refresh_discovery(&roots, Duration::ZERO);
+        wait_for_refresh(&roots);
+        let scan = discover_within(&roots, Duration::from_secs(600));
+        assert!(scan.partial);
+        assert_eq!(scan.repos, vec![a, b], "lista incompleta não apaga o que a anterior tinha");
     }
 
     #[test]
