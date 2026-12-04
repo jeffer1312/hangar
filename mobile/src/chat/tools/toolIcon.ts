@@ -5,7 +5,7 @@ import type { IconName } from '../../ui/Icon';
 const MAPA: Record<string, IconName> = {
   Bash: 'Terminal', Read: 'Eye', Edit: 'Pencil', MultiEdit: 'Pencil', Write: 'FilePlus', NotebookEdit: 'Pencil',
   Grep: 'Search', Glob: 'FolderSearch', WebSearch: 'Globe', WebFetch: 'Globe', ToolSearch: 'Puzzle',
-  Agent: 'Bot', Task: 'Bot', TaskCreate: 'ListTodo', TaskUpdate: 'ListTodo', AskUserQuestion: 'CircleHelp',
+  Agent: 'Bot', Task: 'Bot', TaskCreate: 'ListTodo', TaskUpdate: 'ListTodo', AskUserQuestion: 'CircleHelp', ask_question: 'CircleHelp',
   Skill: 'Sparkles', Workflow: 'Workflow',
 };
 

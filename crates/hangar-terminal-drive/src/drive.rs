@@ -27,10 +27,10 @@ const OPEN_SETTLE: Duration = Duration::from_millis(700);
 const INPUT_SETTLE: Duration = Duration::from_millis(200);
 const MULTILINE_SETTLE: Duration = Duration::from_millis(500);
 /// Espera curta do prompt antes da prova; sem prova da caixa, o Enter ainda espera a cheia acima.
-const PROMPT_SETTLE: Duration = Duration::from_millis(40);
-const PROMPT_MULTILINE_SETTLE: Duration = Duration::from_millis(100);
+const PROMPT_SETTLE: Duration = Duration::from_millis(20);
+const PROMPT_MULTILINE_SETTLE: Duration = Duration::from_millis(40);
 const READY_POLL: Duration = Duration::from_millis(100);
-const PROOF_INTERVAL: Duration = Duration::from_millis(50);
+const PROOF_INTERVAL: Duration = Duration::from_millis(25);
 static READY_WARNED: LazyLock<Mutex<HashSet<(String, u64, String)>>> =
     LazyLock::new(Default::default);
 
@@ -95,9 +95,12 @@ async fn pending(
     target: &OtherTarget,
     io: &dyn OtherIo,
 ) -> Result<Option<PendingInteraction>, RuntimeError> {
-    // Codex cru (sem sidecar): não há conversa de onde ler pergunta nativa.
-    if codex(target) {
-        life(target, io).await?;
+    // Codex cru e Antigravity não gravam pergunta pendente no transcript (a pergunta vem da tela):
+    // evita `spawn_blocking` e `life()` redundantes nos pontos que já provaram a vida logo antes/depois.
+    if matches!(
+        target.provider,
+        hangar_transcript::Provider::Codex | hangar_transcript::Provider::Antigravity
+    ) {
         return Ok(None);
     }
     let owned = target.clone();
@@ -417,14 +420,6 @@ async fn prompt_inner(
             "composer_busy",
         );
     }
-    if life(target, io).await.is_err() {
-        return result(
-            Disposition::Deferred,
-            DeliveryStage::Identity,
-            Cleanup::NotNeeded,
-            "other_terminal_life_changed",
-        );
-    }
     let written = match write_io(target, io, text, true, None).await {
         // Como o `paste_text` do Python: sem buffer, linha a linha com C-j.
         Err(error) if codex(target) && error.code == "buffer_failed" => line_by_line(target, io, text).await,
@@ -441,14 +436,6 @@ async fn prompt_inner(
         )
         .await;
     }
-    if life(target, io).await.is_err() {
-        return result(
-            Disposition::Unknown,
-            DeliveryStage::Write,
-            Cleanup::Unproved,
-            "other_terminal_life_changed",
-        );
-    }
     let slash = text.trim_start().starts_with('/');
     let multiline = text.contains('\n');
     let typed_at = Instant::now();
@@ -461,14 +448,6 @@ async fn prompt_inner(
         PROMPT_SETTLE
     })
     .await;
-    if life(target, io).await.is_err() {
-        return result(
-            Disposition::Unknown,
-            DeliveryStage::InputProof,
-            Cleanup::Unproved,
-            "other_terminal_life_changed",
-        );
-    }
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut positive = false;
     loop {
@@ -494,6 +473,14 @@ async fn prompt_inner(
                     _ => break,
                 }
             }
+            Err(error) if error.code == "other_terminal_life_changed" => {
+                return result(
+                    Disposition::Unknown,
+                    DeliveryStage::InputProof,
+                    Cleanup::Unproved,
+                    "other_terminal_life_changed",
+                );
+            }
             Err(_) => break,
         }
         if Instant::now() >= deadline {
@@ -508,14 +495,6 @@ async fn prompt_inner(
             .await;
         }
         tokio::time::sleep(PROOF_INTERVAL).await;
-        if life(target, io).await.is_err() {
-            return result(
-                Disposition::Unknown,
-                DeliveryStage::InputProof,
-                Cleanup::Unproved,
-                "other_terminal_life_changed",
-            );
-        }
     }
     if !positive {
         tokio::time::sleep_until(typed_at + full_settle).await;
@@ -532,7 +511,7 @@ async fn prompt_inner(
                 "question_open",
             );
         }
-        if life(target, io).await.is_err() {
+        if !positive && life(target, io).await.is_err() {
             return result(
                 Disposition::Unknown,
                 DeliveryStage::Submit,
@@ -548,27 +527,19 @@ async fn prompt_inner(
                 &error.code,
             );
         }
-        if life(target, io).await.is_err() {
-            return result(
-                Disposition::Unknown,
-                DeliveryStage::Submit,
-                Cleanup::Unproved,
-                "other_terminal_life_changed",
-            );
-        }
         tokio::time::sleep(if slash { SETTLE } else { PROOF_INTERVAL }).await;
-        if life(target, io).await.is_err() {
-            return result(
-                Disposition::Unknown,
-                DeliveryStage::SubmitProof,
-                Cleanup::Unproved,
-                "other_terminal_life_changed",
-            );
-        }
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let current = match capture(target, io).await {
                 Ok(current) => current,
+                Err(error) if error.code == "other_terminal_life_changed" => {
+                    return result(
+                        Disposition::Unknown,
+                        DeliveryStage::SubmitProof,
+                        Cleanup::Unproved,
+                        "other_terminal_life_changed",
+                    );
+                }
                 Err(_) => {
                     return result(
                         Disposition::Unknown,
@@ -661,14 +632,6 @@ async fn prompt_inner(
                 );
             }
             tokio::time::sleep(PROOF_INTERVAL).await;
-            if life(target, io).await.is_err() {
-                return result(
-                    Disposition::Unknown,
-                    DeliveryStage::SubmitProof,
-                    Cleanup::Unproved,
-                    "other_terminal_life_changed",
-                );
-            }
         }
     }
     result(

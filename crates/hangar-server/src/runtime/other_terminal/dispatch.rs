@@ -9,6 +9,19 @@ fn status(value: crate::terminal_input::Disposition) -> Status {
         crate::terminal_input::Disposition::Unknown => Status::Unknown,
     }
 }
+/// Prazo curto para a observação pós-controle: confirma a entrega e mostra o estado novo sem esperar o ciclo ocioso.
+const POST_CONTROL_TICK: Duration = Duration::from_millis(50);
+
+pub(super) fn hurry_tick(tick: &mut std::pin::Pin<Box<tokio::time::Sleep>>, configured: Duration) {
+    if configured >= Duration::from_secs(60) {
+        return;
+    }
+    let soon = tokio::time::Instant::now() + POST_CONTROL_TICK;
+    if tick.deadline() > soon {
+        tick.as_mut().reset(soon);
+    }
+}
+
 /// A troca de conta ou de agente segurou a fila: nada vai ao terminal de origem.
 fn queue_held(target: &OtherTarget, options: &OtherOptions) -> bool {
     options
@@ -177,19 +190,15 @@ pub(super) async fn drain(
         },
         payload,
     };
-    queue
-        .exec(
-            target.generation,
-            &format!("physical:{id}:finish:{}", state.next_seq),
-            clock(),
-            Action::Finish {
-                id: op,
-                status: outcome,
-                result: serde_json::to_value(reply).map_err(|_| failed("runtime_reply"))?,
-            },
-        )
-        .await
-        .map_err(|_| failed("queue_io"))?;
+    let reply_value = serde_json::to_value(reply).map_err(|_| failed("runtime_reply"))?;
+    let finish_action = (
+        format!("physical:{id}:finish:{}", state.next_seq),
+        Action::Finish {
+            id: op,
+            status: outcome,
+            result: reply_value,
+        },
+    );
     if outcome == Status::Deferred
         && queue
             .snapshot()
@@ -200,16 +209,26 @@ pub(super) async fn drain(
             .any(|row| row["id"] == id && row["desistiu"] != true)
     {
         queue
-            .exec(
+            .exec_batch(
                 target.generation,
-                &format!("physical:{id}:waiting:{}", state.next_seq),
                 clock(),
-                Action::SetDelivered {
-                    entry_id: id,
-                    value: false,
-                    steered: false,
-                },
+                vec![
+                    finish_action,
+                    (
+                        format!("physical:{id}:waiting:{}", state.next_seq),
+                        Action::SetDelivered {
+                            entry_id: id,
+                            value: false,
+                            steered: false,
+                        },
+                    ),
+                ],
             )
+            .await
+            .map_err(|_| failed("queue_io"))?;
+    } else {
+        queue
+            .exec(target.generation, &finish_action.0, clock(), finish_action.1)
             .await
             .map_err(|_| failed("queue_io"))?;
     }

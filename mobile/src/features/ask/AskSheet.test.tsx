@@ -50,9 +50,13 @@ vi.mock('react-native', async (original) => ({
 const haptic = vi.hoisted(() => ({ selection: vi.fn(), success: vi.fn(), error: vi.fn() }));
 vi.mock('../../ui/haptics', () => ({ haptic }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
+vi.mock('../../stores/aparencia', () => ({
+  useAparencia: (select: (s: { destaquePergunta: string }) => unknown) => select({ destaquePergunta: 'accent' }),
+}));
 
 import AskSheet from '../../../app/s/[server]/[name]/ask';
 import { AskStepper } from './AskStepper';
+import { semEmoji } from '../../ui/semEmoji';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -455,4 +459,51 @@ test('marcar opção vibra seleção; envio vibra sucesso ou erro', async () => 
   expect(haptic.success).toHaveBeenCalledTimes(1);
   await click(m.lista_enviar());
   expect(haptic.error).toHaveBeenCalledTimes(1);
+});
+
+test('Antigravity segue o contrato do desktop: respeita isOther, omite conversar e mostra pergunta na revisão', async () => {
+  const onSubmit = vi.fn().mockResolvedValue(undefined);
+  // 1) Sem isOther: não mostra "Digitar resposta" nem "Conversar sobre isso"; revisão cai para q.question quando header é vazio.
+  const agyBase: AskQuestionPayload = {
+    provider: 'antigravity',
+    interaction_id: 'agy-1',
+    questions: [{
+      header: '',
+      question: 'Qual banco usar?',
+      multiSelect: false,
+      isOther: false,
+      options: [{ label: 'Postgres', description: '' }, { label: 'SQLite', description: '' }],
+    }],
+  };
+  const typeAnswer = semEmoji(m.askq_digitar_resposta());
+  const chatAbout = semEmoji(m.askq_conversar_sobre());
+  await act(async () => root.render(React.createElement(AskStepper, { payload: agyBase, onSubmit })));
+  expect(container.textContent).not.toContain(typeAnswer);
+  expect(container.textContent).not.toContain(chatAbout);
+  await click('Postgres');
+  expect(container.textContent).toContain(m.askq_revisar());
+  expect(container.textContent).toContain('Qual banco usar?');
+
+  // 2) Escolha única com isOther: mostra "Digitar resposta" e segue sem "Conversar sobre isso".
+  await act(async () => root.render(React.createElement(AskStepper, {
+    payload: { ...agyBase, interaction_id: 'agy-2', questions: [{ ...agyBase.questions[0], isOther: true }] },
+    onSubmit,
+  })));
+  expect(container.textContent).toContain(typeAnswer);
+  expect(container.textContent).not.toContain(chatAbout);
+
+  // 3) Múltipla escolha com isOther: não oferece campo livre (no agy Enter em Other enviaria o menu).
+  await act(async () => root.render(React.createElement(AskStepper, {
+    payload: { ...agyBase, interaction_id: 'agy-3', questions: [{ ...agyBase.questions[0], multiSelect: true, isOther: true }] },
+    onSubmit,
+  })));
+  expect(container.textContent).not.toContain(typeAnswer);
+  expect(container.textContent).not.toContain(chatAbout);
+
+  // 4) Sem opções: abre campo de texto diretamente.
+  await act(async () => root.render(React.createElement(AskStepper, {
+    payload: { ...agyBase, interaction_id: 'agy-4', questions: [{ ...agyBase.questions[0], options: [] }] },
+    onSubmit,
+  })));
+  expect(container.querySelector('input')).not.toBeNull();
 });

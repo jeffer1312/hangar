@@ -742,7 +742,15 @@ impl OtherHandle {
                         }
                         let confirm_frame = round_ok.then_some(frame.as_deref()).flatten();
                         let _=confirm(&target,&queue,&receipt,&snapshots,confirm_frame).await;
-                        let cadence=if interested {Duration::from_millis(if live.borrow().as_ref().is_some_and(|state|state.public_state["state"]=="working") {150}else{750})}else{options.tick};
+                        let pending_queue = queue.snapshot().await.is_ok_and(|s| s.rows.iter().any(|r| r["confirmed"] != true && r["desistiu"] != true));
+                        let working = live.borrow().as_ref().is_some_and(|state| state.public_state["state"] == "working");
+                        let cadence = if interested {
+                            Duration::from_millis(if working || pending_queue { 150 } else { 750 })
+                        } else if pending_queue && options.tick < Duration::from_secs(60) {
+                            options.tick.min(Duration::from_millis(150))
+                        } else {
+                            options.tick
+                        };
                         tick.as_mut().reset(tokio::time::Instant::now()+cadence);
                         continue;
                     }
@@ -994,6 +1002,9 @@ impl OtherHandle {
                         }
                         .await;
                         let _ = publish_snapshot(&target, &queue, &snapshots, None).await;
+                        if result.is_ok() {
+                            dispatch::hurry_tick(&mut tick, options.tick);
+                        }
                         let _ = response.send(result);
                     }
                     Message::Queue {
@@ -1006,6 +1017,9 @@ impl OtherHandle {
                             .await
                             .map_err(|_| failed("queue_io"));
                         let _ = publish_snapshot(&target, &queue, &snapshots, None).await;
+                        if result.is_ok() {
+                            dispatch::hurry_tick(&mut tick, options.tick);
+                        }
                         let _ = response.send(result);
                     }
                     Message::Query { kind, response } => {

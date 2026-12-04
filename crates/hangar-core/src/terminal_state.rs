@@ -788,12 +788,16 @@ fn agy_is_other_option(option: &str) -> bool {
         || lower.starts_with("other:")
         || lower == "other..."
         || lower == "other…"
+        || lower == "outro"
+        || lower.starts_with("outro (")
+        || lower.starts_with("outro:")
         || lower == "write-in"
         || lower.starts_with("write-in.")
         || lower.starts_with("write-in…")
         || lower.starts_with("write-in ")
         || lower.starts_with("write-in:")
         || lower.starts_with("type something")
+        || lower.starts_with("type your own")
 }
 
 fn agy_strip_checkbox(option: &str) -> Option<(bool, String)> {
@@ -883,7 +887,12 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     let has_question_banner = lines[..first].iter().rposition(|l| agy_is_separator(l))
         .filter(|&sep| lines[sep + 1..first].iter().all(|l| trim(l).is_empty()))
         .and_then(|sep| lines[..sep].iter().rev().find(|l| !trim(l).is_empty()))
-        .is_some_and(|l| trim(l) == "Question");
+        .is_some_and(|l| {
+            let t = trim(l);
+            t == "Question"
+                || t.strip_prefix("Question ")
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit() || c == '('))
+        });
     // Sem "Other"/"Write-in", sem multi-select e sem o cabeçalho "Question", não assume que é formulário de pergunta.
     if options.is_empty() || (other_option.is_none() && !multi_select && !has_question_banner) {
         return None;

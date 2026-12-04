@@ -489,3 +489,49 @@ async fn agy_prompt_defers_instead_of_typing_blindly_when_not_ready() {
     assert_eq!(res.code, "input_unavailable");
     assert!(io.keys().is_empty(), "não deve digitar sem caixa de texto pronta");
 }
+
+/// Pergunta do `agy` com banner numerado (`Question 1/2`) ou opção `Type your own answer` / `Outro` cai no formulário.
+#[test]
+fn agy_question_recognizes_numbered_banner_and_other_variants() {
+    let numbered = "Question 1/2\n──────────────────────────────\nQual ambiente?\n> 1. Produção\n  2. Homologação\n\n  ↑/↓ Navigate · Enter Select\n";
+    let q = hangar_core::terminal_state::agy_question(numbered).expect("banner Question 1/2 reconhecido");
+    assert_eq!(q.question, "Qual ambiente?");
+    assert_eq!(q.options, vec!["Produção", "Homologação"]);
+    assert_eq!(q.other_option, None);
+
+    let custom = "Qual estratégia?\n> 1. Opção A\n  2. Type your own answer\n\n  ↑/↓ Navigate · Enter Select\n";
+    let q2 = hangar_core::terminal_state::agy_question(custom).expect("Type your own answer reconhecido");
+    assert_eq!(q2.options, vec!["Opção A"]);
+    assert_eq!(q2.other_option, Some(2));
+}
+
+/// Prompt pronto no `agy` evita provas de vida redundantes entre etapas consecutivas.
+#[tokio::test(start_paused = true)]
+async fn agy_prompt_avoids_redundant_prove_calls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counted { inner: Screens, proves: AtomicUsize }
+    impl OtherIo for Counted {
+        fn prove<'a>(&'a self, t: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            self.proves.fetch_add(1, Ordering::SeqCst);
+            self.inner.prove(t)
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> { self.inner.capture() }
+        fn write<'a>(&'a self, t: &'a OtherTarget, v: &'a str, l: bool, g: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            self.inner.write(t, v, l, g)
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> { self.inner.kimi_permission() }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { self.inner.release() }
+    }
+    let draft = screen("draft.txt");
+    let idle = draft.replace("> arrumar o teste do login", "> ");
+    let typed = draft.replace("> arrumar o teste do login", "> olá mundo");
+    let io = Counted { inner: Screens::texts(&[&typed, &idle]), proves: AtomicUsize::new(0) };
+    let initial = OtherFrame::from_styled(idle);
+    let agy = target();
+    let res = crate::drive::prompt(&agy, &io, "olá mundo", Some(&initial)).await;
+    assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Accepted, "{res:?}");
+    assert_eq!(io.inner.keys(), ["olá mundo", "Enter"]);
+    // 1 prova inicial + 1 na captura de prova de entrada + 1 na captura de prova de envio = 3 no driver
+    // (as provas de escrita ficam no `GuardedIo::command` do `ProcessOtherIo`).
+    assert_eq!(io.proves.load(Ordering::SeqCst), 3, "provas redundantes no driver");
+}
