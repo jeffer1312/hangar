@@ -584,7 +584,13 @@ async fn prompt_inner(
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let current = match capture_fast(target, io).await {
+            // Comando de barra precisa da barreira FIFO (`capture`) antes de decidir por um segundo Enter,
+            // mantendo leitura da sombra quando limpa e evitando ler quadro pré-Enter no seletor do Codex.
+            let current = match if slash {
+                capture(target, io).await
+            } else {
+                capture_fast(target, io).await
+            } {
                 Ok(current) => current,
                 Err(error) if error.code == "other_terminal_life_changed" => {
                     return result(

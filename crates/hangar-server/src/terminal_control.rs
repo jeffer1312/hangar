@@ -1,6 +1,6 @@
 //! Observador tmux com tela-sombra VT100 em memória: streaming `%output` sem `capture-pane` a cada rodada.
 use crate::terminal_state::{self, PaneAnalysis};
-use hangar_terminal_shadow::{DEFAULT_SCROLLBACK, ShadowScreen, unescape_tmux_output};
+use hangar_terminal_shadow::{DEFAULT_SCROLLBACK, SeedModes, ShadowScreen, unescape_tmux_output};
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, VecDeque}, path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::{Child, ChildStdin, ChildStdout, Command},
@@ -93,10 +93,11 @@ pub struct ControlParser {
 /// liga, `%client-session-changed` e `%layout-change`; que redimensiona, `%layout-change`; que desliga,
 /// `%client-detached`).
 const NOTICES: [&[u8]; 4] = [b"%layout-change", b"%client-detached", b"%client-session-changed", b"%session-changed"];
-/// Avisos estruturais extras que invalidam a tela-sombra em RAM (troca/fechamento de pane ou copy-mode).
-const SHADOW_NOTICES: [&[u8]; 8] = [
-    b"%layout-change", b"%session-changed", b"%sessions-changed", b"%window-pane-changed",
-    b"%window-close", b"%unlinked-window-close", b"%pane-mode-changed", b"%client-session-changed",
+/// Avisos estruturais extras que invalidam a tela-sombra em RAM (troca/fechamento de janela ou pane, copy-mode).
+const SHADOW_NOTICES: [&[u8]; 9] = [
+    b"%layout-change", b"%session-changed", b"%sessions-changed", b"%session-window-changed",
+    b"%window-pane-changed", b"%window-close", b"%unlinked-window-close", b"%pane-mode-changed",
+    b"%client-session-changed",
 ];
 
 fn notice(line: &[u8], list: &[&[u8]]) -> Option<String> {
@@ -466,17 +467,29 @@ fn quote(value: &str) -> String { format!("\"{}\"", value.replace('\\', "\\\\").
 #[derive(Clone, PartialEq, Eq)]
 struct PaneInfo { id: String, name: String, columns: usize, rows: usize, cursor_x: usize, cursor_y: usize, alternate: bool,
     /// `session_created` e `pane_pid`, quando o multiplexador os devolveu inteiros.
-    life: Option<(u64, i64)> }
+    life: Option<(u64, i64)>,
+    /// Modos e região de rolagem reportados pelo tmux (opcionais para compatibilidade com stubs de 7/9 campos).
+    modes: SeedModes }
 impl PaneInfo {
     fn parse(text: &str, name: &str) -> Result<Self> {
         let fields: Vec<_> = text.trim_end_matches('\n').split('\t').collect();
-        // Os dois últimos são acréscimo: quem responde só os sete de antes segue aceito, sem a identidade.
-        if !matches!(fields.len(), 7 | 9) || !pane_id(fields[0]) || fields[1] != name || !matches!(fields[6], "0" | "1") {
+        // Os campos após os 7 básicos são acréscimo (identidade + modos): stubs antigos seguem aceitos.
+        if !matches!(fields.len(), 7 | 9 | 14) || !pane_id(fields[0]) || fields[1] != name || !matches!(fields[6], "0" | "1") {
             return Err(TerminalError("invalid terminal metadata"));
         }
         let number = |index: usize| fields[index].parse::<usize>().map_err(|_| TerminalError("invalid terminal metadata"));
         let life = fields.get(7).and_then(|created| created.parse().ok()).zip(fields.get(8).and_then(|pid| pid.parse().ok()));
-        let info = Self { id: fields[0].into(), name: fields[1].into(), columns: number(2)?, rows: number(3)?, cursor_x: number(4)?, cursor_y: number(5)?, alternate: fields[6] == "1", life };
+        let modes = if fields.len() == 14 {
+            SeedModes {
+                origin: fields[9] == "1",
+                scroll_region: fields[10].parse::<usize>().ok().zip(fields[11].parse::<usize>().ok()),
+                insert: fields[12] == "1",
+                wrap: fields[13] != "0",
+            }
+        } else {
+            SeedModes::default()
+        };
+        let info = Self { id: fields[0].into(), name: fields[1].into(), columns: number(2)?, rows: number(3)?, cursor_x: number(4)?, cursor_y: number(5)?, alternate: fields[6] == "1", life, modes };
         if info.columns == 0 || info.rows == 0 || info.cursor_x > info.columns || info.cursor_y >= info.rows { return Err(TerminalError("invalid terminal cursor")); }
         Ok(info)
     }
@@ -487,10 +500,9 @@ impl PaneInfo {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SeedPhase {
     Idle,
-    /// Aguardando `HG_START` do `capture-pane`: `%output` que chega antes já faz parte do quadro capturado.
-    PreStart,
-    /// Entre `HG_START` e `HG_END`: qualquer `%output` recebido aqui invalida a semeadura.
-    AfterStart { dirty: bool },
+    /// Entre `info()` e `HG_END` do `capture-pane`: qualquer `%output`, `%pause` ou aviso nesse intervalo
+    /// pode dessincronizar cursor/modos da grade capturada e invalida a semeadura.
+    Seeding { dirty: bool },
 }
 
 struct Observer {
@@ -500,9 +512,11 @@ struct Observer {
     parser: ControlParser,
     events: VecDeque<ControlEvent>,
     pane: Option<PaneInfo>,
+    explicit_pane: bool,
     limits: Limits,
     shadow: Option<ShadowScreen>,
     shadow_dirty: bool,
+    shadow_disabled: bool,
     seed_phase: SeedPhase,
     paused_pane: bool,
     changes: watch::Sender<u64>,
@@ -521,7 +535,8 @@ impl Observer {
         let stdout = child.stdout.take().unwrap();
         let mut observer = Self {
             child, stdin, stdout, parser: ControlParser::with_shadow(), events: VecDeque::new(),
-            pane: None, limits, shadow: None, shadow_dirty: true, seed_phase: SeedPhase::Idle, paused_pane: false, changes,
+            pane: None, explicit_pane: pane_id(&key.target), limits, shadow: None, shadow_dirty: true,
+            shadow_disabled: false, seed_phase: SeedPhase::Idle, paused_pane: false, changes,
         };
         let initialized = timeout(observer.limits.startup, observer.frame()).await
             .map_err(|_| TerminalError("terminal startup timeout")).and_then(|r| r);
@@ -543,12 +558,7 @@ impl Observer {
             ControlEvent::Output { pane, bytes } => {
                 if self.pane.as_ref().is_some_and(|info| info.id == pane) {
                     match &mut self.seed_phase {
-                        SeedPhase::PreStart => {
-                            if !bytes.is_empty() {
-                                self.notify_change();
-                            }
-                        }
-                        SeedPhase::AfterStart { dirty } => {
+                        SeedPhase::Seeding { dirty } => {
                             if !bytes.is_empty() {
                                 *dirty = true;
                                 self.notify_change();
@@ -556,14 +566,22 @@ impl Observer {
                         }
                         SeedPhase::Idle => {
                             if !self.shadow_dirty
+                                && !self.shadow_disabled
                                 && let Some(shadow) = &mut self.shadow
                             {
                                 let outcome = shadow.feed(&bytes);
-                                if outcome.needs_resync {
+                                if outcome.budget_exceeded {
+                                    self.shadow = None;
+                                    self.shadow_disabled = true;
                                     self.shadow_dirty = true;
-                                }
-                                if outcome.changed || outcome.needs_resync {
                                     self.notify_change();
+                                } else {
+                                    if outcome.needs_resync {
+                                        self.shadow_dirty = true;
+                                    }
+                                    if outcome.changed || outcome.needs_resync {
+                                        self.notify_change();
+                                    }
                                 }
                             } else if !bytes.is_empty() {
                                 self.notify_change();
@@ -577,19 +595,22 @@ impl Observer {
                 if self.pane.as_ref().is_some_and(|info| info.id == pane) {
                     self.paused_pane = true;
                     self.shadow_dirty = true;
-                    if let SeedPhase::AfterStart { dirty } = &mut self.seed_phase {
+                    if let SeedPhase::Seeding { dirty } = &mut self.seed_phase {
                         *dirty = true;
                     }
                     self.notify_change();
                 }
                 Ok(None)
             }
-            ControlEvent::Notice(_) => {
-                self.shadow_dirty = true;
-                if let SeedPhase::AfterStart { dirty } = &mut self.seed_phase {
-                    *dirty = true;
+            ControlEvent::Notice(kind) => {
+                // Troca de janela na sessão invalida alvos relativos (`=nome:`), não um ID explícito `%N`.
+                if !(kind == "session-window-changed" && self.explicit_pane) {
+                    self.shadow_dirty = true;
+                    if let SeedPhase::Seeding { dirty } = &mut self.seed_phase {
+                        *dirty = true;
+                    }
+                    self.notify_change();
                 }
-                self.notify_change();
                 Ok(None)
             }
         }
@@ -603,9 +624,10 @@ impl Observer {
         Ok(())
     }
     /// Drena sem bloquear o que já chegou no pipe do tmux antes de responder da tela-sombra:
-    /// garante que `%output`, `%layout-change` ou `%exit` já no buffer sejam aplicados antes da leitura.
-    async fn drain_pending(&mut self) -> Result<()> {
+    /// devolve `Ok(true)` quando o pipe esvaziou e `Ok(false)` se atingiu o teto de leituras.
+    async fn drain_pending(&mut self) -> Result<bool> {
         let mut buffer = [0u8; 8192];
+        let mut drained = false;
         for _ in 0..32 {
             while let Some(event) = self.events.pop_front() {
                 if self.event(event)?.is_some() {
@@ -618,7 +640,7 @@ impl Observer {
                 _ = std::future::ready(()) => None,
             };
             match read {
-                None => break,
+                None => { drained = true; break; }
                 Some(Ok(0)) => { self.parser.finish()?; return Err(TerminalError("terminal observer EOF")); }
                 Some(Ok(n)) => {
                     self.events.extend(self.parser.push(&buffer[..n])?);
@@ -632,7 +654,7 @@ impl Observer {
                 return Err(TerminalError("unexpected control frame"));
             }
         }
-        Ok(())
+        Ok(drained)
     }
     async fn frame(&mut self) -> Result<(FrameIdentity, String)> {
         loop {
@@ -655,37 +677,39 @@ impl Observer {
         let end = format!("HG_END_{nonce}");
         let command = format!("display-message -p {start} ; {} ; display-message -p {end}\n", command.trim_end_matches('\n'));
         if track_seed {
-            self.seed_phase = SeedPhase::PreStart;
+            self.seed_phase = SeedPhase::Seeding { dirty: false };
         }
         let outcome = timeout(self.limits.command, async {
             self.stdin.write_all(command.as_bytes()).await.map_err(|e| io_failure("terminal write failed", e))?;
             self.stdin.flush().await.map_err(|e| io_failure("terminal write failed", e))?;
             let (first, text) = self.frame().await?;
             if text != format!("{start}\n") { return Err(TerminalError("terminal command marker mismatch")); }
-            if track_seed {
-                self.seed_phase = SeedPhase::AfterStart { dirty: false };
-            }
             let (middle, body) = self.frame().await?;
             let (last, text) = self.frame().await?;
             if text != format!("{end}\n") || first.command >= middle.command || middle.command >= last.command
                 || first.flags != middle.flags || middle.flags != last.flags {
                 return Err(TerminalError("terminal command marker mismatch"));
             }
-            let dirty_after = matches!(self.seed_phase, SeedPhase::AfterStart { dirty: true });
-            Ok((body, dirty_after))
+            let dirty = matches!(self.seed_phase, SeedPhase::Seeding { dirty: true });
+            Ok((body, dirty))
         }).await.map_err(|_| TerminalError("terminal command timeout")).and_then(|r| r);
         self.seed_phase = SeedPhase::Idle;
         outcome
     }
     async fn info(&mut self, key: &Key) -> Result<PaneInfo> {
-        let text = self.command(format!("display-message -p -t {} \"#{{pane_id}}\\t#{{session_name}}\\t#{{pane_width}}\\t#{{pane_height}}\\t#{{cursor_x}}\\t#{{cursor_y}}\\t#{{alternate_on}}\\t#{{session_created}}\\t#{{pane_pid}}\"\n", quote(&key.target))).await?;
+        let text = self.command(format!(
+            "display-message -p -t {} \"#{{pane_id}}\\t#{{session_name}}\\t#{{pane_width}}\\t#{{pane_height}}\\t#{{cursor_x}}\\t#{{cursor_y}}\\t#{{alternate_on}}\\t#{{session_created}}\\t#{{pane_pid}}\\t#{{origin_flag}}\\t#{{scroll_region_upper}}\\t#{{scroll_region_lower}}\\t#{{insert_flag}}\\t#{{wrap_flag}}\"\n",
+            quote(&key.target)
+        )).await?;
         let info = PaneInfo::parse(&text, &key.name)?;
         if self.pane.as_ref().is_some_and(|old| old.id != info.id) { return Err(TerminalError("terminal target changed")); }
         Ok(info)
     }
     async fn peek_shadow(&mut self, key: &Key, pane: &str, expected_created: u64, lines: u32, colors: bool, join: bool) -> Result<Option<(String, u64)>> {
-        self.drain_pending().await?;
-        if lines as usize > DEFAULT_SCROLLBACK || self.paused_pane || self.shadow_dirty {
+        if !self.drain_pending().await? {
+            return Ok(None);
+        }
+        if self.shadow_disabled || lines as usize > DEFAULT_SCROLLBACK || self.paused_pane || self.shadow_dirty {
             return Ok(None);
         }
         let Some(info) = self.pane.as_ref() else { return Ok(None); };
@@ -700,9 +724,9 @@ impl Observer {
         Ok(Some((text, rev)))
     }
     async fn capture_shadow(&mut self, key: &Key, request: CaptureRequest) -> Result<CaptureResult> {
-        self.drain_pending().await?;
+        let drained = self.drain_pending().await?;
         let within_budget = request.lines as usize <= DEFAULT_SCROLLBACK;
-        if within_budget && !self.paused_pane && !self.shadow_dirty && self.shadow.is_some() && self.pane.is_some() {
+        if drained && !self.shadow_disabled && within_budget && !self.paused_pane && !self.shadow_dirty && self.shadow.is_some() && self.pane.is_some() {
             let shadow = self.shadow.as_ref().unwrap();
             let pane = self.pane.as_ref().and_then(PaneInfo::identity);
             let text = shadow.render(request.lines, request.colors, request.join);
@@ -713,7 +737,7 @@ impl Observer {
         self.capture(key, request).await
     }
     async fn capture(&mut self, key: &Key, request: CaptureRequest) -> Result<CaptureResult> {
-        self.drain_pending().await?;
+        let _ = self.drain_pending().await?;
         if self.paused_pane {
             if let Some(id) = self.pane.as_ref().map(|p| p.id.clone()) {
                 self.command(format!("refresh-client -A {}\n", quote(&format!("{id}:continue")))).await?;
@@ -724,24 +748,26 @@ impl Observer {
         // Barreira FIFO + prova de identidade/geometria: todo `%output` e `%layout-change` anterior
         // no servidor tmux chega antes da resposta deste `display-message`.
         let prev_alternate = self.pane.as_ref().map(|p| p.alternate);
+        let prev_modes = self.pane.as_ref().map(|p| p.modes);
         let info = self.info(key).await?;
         self.pane = Some(info.clone());
         let pane = info.identity();
         let within_budget = request.lines as usize <= DEFAULT_SCROLLBACK;
         let shadow_matches = self.shadow.as_ref().is_some_and(|s| s.dimensions() == (info.columns, info.rows))
-            && prev_alternate == Some(info.alternate);
-        if within_budget && !self.shadow_dirty && shadow_matches {
+            && prev_alternate == Some(info.alternate)
+            && prev_modes == Some(info.modes);
+        if within_budget && !self.shadow_disabled && !self.shadow_dirty && shadow_matches {
             let shadow = self.shadow.as_ref().unwrap();
             let text = shadow.render(request.lines, request.colors, request.join);
             let analysis = terminal_state::analyze(&text);
             let shadow_revision = *self.changes.borrow();
             return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
         }
-        if within_budget {
-            // Limpa antes do seed; `%output` anterior ao `HG_START` já entra no `capture-pane`,
-            // enquanto `%layout-change`/`%pause` ou `%output` após `HG_START` remarcará `shadow_dirty`.
+        if within_budget && !self.shadow_disabled {
+            // Limpa antes do seed; qualquer `%output`/`%pause`/aviso entre `info()` e `HG_END`
+            // marca `dirty`, evitando reutilizar cursor/modos obsoletos no próximo delta.
             self.shadow_dirty = false;
-            let (seeded_text, dirty_after) = self.command_inner(format!(
+            let (seeded_text, dirty) = self.command_inner(format!(
                 "capture-pane -p -e -J -t {} -S -{}\n",
                 quote(&info.id),
                 DEFAULT_SCROLLBACK,
@@ -749,21 +775,25 @@ impl Observer {
             let shadow = self.shadow.get_or_insert_with(|| {
                 ShadowScreen::new(info.columns, info.rows, DEFAULT_SCROLLBACK)
             });
-            shadow.seed(info.columns, info.rows, info.cursor_x, info.cursor_y, info.alternate, &seeded_text);
-            if dirty_after {
-                self.shadow_dirty = true;
+            let ok = shadow.seed(info.columns, info.rows, info.cursor_x, info.cursor_y, info.alternate, info.modes, &seeded_text);
+            if ok {
+                if dirty {
+                    self.shadow_dirty = true;
+                }
+                let text = shadow.render(request.lines, request.colors, request.join);
+                self.notify_change();
+                let shadow_revision = *self.changes.borrow();
+                let analysis = terminal_state::analyze(&text);
+                return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
             }
-            let text = shadow.render(request.lines, request.colors, request.join);
-            self.notify_change();
-            let shadow_revision = *self.changes.borrow();
-            let analysis = terminal_state::analyze(&text);
-            Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision })
-        } else {
-            let text = self.command(format!("capture-pane -p {}{}-t {} -S -{}\n", if request.colors { "-e " } else { "" }, if request.join { "-J " } else { "" }, quote(&info.id), request.lines)).await?;
-            let shadow_revision = *self.changes.borrow();
-            let analysis = terminal_state::analyze(&text);
-            Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision })
+            self.shadow = None;
+            self.shadow_disabled = true;
+            self.shadow_dirty = true;
         }
+        let text = self.command(format!("capture-pane -p {}{}-t {} -S -{}\n", if request.colors { "-e " } else { "" }, if request.join { "-J " } else { "" }, quote(&info.id), request.lines)).await?;
+        let shadow_revision = *self.changes.borrow();
+        let analysis = terminal_state::analyze(&text);
+        Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision })
     }
     async fn stop(&mut self) {
         self.pane = None; self.shadow = None; self.events.clear();
@@ -957,5 +987,16 @@ mod tests {
             }
         }
         assert!(shadow.render(0, false, false).contains("olá mundo"));
+    }
+
+    #[test]
+    fn session_window_changed_and_extended_pane_modes_are_parsed() {
+        let mut parser = ControlParser::with_shadow();
+        let events = parser.push(b"%session-window-changed $1 @2\n").unwrap();
+        assert_eq!(events, vec![ControlEvent::Notice("session-window-changed".into())]);
+
+        let extended = PaneInfo::parse("%3\tfixture\t80\t24\t80\t5\t0\t1794329077\t1042814\t1\t2\t10\t1\t0\n", "fixture").unwrap();
+        assert_eq!(extended.cursor_x, 80);
+        assert_eq!(extended.modes, SeedModes { origin: true, scroll_region: Some((2, 10)), insert: true, wrap: false });
     }
 }

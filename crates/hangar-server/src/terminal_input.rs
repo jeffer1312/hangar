@@ -1083,12 +1083,13 @@ impl TerminalDriver {
         let budget = self.proof_budget();
         let mut deadline = started + budget;
         let max_attempts = if shadow { attempts.saturating_mul(8).max(256) } else { attempts };
-        let (mut resent, mut next) = (false, 0);
+        let (mut resent, mut resent_pending, mut next) = (false, false, 0);
         // O Enter repetido ganha uma leitura a mais para a prova dele.
         while next < max_attempts + usize::from(resent) {
-            if shadow && next >= attempts + usize::from(resent) && tokio::time::Instant::now() >= deadline {
+            if shadow && !resent_pending && next >= attempts + usize::from(resent) && tokio::time::Instant::now() >= deadline {
                 break;
             }
+            resent_pending = false;
             let attempt = next; next += 1;
             if attempt > 0 || slash { if slash { self.settle().await; } else { self.poll_settle(attempt).await; } }
             // Antes do segundo Enter da barra: com os hooks rodando o composer ainda mostra o comando.
@@ -1152,9 +1153,10 @@ impl TerminalDriver {
                         };
                         if still {
                             resent = true;
-                            deadline = deadline.max(tokio::time::Instant::now() + self.limits.settle);
+                            resent_pending = true;
                             tracing::info!(code = "submit_enter_repeated", "o texto seguiu no campo depois do Enter; um Enter de novo");
                             if let Err(e) = self.key_inner("Enter").await { return DeliveryResult::new(Disposition::Unknown, DeliveryStage::Submit, e.code); }
+                            deadline = deadline.max(tokio::time::Instant::now() + self.limits.settle);
                             continue;
                         }
                     }

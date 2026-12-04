@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use alacritty_terminal::{
     event::VoidListener,
     grid::Dimensions,
-    index::{Column, Line},
+    index::{Column, Line, Point},
     term::{Config, Term, TermMode, cell::{Cell, Flags}},
     vte::ansi::{Color, NamedColor, Processor},
 };
@@ -18,44 +18,41 @@ use alacritty_terminal::{
 /// Histórico padrão mantido acima do viewport, alinhado a `capture-pane -S -200`.
 pub const DEFAULT_SCROLLBACK: usize = 200;
 
-struct GridSize {
-    cols: usize,
-    rows: usize,
+/// Limite de marcas combinantes por célula e no viewport ativo para impedir crescimento
+/// ilimitado de `zerowidth` na grade em memória.
+const MAX_ZEROWIDTH_PER_CELL: usize = 32;
+const MAX_VIEWPORT_ZEROWIDTH: usize = 8_192;
+
+const ATTR_BOLD: u8 = 1 << 0;
+const ATTR_DIM: u8 = 1 << 1;
+const ATTR_ITALIC: u8 = 1 << 2;
+const ATTR_UNDERLINE: u8 = 1 << 3;
+const ATTR_INVERSE: u8 = 1 << 4;
+const ATTR_HIDDEN: u8 = 1 << 5;
+const ATTR_STRIKEOUT: u8 = 1 << 6;
+
+/// Modos e região de rolagem lidos do tmux no instante da semeadura.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeedModes {
+    /// Modo de origem (`DECOM`, `?6h`).
+    pub origin: bool,
+    /// Região de rolagem (`DECSTBM`), linhas 0-based inclusivas `(upper, lower)`.
+    pub scroll_region: Option<(usize, usize)>,
+    /// Modo de inserção (`IRM`, `4h`).
+    pub insert: bool,
+    /// Quebra automática de linha (`DECAWM`, `?7h`, ligada por padrão).
+    pub wrap: bool,
 }
 
-impl Dimensions for GridSize {
-    fn total_lines(&self) -> usize {
-        self.rows
-    }
-    fn screen_lines(&self) -> usize {
-        self.rows
-    }
-    fn columns(&self) -> usize {
-        self.cols
-    }
-}
-
-/// Decodifica o payload octal de `%output` / `%extended-output` do modo de controle do tmux.
-///
-/// O tmux escapa bytes `< 0x20`, `\` (`0x5c`) e `>= 0x7f` como `\NNN` (3 dígitos octais).
-/// Sequências malformadas são preservadas literalmente sem entrar em pânico.
-pub fn unescape_tmux_output(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'\\' && i + 3 < raw.len() {
-            let (a, b, c) = (raw[i + 1], raw[i + 2], raw[i + 3]);
-            if (b'0'..=b'3').contains(&a) && (b'0'..=b'7').contains(&b) && (b'0'..=b'7').contains(&c) {
-                let value = ((a - b'0') << 6) | ((b - b'0') << 3) | (c - b'0');
-                out.push(value);
-                i += 4;
-                continue;
-            }
+impl Default for SeedModes {
+    fn default() -> Self {
+        Self {
+            origin: false,
+            scroll_region: None,
+            insert: false,
+            wrap: true,
         }
-        out.push(raw[i]);
-        i += 1;
     }
-    out
 }
 
 /// Resultado da aplicação de um delta de bytes na tela-sombra.
@@ -66,6 +63,9 @@ pub struct FeedOutcome {
     /// Verdadeiro quando o buffer principal precisa de nova semeadura (ex.: saída da tela alternativa
     /// após uma semeadura feita já dentro da tela alternativa).
     pub needs_resync: bool,
+    /// Verdadeiro quando os caracteres combinantes da célula ou do viewport ultrapassaram o orçamento
+    /// de memória e a sombra deve ser descartada em favor da captura direta.
+    pub budget_exceeded: bool,
 }
 
 /// Grade VT100 em RAM alimentada por seed inicial e deltas de bytes do PTY.
@@ -100,7 +100,11 @@ impl ShadowScreen {
         }
     }
 
-    /// Reinicializa a grade a partir de um snapshot `capture-pane -p -e -J` e da geometria atual do pane.
+    /// Reinicializa a grade a partir de um snapshot `capture-pane -p -e -J`, geometria, cursor e modos.
+    ///
+    /// Devolve `false` quando o conteúdo semeado ultrapassa o orçamento de caracteres combinantes;
+    /// nesse caso o chamador deve descartar a sombra e seguir com captura direta.
+    #[allow(clippy::too_many_arguments)]
     pub fn seed(
         &mut self,
         cols: usize,
@@ -108,8 +112,9 @@ impl ShadowScreen {
         cursor_x: usize,
         cursor_y: usize,
         alternate: bool,
+        modes: SeedModes,
         history_styled: &str,
-    ) {
+    ) -> bool {
         let cols = cols.max(1);
         let rows = rows.max(1);
         let size = GridSize { cols, rows };
@@ -147,17 +152,44 @@ impl ShadowScreen {
                 }
             }
         }
-        let target_row = cursor_y.min(rows.saturating_sub(1)) + 1;
-        let target_col = cursor_x.min(cols.saturating_sub(1)) + 1;
-        let cursor_seq = format!("\x1b[0m\x1b[{target_row};{target_col}H");
-        self.parser.advance(&mut self.term, cursor_seq.as_bytes());
+        self.parser.advance(&mut self.term, b"\x1b[0m");
+        if let Some((upper, lower)) = modes.scroll_region {
+            let top = upper.min(rows - 1);
+            let bottom = lower.min(rows - 1);
+            if top < bottom && (top != 0 || bottom + 1 != rows) {
+                let seq = format!("\x1b[{};{}r", top + 1, bottom + 1);
+                self.parser.advance(&mut self.term, seq.as_bytes());
+            }
+        }
+        if modes.origin {
+            self.parser.advance(&mut self.term, b"\x1b[?6h");
+        }
+        if modes.insert {
+            self.parser.advance(&mut self.term, b"\x1b[4h");
+        }
+        if !modes.wrap {
+            self.parser.advance(&mut self.term, b"\x1b[?7l");
+        }
+        // Posiciona o cursor diretamente em coordenadas absolutas (como `#{cursor_x}`/`#{cursor_y}` do tmux)
+        // para que `DECOM` não desloque a linha, e restaura a quebra pendente quando `cursor_x == cols`.
+        let grid = self.term.grid_mut();
+        grid.cursor.point = Point::new(
+            Line(cursor_y.min(rows - 1) as i32),
+            Column(cursor_x.min(cols - 1)),
+        );
+        grid.cursor.input_needs_wrap = modes.wrap && cursor_x >= cols;
         self.revision = self.revision.saturating_add(1);
+        !exceeds_zerowidth_budget(&self.term)
     }
 
     /// Aplica bytes crus do PTY à grade VT100.
     pub fn feed(&mut self, bytes: &[u8]) -> FeedOutcome {
         if bytes.is_empty() {
-            return FeedOutcome { changed: false, needs_resync: false };
+            return FeedOutcome {
+                changed: false,
+                needs_resync: false,
+                budget_exceeded: false,
+            };
         }
         let was_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
         self.parser.advance(&mut self.term, bytes);
@@ -168,8 +200,13 @@ impl ShadowScreen {
         } else {
             false
         };
+        let budget_exceeded = bytes.iter().any(|&b| b >= 0x80) && exceeds_zerowidth_budget(&self.term);
         self.revision = self.revision.saturating_add(1);
-        FeedOutcome { changed: true, needs_resync }
+        FeedOutcome {
+            changed: true,
+            needs_resync,
+            budget_exceeded,
+        }
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize) {
@@ -252,19 +289,21 @@ impl ShadowScreen {
     }
 }
 
-fn is_empty_cell(cell: &Cell, colors: bool) -> bool {
-    if cell.c != ' ' || cell.zerowidth().is_some_and(|z| !z.is_empty()) {
-        return false;
+struct GridSize {
+    cols: usize,
+    rows: usize,
+}
+
+impl Dimensions for GridSize {
+    fn total_lines(&self) -> usize {
+        self.rows
     }
-    if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
-        || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
-    {
-        return false;
+    fn screen_lines(&self) -> usize {
+        self.rows
     }
-    if !colors {
-        return true;
+    fn columns(&self) -> usize {
+        self.cols
     }
-    ActiveStyle::from_cell(cell).is_default()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -273,14 +312,6 @@ struct ActiveStyle {
     bg: Color,
     attrs: u8,
 }
-
-const ATTR_BOLD: u8 = 1 << 0;
-const ATTR_DIM: u8 = 1 << 1;
-const ATTR_ITALIC: u8 = 1 << 2;
-const ATTR_UNDERLINE: u8 = 1 << 3;
-const ATTR_INVERSE: u8 = 1 << 4;
-const ATTR_HIDDEN: u8 = 1 << 5;
-const ATTR_STRIKEOUT: u8 = 1 << 6;
 
 impl Default for ActiveStyle {
     fn default() -> Self {
@@ -316,6 +347,66 @@ impl ActiveStyle {
             attrs,
         }
     }
+}
+
+/// Decodifica o payload octal de `%output` / `%extended-output` do modo de controle do tmux.
+///
+/// O tmux escapa bytes `< 0x20`, `\` (`0x5c`) e `>= 0x7f` como `\NNN` (3 dígitos octais).
+/// Sequências malformadas são preservadas literalmente sem entrar em pânico.
+pub fn unescape_tmux_output(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'\\' && i + 3 < raw.len() {
+            let (a, b, c) = (raw[i + 1], raw[i + 2], raw[i + 3]);
+            if (b'0'..=b'3').contains(&a) && (b'0'..=b'7').contains(&b) && (b'0'..=b'7').contains(&c) {
+                let value = ((a - b'0') << 6) | ((b - b'0') << 3) | (c - b'0');
+                out.push(value);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+fn exceeds_zerowidth_budget(term: &Term<VoidListener>) -> bool {
+    let grid = term.grid();
+    let cols = grid.columns();
+    let screen_lines = grid.screen_lines();
+    let mut total = 0usize;
+    for row_idx in 0..screen_lines {
+        let row = &grid[Line(row_idx as i32)];
+        for col in 0..cols {
+            if let Some(extra) = row[Column(col)].zerowidth() {
+                if extra.len() > MAX_ZEROWIDTH_PER_CELL {
+                    return true;
+                }
+                total = total.saturating_add(extra.len());
+                if total > MAX_VIEWPORT_ZEROWIDTH {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_empty_cell(cell: &Cell, colors: bool) -> bool {
+    if cell.c != ' ' || cell.zerowidth().is_some_and(|z| !z.is_empty()) {
+        return false;
+    }
+    if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+        || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
+    {
+        return false;
+    }
+    if !colors {
+        return true;
+    }
+    ActiveStyle::from_cell(cell).is_default()
 }
 
 fn normalize_fg(color: Color) -> (Color, bool) {
@@ -451,7 +542,7 @@ mod tests {
     fn shadow_seed_and_feed_preserve_sgr_wrap_and_history_cap() {
         let mut shadow = ShadowScreen::new(20, 4, 10);
         let initial = "\x1b[31molá\x1b[39m \x1b[2mdim\x1b[0m\n\x1b[3m\x1b[38;2;136;136;136mital\x1b[0m\n\n\n";
-        shadow.seed(20, 4, 0, 2, false, initial);
+        assert!(shadow.seed(20, 4, 0, 2, false, SeedModes::default(), initial));
         assert_eq!(shadow.render(200, false, false), "olá dim\nital\n\n\n");
         assert_eq!(
             shadow.render(200, true, false),
@@ -459,17 +550,20 @@ mod tests {
         );
         // Com `join: true`, cor sem atributo carrega para o início da linha seguinte (como `capture-pane -e -J`).
         let mut sgr_join = ShadowScreen::new(20, 3, 10);
-        sgr_join.seed(20, 3, 0, 2, false, "\x1b[31molá\x1b[0m\nwrap\n\n");
+        assert!(sgr_join.seed(20, 3, 0, 2, false, SeedModes::default(), "\x1b[31molá\x1b[0m\nwrap\n\n"));
         assert_eq!(sgr_join.render(200, true, false), "\x1b[31molá\x1b[39m\nwrap\n\n");
         assert_eq!(sgr_join.render(200, true, true), "\x1b[31molá\n\x1b[39mwrap\n\n");
 
         // Delta no cursor (linha 2, col 0) aparece imediatamente em memória.
-        assert_eq!(shadow.feed(b"> oi"), FeedOutcome { changed: true, needs_resync: false });
+        assert_eq!(
+            shadow.feed(b"> oi"),
+            FeedOutcome { changed: true, needs_resync: false, budget_exceeded: false }
+        );
         assert_eq!(shadow.render(200, false, false), "olá dim\nital\n> oi\n\n");
 
         // Linha longa que quebra preserva a união no `join: true`.
         let mut wrapped = ShadowScreen::new(10, 4, 10);
-        wrapped.seed(10, 4, 0, 3, false, "0123456789abcdefgh\n\n");
+        assert!(wrapped.seed(10, 4, 0, 3, false, SeedModes::default(), "0123456789abcdefgh\n\n"));
         assert_eq!(wrapped.render(200, false, false), "0123456789\nabcdefgh\n\n\n");
         assert_eq!(wrapped.render(200, false, true), "0123456789abcdefgh\n\n\n");
 
@@ -487,7 +581,7 @@ mod tests {
     #[test]
     fn ansi_queries_never_panic_or_corrupt_the_grid() {
         let mut shadow = ShadowScreen::new(20, 4, DEFAULT_SCROLLBACK);
-        shadow.seed(20, 4, 0, 0, false, "ready\n\n\n\n");
+        assert!(shadow.seed(20, 4, 0, 0, false, SeedModes::default(), "ready\n\n\n\n"));
         shadow.feed(b"\x1b[6n");
         assert_eq!(shadow.render(200, false, false), "ready\n\n\n\n");
     }
@@ -496,7 +590,7 @@ mod tests {
     fn seed_preserves_multiline_dim_and_sgr_across_lines() {
         let mut shadow = ShadowScreen::new(30, 3, DEFAULT_SCROLLBACK);
         // `capture-pane -p -e -J` carrega SGR entre linhas consecutivas sem reemitir na segunda.
-        shadow.seed(30, 3, 0, 2, false, "\x1b[2msugestão linha 1\nsugestão linha 2\x1b[0m\n");
+        assert!(shadow.seed(30, 3, 0, 2, false, SeedModes::default(), "\x1b[2msugestão linha 1\nsugestão linha 2\x1b[0m\n"));
         let styled = shadow.render(200, true, false);
         assert_eq!(styled, "\x1b[2msugestão linha 1\x1b[0m\n\x1b[2msugestão linha 2\x1b[0m\n\n");
     }
@@ -504,17 +598,71 @@ mod tests {
     #[test]
     fn leaving_alt_screen_after_alt_seed_flags_needs_resync() {
         let mut shadow = ShadowScreen::new(20, 3, DEFAULT_SCROLLBACK);
-        shadow.seed(20, 3, 0, 0, true, "fullscreen\n\n\n");
-        assert_eq!(shadow.feed(b"x"), FeedOutcome { changed: true, needs_resync: false });
-        assert_eq!(shadow.feed(b"\x1b[?1049l"), FeedOutcome { changed: true, needs_resync: true });
+        assert!(shadow.seed(20, 3, 0, 0, true, SeedModes::default(), "fullscreen\n\n\n"));
+        assert_eq!(
+            shadow.feed(b"x"),
+            FeedOutcome { changed: true, needs_resync: false, budget_exceeded: false }
+        );
+        assert_eq!(
+            shadow.feed(b"\x1b[?1049l"),
+            FeedOutcome { changed: true, needs_resync: true, budget_exceeded: false }
+        );
         // Após marcar uma vez, o próximo delta não repete `needs_resync`.
-        assert_eq!(shadow.feed(b"y"), FeedOutcome { changed: true, needs_resync: false });
+        assert_eq!(
+            shadow.feed(b"y"),
+            FeedOutcome { changed: true, needs_resync: false, budget_exceeded: false }
+        );
     }
 
     #[test]
     fn render_join_colors_resets_before_final_newline() {
         let mut shadow = ShadowScreen::new(20, 2, DEFAULT_SCROLLBACK);
-        shadow.seed(20, 2, 0, 1, false, "ok\n\x1b[31mfim\n");
+        assert!(shadow.seed(20, 2, 0, 1, false, SeedModes::default(), "ok\n\x1b[31mfim\n"));
         assert_eq!(shadow.render(200, true, true), "ok\n\x1b[31mfim\x1b[39m\n");
+    }
+
+    #[test]
+    fn seed_restores_scroll_region_and_origin_mode() {
+        let mut shadow = ShadowScreen::new(10, 6, DEFAULT_SCROLLBACK);
+        let modes = SeedModes {
+            origin: true,
+            scroll_region: Some((2, 4)),
+            insert: false,
+            wrap: true,
+        };
+        assert!(shadow.seed(10, 6, 0, 2, false, modes, "r0\nr1\nr2\nr3\nr4\nr5"));
+        // Com DECOM + região 3..5 (0-based 2..4), CSI 1;1H escreve na linha 2 (terceira linha).
+        shadow.feed(b"\x1b[1;1HXX");
+        assert_eq!(shadow.render(0, false, false), "r0\nr1\nXX\nr3\nr4\nr5\n");
+    }
+
+    #[test]
+    fn seed_preserves_pending_wrap_when_cursor_x_equals_cols() {
+        let mut pending = ShadowScreen::new(4, 2, DEFAULT_SCROLLBACK);
+        assert!(pending.seed(4, 2, 4, 0, false, SeedModes::default(), "ABCD\n"));
+        pending.feed(b"E");
+        assert_eq!(pending.render(0, false, false), "ABCD\nE\n");
+
+        let mut last_col = ShadowScreen::new(4, 2, DEFAULT_SCROLLBACK);
+        assert!(last_col.seed(4, 2, 3, 0, false, SeedModes::default(), "ABCD\n"));
+        last_col.feed(b"E");
+        assert_eq!(last_col.render(0, false, false), "ABCE\n\n");
+    }
+
+    #[test]
+    fn excessive_combining_marks_flag_budget_exceeded() {
+        let mut shadow = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(shadow.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+        // Composição normal fica abaixo do teto.
+        let normal = shadow.feed("e\u{0301}".as_bytes());
+        assert!(!normal.budget_exceeded);
+        assert_eq!(shadow.render(0, false, false), "e\u{0301}\n\n");
+        // Enxurrada de marcas combinantes na mesma célula estoura o orçamento.
+        let mut bomb = String::from("a");
+        for _ in 0..(MAX_ZEROWIDTH_PER_CELL + 8) {
+            bomb.push('\u{0301}');
+        }
+        let outcome = shadow.feed(bomb.as_bytes());
+        assert!(outcome.budget_exceeded);
     }
 }

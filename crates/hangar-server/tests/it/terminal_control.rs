@@ -555,14 +555,20 @@ async fn control_observer_streams_shadow_output_without_blocking_typing() {
     // Seed inicial da tela-sombra.
     let initial = pool.capture(request("state")).await.unwrap();
     assert!(!initial.text.contains("typed-shadow"));
+    let pane = initial.pane.expect("pane identity após seed inicial");
     let _ = rx.borrow_and_update();
     server.run(&["send-keys", "-t", "fixture", "-l", "--", "typed-shadow"]);
     server.run(&["send-keys", "-t", "fixture", "Enter"]);
-    // Acorda por evento da tela-sombra assim que o %output chega.
+    // Acorda por evento da tela-sombra e lê só por `peek_shadow` (zero `capture-pane`).
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let cap = pool.capture(request("state")).await.unwrap();
-            if cap.text.contains("typed-shadow") { break; }
+            if let Some((text, _)) = pool
+                .peek_shadow("fixture", &pane.id, pane.created, 80, false, false)
+                .await
+                && text.contains("typed-shadow")
+            {
+                break;
+            }
             rx.changed().await.unwrap();
         }
     }).await.expect("tela-sombra deve refletir send-keys por evento %output");
