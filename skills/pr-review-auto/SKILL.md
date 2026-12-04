@@ -113,8 +113,10 @@ unchanged 90 s), except it does not track nitpicks.
 3. If `ADMIN`: `gh pr merge <N> --merge --admin --match-head-commit <head>` (merge commit, keeps
    branch; fails if new commit arrived).
 4. Stop Monitor via **TaskStop**.
-5. In `<main tree>` (if on `main` and clean): `git fetch origin && git merge --ff-only origin/main`
+5. Move the board cards of the issues the PR closed to the done column:
+   `python3 SKILL_DIR/scripts/board_done.py <N>` (failure → report it; never say the card moved).
+6. In `<main tree>` (if on `main` and clean): `git fetch origin && git merge --ff-only origin/main`
    (if dirty or non-FF, just report it).
-6. Report: PR, merge commit, fixed vs answered summary, and `gh run list --branch main -L 1`.
+7. Report: PR, merge commit, fixed vs answered summary, board lines, and `gh run list --branch main -L 1`.
 
 User says stop → **TaskStop**, do not resume.
