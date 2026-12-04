@@ -604,10 +604,15 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `@cp_shortcut_key` no multiplexador: `close_all`/lista da sessão não o alcançam; clicar de novo
   reaproveita. A aba dele fica no painel de terminal de toda sessão. O estado chega pelo stream da
   lista (`shortcut_terminals`), nunca por SSE próprio; convidado não vê.
-- **Revisão de código:** revisão local e as verificações do projeto antes do PR; no PR, o app
-  CodeRabbit do GitHub revisa sozinho (`.coderabbit.yaml`); PR aberto antes da instalação só com
-  o comentário `@coderabbitai review`. Os comentários dele são achados a tratar, não ruído. A CLI
-  local do CodeRabbit continua fora deste repositório.
+- **Revisão de código: o PR nasce pronto para mesclar.** Antes do `gh pr create`, o autor mescla a
+  `origin/main`, roda `simplify` e depois `code-review high` no diff, confere as regras deste arquivo e
+  de `docs/decisoes/` que o diff toca e corrige o que achar. PR que muda uma regra muda o texto dela no
+  mesmo PR e a lista em `## Regras alteradas` na descrição, com o motivo; a descrição traz
+  `## Revisão local` com o commit em que a revisão rodou (o hook do `gh pr create` recusa o PR sem
+  ela). No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
+  até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. Quem mescla não muda o código do autor: achado
+  vira comentário no PR, e ele só mescla a `origin/main` na branch quando ela andou. A CLI local do
+  CodeRabbit continua fora deste repositório. [Motivo](docs/decisoes/plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).
 - **MCP `hangar` (`/mcp`) é do Rust (`crates/hangar-server/src/mcp/`); identidade do chamador vai no
   cabeçalho e o servidor resolve.** Assinatura da voz vence chave, chave vence pane, pane vence
   nome, pane ambíguo não resolve, nada resolvido é erro (nunca `cli`). O bearer do dono é conferido

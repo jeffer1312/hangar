@@ -6804,3 +6804,19 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   sugestão recusada ficavam sem ela. O dono decidiu preencher sozinho e respeitar só o que ele escreveu ou
   apagou, e aceitou mandar a conversa dos agentes sem executor próprio à conta Claude ou Codex padrão, porque
   sem isso esses agentes nunca teriam nome sugerido nem descrição.
+
+## O PR nasce pronto para mesclar (04/12/2026)
+
+- **Regra.** A revisão local é do autor e roda antes do `gh pr create`: mesclar a `origin/main`, `simplify`,
+  `code-review high` no diff e conferência das regras do `CLAUDE.md` e de `docs/decisoes/` que o diff toca.
+  Regra alterada muda no próprio PR e aparece em `## Regras alteradas` na descrição; `## Revisão local` diz o
+  commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) recusa o PR cuja
+  descrição (`--body`, heredoc ou `--body-file`) não tem `## Revisão local`, e a recusa repete os passos. Só
+  lembrar não bastava: o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
+- **Quem mescla não muda código.** A rodada do dono só confere, mescla a `origin/main` quando ela andou e mescla
+  o PR. Achado vira comentário no PR para o autor; mudança de regra listada em `## Regras alteradas` é a única
+  coisa que sobe ao dono.
+- **Por quê:** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
+  sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
+  frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
+  merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
