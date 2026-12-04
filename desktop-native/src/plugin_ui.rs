@@ -757,7 +757,8 @@ pub fn panes(panes: &[Value], active: Option<&str>, view: &View, max_h: f32) -> 
     }
     let parsed_panel = panel::parse(&pane["tree"]);
     let header = if panes.len() > 1 { tabs(panes, &id, view) } else {
-        let meta = parsed_panel.as_ref().map(|spec| &spec.tab);
+        let fallback_meta = parsed_panel.is_none().then(|| panel::tab_meta(&pane["tree"])).flatten();
+        let meta = parsed_panel.as_ref().map(|spec| &spec.tab).or(fallback_meta.as_ref());
         let title = meta.and_then(|m| m.label.clone())
             .or_else(|| pane["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
             .unwrap_or_else(|| id.clone());
@@ -1073,7 +1074,8 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     let strip_column = c.site == BAND_SITE
         && matches!(p["flexDirection"].as_str(), Some("column" | "column-reverse"))
         && kids.iter().any(|k| strip::parse_direct(k).is_some());
-    let visible_kids = kids.iter().filter(|k| k["type"] != "engine" && k["props"]["display"] != "none").count();
+    let static_hidden = |k: &Value| k["type"] == "engine" || (k["props"]["display"] == "none" && own_hover(k).is_none());
+    let visible_kids = kids.iter().filter(|k| !static_hidden(k)).count();
     if let Some(g) = cols(&first(p, &["columnGap", "gap"])) { el = el.gap_x(px(g)); }
     if let Some(g) = lines(&first(p, &["rowGap", "gap"])) {
         el = el.gap_y(px(g));
@@ -1109,7 +1111,7 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     // segue a escala dele; sem isso o Raster cabe na coluna estreita e os rótulos saem do lugar.
     // Linha com hover fica no desenho comum, o único que aplica o hover.
     let el = el.children(kids.iter().enumerate().filter_map(|(i, k)| {
-        if strip_column && (k["type"] == "engine" || k["props"]["display"] == "none") {
+        if strip_column && static_hidden(k) {
             return None;
         }
         let at = at.child(i, lit);
