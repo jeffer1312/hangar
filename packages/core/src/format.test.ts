@@ -835,6 +835,7 @@ describe('summarizeToolInput', () => {
     const input = { questions: [{ question: 'O README deve ter 1 ou 2 linhas?', header: 'README',
                                   options: [{ label: '1 linha' }, { label: '2 linhas' }] }] };
     expect(summarizeToolInput('AskUserQuestion', input)).toBe('O README deve ter 1 ou 2 linhas?');
+    expect(summarizeToolInput('ask_question', input)).toBe('O README deve ter 1 ou 2 linhas?');
     expect(summarizeToolInput('AskUserQuestion', { questions: [] })).toBe('');
     // Forma inesperada vira linha vazia, nunca o mesmo "[object Object]" um nivel mais fundo.
     expect(summarizeToolInput('AskUserQuestion', { questions: [{ question: { t: 'x' } }] })).toBe('');

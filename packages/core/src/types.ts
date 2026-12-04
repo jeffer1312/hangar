@@ -568,7 +568,7 @@ export interface AskQuestionPayload {
   questions: AskQuestionItem[];
   /** Outras chamadas do mesmo turno esperando depois desta (o Claude Code as abre juntas). */
   more_after?: number;
-  provider?: 'codex';
+  provider?: Provider;
   request_id?: string | number;
 }
 export type AnswerItem = { question_id?: string } & (

@@ -662,6 +662,66 @@ enum Message {
     LimitProblem(Option<(String, String)>),
     Stop(oneshot::Sender<Result<(), RuntimeError>>),
 }
+const AGY_FEEDBACK_DISMISS_LIMIT: u8 = 2;
+
+async fn try_dismiss_agy_feedback(
+    target: &OtherTarget,
+    io: &Arc<dyn OtherIo>,
+    frame: Option<&OtherFrame>,
+    held: bool,
+    attempts: &mut u8,
+) -> Option<OtherFrame> {
+    if target.provider != hangar_transcript::Provider::Antigravity {
+        return None;
+    }
+    let current = frame?;
+    if !hangar_core::terminal_state::agy_feedback_survey(&current.text) {
+        *attempts = 0;
+        return None;
+    }
+    if held || *attempts >= AGY_FEEDBACK_DISMISS_LIMIT {
+        return None;
+    }
+    *attempts = attempts.saturating_add(1);
+    match drive::dismiss_agy_feedback(target, &**io).await {
+        Ok(Some(after)) => {
+            *attempts = 0;
+            Some(after)
+        }
+        Ok(None) => {
+            tracing::warn!(
+                session = %target.name,
+                attempts = *attempts,
+                "pesquisa de feedback do Antigravity permaneceu aberta após Escape"
+            );
+            None
+        }
+        Err(error) => {
+            tracing::warn!(
+                session = %target.name,
+                code = %error.code,
+                attempts = *attempts,
+                "falha ao dispensar pesquisa de feedback do Antigravity"
+            );
+            None
+        }
+    }
+}
+
+async fn dismiss_agy_feedback_for_input(
+    target: &OtherTarget,
+    io: &Arc<dyn OtherIo>,
+    frames: &tokio::sync::watch::Sender<Option<Arc<OtherFrame>>>,
+    frame: &mut Option<Arc<OtherFrame>>,
+    attempts: &mut u8,
+) {
+    if let Some(after) = try_dismiss_agy_feedback(target, io, frame.as_deref(), false, attempts).await {
+        let after = Arc::new(after);
+        frames.send_replace(Some(after.clone()));
+        *frame = Some(after);
+    }
+}
+
 #[derive(Clone)]
 pub struct OtherHandle {
     tx: mpsc::Sender<Message>,
@@ -698,6 +758,7 @@ impl OtherHandle {
             let mut tick = Box::pin(tokio::time::sleep(Duration::ZERO));
             let mut interested = false;
             let mut observed_at: Option<tokio::time::Instant> = None;
+            let mut feedback_dismiss_attempts: u8 = 0;
             let flight = Arc::new(AtomicBool::new(false));
             loop {
                 let message = tokio::select! {
@@ -706,7 +767,28 @@ impl OtherHandle {
                         let next=options.preview.as_ref().is_some_and(|preview|preview.interested(&target));
                         if interested && !next {if let Some(preview)=&options.preview {preview.forget(&target);}let mut value=live.borrow().as_deref().cloned().unwrap_or_default();value.preview.clear();value.preview_flags=None;live.send_replace(Some(Arc::new(value)));}
                         interested=next;
-                        let round_ok = match observer.round(&target,&options,&io,&live,&snapshots,&frames,interested).await {
+                        let queue_held = || {
+                            options
+                                .registry
+                                .as_ref()
+                                .and_then(std::sync::Weak::upgrade)
+                                .is_some_and(|registry| registry.queue_held(&target.name))
+                        };
+                        let mut observed = observer.read(&target, &io, interested).await;
+                        if let Ok((_, ref read_frame)) = observed
+                            && try_dismiss_agy_feedback(
+                                &target,
+                                &io,
+                                Some(read_frame),
+                                queue_held(),
+                                &mut feedback_dismiss_attempts,
+                            )
+                            .await
+                            .is_some()
+                        {
+                            observed = observer.read(&target, &io, interested).await;
+                        }
+                        let round_ok = match observer.publish(&target,&options,&live,&snapshots,&frames,interested,observed).await {
                             Ok(()) => {
                                 observed_at = Some(tokio::time::Instant::now());
                                 true
@@ -721,12 +803,7 @@ impl OtherHandle {
                             }
                         };
                         let frame=frames.borrow().clone();
-                        let held = options
-                            .registry
-                            .as_ref()
-                            .and_then(std::sync::Weak::upgrade)
-                            .is_some_and(|registry| registry.queue_held(&target.name));
-                        if !held
+                        if !queue_held()
                             && let Err(error) = dispatch::drain(
                                 &target,
                                 &queue,
@@ -742,7 +819,18 @@ impl OtherHandle {
                         }
                         let confirm_frame = round_ok.then_some(frame.as_deref()).flatten();
                         let _=confirm(&target,&queue,&receipt,&snapshots,confirm_frame).await;
-                        let cadence=if interested {Duration::from_millis(if live.borrow().as_ref().is_some_and(|state|state.public_state["state"]=="working") {150}else{750})}else{options.tick};
+                        // Fila retida ou tela presa numa pergunta não entrega nada: aí a cadência fica a de sempre.
+                        let pending_queue = !queue_held()
+                            && !frame.as_deref().is_some_and(|frame| drive::blocked(&target, frame))
+                            && queue.snapshot().await.is_ok_and(|s| s.rows.iter().any(|r| r["confirmed"] != true && r["desistiu"] != true));
+                        let working = live.borrow().as_ref().is_some_and(|state| state.public_state["state"] == "working");
+                        let cadence = if interested {
+                            Duration::from_millis(if working || pending_queue { 150 } else { 750 })
+                        } else if pending_queue && options.tick < Duration::from_secs(60) {
+                            options.tick.min(Duration::from_millis(150))
+                        } else {
+                            options.tick
+                        };
                         tick.as_mut().reset(tokio::time::Instant::now()+cadence);
                         continue;
                     }
@@ -774,7 +862,8 @@ impl OtherHandle {
                                             payload: json!({"code": "queue_held", "queued": false}),
                                         });
                                     }
-                                    let frame = frames.borrow().clone();
+                                    let mut frame = frames.borrow().clone();
+                                    dismiss_agy_feedback_for_input(&target, &io, &frames, &mut frame, &mut feedback_dismiss_attempts).await;
                                     let sent_at = crate::provider_hooks::timestamp();
                                     let reply = dispatch::direct_prompt(&target, &options, &io, &id, text, frame.as_deref(), &mut deferred_episode).await?;
                                     if target.provider == hangar_transcript::Provider::Antigravity
@@ -845,7 +934,8 @@ impl OtherHandle {
                                                     payload: json!({"code": "queue_held"}),
                                                 });
                                             }
-                                            let frame = frames.borrow().clone();
+                                            let mut frame = frames.borrow().clone();
+                                            dismiss_agy_feedback_for_input(&target, &io, &frames, &mut frame, &mut feedback_dismiss_attempts).await;
                                             match dispatch::drain(
                                                 &target,
                                                 &queue,
@@ -994,6 +1084,9 @@ impl OtherHandle {
                         }
                         .await;
                         let _ = publish_snapshot(&target, &queue, &snapshots, None).await;
+                        if result.is_ok() {
+                            dispatch::hurry_tick(&mut tick, options.tick);
+                        }
                         let _ = response.send(result);
                     }
                     Message::Queue {
@@ -1006,6 +1099,9 @@ impl OtherHandle {
                             .await
                             .map_err(|_| failed("queue_io"));
                         let _ = publish_snapshot(&target, &queue, &snapshots, None).await;
+                        if result.is_ok() {
+                            dispatch::hurry_tick(&mut tick, options.tick);
+                        }
                         let _ = response.send(result);
                     }
                     Message::Query { kind, response } => {
@@ -1301,6 +1397,7 @@ impl Observer {
             limit_problem: None,
         })
     }
+    #[cfg(test)]
     async fn round(
         &mut self,
         target: &OtherTarget,
@@ -1312,6 +1409,19 @@ impl Observer {
         interested: bool,
     ) -> Result<(), RuntimeError> {
         let observed = self.read(target, io, interested).await;
+        self.publish(target, options, live, snapshot, frames, interested, observed)
+            .await
+    }
+    async fn publish(
+        &mut self,
+        target: &OtherTarget,
+        options: &OtherOptions,
+        live: &LiveSender,
+        snapshot: &tokio::sync::watch::Sender<Value>,
+        frames: &tokio::sync::watch::Sender<Option<Arc<OtherFrame>>>,
+        interested: bool,
+        observed: Result<(observe::Observation, OtherFrame), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
         match observed {
             Ok((mut observed, frame)) => {
                 if let Some(previous) = &self.pending

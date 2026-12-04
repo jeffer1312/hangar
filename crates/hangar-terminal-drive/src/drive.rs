@@ -27,10 +27,10 @@ const OPEN_SETTLE: Duration = Duration::from_millis(700);
 const INPUT_SETTLE: Duration = Duration::from_millis(200);
 const MULTILINE_SETTLE: Duration = Duration::from_millis(500);
 /// Espera curta do prompt antes da prova; sem prova da caixa, o Enter ainda espera a cheia acima.
-const PROMPT_SETTLE: Duration = Duration::from_millis(40);
-const PROMPT_MULTILINE_SETTLE: Duration = Duration::from_millis(100);
+const PROMPT_SETTLE: Duration = Duration::from_millis(20);
+const PROMPT_MULTILINE_SETTLE: Duration = Duration::from_millis(40);
 const READY_POLL: Duration = Duration::from_millis(100);
-const PROOF_INTERVAL: Duration = Duration::from_millis(50);
+const PROOF_INTERVAL: Duration = Duration::from_millis(25);
 static READY_WARNED: LazyLock<Mutex<HashSet<(String, u64, String)>>> =
     LazyLock::new(Default::default);
 
@@ -95,9 +95,12 @@ async fn pending(
     target: &OtherTarget,
     io: &dyn OtherIo,
 ) -> Result<Option<PendingInteraction>, RuntimeError> {
-    // Codex cru (sem sidecar): não há conversa de onde ler pergunta nativa.
-    if codex(target) {
-        life(target, io).await?;
+    // Codex cru e Antigravity não gravam pergunta pendente no transcript (a pergunta vem da tela):
+    // evita `spawn_blocking` e `life()` redundantes nos pontos que já provaram a vida logo antes/depois.
+    if matches!(
+        target.provider,
+        hangar_transcript::Provider::Codex | hangar_transcript::Provider::Antigravity
+    ) {
         return Ok(None);
     }
     let owned = target.clone();
@@ -156,6 +159,43 @@ fn codex_busy(target: &OtherTarget, frame: &OtherFrame) -> Option<DeliveryResult
     composer(target, frame).filter(|current| !current.is_empty())
         .map(|_| result(Disposition::Deferred, DeliveryStage::Composer, Cleanup::NotNeeded, "composer_busy"))
 }
+/// Dispensa a pesquisa de feedback proativa do `agy` com `Escape`.
+/// Reconfere um quadro fresco antes de enviar tecla e só devolve `Ok(Some(frame))`
+/// quando comprova, em tela não vazia, que a pesquisa saiu da tela.
+pub async fn dismiss_agy_feedback(
+    target: &OtherTarget,
+    io: &dyn OtherIo,
+) -> Result<Option<OtherFrame>, RuntimeError> {
+    if target.provider != hangar_transcript::Provider::Antigravity {
+        return Ok(None);
+    }
+    let current = capture(target, io).await?;
+    if current.text.trim().is_empty() {
+        return Ok(None);
+    }
+    if !hangar_core::terminal_state::agy_feedback_survey(&current.text) {
+        return Ok(Some(current));
+    }
+    write_io(target, io, "Escape", false, None).await?;
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        tokio::time::sleep(PROOF_INTERVAL).await;
+        let after = capture(target, io).await?;
+        if !after.text.trim().is_empty()
+            && !hangar_core::terminal_state::agy_feedback_survey(&after.text)
+        {
+            tracing::info!(
+                session = %target.name,
+                "pesquisa de feedback do Antigravity dispensada automaticamente"
+            );
+            return Ok(Some(after));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+    }
+}
+
 /// Recusas já decididas pela tela capturada, antes de reivindicar a fila ou esperar prontidão.
 pub fn preflight(target: &OtherTarget, frame: &OtherFrame) -> Option<DeliveryResult> {
     if let Some(refused) = codex_busy(target, frame) {
@@ -417,20 +457,23 @@ async fn prompt_inner(
             "composer_busy",
         );
     }
-    if life(target, io).await.is_err() {
-        return result(
-            Disposition::Deferred,
-            DeliveryStage::Identity,
-            Cleanup::NotNeeded,
-            "other_terminal_life_changed",
-        );
-    }
     let written = match write_io(target, io, text, true, None).await {
         // Como o `paste_text` do Python: sem buffer, linha a linha com C-j.
         Err(error) if codex(target) && error.code == "buffer_failed" => line_by_line(target, io, text).await,
         written => written,
     };
     if let Err(error) = written {
+        // `GuardedIo::command` e `line_by_line` só devolvem `other_terminal_life_changed`
+        // quando a prova falha antes de qualquer tecla; após algum efeito, o código vira
+        // `other_terminal_delivery_unconfirmed`.
+        if error.code == "other_terminal_life_changed" {
+            return result(
+                Disposition::Deferred,
+                DeliveryStage::Identity,
+                Cleanup::NotNeeded,
+                &error.code,
+            );
+        }
         return before_submit_failure(
             target,
             io,
@@ -440,14 +483,6 @@ async fn prompt_inner(
             &error.code,
         )
         .await;
-    }
-    if life(target, io).await.is_err() {
-        return result(
-            Disposition::Unknown,
-            DeliveryStage::Write,
-            Cleanup::Unproved,
-            "other_terminal_life_changed",
-        );
     }
     let slash = text.trim_start().starts_with('/');
     let multiline = text.contains('\n');
@@ -461,14 +496,6 @@ async fn prompt_inner(
         PROMPT_SETTLE
     })
     .await;
-    if life(target, io).await.is_err() {
-        return result(
-            Disposition::Unknown,
-            DeliveryStage::InputProof,
-            Cleanup::Unproved,
-            "other_terminal_life_changed",
-        );
-    }
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut positive = false;
     loop {
@@ -494,6 +521,14 @@ async fn prompt_inner(
                     _ => break,
                 }
             }
+            Err(error) if error.code == "other_terminal_life_changed" => {
+                return result(
+                    Disposition::Unknown,
+                    DeliveryStage::InputProof,
+                    Cleanup::Unproved,
+                    "other_terminal_life_changed",
+                );
+            }
             Err(_) => break,
         }
         if Instant::now() >= deadline {
@@ -508,14 +543,6 @@ async fn prompt_inner(
             .await;
         }
         tokio::time::sleep(PROOF_INTERVAL).await;
-        if life(target, io).await.is_err() {
-            return result(
-                Disposition::Unknown,
-                DeliveryStage::InputProof,
-                Cleanup::Unproved,
-                "other_terminal_life_changed",
-            );
-        }
     }
     if !positive {
         tokio::time::sleep_until(typed_at + full_settle).await;
@@ -532,7 +559,7 @@ async fn prompt_inner(
                 "question_open",
             );
         }
-        if life(target, io).await.is_err() {
+        if !positive && life(target, io).await.is_err() {
             return result(
                 Disposition::Unknown,
                 DeliveryStage::Submit,
@@ -548,27 +575,19 @@ async fn prompt_inner(
                 &error.code,
             );
         }
-        if life(target, io).await.is_err() {
-            return result(
-                Disposition::Unknown,
-                DeliveryStage::Submit,
-                Cleanup::Unproved,
-                "other_terminal_life_changed",
-            );
-        }
         tokio::time::sleep(if slash { SETTLE } else { PROOF_INTERVAL }).await;
-        if life(target, io).await.is_err() {
-            return result(
-                Disposition::Unknown,
-                DeliveryStage::SubmitProof,
-                Cleanup::Unproved,
-                "other_terminal_life_changed",
-            );
-        }
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let current = match capture(target, io).await {
                 Ok(current) => current,
+                Err(error) if error.code == "other_terminal_life_changed" => {
+                    return result(
+                        Disposition::Unknown,
+                        DeliveryStage::SubmitProof,
+                        Cleanup::Unproved,
+                        "other_terminal_life_changed",
+                    );
+                }
                 Err(_) => {
                     return result(
                         Disposition::Unknown,
@@ -661,14 +680,6 @@ async fn prompt_inner(
                 );
             }
             tokio::time::sleep(PROOF_INTERVAL).await;
-            if life(target, io).await.is_err() {
-                return result(
-                    Disposition::Unknown,
-                    DeliveryStage::SubmitProof,
-                    Cleanup::Unproved,
-                    "other_terminal_life_changed",
-                );
-            }
         }
     }
     result(

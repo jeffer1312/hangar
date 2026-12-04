@@ -76,7 +76,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
   }
 
   return (
-    <View style={embedded ? styles.embedded : [styles.wrap, { borderColor: askColor }]}>
+    <View style={embedded ? styles.embedded : [styles.wrap, { backgroundColor: superficie(theme, 0.8), borderColor: askColor }]}>
       {permission ? (
         <View style={[styles.permChip, { backgroundColor: theme.tokens.accent.dim }]}>
           <Icon name="ShieldAlert" size={13} color={theme.tokens.accent.base} />

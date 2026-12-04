@@ -114,7 +114,8 @@ impl OtherIo for ProcessOtherIo {
         Ok(OtherFrame::from_styled(styled))
     })}
     fn write<'a>(&'a self,target:&'a OtherTarget,value:&'a str,literal:bool,guard:Option<&'a OtherWriteGuard>)->BoxFuture<'a,Result<(),RuntimeError>> {Box::pin(async move {
-        if !self.prove_inner(target).await? {return Err(failed("other_terminal_life_changed"));}
+        // Todo efeito no pane (`send-keys` / `paste-buffer`) passa por `GuardedIo::command`, que já chama
+        // `prove_inner` antes e depois de cada comando; evita um terceiro `prove_inner` redundante aqui.
         let driver=self.driver(target,guard);
         if literal && target.binding.windows && value.contains('\n') {
             // Uma recusa posterior não desfaz bytes já enviados ao composer.

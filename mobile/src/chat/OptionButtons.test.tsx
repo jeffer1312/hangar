@@ -154,3 +154,19 @@ describe('OptionButtons: haptics', () => {
     act(() => root.unmount());
   });
 });
+
+describe('OptionButtons: permissões do Antigravity', () => {
+  it('opções Permitir/Negar do Antigravity mostram o chip de permissão', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(OptionButtons, {
+      question: 'Permitir: executar comando?',
+      options: ['Permitir uma vez', 'Permitir nesta conversa (executar comandos)', 'Negar', 'Cancelar'],
+      interactionId: 'agy-perm',
+      onSelect: vi.fn(),
+      onCancel: vi.fn(),
+    })));
+    expect(container.textContent).toContain('perm');
+    act(() => root.unmount());
+  });
+});

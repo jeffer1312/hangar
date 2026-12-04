@@ -489,3 +489,192 @@ async fn agy_prompt_defers_instead_of_typing_blindly_when_not_ready() {
     assert_eq!(res.code, "input_unavailable");
     assert!(io.keys().is_empty(), "não deve digitar sem caixa de texto pronta");
 }
+
+#[test]
+fn agy_question_recognizes_numbered_banner_and_other_variants() {
+    let numbered = "Question 1/2\n──────────────────────────────\nQual ambiente?\n> 1. Produção\n  2. Homologação\n\n  ↑/↓ Navigate · Enter Select\n";
+    let q = hangar_core::terminal_state::agy_question(numbered).expect("banner Question 1/2 reconhecido");
+    assert_eq!(q.question, "Qual ambiente?");
+    assert_eq!(q.options, vec!["Produção", "Homologação"]);
+    assert_eq!(q.other_option, None);
+
+    let custom = "Qual estratégia?\n> 1. Opção A\n  2. Type your own answer\n\n  ↑/↓ Navigate · Enter Select\n";
+    let q2 = hangar_core::terminal_state::agy_question(custom).expect("Type your own answer reconhecido");
+    assert_eq!(q2.options, vec!["Opção A"]);
+    assert_eq!(q2.other_option, Some(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_prompt_avoids_redundant_prove_calls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counted { inner: Screens, proves: AtomicUsize }
+    impl OtherIo for Counted {
+        fn prove<'a>(&'a self, t: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            self.proves.fetch_add(1, Ordering::SeqCst);
+            self.inner.prove(t)
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> { self.inner.capture() }
+        fn write<'a>(&'a self, t: &'a OtherTarget, v: &'a str, l: bool, g: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            self.inner.write(t, v, l, g)
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> { self.inner.kimi_permission() }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { self.inner.release() }
+    }
+    let draft = screen("draft.txt");
+    let idle = draft.replace("> arrumar o teste do login", "> ");
+    let typed = draft.replace("> arrumar o teste do login", "> olá mundo");
+    let io = Counted { inner: Screens::texts(&[&typed, &idle]), proves: AtomicUsize::new(0) };
+    let initial = OtherFrame::from_styled(idle);
+    let agy = target();
+    let res = crate::drive::prompt(&agy, &io, "olá mundo", Some(&initial)).await;
+    assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Accepted, "{res:?}");
+    assert_eq!(io.inner.keys(), ["olá mundo", "Enter"]);
+    // 1 prova inicial + 1 na captura de prova de entrada + 1 na captura de prova de envio = 3 no driver
+    // (as provas de escrita ficam no `GuardedIo::command` do `ProcessOtherIo`).
+    assert_eq!(io.proves.load(Ordering::SeqCst), 3, "provas redundantes no driver");
+}
+
+#[test]
+fn agy_feedback_survey_matches_only_active_survey_and_never_false_positives() {
+    let step1 = concat!(
+        "● Resposta normal da sessão\n",
+        "────────────────────────────────────────────────────────────\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "> 1. Good\n",
+        "  2. Fine\n",
+        "  3. Bad\n",
+        "\n",
+        "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+        "auto · Gemini 4 Neon · high\n",
+    );
+    let step1_wrapped = concat!(
+        "──────────────────────────\n",
+        "How's the CLI experience\n",
+        "so far? Help us improve:\n",
+        "> 1. Good\n",
+        "  2. Fine\n",
+        "  3. Bad\n",
+        "↑/↓ navigate · 1-3 select\n",
+        "· enter confirm · esc dismiss\n",
+    );
+    let step1_with_bg_task = concat!(
+        "● Resposta normal da sessão\n",
+        "────────────────────────────────────────────────────────────\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "> 1. Good\n",
+        "  2. Fine\n",
+        "  3. Bad\n",
+        "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+        "────────────────────────────────────────────────────────────\n",
+        "  ● [08:01:33] npm run dev ... running\n",
+        "────────────────────────────────────────────────────────────\n",
+        "? for shortcuts   auto · Gemini 4 Neon · high · 1 task(s) · /tasks\n",
+    );
+    let step2 = concat!(
+        "────────────────────────────────────────────────────────────\n",
+        "What went wrong? Select a category to assist your report:\n",
+        "> 1. Repeated itself (e.g., stuck running the\n",
+        "     same tool over again)\n",
+        "  2. Got stuck (e.g., unable to recover from\n",
+        "     an error)\n",
+        "  3. Other\n",
+        "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+    );
+    let quoted_above_composer = format!("{step1}{}", screen("idle.txt"));
+    let ask_q = "Question\n────────────────────\nQual banco?\n> 1. Postgres\n  2. Outro\n↑/↓ Navigate · Enter Select\n";
+    let ask_q_in_scrollback = format!("{ask_q}{}", screen("idle.txt"));
+
+    assert!(hangar_core::terminal_state::agy_feedback_survey(step1));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(step1_wrapped));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(step1_with_bg_task));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(step2));
+
+    // Nunca vira formulário ask_question; se o Escape falhar, cai no menu comum de fallback.
+    assert!(hangar_core::terminal_state::agy_question(step1).is_none());
+    assert!(hangar_core::terminal_state::agy_question(step2).is_none());
+    assert!(hangar_core::terminal_state::agy_question(&ask_q_in_scrollback).is_none());
+    let fallback = hangar_core::terminal_state::agy_analyze(step1);
+    assert_eq!(fallback.state, "awaiting_input");
+    assert_eq!(fallback.options, Some(vec!["Good".into(), "Fine".into(), "Bad".into()]));
+    let fallback_step2 = hangar_core::terminal_state::agy_analyze(step2);
+    assert_eq!(fallback_step2.state, "awaiting_input");
+    assert_eq!(fallback_step2.options.as_ref().map(Vec::len), Some(3));
+
+    // Nunca dispara em permissão, Termos, idle, ask_question nem citação no histórico acima do composer.
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&screen("permission.txt")));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&screen("terms.txt")));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&screen("idle.txt")));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(ask_q));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&quoted_above_composer));
+    assert_eq!(hangar_core::terminal_state::agy_analyze(&quoted_above_composer).state, "idle");
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_dismiss_feedback_sends_escape_only_when_fresh_frame_still_shows_survey() {
+    let survey = concat!(
+        "────────────────────────────────────────────────────────────\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "> 1. Good\n",
+        "  2. Fine\n",
+        "  3. Bad\n",
+        "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+    );
+    let idle = screen("idle.txt");
+    let agy = target();
+
+    // Pesquisa aberta no quadro fresco: envia um Escape, ignora captura vazia transitória e comprova fechamento.
+    let io_ok = Screens::texts(&[survey, "", &idle]);
+    let dismissed = crate::drive::dismiss_agy_feedback(&agy, &io_ok).await.unwrap();
+    assert!(dismissed.as_ref().is_some_and(|f| !f.text.trim().is_empty()));
+    assert_eq!(io_ok.keys(), ["Escape"]);
+
+    // Captura inicial vazia durante redesenho: não aperta tecla nem declara fechamento.
+    let io_empty = Screens::texts(&["   \n"]);
+    let empty_res = crate::drive::dismiss_agy_feedback(&agy, &io_empty).await.unwrap();
+    assert!(empty_res.is_none());
+    assert!(io_empty.keys().is_empty());
+
+    // Pesquisa já fechou ou virou permissão antes do envio: não aperta nenhuma tecla.
+    let perm = screen("permission.txt");
+    let io_gone = Screens::texts(&[&perm]);
+    let already_gone = crate::drive::dismiss_agy_feedback(&agy, &io_gone).await.unwrap();
+    assert!(already_gone.is_some());
+    assert!(io_gone.keys().is_empty(), "nunca pode apertar Escape quando a pesquisa já saiu");
+
+    // Se o Escape não fechar a pesquisa, devolve None após enviar um único Escape.
+    let io_stuck = Screens::texts(&[survey]);
+    let stuck = crate::drive::dismiss_agy_feedback(&agy, &io_stuck).await.unwrap();
+    assert!(stuck.is_none());
+    assert_eq!(io_stuck.keys(), ["Escape"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_prompt_life_change_before_write_returns_deferred_identity() {
+    struct FailWrite { code: &'static str }
+    impl OtherIo for FailWrite {
+        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            Box::pin(async { Ok(OtherFrame::from_styled(screen("idle.txt"))) })
+        }
+        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            let code = self.code;
+            Box::pin(async move { Err(RuntimeError::new(code, "vida trocada")) })
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
+    }
+    let idle = OtherFrame::from_styled(screen("draft.txt").replace("> arrumar o teste do login", "> "));
+    let agy = target();
+    let deferred = crate::drive::prompt(&agy, &FailWrite { code: "other_terminal_life_changed" }, "oi", Some(&idle)).await;
+    assert_eq!(deferred.disposition, hangar_core::terminal_delivery::Disposition::Deferred);
+    assert_eq!(deferred.stage, hangar_core::terminal_delivery::DeliveryStage::Identity);
+    assert_eq!(deferred.code, "other_terminal_life_changed");
+
+    let unknown = crate::drive::prompt(&agy, &FailWrite { code: "other_terminal_delivery_unconfirmed" }, "oi", Some(&idle)).await;
+    assert_eq!(unknown.disposition, hangar_core::terminal_delivery::Disposition::Unknown);
+    assert_eq!(unknown.code, "other_terminal_delivery_unconfirmed");
+}

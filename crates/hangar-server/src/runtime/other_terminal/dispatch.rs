@@ -9,6 +9,19 @@ fn status(value: crate::terminal_input::Disposition) -> Status {
         crate::terminal_input::Disposition::Unknown => Status::Unknown,
     }
 }
+/// Prazo curto para a observação pós-controle: confirma a entrega e mostra o estado novo sem esperar o ciclo ocioso.
+const POST_CONTROL_TICK: Duration = Duration::from_millis(50);
+
+pub(super) fn hurry_tick(tick: &mut std::pin::Pin<Box<tokio::time::Sleep>>, configured: Duration) {
+    if configured >= Duration::from_secs(60) {
+        return;
+    }
+    let soon = tokio::time::Instant::now() + POST_CONTROL_TICK;
+    if tick.deadline() > soon {
+        tick.as_mut().reset(soon);
+    }
+}
+
 /// A troca de conta ou de agente segurou a fila: nada vai ao terminal de origem.
 fn queue_held(target: &OtherTarget, options: &OtherOptions) -> bool {
     options
@@ -190,6 +203,8 @@ pub(super) async fn drain(
         )
         .await
         .map_err(|_| failed("queue_io"))?;
+    // O `Finish` adiado já devolve a linha à fila, ou a desiste na última tentativa: lida depois dele,
+    // a desistida não volta a `delivered: false` e a devolvida não ganha outra gravação.
     if outcome == Status::Deferred
         && queue
             .snapshot()
@@ -197,7 +212,7 @@ pub(super) async fn drain(
             .map_err(|_| failed("queue_io"))?
             .rows
             .iter()
-            .any(|row| row["id"] == id && row["desistiu"] != true)
+            .any(|row| row["id"] == id && row["desistiu"] != true && row["delivered"] != false)
     {
         queue
             .exec(
