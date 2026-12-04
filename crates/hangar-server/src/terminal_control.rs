@@ -500,9 +500,19 @@ impl PaneInfo {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SeedPhase {
     Idle,
-    /// Entre `info()` e `HG_END` do `capture-pane`: qualquer `%output`, `%pause` ou aviso nesse intervalo
-    /// pode dessincronizar cursor/modos da grade capturada e invalida a semeadura.
+    /// Entre o quadro de `info()` e o `HG_END` do próprio `info()`: ainda aplica `%output` na sombra
+    /// (para o caminho rápido sem re-seed), mas anota `dirty` caso `capture()` decida semear em seguida.
+    AfterInfo { dirty: bool },
+    /// Da fila residual pós-`info()` até o `HG_END` do `capture-pane`: qualquer `%output`, `%pause`
+    /// ou aviso nesse intervalo pode dessincronizar cursor/modos da grade capturada e invalida a semeadura.
     Seeding { dirty: bool },
+}
+
+#[derive(Clone, Copy)]
+enum CommandTrack {
+    None,
+    AfterMiddle,
+    Seed { initial_dirty: bool },
 }
 
 struct Observer {
@@ -542,7 +552,7 @@ impl Observer {
             .map_err(|_| TerminalError("terminal startup timeout")).and_then(|r| r);
         if let Err(e) = initialized { observer.stop().await; return Err(e); }
         match observer.info(key).await {
-            Ok(info) => observer.pane = Some(info),
+            Ok((info, _)) => observer.pane = Some(info),
             Err(e) => { observer.stop().await; return Err(e); }
         }
         Ok(observer)
@@ -557,35 +567,37 @@ impl Observer {
             ControlEvent::Exit => Err(TerminalError("terminal observer exited")),
             ControlEvent::Output { pane, bytes } => {
                 if self.pane.as_ref().is_some_and(|info| info.id == pane) {
-                    match &mut self.seed_phase {
-                        SeedPhase::Seeding { dirty } => {
-                            if !bytes.is_empty() {
-                                *dirty = true;
-                                self.notify_change();
-                            }
+                    if let SeedPhase::Seeding { dirty } = &mut self.seed_phase {
+                        if !bytes.is_empty() {
+                            *dirty = true;
+                            self.notify_change();
                         }
-                        SeedPhase::Idle => {
-                            if !self.shadow_dirty
-                                && !self.shadow_disabled
-                                && let Some(shadow) = &mut self.shadow
-                            {
-                                let outcome = shadow.feed(&bytes);
-                                if outcome.budget_exceeded {
-                                    self.shadow = None;
-                                    self.shadow_disabled = true;
-                                    self.shadow_dirty = true;
-                                    self.notify_change();
-                                } else {
-                                    if outcome.needs_resync {
-                                        self.shadow_dirty = true;
-                                    }
-                                    if outcome.changed || outcome.needs_resync {
-                                        self.notify_change();
-                                    }
-                                }
-                            } else if !bytes.is_empty() {
+                    } else {
+                        if let SeedPhase::AfterInfo { dirty } = &mut self.seed_phase
+                            && !bytes.is_empty()
+                        {
+                            *dirty = true;
+                        }
+                        if !self.shadow_dirty
+                            && !self.shadow_disabled
+                            && let Some(shadow) = &mut self.shadow
+                        {
+                            let outcome = shadow.feed(&bytes);
+                            if outcome.budget_exceeded {
+                                self.shadow = None;
+                                self.shadow_disabled = true;
+                                self.shadow_dirty = true;
                                 self.notify_change();
+                            } else {
+                                if outcome.needs_resync {
+                                    self.shadow_dirty = true;
+                                }
+                                if outcome.changed || outcome.needs_resync {
+                                    self.notify_change();
+                                }
                             }
+                        } else if !bytes.is_empty() {
+                            self.notify_change();
                         }
                     }
                 }
@@ -595,7 +607,7 @@ impl Observer {
                 if self.pane.as_ref().is_some_and(|info| info.id == pane) {
                     self.paused_pane = true;
                     self.shadow_dirty = true;
-                    if let SeedPhase::Seeding { dirty } = &mut self.seed_phase {
+                    if let SeedPhase::AfterInfo { dirty } | SeedPhase::Seeding { dirty } = &mut self.seed_phase {
                         *dirty = true;
                     }
                     self.notify_change();
@@ -606,7 +618,7 @@ impl Observer {
                 // Troca de janela na sessão invalida alvos relativos (`=nome:`), não um ID explícito `%N`.
                 if !(kind == "session-window-changed" && self.explicit_pane) {
                     self.shadow_dirty = true;
-                    if let SeedPhase::Seeding { dirty } = &mut self.seed_phase {
+                    if let SeedPhase::AfterInfo { dirty } | SeedPhase::Seeding { dirty } = &mut self.seed_phase {
                         *dirty = true;
                     }
                     self.notify_change();
@@ -665,45 +677,53 @@ impl Observer {
         }
     }
     async fn command(&mut self, command: String) -> Result<String> {
-        self.command_inner(command, false).await.map(|(body, _)| body)
+        self.command_inner(command, CommandTrack::None).await.map(|(body, _)| body)
     }
-    async fn command_inner(&mut self, command: String, track_seed: bool) -> Result<(String, bool)> {
-        while let Some(event) = self.events.pop_front() {
-            if self.event(event)?.is_some() { return Err(TerminalError("unexpected control frame")); }
-        }
+    async fn command_inner(&mut self, command: String, track: CommandTrack) -> Result<(String, bool)> {
         if self.parser.frame.is_some() { return Err(TerminalError("unexpected control frame")); }
-        let nonce = format!("{}_{}", std::process::id(), NEXT_COMMAND.fetch_add(1, Ordering::Relaxed));
-        let start = format!("HG_START_{nonce}");
-        let end = format!("HG_END_{nonce}");
-        let command = format!("display-message -p {start} ; {} ; display-message -p {end}\n", command.trim_end_matches('\n'));
-        if track_seed {
-            self.seed_phase = SeedPhase::Seeding { dirty: false };
+        if let CommandTrack::Seed { initial_dirty } = track {
+            self.seed_phase = SeedPhase::Seeding { dirty: initial_dirty };
         }
-        let outcome = timeout(self.limits.command, async {
-            self.stdin.write_all(command.as_bytes()).await.map_err(|e| io_failure("terminal write failed", e))?;
-            self.stdin.flush().await.map_err(|e| io_failure("terminal write failed", e))?;
-            let (first, text) = self.frame().await?;
-            if text != format!("{start}\n") { return Err(TerminalError("terminal command marker mismatch")); }
-            let (middle, body) = self.frame().await?;
-            let (last, text) = self.frame().await?;
-            if text != format!("{end}\n") || first.command >= middle.command || middle.command >= last.command
-                || first.flags != middle.flags || middle.flags != last.flags {
-                return Err(TerminalError("terminal command marker mismatch"));
+        let outcome = async {
+            while let Some(event) = self.events.pop_front() {
+                if self.event(event)?.is_some() { return Err(TerminalError("unexpected control frame")); }
             }
-            let dirty = matches!(self.seed_phase, SeedPhase::Seeding { dirty: true });
-            Ok((body, dirty))
-        }).await.map_err(|_| TerminalError("terminal command timeout")).and_then(|r| r);
+            let nonce = format!("{}_{}", std::process::id(), NEXT_COMMAND.fetch_add(1, Ordering::Relaxed));
+            let start = format!("HG_START_{nonce}");
+            let end = format!("HG_END_{nonce}");
+            let command = format!("display-message -p {start} ; {} ; display-message -p {end}\n", command.trim_end_matches('\n'));
+            timeout(self.limits.command, async {
+                self.stdin.write_all(command.as_bytes()).await.map_err(|e| io_failure("terminal write failed", e))?;
+                self.stdin.flush().await.map_err(|e| io_failure("terminal write failed", e))?;
+                let (first, text) = self.frame().await?;
+                if text != format!("{start}\n") { return Err(TerminalError("terminal command marker mismatch")); }
+                let (middle, body) = self.frame().await?;
+                if matches!(track, CommandTrack::AfterMiddle) {
+                    self.seed_phase = SeedPhase::AfterInfo { dirty: false };
+                }
+                let (last, text) = self.frame().await?;
+                if text != format!("{end}\n") || first.command >= middle.command || middle.command >= last.command
+                    || first.flags != middle.flags || middle.flags != last.flags {
+                    return Err(TerminalError("terminal command marker mismatch"));
+                }
+                let dirty = matches!(
+                    self.seed_phase,
+                    SeedPhase::AfterInfo { dirty: true } | SeedPhase::Seeding { dirty: true }
+                );
+                Ok((body, dirty))
+            }).await.map_err(|_| TerminalError("terminal command timeout")).and_then(|r| r)
+        }.await;
         self.seed_phase = SeedPhase::Idle;
         outcome
     }
-    async fn info(&mut self, key: &Key) -> Result<PaneInfo> {
-        let text = self.command(format!(
+    async fn info(&mut self, key: &Key) -> Result<(PaneInfo, bool)> {
+        let (text, dirty) = self.command_inner(format!(
             "display-message -p -t {} \"#{{pane_id}}\\t#{{session_name}}\\t#{{pane_width}}\\t#{{pane_height}}\\t#{{cursor_x}}\\t#{{cursor_y}}\\t#{{alternate_on}}\\t#{{session_created}}\\t#{{pane_pid}}\\t#{{origin_flag}}\\t#{{scroll_region_upper}}\\t#{{scroll_region_lower}}\\t#{{insert_flag}}\\t#{{wrap_flag}}\"\n",
             quote(&key.target)
-        )).await?;
+        ), CommandTrack::AfterMiddle).await?;
         let info = PaneInfo::parse(&text, &key.name)?;
         if self.pane.as_ref().is_some_and(|old| old.id != info.id) { return Err(TerminalError("terminal target changed")); }
-        Ok(info)
+        Ok((info, dirty))
     }
     async fn peek_shadow(&mut self, key: &Key, pane: &str, expected_created: u64, lines: u32, colors: bool, join: bool) -> Result<Option<(String, u64)>> {
         if !self.drain_pending().await? {
@@ -749,7 +769,7 @@ impl Observer {
         // no servidor tmux chega antes da resposta deste `display-message`.
         let prev_alternate = self.pane.as_ref().map(|p| p.alternate);
         let prev_modes = self.pane.as_ref().map(|p| p.modes);
-        let info = self.info(key).await?;
+        let (info, info_dirty) = self.info(key).await?;
         self.pane = Some(info.clone());
         let pane = info.identity();
         let within_budget = request.lines as usize <= DEFAULT_SCROLLBACK;
@@ -764,22 +784,20 @@ impl Observer {
             return Ok(CaptureResult { binding: request.binding, started: request.started, text, analysis, pane, shadow_revision });
         }
         if within_budget && !self.shadow_disabled {
-            // Limpa antes do seed; qualquer `%output`/`%pause`/aviso entre `info()` e `HG_END`
-            // marca `dirty`, evitando reutilizar cursor/modos obsoletos no próximo delta.
-            self.shadow_dirty = false;
+            // Qualquer `%output`/`%pause`/aviso entre o quadro de `info()` (incluindo eventos
+            // já enfileirados após seu `HG_END`) e o `HG_END` do `capture-pane` marca `dirty`,
+            // evitando reutilizar cursor/modos obsoletos no próximo delta.
             let (seeded_text, dirty) = self.command_inner(format!(
                 "capture-pane -p -e -J -t {} -S -{}\n",
                 quote(&info.id),
                 DEFAULT_SCROLLBACK,
-            ), true).await?;
+            ), CommandTrack::Seed { initial_dirty: info_dirty }).await?;
             let shadow = self.shadow.get_or_insert_with(|| {
                 ShadowScreen::new(info.columns, info.rows, DEFAULT_SCROLLBACK)
             });
             let ok = shadow.seed(info.columns, info.rows, info.cursor_x, info.cursor_y, info.alternate, info.modes, &seeded_text);
             if ok {
-                if dirty {
-                    self.shadow_dirty = true;
-                }
+                self.shadow_dirty = dirty;
                 let text = shadow.render(request.lines, request.colors, request.join);
                 self.notify_change();
                 let shadow_revision = *self.changes.borrow();

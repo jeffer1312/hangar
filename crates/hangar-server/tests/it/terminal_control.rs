@@ -600,6 +600,31 @@ async fn steady_state_capture_reads_shadow_in_memory_without_tmux_commands() {
     pool.release("state").await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn output_queued_after_info_forces_reseed_before_next_delta() {
+    let (_dir, program, _, log) = fake_observer("output-after-info");
+    let pool = TerminalPool::with_program(program, None, Limits::default());
+    pool.acquire(request("state")).await.unwrap();
+    // 1.ª captura: `%output %3 drifted` chega no mesmo read logo após `HG_END` de `info()`.
+    let first = pool.capture(request("state")).await.unwrap();
+    assert_eq!(first.text, "drifted\n\n\n\n");
+    let after_first = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(after_first.matches("capture-pane ").count(), 1);
+    // 2.ª leitura via `capture_shadow`: a semeadura anterior ficou marcada como suja, então re-semeia
+    // com o cursor atualizado (7, 0) antes de aceitar deltas.
+    let reseeded = pool.capture_shadow(request("state")).await.unwrap();
+    assert_eq!(reseeded.text, "drifted\n\n\n\n");
+    let after_reseed = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(after_reseed.matches("capture-pane ").count(), 2, "saída enfileirada após info() precisa forçar re-seed");
+    // 3.ª leitura via `capture_shadow`: aplica o `%output %3 !` pós-reseed no cursor (7, 0) sem novo `capture-pane`.
+    let with_delta = pool.capture_shadow(request("state")).await.unwrap();
+    assert_eq!(with_delta.text, "drifted!\n\n\n\n");
+    let after_delta = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(after_delta.len(), after_reseed.len(), "após re-seed limpo, delta entra em memória sem comandos tmux");
+    pool.release("state").await.unwrap();
+}
+
 /// tmux de verdade, sem TUI do Codex: o seletor nunca abre. Digita uma vez, tenta o segundo Enter só com
 /// nada aberto e fecha com um Esc; outro pedido de tecla espera a trava da vida até o fim.
 #[cfg(unix)]

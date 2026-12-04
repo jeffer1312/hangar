@@ -18,10 +18,10 @@ use alacritty_terminal::{
 /// Histórico padrão mantido acima do viewport, alinhado a `capture-pane -S -200`.
 pub const DEFAULT_SCROLLBACK: usize = 200;
 
-/// Limite de marcas combinantes por célula e no viewport ativo para impedir crescimento
-/// ilimitado de `zerowidth` na grade em memória.
+/// Limite de marcas combinantes por célula e em toda a grade retida (scrollback + viewport)
+/// para impedir crescimento ilimitado de `zerowidth` em memória.
 const MAX_ZEROWIDTH_PER_CELL: usize = 32;
-const MAX_VIEWPORT_ZEROWIDTH: usize = 8_192;
+const MAX_GRID_ZEROWIDTH: usize = 16_384;
 
 const ATTR_BOLD: u8 = 1 << 0;
 const ATTR_DIM: u8 = 1 << 1;
@@ -200,7 +200,9 @@ impl ShadowScreen {
         } else {
             false
         };
-        let budget_exceeded = bytes.iter().any(|&b| b >= 0x80) && exceeds_zerowidth_budget(&self.term);
+        // Verifica também em ASCII puro quando aparece `b` (`CSI Ps b` / `REP` pode repetir a marca combinante anterior).
+        let budget_exceeded = bytes.iter().any(|&b| b >= 0x80 || b == b'b')
+            && exceeds_zerowidth_budget(&self.term);
         self.revision = self.revision.saturating_add(1);
         FeedOutcome {
             changed: true,
@@ -375,17 +377,18 @@ pub fn unescape_tmux_output(raw: &[u8]) -> Vec<u8> {
 fn exceeds_zerowidth_budget(term: &Term<VoidListener>) -> bool {
     let grid = term.grid();
     let cols = grid.columns();
-    let screen_lines = grid.screen_lines();
+    let history = grid.history_size() as i32;
+    let screen_lines = grid.screen_lines() as i32;
     let mut total = 0usize;
-    for row_idx in 0..screen_lines {
-        let row = &grid[Line(row_idx as i32)];
+    for row_idx in -history..screen_lines {
+        let row = &grid[Line(row_idx)];
         for col in 0..cols {
             if let Some(extra) = row[Column(col)].zerowidth() {
                 if extra.len() > MAX_ZEROWIDTH_PER_CELL {
                     return true;
                 }
                 total = total.saturating_add(extra.len());
-                if total > MAX_VIEWPORT_ZEROWIDTH {
+                if total > MAX_GRID_ZEROWIDTH {
                     return true;
                 }
             }
@@ -664,5 +667,24 @@ mod tests {
         }
         let outcome = shadow.feed(bomb.as_bytes());
         assert!(outcome.budget_exceeded);
+
+        // Excesso que já rolou para o scrollback no mesmo `feed()` também estoura o orçamento.
+        let mut scrolled = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(scrolled.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+        let mut rolled_bomb = bomb.clone();
+        rolled_bomb.push_str("\r\nlinha1\r\nlinha2\r\nlinha3");
+        assert!(scrolled.feed(rolled_bomb.as_bytes()).budget_exceeded);
+
+        // Excesso já presente no scrollback durante `seed()` também falha o orçamento.
+        let mut seeded = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        let seed_with_history = format!("{bomb}\nlinha1\nlinha2\nlinha3");
+        assert!(!seeded.seed(10, 2, 0, 1, false, SeedModes::default(), &seed_with_history));
+
+        // `CSI Ps b` (`REP`) em chunk puramente ASCII repetindo marca combinante também é detectado.
+        let mut rep = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(rep.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+        assert!(!rep.feed("a\u{0301}".as_bytes()).budget_exceeded);
+        let rep_cmd = format!("\x1b[{}b", MAX_ZEROWIDTH_PER_CELL + 4);
+        assert!(rep.feed(rep_cmd.as_bytes()).budget_exceeded);
     }
 }
