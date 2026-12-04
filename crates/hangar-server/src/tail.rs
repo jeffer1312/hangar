@@ -357,13 +357,15 @@ struct WatchersInner {
 
 #[derive(Default)]
 struct SubsState {
+    /// Indexado pelo caminho canonicalizado da pasta física: garante um único `watch`/`unwatch`
+    /// por inode mesmo quando contas ligadas por symlink assinam a mesma pasta.
     dirs: HashMap<PathBuf, DirWatch>,
-    /// Caminho canonicalizado → chaves originais em `dirs` (cobre symlinks e `/private/var` no macOS).
-    canon: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Caminho original (possivelmente symlink) → chave canônica em `dirs`, para `unsubscribe`
+    /// encontrar a entrada mesmo se o diretório/symlink já tiver sido removido do disco.
+    aliases: HashMap<PathBuf, PathBuf>,
 }
 
 struct DirWatch {
-    canon: Option<PathBuf>,
     subs: Vec<(OsString, Weak<Notify>)>,
 }
 
@@ -384,25 +386,22 @@ impl SubsState {
             notify_matching(d, name);
             return;
         }
-        if let Some(keys) = self.canon.get(parent) {
-            for key in keys {
-                if let Some(d) = self.dirs.get(key) {
-                    notify_matching(d, name);
-                }
-            }
+        if let Some(canon) = self.aliases.get(parent)
+            && let Some(d) = self.dirs.get(canon)
+        {
+            notify_matching(d, name);
+            return;
+        }
+        if let Ok(canon) = std::fs::canonicalize(parent)
+            && let Some(d) = self.dirs.get(&canon)
+        {
+            notify_matching(d, name);
         }
     }
 
-    fn remove_dir(&mut self, dir: &Path) {
-        if let Some(entry) = self.dirs.remove(dir)
-            && let Some(canon) = entry.canon
-            && let Some(keys) = self.canon.get_mut(&canon)
-        {
-            keys.retain(|k| k != dir);
-            if keys.is_empty() {
-                self.canon.remove(&canon);
-            }
-        }
+    fn remove_dir(&mut self, canon: &Path) {
+        self.dirs.remove(canon);
+        self.aliases.retain(|_, target| target != canon);
     }
 
     /// Remove assinantes cujos `Weak<Notify>` já caíram e devolve as pastas que ficaram vazias.
@@ -419,6 +418,10 @@ impl SubsState {
         }
         empty
     }
+}
+
+fn canonical_dir(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 fn notify_matching(d: &DirWatch, name: &std::ffi::OsStr) {
@@ -441,6 +444,7 @@ impl Watchers {
     /// que não armou; quem chama relê no relógio e tenta de novo.
     pub fn subscribe(&self, file: &Path, wake: &Arc<Notify>) -> bool {
         let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else { return false };
+        let canon = canonical_dir(dir);
         let mut watcher_guard = lock_unpoison(&self.0.watcher);
         let dead_dirs = lock_unpoison(&self.0.subs).prune_dead();
         if let Some(w) = watcher_guard.as_mut() {
@@ -448,7 +452,7 @@ impl Watchers {
                 let _ = w.unwatch(&dead);
             }
         }
-        let already_watched = lock_unpoison(&self.0.subs).dirs.contains_key(dir);
+        let already_watched = lock_unpoison(&self.0.subs).dirs.contains_key(&canon);
         if !already_watched {
             if watcher_guard.is_none() {
                 let shared = Arc::downgrade(&self.0.subs);
@@ -483,24 +487,21 @@ impl Watchers {
                 }
             }
             let Some(w) = watcher_guard.as_mut() else { return false };
-            if w.watch(dir, RecursiveMode::NonRecursive).is_err() {
+            if w.watch(&canon, RecursiveMode::NonRecursive).is_err() {
                 let empty = lock_unpoison(&self.0.subs).dirs.is_empty();
                 let dropped = empty.then(|| watcher_guard.take()).flatten();
                 drop(watcher_guard);
                 drop(dropped);
                 return false;
             }
-            let canon = std::fs::canonicalize(dir).ok().filter(|c| c != dir);
-            let mut state = lock_unpoison(&self.0.subs);
-            if let Some(c) = &canon {
-                state.canon.entry(c.clone()).or_default().push(dir.to_path_buf());
-            }
-            state.dirs.insert(dir.to_path_buf(), DirWatch { canon, subs: Vec::new() });
         }
         let mut state = lock_unpoison(&self.0.subs);
-        let d = state.dirs.get_mut(dir).expect("inserido acima");
-        d.subs.retain(|(_, w)| w.strong_count() > 0);
-        d.subs.push((name.to_os_string(), Arc::downgrade(wake)));
+        if dir != canon {
+            state.aliases.insert(dir.to_path_buf(), canon.clone());
+        }
+        let entry = state.dirs.entry(canon).or_insert_with(|| DirWatch { subs: Vec::new() });
+        entry.subs.retain(|(_, w)| w.strong_count() > 0);
+        entry.subs.push((name.to_os_string(), Arc::downgrade(wake)));
         true
     }
 
@@ -509,12 +510,13 @@ impl Watchers {
         let mut watcher_guard = lock_unpoison(&self.0.watcher);
         let (unwatch_dirs, all_empty) = {
             let mut state = lock_unpoison(&self.0.subs);
+            let key = state.aliases.get(dir).cloned().unwrap_or_else(|| canonical_dir(dir));
             let mut to_unwatch = Vec::new();
-            if let Some(d) = state.dirs.get_mut(dir) {
+            if let Some(d) = state.dirs.get_mut(&key) {
                 d.subs.retain(|(_, w)| w.strong_count() > 0 && !std::ptr::eq(w.as_ptr(), Arc::as_ptr(wake)));
                 if d.subs.is_empty() {
-                    state.remove_dir(dir);
-                    to_unwatch.push(dir.to_path_buf());
+                    state.remove_dir(&key);
+                    to_unwatch.push(key);
                 }
             }
             to_unwatch.extend(state.prune_dead());
@@ -1067,6 +1069,47 @@ mod tests {
         assert!(watchers.has_watcher());
         write(&file_a, 1..2, "");
         tokio::time::timeout(Duration::from_secs(2), wake_a.notified()).await.expect("watcher recriado entrega escrita");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shared_watcher_deduplicates_canonical_and_symlink_dir_and_keeps_survivor_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        let link_dir = dir.path().join("link");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+        let file_a = real_dir.join("a.jsonl");
+        let file_b_via_link = link_dir.join("b.jsonl");
+        let file_b_real = real_dir.join("b.jsonl");
+        write(&file_a, 0..1, "");
+        write(&file_b_real, 0..1, "");
+
+        let watchers = Watchers::default();
+        let wake_a = Arc::new(Notify::new());
+        let wake_b = Arc::new(Notify::new());
+        assert!(watchers.subscribe(&file_a, &wake_a));
+        assert!(watchers.subscribe(&file_b_via_link, &wake_b));
+        assert_eq!(watchers.watched_dir_count(), 1, "mesma pasta física via caminho real e symlink usa um único watch");
+
+        while tokio::time::timeout(Duration::from_millis(200), wake_a.notified()).await.is_ok() {}
+        while tokio::time::timeout(Duration::from_millis(200), wake_b.notified()).await.is_ok() {}
+
+        // Escrita via caminho real acorda quem assinou pelo symlink.
+        write(&file_b_real, 1..2, "");
+        tokio::time::timeout(Duration::from_secs(2), wake_b.notified()).await.expect("assinante via symlink acorda");
+
+        // Sair o assinante do caminho real NÃO dá unwatch na pasta física enquanto o do symlink vive.
+        watchers.unsubscribe(&file_a, &wake_a);
+        assert_eq!(watchers.watched_dir_count(), 1);
+        write(&file_b_real, 2..3, "");
+        tokio::time::timeout(Duration::from_secs(2), wake_b.notified()).await.expect("assinante via symlink continua vivo após saída do outro");
+
+        // Mesmo se o symlink for removido antes do unsubscribe, a limpeza acha a entrada e solta o watcher.
+        std::fs::remove_file(&link_dir).unwrap();
+        watchers.unsubscribe(&file_b_via_link, &wake_b);
+        assert_eq!(watchers.watched_dir_count(), 0);
+        assert!(!watchers.has_watcher());
     }
 
     #[test]

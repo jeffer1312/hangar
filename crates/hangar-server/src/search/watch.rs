@@ -62,6 +62,7 @@ impl Drop for Producer {
         }
         if let Some(thread) = self.thread.take() { let _ = thread.join(); }
         stopping.store(false, Ordering::Release);
+        self.index.clear_readers();
     }
 }
 

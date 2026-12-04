@@ -407,70 +407,69 @@ fn maybe_user_line(provider: Provider, text: &str) -> bool {
 /// Até onde se volta procurando o começo do turno para as notas; turno maior que isso fica sem nota.
 const TURN_SEED_MAX: u64 = 4 * 1024 * 1024;
 
-/// Começo da linha do último `turn_duration` antes de `before`; sem ele, o começo do arquivo (se coube) ou o
-/// próprio `before`. As notas só contam a partir de um começo de turno, e a janela da cauda não cobre um turno longo.
-/// Lê de trás para frente em blocos que crescem; achar o texto num resultado de ferramenta só faz semear mais.
-pub fn turn_seed_start(path: &Path, before: u64) -> u64 {
-    let failed = |e: io::Error| {
-        if hangar_core::warn_limit::allow(None, "transcript_notice_seed") {
-            tracing::warn!(code = "transcript_notice_seed", path = %path.display(), "notas: começo do turno ilegível; somas podem sair incompletas: {e}");
-        }
-        before
-    };
-    let mut f = match File::open(path) {
-        Ok(f) => f,
-        Err(e) => return failed(e),
-    };
+fn find_seed_start(path: &Path, before: u64, needle: &[u8], matches_line: impl Fn(&Value) -> bool) -> io::Result<u64> {
+    if before == 0 { return Ok(0); }
+    let mut f = File::open(path)?;
     let mut window = 64 * 1024;
     loop {
         let from = before.saturating_sub(window);
         let mut buf = Vec::new();
-        if let Err(e) = f.seek(SeekFrom::Start(from)).and_then(|_| (&mut f).take(before - from).read_to_end(&mut buf)) {
-            return failed(e);
-        }
-        if let Some(hit) = memchr::memmem::rfind(&buf, b"\"turn_duration\"") {
-            match buf[..hit].iter().rposition(|&b| b == b'\n') {
-                Some(nl) => return from + nl as u64 + 1,
-                None if from == 0 => return 0,
-                // A linha começa antes do bloco: cresce, nunca devolve o meio dela.
-                None => {}
+        f.seek(SeekFrom::Start(from))?;
+        (&mut f).take(before - from).read_to_end(&mut buf)?;
+        let mut search_end = buf.len();
+        let mut cut_at_start = false;
+        while let Some(hit) = memchr::memmem::rfind(&buf[..search_end], needle) {
+            let line_start = match buf[..hit].iter().rposition(|&b| b == b'\n') {
+                Some(nl) => nl + 1,
+                None if from == 0 => 0,
+                // A linha começa antes do bloco: cresce, nunca devolve o meio dela nem valida linha cortada.
+                None => {
+                    cut_at_start = true;
+                    break;
+                }
+            };
+            let line_end = buf[hit..].iter().position(|&b| b == b'\n').map_or(buf.len(), |i| hit + i);
+            let line = String::from_utf8_lossy(&buf[line_start..line_end]);
+            if let Some(value) = pyjson::loads_lossless(strip(&line))
+                && matches_line(&value)
+            {
+                return Ok(from + line_start as u64);
             }
-        } else if from == 0 {
-            return 0;
+            if line_start == 0 {
+                break;
+            }
+            search_end = line_start - 1;
+        }
+        if !cut_at_start && from == 0 {
+            return Ok(0);
         }
         if window >= TURN_SEED_MAX {
-            return before;
+            return Ok(before);
         }
         window = (window * 4).min(TURN_SEED_MAX);
     }
 }
 
+/// Começo da linha do último `turn_duration` antes de `before`; sem ele, o começo do arquivo (se coube) ou o
+/// próprio `before`. As notas só contam a partir de um começo de turno, e a janela da cauda não cobre um turno longo.
+/// Valida a linha JSON para ignorar o literal citado dentro de `tool_result` ou texto de código.
+pub fn turn_seed_start(path: &Path, before: u64) -> u64 {
+    match find_seed_start(path, before, b"\"turn_duration\"", |v| v["type"] == "system" && v["subtype"] == "turn_duration") {
+        Ok(pos) => pos,
+        Err(e) => {
+            if hangar_core::warn_limit::allow(None, "transcript_notice_seed") {
+                tracing::warn!(code = "transcript_notice_seed", path = %path.display(), "notas: começo do turno ilegível; somas podem sair incompletas: {e}");
+            }
+            before
+        }
+    }
+}
+
 /// Começo da linha do último `PLANNER_RESPONSE` antes de `before`, para semear as chamadas pendentes
 /// do Antigravity quando a leitura começa no meio de resultados (`GENERIC`) em paralelo.
+/// Valida a linha JSON para ignorar o literal citado dentro de `tool_result` ou logs.
 pub fn agy_seed_start(path: &Path, before: u64) -> u64 {
-    if before == 0 { return 0; }
-    let Ok(mut f) = File::open(path) else { return before };
-    let mut window = 64 * 1024;
-    loop {
-        let from = before.saturating_sub(window);
-        let mut buf = Vec::new();
-        if f.seek(SeekFrom::Start(from)).and_then(|_| (&mut f).take(before - from).read_to_end(&mut buf)).is_err() {
-            return before;
-        }
-        if let Some(hit) = memchr::memmem::rfind(&buf, b"\"PLANNER_RESPONSE\"") {
-            match buf[..hit].iter().rposition(|&b| b == b'\n') {
-                Some(nl) => return from + nl as u64 + 1,
-                None if from == 0 => return 0,
-                None => {}
-            }
-        } else if from == 0 {
-            return 0;
-        }
-        if window >= TURN_SEED_MAX {
-            return before;
-        }
-        window = (window * 4).min(TURN_SEED_MAX);
-    }
+    find_seed_start(path, before, b"\"PLANNER_RESPONSE\"", |v| v["type"] == "PLANNER_RESPONSE").unwrap_or(before)
 }
 
 fn seed_agy(path: &Path, agy: &mut super::AgyStream, from: u64, to: u64) {
@@ -614,10 +613,33 @@ thread_local! {
     static TEST_PARSED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn is_dedup_id(id: &str) -> bool {
+    id.starts_with("held:") || id.starts_with("delivery:") || id.starts_with("repl-eval:")
+}
+
+/// Verifica se alguma fronteira de `chunks` (armazenados do mais novo para o mais antigo) tem estado
+/// cross-bloco que exige `parse_from` contínuo a partir de `loaded_from`.
+fn chunks_need_reparse_rev(chunks_rev: &[Chunk]) -> bool {
+    let mut running_rewrite_max = 0.0f64;
+    for (idx, chunk) in chunks_rev.iter().rev().enumerate() {
+        if idx > 0
+            && ((running_rewrite_max > 0.0 && chunk.rewrite_min_ts.is_some_and(|min_ts| min_ts <= running_rewrite_max))
+                || chunk.notice_unsynced_at_start)
+        {
+            return true;
+        }
+        if chunk.rewrite_max > running_rewrite_max {
+            running_rewrite_max = chunk.rewrite_max;
+        }
+    }
+    false
+}
+
 /// Lê de trás para frente em blocos disjuntos `[off_k, off_{k-1})`, sem reler nem reparsear os
 /// trechos finais já processados quando a janela precisa crescer. Em casos raros de estado que
 /// atravessa a fronteira (ex.: `--resume` regravado sobre a fronteira ou turno > 4 MiB sem
-/// `turn_duration` com `notices`), recorre ao `parse_from` na faixa final já determinada.
+/// `turn_duration` com `notices`), recorre ao `parse_from` na faixa atual e continua expandindo se
+/// os descartes reduzirem a contagem abaixo de `target_count`.
 fn read_incremental_tail(
     req: &HistoryRequest,
     max_window: u64,
@@ -641,33 +663,48 @@ fn read_incremental_tail(
     let mut loaded_from = size;
     let mut cursor_to: Option<u64> = None;
     let mut chunks: Vec<Chunk> = Vec::new();
-    let mut seen_held: HashSet<String> = HashSet::new();
+    let mut seen_dedup: HashSet<String> = HashSet::new();
     let mut counted = 0usize;
+    let mut start_ts_cache: Option<f64> = None;
+    let mut get_start_ts = |from: u64| -> f64 {
+        if from > 0 && req.queue.is_some() {
+            *start_ts_cache.get_or_insert_with(|| transcript_start_ts(&req.jsonl))
+        } else {
+            0.0
+        }
+    };
     loop {
         let off = tail_offset_in(&mut probe, size, window)?;
         if off < loaded_from || (cursor_to.is_none() && (off == 0 || window >= max_window)) {
             let chunk = parse_range(req, off, cursor_to, notices)?;
             for item in &chunk.items {
-                let id = &item.ev.id;
-                if (id.starts_with("held:") || id.starts_with("delivery:")) && !seen_held.insert(id.clone()) {
+                if is_dedup_id(&item.ev.id) && !seen_dedup.insert(item.ev.id.clone()) {
                     continue;
                 }
                 if count_event(&item.ev) {
                     counted += 1;
                 }
             }
-            if let Some((pi, _, _, _)) = &chunk.pi_tail
-                && pi.has_pending()
-            {
-                // Conta otimistamente 1 mensagem pendente na borda; o dedup/filtro final ajusta na montagem.
-                counted += 1;
-            }
             loaded_from = off;
             cursor_to = Some(off);
             chunks.push(chunk);
         }
-        if off == 0 || counted >= target_count || window >= max_window {
+        if off == 0 || window >= max_window {
             break;
+        }
+        if counted >= target_count {
+            if chunks_need_reparse_rev(&chunks) {
+                let start_ts = get_start_ts(loaded_from);
+                let parsed = parse_from(req, loaded_from, start_ts, notices)?;
+                let real_count = parsed.items.iter().filter(|(_, _, _, ev)| count_event(ev)).count();
+                if real_count >= target_count {
+                    return Ok(parsed);
+                }
+                // `--resume` descartou linhas regravadas: atualiza a densidade e segue expandindo.
+                counted = real_count;
+            } else {
+                break;
+            }
         }
         if fixed_8x {
             window = window.saturating_mul(8).min(max_window);
@@ -680,29 +717,14 @@ fn read_incremental_tail(
             window = guess.clamp(window.saturating_mul(4), window.saturating_mul(grow)).min(max_window);
         }
     }
-    let start_ts = if loaded_from > 0 && req.queue.is_some() { transcript_start_ts(&req.jsonl) } else { 0.0 };
+    let start_ts = get_start_ts(loaded_from);
     if chunks.is_empty() {
         return Ok(Parsed { items: Vec::new(), committed: HashMap::new(), prev_ts: 0.0, start_ts });
     }
-    chunks.reverse();
-    let mut running_rewrite_max = 0.0f64;
-    let mut needs_full_reparse = false;
-    for (idx, chunk) in chunks.iter().enumerate() {
-        if idx > 0 {
-            if (running_rewrite_max > 0.0 && chunk.rewrite_min_ts.is_some_and(|min_ts| min_ts <= running_rewrite_max))
-                || chunk.notice_unsynced_at_start
-            {
-                needs_full_reparse = true;
-                break;
-            }
-        }
-        if chunk.rewrite_max > running_rewrite_max {
-            running_rewrite_max = chunk.rewrite_max;
-        }
-    }
-    if needs_full_reparse {
+    if chunks_need_reparse_rev(&chunks) {
         return parse_from(req, loaded_from, start_ts, notices);
     }
+    chunks.reverse();
     Ok(assemble_chunks(chunks, start_ts))
 }
 
@@ -713,17 +735,16 @@ fn assemble_chunks(chunks: Vec<Chunk>, start_ts: f64) -> Parsed {
     let mut pending_pi: Option<(super::PiStream, f64, bool, u64)> = None;
 
     for mut chunk in chunks {
-        if let Some((mut pi, tail_ts, tail_needs_carry, tail_order)) = pending_pi.take() {
+        if let Some((at, hook_val)) = chunk.pi_head.take()
+            && let Some((mut pi, tail_ts, tail_needs_carry, tail_order)) = pending_pi.take()
+        {
             let eff_ts = if tail_needs_carry { p.prev_ts } else { tail_ts };
-            let (mut flushed, flush_at) = match chunk.pi_head.take() {
-                Some((at, Some(hook_val))) => (pi.feed(&hook_val), Some(at)),
-                Some((at, None)) => (pi.flush(), Some(at)),
-                None => (pi.flush(), None),
+            let mut flushed = match hook_val {
+                Some(hook_val) => pi.feed(&hook_val),
+                None => pi.flush(),
             };
-            if let Some(at) = flush_at {
-                for ev in &mut flushed {
-                    ev.offset.get_or_insert(at);
-                }
+            for ev in &mut flushed {
+                ev.offset.get_or_insert(at);
             }
             absorb(&mut p, eff_ts, tail_order, flushed, &mut held_ids);
         }
@@ -741,7 +762,9 @@ fn assemble_chunks(chunks: Vec<Chunk>, start_ts: f64) -> Parsed {
         if chunk.final_notices.is_some() {
             final_notices = chunk.final_notices;
         }
-        pending_pi = chunk.pi_tail;
+        if chunk.pi_tail.is_some() {
+            pending_pi = chunk.pi_tail;
+        }
     }
 
     if let Some((mut pi, tail_ts, tail_needs_carry, tail_order)) = pending_pi.take() {
@@ -915,9 +938,9 @@ fn absorb(p: &mut Parsed, ts: f64, order: u64, evs: Vec<ChatEvent>, held_ids: &m
 }
 
 fn absorb_one(p: &mut Parsed, ts: f64, order: u64, ev: ChatEvent, held_ids: &mut HashSet<String>) {
-    // Cada reenvio de um prompt barrado repete o id "held:", e anexo e `remove` da mesma entrega
-    // repetem o "delivery:"; a lista leva um só.
-    if (ev.id.starts_with("held:") || ev.id.starts_with("delivery:")) && !held_ids.insert(ev.id.clone()) {
+    // Cada reenvio de um prompt barrado repete o id "held:", anexo e `remove` repetem "delivery:",
+    // e entregas repetidas do Code Mode repetem "repl-eval:": a lista leva um só.
+    if is_dedup_id(&ev.id) && !held_ids.insert(ev.id.clone()) {
         return;
     }
     let ets = ev.ts.filter(|t| *t != 0.0).unwrap_or(ts);
@@ -1380,5 +1403,51 @@ mod tests {
             let got = merged_history(&HistoryRequest { provider: Provider::Pi, jsonl: jsonl.clone(), queue: None, limit: Some(10), tail_window: window }).unwrap();
             assert_eq!(got, expected, "window={window}");
         }
+    }
+
+    #[test]
+    fn incremental_tail_keeps_expanding_when_resume_rewrite_reduces_count_below_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("resume_expand.jsonl");
+        let mut content = String::new();
+        // 4 mensagens antigas antes de um bloco de filler.
+        for i in 0..4 {
+            content.push_str(&format!(
+                "{{\"type\":\"user\",\"uuid\":\"old{i}\",\"timestamp\":\"2026-01-01T00:00:0{i}Z\",\"message\":{{\"role\":\"user\",\"content\":\"antiga {i}\"}}}}\n"
+            ));
+        }
+        for _ in 0..20 {
+            content.push_str("{\"type\":\"progress\",\"pad\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}\n");
+        }
+        // Mensagem recente + 3 reescritas com timestamp antigo (passam no filtro isolado do bloco final,
+        // mas são descartadas quando o bloco anterior entra).
+        content.push_str("{\"type\":\"user\",\"uuid\":\"mid\",\"timestamp\":\"2026-01-01T00:05:00Z\",\"message\":{\"role\":\"user\",\"content\":\"meio\"}}\n");
+        for _ in 0..10 {
+            content.push_str("{\"type\":\"progress\",\"pad\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\"}\n");
+        }
+        for i in 0..3 {
+            content.push_str(&format!(
+                "{{\"type\":\"user\",\"uuid\":\"dup{i}\",\"timestamp\":\"2026-01-01T00:00:0{i}Z\",\"message\":{{\"role\":\"user\",\"content\":\"antiga {i}\"}}}}\n"
+            ));
+        }
+        content.push_str("{\"type\":\"assistant\",\"uuid\":\"fin\",\"timestamp\":\"2026-01-01T00:06:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"final\"}]}}\n");
+        std::fs::write(&jsonl, &content).unwrap();
+
+        let got = merged_history(&HistoryRequest { provider: Provider::Claude, jsonl: jsonl.clone(), queue: None, limit: Some(5), tail_window: 300 }).unwrap();
+        let expected = merged_history(&HistoryRequest { provider: Provider::Claude, jsonl, queue: None, limit: Some(5), tail_window: u64::MAX }).unwrap();
+        assert_eq!(got.len(), 5, "não deve parar com menos que limit após descartar reescritas");
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn seed_start_ignores_quoted_marker_literals_in_tool_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("agy_quote.jsonl");
+        let real_planner = "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"CommandLine\":\"echo 1\"}}]}\n";
+        let fake_mention = "{\"step_index\":2,\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"encontrei \\\"PLANNER_RESPONSE\\\" no codigo\"}\n";
+        let after = "{\"step_index\":3,\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":\"fim\"}\n";
+        std::fs::write(&jsonl, format!("{real_planner}{fake_mention}{after}")).unwrap();
+        let before = (real_planner.len() + fake_mention.len()) as u64;
+        assert_eq!(super::agy_seed_start(&jsonl, before), 0, "deve ignorar o literal citado em GENERIC e achar o PLANNER_RESPONSE real");
     }
 }

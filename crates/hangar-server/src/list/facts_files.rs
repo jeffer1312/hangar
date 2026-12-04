@@ -445,6 +445,16 @@ impl SharedHookStates {
         let mut states = HookStates::default();
         states.refresh_markers(dirs);
         let marker = states.get_state(Some(sid), |_| false);
+        // Poda chaves antigas caso o conjunto de pastas de conta mude ao longo da vida do servidor.
+        if guard.len() >= 16 {
+            let stale_after = std::time::Duration::from_secs(60);
+            guard.retain(|_, cached| cached.refreshed_at.elapsed() < stale_after);
+            if guard.len() >= 16
+                && let Some(oldest) = guard.iter().min_by_key(|(_, cached)| cached.refreshed_at).map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest);
+            }
+        }
         guard.insert(dirs.to_vec(), CachedMarkers {
             states,
             refreshed_at: std::time::Instant::now(),

@@ -112,17 +112,18 @@ async fn run(st: Arc<AppState>) {
         }
         let mut observer = st.hub.observe();
         let mut sub: Option<InternalSubscription> = None;
+        let mut error_since: Option<Instant> = None;
         let mut tracker = TurnTracker::new();
         let mut live: Option<Vec<(String, Option<String>)>> = None;
         let mut next_recheck = Instant::now() + RECHECK;
         let initial = observer.rows_and_update();
-        process_rows(&st, &engine, &mut tracker, &mut live, &mut sub, initial);
+        process_rows(&st, &engine, &mut tracker, &mut live, &mut sub, &mut error_since, initial);
         loop {
             tokio::select! {
                 changed = observer.changed() => {
                     if changed.is_err() { return; }
                     let rows = observer.rows_and_update();
-                    process_rows(&st, &engine, &mut tracker, &mut live, &mut sub, rows);
+                    process_rows(&st, &engine, &mut tracker, &mut live, &mut sub, &mut error_since, rows);
                 }
                 () = tokio::time::sleep_until(next_recheck) => {
                     next_recheck = Instant::now() + RECHECK;
@@ -133,8 +134,9 @@ async fn run(st: Arc<AppState>) {
                         break;
                     }
                     // Produtor preso em erro durante todo o intervalo sem cliente: solta a assinatura para evitar laço ocioso.
-                    if sub.is_some() && observer.rows().is_none() {
+                    if sub.is_some() && error_since.is_some_and(|since| since.elapsed() >= RECHECK) {
                         sub = None;
+                        error_since = None;
                     }
                 }
             }
@@ -148,9 +150,16 @@ fn process_rows(
     tracker: &mut TurnTracker,
     live: &mut Option<Vec<(String, Option<String>)>>,
     sub: &mut Option<InternalSubscription>,
+    error_since: &mut Option<Instant>,
     rows: Option<Arc<Vec<SessionRow>>>,
 ) {
-    let Some(rows) = rows else { return };
+    let Some(rows) = rows else {
+        if sub.is_some() {
+            error_since.get_or_insert_with(Instant::now);
+        }
+        return;
+    };
+    *error_since = None;
     let turn = turn_rows(&rows);
     prune(engine, &turn, live);
     let any_working = should_hold_subscription(&turn);

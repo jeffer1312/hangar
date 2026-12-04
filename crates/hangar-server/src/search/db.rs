@@ -116,9 +116,11 @@ fn migrate_v4_to_v5(conn: &mut Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Conexão read-only reutilizável pelo pool de leitura, em WAL + `busy_timeout` + `query_only`.
+/// Conexão de leitura reutilizável pelo pool: abre sem `CREATE` mas em modo `READ_WRITE` para o
+/// SQLite conseguir criar `-shm` e concluir recovery de `-wal` pendente (que `SQLITE_OPEN_READ_ONLY`
+/// recusa após shutdown limpo ou crash), mantendo `query_only = true` contra escrita acidental.
 pub(super) fn open_readonly(path: &Path) -> rusqlite::Result<Connection> {
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_secs(10))?;
     conn.pragma_update(None, "query_only", true)?;

@@ -169,6 +169,12 @@ impl std::ops::Deref for ReaderGuard<'_> {
     }
 }
 
+impl std::ops::DerefMut for ReaderGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("conexão presente enquanto guard vive")
+    }
+}
+
 impl Drop for ReaderGuard<'_> {
     fn drop(&mut self) {
         let Some(conn) = self.conn.take() else { return };
@@ -405,7 +411,7 @@ impl Index {
         Ok(conn)
     }
 
-    fn clear_readers(&self) {
+    pub(super) fn clear_readers(&self) {
         let dropped = {
             let mut pool = self.inner.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             pool.generation = pool.generation.wrapping_add(1);
@@ -519,16 +525,18 @@ impl Index {
                 *known.borrow_mut().entry(cwd.to_owned()).or_insert_with(|| crate::archive_list::inside_root(root, cwd))));
             let mut batch: Vec<Candidate> = Vec::new();
             if long.is_empty() {
-                // Só termos curtos: o FTS trigrama não indexa < 3 chars. Varre `msg` sem JOIN e sem
-                // alocar colunas de `files` nas linhas que não casam; busca as colunas completas só nos hits.
-                let internal_files: HashSet<i64> = conn.prepare_cached("SELECT id FROM files WHERE internal = 1")?
+                // Só termos curtos: o FTS trigrama não indexa < 3 chars. Uma transação DEFERRED
+                // fixa um snapshot WAL único para evitar que um arquivo marcado `internal = 1` entre
+                // consultas vaze na busca; varre `msg` sem JOIN e busca colunas completas só nos hits.
+                let tx = conn.transaction()?;
+                let internal_files: HashSet<i64> = tx.prepare_cached("SELECT id FROM files WHERE internal = 1")?
                     .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
                 let allowed_files: Option<HashSet<i64>> = match root {
                     None => None,
                     Some(root) => {
                         let mut cwd_ok: HashMap<String, bool> = HashMap::new();
                         let mut allowed = HashSet::new();
-                        let mut stmt = conn.prepare_cached("SELECT id, cwd FROM files WHERE COALESCE(internal, 0) = 0")?;
+                        let mut stmt = tx.prepare_cached("SELECT id, cwd FROM files WHERE COALESCE(internal, 0) = 0")?;
                         let mut rows = stmt.query([])?;
                         while let Some(row) = rows.next()? {
                             let id: i64 = row.get(0)?;
@@ -543,7 +551,7 @@ impl Index {
                 };
                 let mut matched_ids = Vec::new();
                 {
-                    let mut stmt = conn.prepare_cached("SELECT id, file_id, text FROM msg ORDER BY id DESC")?;
+                    let mut stmt = tx.prepare_cached("SELECT id, file_id, text FROM msg ORDER BY id DESC")?;
                     let mut rows = stmt.query([])?;
                     let mut examined = 0;
                     while let Some(row) = rows.next()? {
@@ -560,14 +568,16 @@ impl Index {
                     }
                 }
                 if !matched_ids.is_empty() {
-                    let mut fetch = conn.prepare_cached(&format!(
-                        "SELECT {CANDIDATE_COLUMNS} FROM msg m JOIN files f ON f.id = m.file_id WHERE m.id = ?1"))?;
+                    let mut fetch = tx.prepare_cached(&format!(
+                        "SELECT {CANDIDATE_COLUMNS} FROM msg m JOIN files f ON f.id = m.file_id \
+                         WHERE m.id = ?1 AND COALESCE(f.internal, 0) = 0"))?;
                     for id in matched_ids {
                         if let Some(c) = fetch.query_row([id], Candidate::from_row).optional()? {
                             batch.push(c);
                         }
                     }
                 }
+                tx.finish()?;
             } else {
                 let query = long.iter().map(|t| format!("\"{}\"", t.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND ");
                 // Cada lote sai do FTS em rowid decrescente e para no LIMIT, como no Python. O convidado pagina
@@ -615,7 +625,9 @@ impl Index {
             // Caminho exato primeiro (índice UNIQUE em `path`); se passar por symlink da conta,
             // cai no índice `files_file_name` (basename) e confere pelo caminho real.
             let mut by_path = conn.prepare_cached("SELECT id FROM files WHERE path = ?1 AND COALESCE(internal, 0) = 0")?;
-            let mut by_name = conn.prepare_cached("SELECT id, path FROM files WHERE file_name = ?1 AND COALESCE(internal, 0) = 0")?;
+            // Banco v4 aberto antes do `open_now()` migrar ainda não tem `file_name`: cai no sufixo de `path`.
+            let mut by_name = conn.prepare_cached("SELECT id, path FROM files WHERE file_name = ?1 AND COALESCE(internal, 0) = 0")
+                .or_else(|_| conn.prepare_cached("SELECT id, path FROM files WHERE COALESCE(internal, 0) = 0 AND substr(path, -length(?1)) = ?1"))?;
             let mut last = conn.prepare_cached(&format!(
                 "SELECT {CANDIDATE_COLUMNS} FROM msg m JOIN files f ON f.id = m.file_id WHERE m.file_id = ?1 ORDER BY m.id DESC LIMIT 1"))?;
             let mut out = Vec::new();
