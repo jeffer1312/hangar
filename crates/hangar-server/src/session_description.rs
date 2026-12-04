@@ -292,7 +292,7 @@ fn parse_auto_reply(output: &str) -> Option<(bool, String)> {
     // A frase vem depois do veredito; sem nada depois, é a ordem invertida e vale a linha logo antes dele.
     // Assim um preâmbulo do modelo antes do veredito nunca vira a descrição.
     let raw_line = lines[at + 1..].iter().copied().find(|l| !is_standalone_verdict(l))
-        .or_else(|| at.checked_sub(1).map(|i| lines[i]))?;
+        .or_else(|| at.checked_sub(1).map(|i| lines[i]).filter(|l| !l.ends_with(':')))?;
     let stripped = strip_description_label(raw_line).trim().trim_matches(['`', '"', '\'', '*']);
     let fitted = hangar_session_open_policy::fit_description_suggestion(stripped)?;
     Some((weak, fitted))
@@ -452,6 +452,7 @@ mod tests {
         assert_eq!(parse_auto_reply("Corrige a validação fraca do login\nfraca"), Some((true, "Corrige a validação fraca do login".into())));
         assert_eq!(parse_auto_reply("Descrição sem veredito explícito"), None, "ausência de veredito nunca vira forte");
         assert_eq!(parse_auto_reply("Aqui está:\nboa\nCorrige o login do app"), Some((false, "Corrige o login do app".into())), "preâmbulo não vira descrição");
+        assert_eq!(parse_auto_reply("Aqui está:\nboa"), None, "preâmbulo sem frase não vira descrição");
         assert_eq!(parse_auto_reply("boa"), None);
         assert_eq!(parse_auto_reply(""), None);
     }
