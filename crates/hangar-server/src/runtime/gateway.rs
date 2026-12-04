@@ -323,20 +323,23 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     if let Value::Object(fields) = &mut meta { fields.insert("name".into(),json!(target.name)); fields.insert("key".into(),json!(target.key)); }
     let (claude,bridge,name,runtime) = (target.provider == "claude",policy.plugin_bridge(),target.name.clone(),tokio::runtime::Handle::current());
     let agy = target.provider == "antigravity";
-    let (program,env,stamp) = tokio::task::spawn_blocking(move||if claude {
-        let launch = super::claude_launch::prepare(&base,bridge.as_ref(),&meta,&name,runtime)?;
-        Ok((launch.program,launch.env,claude_config_stamp(meta["config_dir"].as_str().filter(|d|!d.is_empty()))))
-    } else if agy {
-        super::antigravity_launch::launch_env(&base,&meta).map(|launch|(launch.program,launch.env,None))
-    } else {
-        super::codex_launch::launch_env(&base,&dir,&meta).map(|launch|(launch.program,launch.env,None))
+    let (program,env,stamp,cwd) = tokio::task::spawn_blocking(move||{
+        let cwd = super::launch_cwd::resolve(&meta)?;
+        let (program,env,stamp) = if claude {
+            let launch = super::claude_launch::prepare(&base,bridge.as_ref(),&meta,&name,runtime)?;
+            (launch.program,launch.env,claude_config_stamp(meta["config_dir"].as_str().filter(|d|!d.is_empty())))
+        } else if agy {
+            super::antigravity_launch::launch_env(&base,&meta).map(|launch|(launch.program,launch.env,None))?
+        } else {
+            super::codex_launch::launch_env(&base,&dir,&meta).map(|launch|(launch.program,launch.env,None))?
+        };
+        Ok::<_,RuntimeError>((program,env,stamp,cwd))
     }).await.map_err(|_|failure("launch_job"))??;
     if target.provider == "codex" {
         policy.prepare_codex(env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?).await?;
     }
-    let cwd = target.metadata["cwd"].as_str().filter(|cwd|!cwd.is_empty()).ok_or_else(||failure("launch_cwd"))?;
     let spec = process::LaunchSpec { provider:process::Provider::from_str(&target.provider).ok_or_else(||failure("runtime_provider"))?,
-        key:target.key.clone(),cwd:cwd.into(),program,env:env.into_iter().collect(),sidecar_dir:sidecar_dir.to_owned() };
+        key:target.key.clone(),cwd,program,env:env.into_iter().collect(),sidecar_dir:sidecar_dir.to_owned() };
     let cano = match spawn_unregistered(&spec,stamp).await {
         Ok(cano)=>cano,
         Err(error)=>{
@@ -2959,14 +2962,14 @@ impl RuntimeRegistry {
         let prepared={
             let (env,bridge,key,dir,name,runtime)=(self.policy.codex_environment(),self.policy.plugin_bridge(),key.to_owned(),sidecar_dir.clone(),name.to_owned(),tokio::runtime::Handle::current());
             let (sid,mode,model,effort)=(binding.conversation.clone(),selected.clone(),view["model"].clone(),view["effort"].clone());
-            let cwd=target.metadata["cwd"].as_str().filter(|cwd|!cwd.is_empty()).ok_or_else(||failure("launch_cwd"))?.to_owned();
             tokio::task::spawn_blocking(move||{
                 let sidecar=Value::Object(super::codex_sidecar::load(&super::codex_sidecar::path(&dir,&name)).ok_or_else(||failure("lifecycle_sidecar_read"))?);
+                let cwd=super::launch_cwd::resolve(&sidecar)?;
                 let meta=super::claude_launch::relaunch_meta(sidecar,&sid,&mode,&model,&effort);
                 let launch=super::claude_launch::prepare(&env,bridge.as_ref(),&meta,&name,runtime)?;
                 let mut extra=serde_json::Map::new();
                 if let Ok(stamp)=super::local_policy::config_stamp(meta["config_dir"].as_str().filter(|dir|!dir.is_empty())) {extra.insert("config_marca".into(),json!(stamp));}
-                let spec=process::LaunchSpec {provider:process::Provider::Claude,key,cwd:cwd.into(),program:launch.program,env:launch.env.into_iter().collect(),sidecar_dir:dir};
+                let spec=process::LaunchSpec {provider:process::Provider::Claude,key,cwd,program:launch.program,env:launch.env.into_iter().collect(),sidecar_dir:dir};
                 process::prepare_launch(&spec,extra).map_err(|e|RuntimeError::new(e.code(),"não preparei o lançamento; origem conservada"))
             }).await.map_err(|_|failure("relaunch_recipe"))??
         };

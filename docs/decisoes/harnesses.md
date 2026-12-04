@@ -179,6 +179,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `kill-session` aceito sai à força, conferido pela identidade, como na reabertura, e o fechamento
   segue normal. Tratar a demora como falha desviava para o fechamento pelo nome, que já não acha o
   transcript: em 05/11/2026, uma conversa de 242 MB foi ao Arquivo sem o nome.
+- **Sessão sem terminal com a worktree apagada sobe na pasta de onde ela saiu.** A abertura grava
+  essa pasta em `worktree.origin` do spec e em `worktree_origin` do sidecar, e a subida e a religação
+  (`runtime/launch_cwd.rs`) a usam quando a pasta da sessão sumiu. Sem ela, a recusa é
+  `launch_cwd_missing`, definitiva. Ver
+  [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
 - **Claude com terminal segue o transcript que mudou de pasta.** `EnterWorktree` e `ExitWorktree`
   movem o `.jsonl` sem trocar a conversa. Com o arquivo do alvo ausente, a reconciliação do ator
   acha o novo pela pasta de `sessions/<pid>.json` e avisa o ator vivo; só sem esse registro a busca
@@ -1415,6 +1420,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   não viu o despacho procura no arquivo, para trás. Chamada feita dentro do script grava `content`
   vazio: o resultado sai do `toolUseResult`. Os aparelhos não sabem de Code Mode, só chamam o `REPL`
   de "Script". Ver [Code Mode](#code-mode-do-claude-code-script-entrega-e-página-20112026).
+
+## Sessão sem terminal com a worktree apagada (04/12/2026)
+
+Uma sessão Claude sem terminal aberta com `branch` nasce com a pasta da worktree como cwd. Depois do
+merge, a limpeza da PM apagou a worktree e a branch com o `git`, fora do Hangar. A sessão estava
+parada, sem processo; a mensagem seguinte não a acordou: o cano subia com `current_dir` na pasta
+apagada e voltava `cano_nao_subiu: não subiu: entity not found`, repetido a cada envio. A conversa
+continuava inteira em `projects/`, e o spec não dizia de qual repositório a worktree saiu.
+
+Medido com o Claude Code 2.1.334: `claude -p --resume <id>` aberto noutra pasta acha a conversa e
+continua gravando no arquivo original, também com a pasta original apagada. Por isso a subida usa a
+pasta de origem e não recria a worktree. Sessão aberta antes do campo não tem a origem: recebe
+`launch_cwd_missing` com o caminho, em vez do erro do sistema, e a religação não insiste.
 
 ## Continuar sozinho depois de parada passageira (27/11/2026)
 

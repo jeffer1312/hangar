@@ -478,7 +478,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         jev: request.jev.unwrap_or_else(|| facts.defaults().jev),
         code_mode, read_only: request.read_only,
         worktree: request.branch.clone().map(|branch| WorktreeSpec { branch, new_branch: request.new_branch, base: request.base.clone(), path: None,
-            fresh: request.placed && !guest }),
+            fresh: request.placed && !guest, origin: None }),
         creator: request.creator.clone(), created_at: facts.now(), conversation: None,
         name_auto: Some(name_auto), rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
         description: None, description_suggestion: None,
