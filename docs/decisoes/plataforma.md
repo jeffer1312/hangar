@@ -1956,8 +1956,9 @@ tinha a TypeSafe fixa.
   o `LLM_*` do MCP quando o primeiro não existe. Se o legado estiver ilegível, a gravação recusa em
   vez de perdê-lo. O `llm_*` do ditado continua separado, pela regra de capacidades separadas.
 - **04/12/2026: sem auxiliar gravado, a sessão ajuda; recusa da conta cai para ela.** A chave
-  gravada continua vindo primeiro: vazio com endereço do auxiliar (`jev_aux_base_url`, ou o
-  `jev_texto_base_url` de antes) usa a API; vazio sem endereço vale `session`, decidido num ponto só
+  gravada continua vindo primeiro: vazio com endereço ou chave do auxiliar (`jev_aux_*`, ou o
+  `jev_texto_*` de antes; só a chave basta ao Computer Use, que cai no CLIProxy padrão) usa a API;
+  vazio sem os dois vale `session`, decidido num ponto só
   (`jev_aux::session_helps`), que a abertura Claude, a Codex e o MCP do Computer Use leem; o desktop e
   o Expo repetem a regra para marcar o segmento, pelo endereço gravado (não o rascunho). No `objetivo`,
   a API que responde 401, 402 ou 403, ou 400 com corpo de crédito ou chave, não desiste: a chamada
@@ -1975,7 +1976,7 @@ tinha a TypeSafe fixa.
   `LLM_*`. O texto dos campos do formulário passa a sair do comando local (`jev_texto_cmd`, padrão
   `claude -p` com o Haiku); sem ele instalado, o `objetivo` para no campo e a decisão volta à
   sessão. A tela marca "A própria sessão" com o valor `session` e, desde 04/12/2026, com vazio sem
-  endereço do auxiliar, que é o que o servidor faz. Motivo: a sessão que chamou o Jev já é um modelo de texto e imagem
+  endereço nem chave do auxiliar, que é o que o servidor faz. Motivo: a sessão que chamou o Jev já é um modelo de texto e imagem
   com o contexto do trabalho, e um auxiliar por API era uma segunda conta a manter. Em 27/11/2026 a
   chave da Anthropic do auxiliar ficou sem crédito, e as sessões culpavam o Jev pelo
   `Your credit balance is too low`. Limite: sem `LLM_*`, o binário do `hangar-computer-control`

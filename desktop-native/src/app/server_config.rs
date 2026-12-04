@@ -552,8 +552,9 @@ impl ServerConfig {
         match text_of(&self.current(AUX_MODE)).trim() {
             "session" => true,
             "api" => false,
-            // O endereço gravado, não o rascunho: apagar o campo para trocar não o esconde no meio da edição.
-            _ => self.fields.get("jev_aux_base_url").and_then(|f| f.get("valor")).map_or(true, |v| text_of(v).trim().is_empty()),
+            // Endereço ou chave gravados, não o rascunho: apagar o campo para trocar não o esconde no meio da edição.
+            _ => self.fields.get("jev_aux_base_url").and_then(|f| f.get("valor")).map_or(true, |v| text_of(v).trim().is_empty())
+                && self.secret_mask("jev_aux_api_key").is_none(),
         }
     }
 
@@ -2550,6 +2551,11 @@ mod tests {
         assert!(!s.aux_by_session(), "com endereço gravado, o auxiliar vem primeiro");
         s.stage("jev_aux_base_url", json!(""));
         assert!(!s.aux_by_session(), "apagar o endereço no rascunho não esconde o campo no meio da edição");
+        let mut only_key = ServerConfig::default();
+        only_key.fields.insert(AUX_MODE.into(), json!({"valor": ""}));
+        only_key.fields.insert("jev_aux_base_url".into(), json!({"valor": ""}));
+        only_key.fields.insert("jev_aux_api_key".into(), json!({"valor": "sk-a••••wxyz", "definido": true}));
+        assert!(!only_key.aux_by_session(), "só a chave gravada também é auxiliar, como no servidor");
         s.stage(AUX_MODE, json!("session"));
         assert!(s.aux_by_session() && s.dirty(), "tocar em A própria sessão grava a escolha");
         s.stage(AUX_MODE, json!("api"));

@@ -338,6 +338,7 @@ mod tests {
         assert_eq!((saved.get("JEV_AUX_MODE"),saved.get("JEV_TEXTO_API_KEY").map(String::as_str)),(None,Some("k")),"sem escolha, o auxiliar gravado vem primeiro");
         let cleared = jev_env(true,&json!({"jev_aux_base_url":"","jev_texto_base_url":"https://h/v1"}));
         assert_eq!(cleared.get("JEV_AUX_MODE").map(String::as_str),Some("session"),"endereço do auxiliar apagado vence o de antes da migração, como na leitura");
+        assert_eq!(jev_env(true,&json!({"jev_aux_api_key":"k"})).get("JEV_AUX_MODE"),None,"só a chave gravada também é auxiliar");
         let session = jev_env(true,&json!({"jev_aux_mode":"session","jev_texto_base_url":"https://h/v1","jev_texto_api_key":"k","jev_texto_cmd":"c"}));
         assert_eq!(session,BTreeMap::from([("HANGAR_JEV".into(),"on".into()),("JEV_AUX_MODE".into(),"session".into()),("JEV_TEXTO_CMD".into(),"c".into())]),
             "ajuda pela sessão: o marcador, sem o auxiliar antigo");

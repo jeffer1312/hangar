@@ -62,8 +62,9 @@ export default function Jev() {
   const modeSupported = 'jev_aux_mode' in cfg.fields;
   // Como o servidor: `session`, ou sem escolha e sem endereço do auxiliar.
   const mode = textOf(cfg.current('jev_aux_mode')).trim();
-  // O endereço gravado, não o rascunho: apagar o campo para trocar não o esconde no meio da edição.
-  const bySession = modeSupported && (mode === 'session' || (mode !== 'api' && !textOf(cfg.fields.jev_aux_base_url?.valor).trim()));
+  // Endereço ou chave gravados, não o rascunho: apagar o campo para trocar não o esconde no meio da edição.
+  const auxSaved = !!textOf(cfg.fields.jev_aux_base_url?.valor).trim() || cfg.fields.jev_aux_api_key?.definido === true;
+  const bySession = modeSupported && (mode === 'session' || (mode !== 'api' && !auxSaved));
   const model = textOf(cfg.current('jev_aux_modelo')).trim();
   const fetchKey = `${url}\n${textOf(cfg.draft.jev_aux_api_key).trim()}`;
   const fetchValid = fetchedFor === fetchKey;
