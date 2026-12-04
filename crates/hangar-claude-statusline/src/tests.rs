@@ -112,6 +112,24 @@ fn normal_session_draws_the_same_line_as_the_old_script() {
 }
 
 #[test]
+fn context_comes_from_the_current_usage_not_from_the_percentage_of_the_compaction_window() {
+    let world = World::new();
+    let input = json!({
+        "session_id": "t3",
+        "model": {"display_name": "k3"},
+        "workspace": {"current_dir": world.path("cwd")},
+        "context_window": {
+            "total_input_tokens": 311_715, "total_output_tokens": 26, "context_window_size": 1_000_000,
+            "current_usage": {"input_tokens": 2, "cache_creation_input_tokens": 7470, "cache_read_input_tokens": 304_243, "output_tokens": 26},
+            "used_percentage": 78, "remaining_percentage": 22
+        }
+    })
+    .to_string();
+    let out = draw(&world.ctx(&[]), &input);
+    assert!(out.contains(" 312k/1M"), "{out}");
+}
+
+#[test]
 fn engine_session_hides_the_anthropic_cost_and_keeps_context_and_effort() {
     let world = World::new();
     let out = draw(&world.engine_ctx(), &payload(&world.path("cwd"), 60_000));
