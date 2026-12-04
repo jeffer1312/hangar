@@ -210,7 +210,8 @@ impl Hangar {
         let (preview, cut) = body_preview(&orq.body, PREVIEW_MAX);
         let shown = if more_open || !cut { orq.body.as_str() } else { preview.as_str() };
         let body_source = safe_markdown(&composer::citation_markdown(shown));
-        let body_view = (!orq.body.is_empty()).then(|| self.text_view(&format!("{id}#orq-body"), id, body_source, cx));
+        let body_extensions = (!orq.body.is_empty()).then(|| citation_extensions(id, cx.weak_entity()));
+        let body_view = body_extensions.as_ref().map(|ext| self.text_view_with_extensions(&format!("{id}#orq-body"), id, body_source, ext.clone(), cx));
         let question_view = orq.question.as_ref().filter(|q| !q.is_empty())
             .map(|question| self.text_view(&format!("{id}#orq-question"), id, safe_markdown(question), cx));
 
@@ -231,8 +232,8 @@ impl Hangar {
                 .when_some(orq.rejected_round, |el, round| el.child(tag(tr_shared("orq_tag_rejected", &[("round", &round.to_string())]), theme::danger())))
                 .when_some(badge, |el, badge| el.child(badge))
                 .when_some(time, |el, time| el.child(div().ml_auto().flex_shrink_0().text_color(theme::faint()).when(dropped, |el| el.opacity(FADED)).child(time))))
-            .when_some(body_view, |el, view| el.child(div().when(dropped, |el| el.opacity(FADED))
-                .child(chat_text(&view, cx).markdown_extensions(citation_extensions(id, cx.weak_entity())))))
+            .when_some(body_view.zip(body_extensions), |el, (view, extensions)| el.child(div().when(dropped, |el| el.opacity(FADED))
+                .child(chat_text(&view, cx).markdown_extensions(extensions))))
             .when(cut, |el| el.child(div().flex().when(dropped, |el| el.opacity(FADED)).child(Button::new(SharedString::from(format!("orq-more-{id}"))).ghost().xsmall()
                 .label(tr_shared(if more_open { "orq_see_less" } else { "orq_see_all" }, &[]))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(more_key.clone(), cx))))))

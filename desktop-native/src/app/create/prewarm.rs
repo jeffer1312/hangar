@@ -8,8 +8,12 @@ const DEBOUNCE: Duration = Duration::from_millis(600);
 /// O servidor solta a reserva sem renovação em 90 s.
 const RENEW: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(200);
+/// Quando a tela não está visível (ex.: bandeja ou conversa fechada), não acorda 5×/s.
+const HIDDEN_TICK: Duration = Duration::from_secs(2);
 /// Conta recusada por falta de login: confere de novo devagar, porque o login pode acontecer no terminal.
 const RECHECK: Duration = Duration::from_secs(300);
+
+enum TickNext { Stop, Fast, Slow }
 
 /// O pedido de reserva: a máquina e o corpo da criação sem nome.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,9 +119,17 @@ impl Drop for Reserve {
 
 impl NewSession {
     pub(super) fn start_prewarm(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(TICK).await;
-            if this.update(cx, |this, cx| this.prewarm_tick(cx)).is_err() { break; }
+        cx.spawn(async move |this, cx| {
+            let mut wait = TICK;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let Ok(next) = this.update(cx, |this, cx| this.prewarm_tick(cx)) else { break };
+                wait = match next {
+                    TickNext::Stop => break,
+                    TickNext::Fast => TICK,
+                    TickNext::Slow => HIDDEN_TICK,
+                };
+            }
         }).detach();
         let quit = cx.on_app_quit(|this, _| {
             let task = this.prewarm.release();
@@ -151,15 +163,21 @@ impl NewSession {
         })
     }
 
-    fn prewarm_tick(&mut self, cx: &mut Context<Self>) {
+    fn prewarm_tick(&mut self, cx: &mut Context<Self>) -> TickNext {
+        if self.prewarm.closed {
+            drop(self.prewarm.release());
+            return TickNext::Stop;
+        }
         // A criação em voo é dona da reserva: nem renova nem solta.
-        if self.creating { return; }
-        let want = if !self.prewarm_shown(cx) { None } else if !self.can_create(cx) { return } else { self.prewarm_want(cx) };
+        if self.creating { return TickNext::Fast; }
+        let shown = self.prewarm_shown(cx);
+        let want = if !shown { None } else if !self.can_create(cx) { return TickNext::Fast; } else { self.prewarm_want(cx) };
         match self.prewarm.plan.step(want, self.prewarm.born.elapsed()) {
             Step::Idle => {}
             Step::Release => drop(self.prewarm.release()),
             Step::Put => self.prewarm_put(cx),
         }
+        if shown { TickNext::Fast } else { TickNext::Slow }
     }
 
     fn prewarm_put(&mut self, cx: &mut Context<Self>) {

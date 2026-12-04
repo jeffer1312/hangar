@@ -5,7 +5,7 @@ use crate::costs::index::IndexError;
 use crate::costs::py::LocalTs;
 use crate::costs::{CacheKey, codex, report_costs, report_uso, session_cost};
 use crate::costs_failure::FailureReason;
-use crate::routes::{AppState, cors, gate, maybe_gzip, pass, refuse_without_python, route_failed};
+use crate::routes::{AppState, cors, gate, maybe_gzip, maybe_gzip_async, pass, refuse_without_python, route_failed};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -21,13 +21,13 @@ pub(crate) fn warming(read: usize, total: usize) -> Response {
         .into_response()
 }
 
-fn response(headers: &HeaderMap, body: Vec<u8>) -> Response {
+async fn response(headers: &HeaderMap, body: Vec<u8>) -> Response {
     let mut response = Response::new(Body::empty());
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
     );
-    let body = maybe_gzip(headers, response.headers_mut(), body);
+    let body = maybe_gzip_async(headers, response.headers_mut(), body).await;
     *response.body_mut() = Body::from(body);
     cors(headers, response.headers_mut());
     response
@@ -150,7 +150,7 @@ async fn finish(
     result: Result<Prepared, FailureReason>,
 ) -> Response {
     match result {
-        Ok(Prepared::Body(body)) => response(request.headers(), body),
+        Ok(Prepared::Body(body)) => response(request.headers(), body).await,
         Ok(Prepared::Warming(read, total)) => {
             let mut result = warming(read, total);
             cors(request.headers(), result.headers_mut());
@@ -294,7 +294,11 @@ pub async fn cotacao(
 
 fn session_not_found(headers: &HeaderMap, message: &'static str) -> Response {
     let body = serde_json::json!({"detail":{"code":"erro_sessao_inexistente", "params":{}, "msg":message}});
-    let mut response = response(headers, body.to_string().into_bytes());
+    let mut response = Response::new(Body::empty());
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let body = maybe_gzip(headers, response.headers_mut(), body.to_string().into_bytes());
+    *response.body_mut() = Body::from(body);
+    cors(headers, response.headers_mut());
     *response.status_mut() = StatusCode::NOT_FOUND;
     response
 }

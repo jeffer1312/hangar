@@ -92,8 +92,10 @@ mod linux {
         raw.map_or_else(|| kind.into(), io::Error::from_raw_os_error)
     }
 
-    /// Abaixo da cadência do poll (1,5 s): serve uma rodada, nunca a seguinte.
-    const ENVIRON_TTL: Duration = Duration::from_secs(1);
+    /// O ambiente de um processo não muda depois do exec: prazo acima da cadência do poll (1,5 s)
+    /// evita reler `/proc/<pid>/environ` em toda volta. Erros transitórios expiram antes.
+    const ENVIRON_TTL: Duration = Duration::from_secs(10);
+    const ENVIRON_ERR_TTL: Duration = Duration::from_secs(1);
 
     pub struct ProcFs {
         root: PathBuf,
@@ -124,10 +126,11 @@ mod linux {
 
         fn environ(&self, pid: i64) -> io::Result<Arc<[u8]>> {
             let mut cache = self.environ.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((at, read)) = cache.get(&pid)
-                && at.elapsed() < ENVIRON_TTL
-            {
-                return read.clone().map_err(rebuild);
+            if let Some((at, read)) = cache.get(&pid) {
+                let ttl = if read.is_ok() { ENVIRON_TTL } else { ENVIRON_ERR_TTL };
+                if at.elapsed() < ttl {
+                    return read.clone().map_err(rebuild);
+                }
             }
             let read = std::fs::read(self.path(pid, "environ")).map(Arc::from).map_err(|e| (e.kind(), e.raw_os_error()));
             cache.insert(pid, (Instant::now(), read.clone()));

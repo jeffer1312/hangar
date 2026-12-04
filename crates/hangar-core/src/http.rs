@@ -58,12 +58,10 @@ pub fn uvicorn_path(path: &str) -> String {
     out
 }
 
-/// Gzip só quando o cliente pede e o corpo passa de 1 KB. SSE nunca: o gzip seguraria os quadros.
-pub fn maybe_gzip(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
-    gzip_with_minimum(req, resp, body, 1024)
-}
+/// Limiar a partir do qual o gzip roda em `spawn_blocking` para não bloquear workers do Tokio.
+pub const GZIP_BLOCKING_THRESHOLD: usize = 32 * 1024;
 
-pub fn gzip_with_minimum(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>, minimum: usize) -> Vec<u8> {
+fn should_gzip(req: &HeaderMap, resp: &HeaderMap, len: usize, minimum: usize) -> bool {
     let wants = req
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
@@ -72,12 +70,77 @@ pub fn gzip_with_minimum(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>, m
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/event-stream"));
-    if !wants || sse || body.len() < minimum {
+    wants && !sse && len >= minimum
+}
+
+fn compress_gzip(body: &[u8]) -> Vec<u8> {
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(5));
+    std::io::Write::write_all(&mut enc, body).expect("escrita em memória");
+    enc.finish().expect("escrita em memória")
+}
+
+/// Gzip só quando o cliente pede e o corpo passa de 1 KB. SSE nunca: o gzip seguraria os quadros.
+pub fn maybe_gzip(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
+    gzip_with_minimum(req, resp, body, 1024)
+}
+
+pub fn gzip_with_minimum(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>, minimum: usize) -> Vec<u8> {
+    if !should_gzip(req, resp, body.len(), minimum) {
         return body;
     }
-    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(5));
-    std::io::Write::write_all(&mut enc, &body).expect("escrita em memória");
+    let encoded = compress_gzip(&body);
     resp.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     resp.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-    enc.finish().expect("escrita em memória")
+    encoded
+}
+
+/// Versão assíncrona: corpos a partir de `GZIP_BLOCKING_THRESHOLD` são comprimidos em `spawn_blocking`.
+pub async fn maybe_gzip_async(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
+    gzip_with_minimum_async(req, resp, body, 1024).await
+}
+
+pub async fn gzip_with_minimum_async(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>, minimum: usize) -> Vec<u8> {
+    if !should_gzip(req, resp, body.len(), minimum) {
+        return body;
+    }
+    let encoded = if body.len() >= GZIP_BLOCKING_THRESHOLD {
+        match tokio::task::spawn_blocking(move || compress_gzip(&body)).await {
+            Ok(encoded) => encoded,
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
+        }
+    } else {
+        compress_gzip(&body)
+    };
+    resp.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    resp.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[tokio::test]
+    async fn maybe_gzip_async_compresses_above_and_below_blocking_threshold() {
+        let mut req = HeaderMap::new();
+        req.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+
+        for len in [2048usize, GZIP_BLOCKING_THRESHOLD + 4096] {
+            let input = vec![b'a'; len];
+            let mut resp = HeaderMap::new();
+            let packed = maybe_gzip_async(&req, &mut resp, input.clone()).await;
+            assert_eq!(resp.get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), Some("gzip"));
+            assert_eq!(resp.get(header::VARY).and_then(|v| v.to_str().ok()), Some("Accept-Encoding"));
+            let mut decoded = Vec::new();
+            flate2::read::GzDecoder::new(packed.as_slice()).read_to_end(&mut decoded).unwrap();
+            assert_eq!(decoded, input);
+        }
+
+        let mut sse = HeaderMap::new();
+        sse.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        let raw = vec![b'x'; GZIP_BLOCKING_THRESHOLD + 100];
+        assert_eq!(maybe_gzip_async(&req, &mut sse, raw.clone()).await, raw);
+        assert!(sse.get(header::CONTENT_ENCODING).is_none());
+    }
 }

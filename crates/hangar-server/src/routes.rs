@@ -178,6 +178,8 @@ pub struct AppState {
     pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,
     /// Pasta → máquina das aberturas balanceadas dos últimos 30 s.
     pub placement_reservations: Arc<crate::placement::context::Reservations>,
+    /// Cache de `TerminalEnv::local` para evitar chamar `systemctl --user` a cada abertura de sessão.
+    pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
 }
 
 impl AppState {
@@ -359,6 +361,7 @@ impl AppState {
             work_review,
             telemetry: None,
             placement_reservations: Arc::default(),
+            terminal_env: Arc::default(),
             hangar_dir, device_install,
             upload_naming: Default::default(),
             upload_media: Default::default(),
@@ -1458,7 +1461,7 @@ pub(crate) fn forward_for(st: &AppState, peer: SocketAddr, req: &Request) -> For
 
 pub(crate) use hangar_core::edge::on_guest_port;
 
-pub(crate) use hangar_core::http::{cors, gzip_with_minimum, maybe_gzip, not_found};
+pub(crate) use hangar_core::http::{cors, gzip_with_minimum, maybe_gzip, maybe_gzip_async, not_found};
 
 /// Chegou pela entrada do Connect: o `ConnectConn` só existe nesse listener.
 pub(crate) fn on_connect_port(req: &Request) -> bool {
@@ -1862,7 +1865,7 @@ pub(crate) async fn history(
         Some(body) => {
             let mut r = Response::new(Body::empty());
             r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            let body = maybe_gzip(req.headers(), r.headers_mut(), body);
+            let body = maybe_gzip_async(req.headers(), r.headers_mut(), body).await;
             *r.body_mut() = Body::from(body);
             r
         }

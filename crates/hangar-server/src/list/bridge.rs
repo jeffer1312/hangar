@@ -25,8 +25,9 @@ use super::plan::PlanTracker;
 use super::procs::{self, ChildrenMap, ProcessView};
 use super::reply::ReplyCache;
 
-/// Descoberta reaproveitada por quem pede dentro deste prazo (`_LIST_TTL` do `api.py`).
-pub const DISCOVER_TTL: Duration = Duration::from_secs(1);
+/// Descoberta reaproveitada por quem pede dentro deste prazo (acima do tique de 1,5 s; criação,
+/// fechamento e renomeação invalidam via `epoch`).
+pub const DISCOVER_TTL: Duration = Duration::from_secs(3);
 /// Retrato decorado servido sem produzir de novo (`list_sessions` do `api.py`).
 pub const SNAPSHOT_TTL: Duration = Duration::from_secs(2);
 /// Última lista boa que acha a sessão sem esperar a rodada em curso (transcript, pasta e vida mudam pouco).
@@ -207,18 +208,18 @@ struct Caches {
     efforts: super::session_effort::SessionEfforts,
 }
 
-struct GitGate { at: Instant, activity: u64, fingerprint: Option<Vec<u128>> }
+struct GitGate { at: Instant, fingerprint: Option<Vec<u128>> }
 
-/// Pasta cujo Git a rodada pede, com a atividade que decidiu.
-struct GitDue { dir: String, activity: u64 }
+/// Pasta cujo Git a rodada pede.
+struct GitDue { dir: String }
 
 /// Edição de arquivo por fora de uma sessão não toca no índice nem nas refs: só este teto a vê.
 const GIT_IDLE_REFRESH: Duration = Duration::from_secs(30);
 
-/// Relê o Git quando refs/índice mudaram, quando uma sessão da pasta teve atividade (o agente
-/// editando) ou pelo teto. Sem isso cada repositório parado rodava dois `git` a cada 10 s.
-fn git_due(prev: Option<&GitGate>, activity: u64, fingerprint: &Option<Vec<u128>>, now: Instant) -> bool {
-    prev.is_none_or(|g| g.activity != activity || &g.fingerprint != fingerprint
+/// Relê o Git quando refs/índice mudaram (`fingerprint`) ou pelo teto periódico ocioso.
+/// Escritas no transcript (`last_activity`) não disparam `git status` + `git diff` a cada tique.
+fn git_due(prev: Option<&GitGate>, fingerprint: &Option<Vec<u128>>, now: Instant) -> bool {
+    prev.is_none_or(|g| &g.fingerprint != fingerprint
         || now.saturating_duration_since(g.at) >= GIT_IDLE_REFRESH)
 }
 
@@ -228,18 +229,15 @@ fn git_fingerprint(dir: &str) -> Option<Vec<u128>> {
 
 /// Pastas com Git a reler nesta rodada; a que saiu da lista sai do portão.
 fn git_due_dirs(caches: &Caches, rows: &[SessionRow], now: Instant) -> Vec<GitDue> {
-    let mut activity: HashMap<&str, f64> = HashMap::new();
+    let mut dirs: HashSet<&str> = HashSet::new();
     for row in rows {
         let dir = git_dir(row);
-        if dir.is_empty() { continue; }
-        let a = activity.entry(dir).or_insert(0.0);
-        *a = a.max(row.last_activity.unwrap_or(0.0));
+        if !dir.is_empty() { dirs.insert(dir); }
     }
     let mut gate = lock(&caches.git_gate);
-    gate.retain(|d, _| activity.contains_key(d.as_str()));
-    activity.into_iter().filter_map(|(dir, a)| {
-        let activity = a.to_bits();
-        git_due(gate.get(dir), activity, &git_fingerprint(dir), now).then(|| GitDue { dir: dir.to_owned(), activity })
+    gate.retain(|d, _| dirs.contains(d.as_str()));
+    dirs.into_iter().filter_map(|dir| {
+        git_due(gate.get(dir), &git_fingerprint(dir), now).then(|| GitDue { dir: dir.to_owned() })
     }).collect()
 }
 
@@ -936,7 +934,7 @@ impl ListBridge {
     /// Git em segundo plano, um por pasta: um repositório lento não atrasa o card de ninguém. Só
     /// as pastas que `git_due` escolheu; `git::summary` ainda guarda o resultado por 3 s.
     fn refresh_git(&self, dirs: Vec<GitDue>) {
-        for GitDue { dir, activity } in dirs {
+        for GitDue { dir } in dirs {
             if !lock(&self.git_running).insert(dir.clone()) {
                 continue;
             }
@@ -949,6 +947,8 @@ impl ListBridge {
                 };
                 let key = dir.clone();
                 let done = tokio::task::spawn_blocking(move || {
+                    // A pasta só chega aqui com refs/índice mudados ou pelo teto: o resumo guardado por 3 s é o de antes.
+                    hangar_workspace::git::invalidate(Path::new(&dir));
                     let summary = hangar_workspace::git::summary(Some(&dir), false);
                     let diff = hangar_workspace::git::summary(Some(&dir), true);
                     // Sem `.git` o nulo é "não é repositório"; com ele, a consulta falhou.
@@ -962,7 +962,7 @@ impl ListBridge {
                     // Versão lida depois do `git status`, que pode regravar o índice. Consulta que falhou não
                     // grava a versão: a próxima rodada tenta de novo, sem esperar o teto.
                     if !failed {
-                        lock(&caches.git_gate).insert(dir.clone(), GitGate { at: Instant::now(), activity, fingerprint: git_fingerprint(&dir) });
+                        lock(&caches.git_gate).insert(dir.clone(), GitGate { at: Instant::now(), fingerprint: git_fingerprint(&dir) });
                     }
                     failed
                 }).await;
@@ -1632,15 +1632,14 @@ mod tests {
     }
 
     #[test]
-    fn git_reruns_on_ref_change_activity_or_idle_ceiling_only() {
+    fn git_reruns_on_ref_change_or_idle_ceiling_only() {
         let now = Instant::now();
         let fp = Some(vec![1u128, 2]);
-        let gate = GitGate { at: now, activity: 7, fingerprint: fp.clone() };
-        assert!(git_due(None, 7, &fp, now), "pasta nova");
-        assert!(!git_due(Some(&gate), 7, &fp, now + Duration::from_secs(29)), "parada e sem mudança");
-        assert!(git_due(Some(&gate), 8, &fp, now), "sessão da pasta escreveu");
-        assert!(git_due(Some(&gate), 7, &Some(vec![1, 3]), now), "commit, push ou fetch");
-        assert!(git_due(Some(&gate), 7, &fp, now + GIT_IDLE_REFRESH), "edição por fora aparece no teto");
+        let gate = GitGate { at: now, fingerprint: fp.clone() };
+        assert!(git_due(None, &fp, now), "pasta nova");
+        assert!(!git_due(Some(&gate), &fp, now + Duration::from_secs(29)), "sem mudança no fingerprint espera o teto");
+        assert!(git_due(Some(&gate), &Some(vec![1, 3]), now), "commit, push, fetch ou git add");
+        assert!(git_due(Some(&gate), &fp, now + GIT_IDLE_REFRESH), "edição solta na working tree aparece no teto");
     }
 
     #[test]

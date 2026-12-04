@@ -263,7 +263,7 @@ async fn gzipped(headers: &HeaderMap, response: Response) -> Response {
     }
     let (mut parts, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else { return hangar_core::http_cors::internal_error() };
-    let bytes = hangar_core::http::maybe_gzip(headers, &mut parts.headers, bytes.to_vec());
+    let bytes = hangar_core::http::maybe_gzip_async(headers, &mut parts.headers, bytes.to_vec()).await;
     parts.headers.insert(header::CONTENT_LENGTH, bytes.len().into());
     Response::from_parts(parts, Body::from(bytes))
 }

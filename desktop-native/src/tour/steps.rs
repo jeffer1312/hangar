@@ -134,7 +134,8 @@ pub fn tip_id(step: &Step) -> String { format!("tour-{}", step.id) }
 pub struct Planner { list_read: bool, planned: bool, waiting: Vec<(Step, Need)> }
 
 impl Planner {
-    pub fn list_read(&mut self) { self.list_read = true; }
+    /// Marca que a primeira lista chegou; devolve `true` apenas na primeira vez.
+    pub fn list_read(&mut self) -> bool { !std::mem::replace(&mut self.list_read, true) }
 
     /// A lista já chegou e o tour ainda não foi planejado.
     pub fn due(&self) -> bool { self.list_read && !self.planned }
