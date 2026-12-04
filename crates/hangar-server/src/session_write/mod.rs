@@ -175,11 +175,11 @@ pub(crate) async fn stranger(st: &AppState, peer: SocketAddr, req: Request, who:
     response
 }
 
-/// Recusa do Rust a uma sessão dele: esperar a conversa abrir é 409; rota que não existe para a sessão
+/// Recusa do Rust a uma sessão dele: esperar a conversa abrir ou a troca de vida acabar é 409; rota que não existe para a sessão
 /// também, porque repetir não muda nada; o resto, 503.
 pub(crate) fn failed_status(error: &crate::runtime::protocol::RuntimeError) -> StatusCode {
     if error.code == crate::runtime::codex_relaunch::STARTING || error.code == crate::runtime::gateway::ASLEEP_WAKING || error.code=="other_terminal_starting"
-        || error.code == ROUTE_UNAVAILABLE || error.code == PROVIDER_UNKNOWN { StatusCode::CONFLICT } else { StatusCode::SERVICE_UNAVAILABLE }
+        || error.code == ROUTE_UNAVAILABLE || error.code == PROVIDER_UNKNOWN || error.code == "session_transfer_busy" { StatusCode::CONFLICT } else { StatusCode::SERVICE_UNAVAILABLE }
 }
 
 const ROUTE_UNAVAILABLE: &str = "session_route_unavailable";
@@ -291,5 +291,13 @@ mod tests {
     fn permanent_refusals_are_409_and_unhealthy_stays_503() {
         for code in [ROUTE_UNAVAILABLE, PROVIDER_UNKNOWN] { assert_eq!(failed_status(&RuntimeError::new(code, "x")), StatusCode::CONFLICT, "{code}"); }
         assert_eq!(failed_status(&RuntimeError::new("runtime_unhealthy", "x")), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// Com o ator antigo já desligado, a troca de vida chega como falha da adoção: o 409 é o mesmo do ator vivo.
+    #[test]
+    fn transfer_busy_from_adoption_is_409_like_busy_refusal() {
+        let error = RuntimeError::new("session_transfer_busy", "x");
+        assert_eq!(failed_status(&error), StatusCode::CONFLICT);
+        assert_eq!(busy_refusal(&error).map(|(status, _)| status), Some(StatusCode::CONFLICT));
     }
 }
