@@ -1,6 +1,6 @@
 import { ScrollView, Pressable, Text, View } from 'react-native';
 import Svg from 'react-native-svg';
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { healthOf, isCurrentProblem, providerName, type Provider, type StatusAttentionTarget, type StatusMachine, type StatusSnapshot } from '@hangar/core';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
@@ -70,7 +70,9 @@ function MachinePill({ mc }: { mc: StatusMachine }) {
 }
 
 /** O resumo do retrato: avisos sérios, memória e CPU do PC por faixa, sessões que mais gastam e máquinas. */
-function Summary({ snap, serverId, go }: { snap: StatusSnapshot; serverId?: string; go: (path: string) => void }) {
+function Summary({ snap, serverId, go, openStatus }: {
+  snap: StatusSnapshot; serverId?: string; go: (path: string) => void; openStatus: (target?: StatusAttentionTarget) => void;
+}) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const colors = useBandColors();
@@ -82,10 +84,9 @@ function Summary({ snap, serverId, go }: { snap: StatusSnapshot; serverId?: stri
   const hot = health.glow === 'warn';
   const tone = glowColors[health.glow];
   const title = healthTitle(health);
-  const open = snap.sessions?.items?.filter((s) => !s.asleep).length ?? snap.sessions?.open;
+  const open = snap.sessions?.open;
   const sessions = open !== undefined ? m.status_pop_sessions({ count: String(open) }) : undefined;
   const sub = server ? [m.status_pop_up({ uptime: since(server.started_at) }), sessions].filter(Boolean).join(' · ') : sessions;
-  const jump = (target: StatusAttentionTarget) => go(`${STATUS}?jump=${target}`);
   const shares = pc ? { hangar: pc.hangar, agents: pc.agents, rest: pc.rest } : null;
   const used = host ? host.mem_total - host.mem_available : 0;
   const top = topSessions(snap.sessions?.items);
@@ -97,7 +98,7 @@ function Summary({ snap, serverId, go }: { snap: StatusSnapshot; serverId?: stri
         borderRadius: RADIUS.sm, borderWidth: 1, borderColor: withAlpha(theme.tokens.status.error, 0.35), backgroundColor: withAlpha(theme.tokens.status.error, 0.12) }}>
         <Icon name="TriangleAlert" size={15} color={theme.tokens.status.error} />
         <Text style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs }}>{text}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={`${m.status_pop_view()}: ${text}`} onPress={() => { haptic.selection(); jump(a.target); }}
+        <Pressable accessibilityRole="button" accessibilityLabel={`${m.status_pop_view()}: ${text}`} onPress={() => { haptic.selection(); openStatus(a.target); }}
           style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE[3] }}>
           <Text style={{ color: theme.tokens.status.error, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{m.status_pop_view()}</Text>
         </Pressable>
@@ -128,7 +129,7 @@ function Summary({ snap, serverId, go }: { snap: StatusSnapshot; serverId?: stri
     {snap.machines?.length ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[1.5] }}>
       {snap.machines.map((mc) => <MachinePill key={mc.id} mc={mc} />)}
     </View> : null}
-    {health.warn > 0 ? <Pressable accessibilityRole="button" onPress={() => { haptic.selection(); go(STATUS); }}
+    {health.warn > 0 ? <Pressable accessibilityRole="button" onPress={() => { haptic.selection(); openStatus(); }}
       style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5] }}>
       <View style={{ width: 6, height: 6, borderRadius: RADIUS.full, backgroundColor: theme.tokens.status.warning }} />
       <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{health.warn === 1 ? m.status_pop_soft_one() : m.status_pop_soft({ count: String(health.warn) })}</Text>
@@ -143,12 +144,19 @@ export function HealthPanel({ open, anchor, view, serverId, onRetry, onClose }: 
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const router = useRouter();
+  const pathname = usePathname();
   const go = (path: string) => { onClose(); router.push(path as never); };
+  // Com a tela de Status já aberta, o pedido vai a ela em vez de empilhar outra.
+  const openStatus = (target?: StatusAttentionTarget) => {
+    if (pathname !== STATUS) { go(target ? `${STATUS}?jump=${target}` : STATUS); return; }
+    onClose();
+    if (target) router.setParams({ jump: target });
+  };
   const error = theme.tokens.status.error;
   return <AnchoredPanel open={open} anchor={anchor} placement="below" onClose={onClose} label={m.status_icon_label()} closeLabel={m.status_pop_close()}
     radius={RADIUS.md} padding={SPACE[4]} maxHeightRatio={0.8}>
     <ScrollView contentContainerStyle={{ gap: SPACE[3] }}>
-      {view.kind === 'ok' ? <Summary snap={view.snap} serverId={serverId} go={go} />
+      {view.kind === 'ok' ? <Summary snap={view.snap} serverId={serverId} go={go} openStatus={openStatus} />
         : view.kind === 'down' ? <>
           <Header score={{ value: 1, color: error, mark: '!' }} title={m.status_down_title({ server: view.label })}
             sub={view.since !== undefined ? m.status_pop_down_for({ time: duration(Date.now() - view.since) }) : undefined} />
@@ -159,7 +167,7 @@ export function HealthPanel({ open, anchor, view, serverId, onRetry, onClose }: 
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: SPACE[2] }}>
         {view.kind === 'down' || view.kind === 'error'
           ? <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} />
-          : <ActionButton icon="Activity" label={m.status_pop_open()} onPress={() => go(STATUS)} />}
+          : <ActionButton icon="Activity" label={m.status_pop_open()} onPress={() => openStatus()} />}
       </View>
     </ScrollView>
   </AnchoredPanel>;

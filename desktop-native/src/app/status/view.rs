@@ -356,6 +356,12 @@ impl Hangar {
 
     fn status_table(&self, t: &SessionTable, flash: bool, cx: &mut Context<Self>) -> Div {
         use super::model::{Column, Filter};
+        let chips = (!t.chips.is_empty()).then(|| div().px(px(8.)).child(chip_row(&t.chips)));
+        // Servidor sem as linhas: título e sinais, para os avisos de sessão terem onde parar.
+        let Some(all) = t.rows.as_deref() else {
+            return card(flash).px(px(8.)).py(px(10.)).child(div().px(px(8.)).child(card_head(tr("status_sessions_title"), Some(t.hint.clone()))))
+                .children(chips);
+        };
         let page = &self.device.status;
         let (sort, filter) = (page.sort, page.filter);
         const FILTERS: [Filter; 3] = [Filter::All, Filter::Terminal, Filter::Headless];
@@ -379,7 +385,7 @@ impl Hangar {
             .child(header(Column::Cpu, tr("status_col_cpu"), Some(COL_CPU), cx))
             .child(header(Column::Memory, tr("status_col_memory"), Some(COL_MEM), cx))
             .child(header(Column::Age, shared("status_table_sort_age"), Some(COL_AGE), cx));
-        let rows = table_rows(&t.rows, sort, filter);
+        let rows = table_rows(all, sort, filter);
         let body: Vec<AnyElement> = if rows.is_empty() {
             vec![div().px(px(8.)).py(px(14.)).text_size(px(12.)).text_color(theme::faint()).child(shared("status_table_empty")).into_any_element()]
         } else { rows.into_iter().map(|row| self.status_table_row(row, cx).into_any_element()).collect() };
@@ -387,7 +393,7 @@ impl Hangar {
             .child(div().px(px(8.)).child(card_head(tr("status_table_title"), Some(t.hint.clone())).child(div().ml_auto().flex_shrink_0().child(filters))))
             .child(head_row)
             .child(div().flex().flex_col().children(body))
-            .children((!t.chips.is_empty()).then(|| div().px(px(8.)).child(chip_row(&t.chips))))
+            .children(chips)
     }
 
     fn status_table_row(&self, r: &SessionRow, cx: &mut Context<Self>) -> Button {

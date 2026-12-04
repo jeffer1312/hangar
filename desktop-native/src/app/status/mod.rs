@@ -54,6 +54,8 @@ pub(super) struct StatusFeed {
     failed: bool,
     /// A falha antes do primeiro retrato desta conexão; com um retrato, a falha só apaga o "ao vivo".
     error: Option<Failure>,
+    /// O ícone da última vez que a barra foi avisada: retrato que não o muda não redesenha a barra.
+    drawn: Option<pulse::Icon>,
 }
 
 impl Drop for StatusFeed {
@@ -68,9 +70,13 @@ impl StatusFeed {
         (self.live, self.failed) = (false, false);
     }
 
-    /// Geração de uma conexão nova, que substitui a anterior.
+    /// Geração de uma conexão nova, que substitui a anterior. A falha da anterior continua até a nova responder: só a
+    /// troca leve↔completo reabre com uma conexão aberta, e o servidor fora não pode parecer de pé nessa troca. A bandeja
+    /// (`stop`) e o `status_feed_reset` zeram.
     fn begin(&mut self) -> u64 {
+        let failed = self.failed;
         self.stop();
+        self.failed = failed;
         self.generation
     }
 
@@ -257,7 +263,12 @@ impl Hangar {
         // A queda de outra máquina só a conexão do retrato confirma: o ícone a vê com as configurações fechadas.
         let down = self.status_down_sync();
         if !changed && !down { return; }
-        if self.settings == Some(Page::Status) { self.status_page_sync(cx); }
+        let page = self.settings == Some(Page::Status);
+        if page { self.status_page_sync(cx); }
+        // Fora da página, só o ícone (valor arredondado, selo e brilho) e o popover aberto pedem desenho.
+        let icon = pulse::icon(self.status_snapshot(), self.server_down());
+        let moved = self.status_feed.drawn.replace(icon) != Some(icon);
+        if !page && !moved && !down && !self.health_open { return; }
         if self.settings.is_some() { cx.notify(); } else { self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx); }
     }
 
@@ -429,6 +440,23 @@ mod tests {
             feed.accept(generation, Feed::Failed(error));
             assert_eq!(feed.failed, unreachable, "{detail}");
         }
+    }
+
+    #[test]
+    fn the_light_full_swap_keeps_the_failure_and_the_tray_clears_it() {
+        let mut feed = StatusFeed::default();
+        let generation = feed.begin();
+        feed.accept(generation, Feed::Failed(Failure::local("network_error")));
+        // A página abriu ou fechou: conexão nova, a queda continua valendo até ela responder.
+        let swapped = feed.begin();
+        assert!(feed.failed, "a troca leve↔completo não apaga a queda");
+        assert!(feed.accept(swapped, Feed::Snapshot(snapshot())));
+        assert!(!feed.failed, "o retrato da conexão nova desfaz a queda");
+        feed.accept(swapped, Feed::Lost);
+        feed.stop();
+        assert!(!feed.failed, "bandeja: zera");
+        feed.begin();
+        assert!(!feed.failed);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use hangar_api::status::{Attention, HostBlock, MachineState, PcBlock, Severity, StatusSnapshot};
 
 use crate::i18n::tr;
-use super::model::{GIB, MIB, fill};
+use super::model::{cpu_bands, fill, gb_number, mb, memory_bands, pct_text};
 use super::super::costs::dec;
 
 /// Memória usada ou CPU da máquina a partir daqui acendem o brilho amarelo (`HEALTH_WARN_PCT` do core).
@@ -41,30 +41,13 @@ pub(crate) enum Badge { None, Count(usize), Down }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Icon { pub memory: Bands, pub cpu: Bands, pub glow: Glow, pub badge: Badge }
 
-/// O RSS somado conta memória compartilhada: a soma das faixas passaria do anel, então cada uma ocupa no máximo o que sobra.
-fn clamp_bands(raw: [f64; 3]) -> Bands {
-    let mut left = 1.;
-    raw.map(|value| {
-        let share = if value.is_finite() { value.clamp(0., left) } else { 0. };
-        left -= share;
-        share as f32
-    })
-}
-
-fn memory_bands(pc: &PcBlock, host: &HostBlock) -> Bands {
-    let total = host.mem_total.max(1) as f64;
-    clamp_bands([pc.hangar, pc.agents, pc.rest].map(|share| share.rss_bytes as f64 / total))
-}
-
 /// CPU usada da máquina; sem a leitura dela, a soma das faixas.
 pub(super) fn cpu_used(pc: &PcBlock, host: Option<&HostBlock>) -> Option<f64> {
     host.and_then(|h| h.cpu_pct).or_else(|| [pc.hangar, pc.agents, pc.rest].iter().map(|s| s.cpu_pct).sum::<Option<f64>>())
 }
 
-/// CPU das faixas já vem em porcentagem da máquina.
-fn cpu_bands(pc: &PcBlock) -> Bands { clamp_bands([pc.hangar, pc.agents, pc.rest].map(|share| share.cpu_pct.unwrap_or(0.) / 100.)) }
-
-/// O ícone. Servidor fora do ar: anéis vazios e o "!", com o brilho vermelho; sem retrato, só a marca.
+/// O ícone, com as frações da página (passos de 0,5 %): igual ao anterior, nada redesenha nem reanima. Servidor fora do ar:
+/// anéis vazios e o "!", com o brilho vermelho; sem retrato, só a marca.
 pub(crate) fn icon(snapshot: Option<&StatusSnapshot>, down: bool) -> Icon {
     const EMPTY: Bands = [0.; 3];
     if down { return Icon { memory: EMPTY, cpu: EMPTY, glow: Glow::Bad, badge: Badge::Down }; }
@@ -82,7 +65,7 @@ pub(crate) fn icon(snapshot: Option<&StatusSnapshot>, down: bool) -> Icon {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Tile { pub value: String, pub note: String, pub total: String, pub bands: Bands, pub legend: [String; 3] }
 
-/// Uma das sessões que mais gastam; CPU em porcentagem de um núcleo.
+/// Uma das sessões que mais gastam; CPU em porcentagem de um núcleo, no texto da tabela da página.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Top { pub name: String, pub provider: String, pub cpu: f64, pub text: String, pub series: Vec<f64> }
 
@@ -93,36 +76,31 @@ pub(crate) struct Pill { pub label: String, pub this: bool, pub state: MachineSt
 pub(crate) struct Panel { pub health: Health, pub sessions: Option<u32>, pub memory: Option<Tile>, pub cpu: Option<Tile>, pub top: Vec<Top>,
     pub machines: Vec<Pill> }
 
-pub(crate) fn size(bytes: f64) -> String {
-    if bytes >= GIB { format!("{} GB", dec(bytes / GIB, 1)) } else { format!("{} MB", dec(bytes / MIB, 0)) }
-}
-
-pub(crate) fn pct(value: f64) -> String { format!("{} %", dec(value, if value < 10. { 1 } else { 0 })) }
-
 pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
     let (pc, host) = (snapshot.pc.as_ref(), snapshot.host.as_ref());
     let memory = pc.zip(host).map(|(pc, host)| {
         let used = host.mem_total.saturating_sub(host.mem_available) as f64;
         Tile {
-            value: size(used),
+            value: mb(used),
             note: fill(tr("status_pulse_memory_used"), &[("pct", &dec(memory_pct(host).unwrap_or(0.), 0))]),
-            total: fill(tr("status_pulse_of"), &[("size", &size(host.mem_total as f64))]),
+            total: fill(tr("status_pulse_of"), &[("size", &format!("{} GB", gb_number(host.mem_total)))]),
             bands: memory_bands(pc, host),
-            legend: [pc.hangar, pc.agents, pc.rest].map(|share| size(share.rss_bytes as f64)),
+            legend: [pc.hangar, pc.agents, pc.rest].map(|share| mb(share.rss_bytes as f64)),
         }
     });
     let cpu = pc.map(|pc| {
         let shares = [pc.hangar, pc.agents, pc.rest];
         Tile {
-            value: cpu_used(pc, host).map_or_else(|| "—".to_owned(), pct),
+            value: cpu_used(pc, host).map_or_else(|| "—".to_owned(), pct_text),
             note: tr("status_pulse_cpu_now"),
             total: host.map(|h| fill(tr("status_pulse_cores"), &[("n", &h.cpus.to_string())])).unwrap_or_default(),
             bands: cpu_bands(pc),
-            legend: shares.map(|share| share.cpu_pct.map_or_else(|| "—".to_owned(), pct)),
+            legend: shares.map(|share| share.cpu_pct.map_or_else(|| "—".to_owned(), pct_text)),
         }
     });
     Panel {
         health: health(snapshot),
+        // O `open` conta as dormindo, como a rosca da página.
         sessions: snapshot.sessions.as_ref().map(|s| s.open),
         memory,
         cpu,
@@ -147,7 +125,7 @@ fn top_sessions(snapshot: &StatusSnapshot) -> Vec<Top> {
         .filter(|item| !item.asleep).filter_map(|item| item.cpu_pct.map(|cpu| (item, cpu))).collect();
     items.sort_by(|a, b| b.1.total_cmp(&a.1));
     items.into_iter().take(3).map(|(item, cpu)| Top {
-        name: item.name.clone(), provider: item.provider.clone(), cpu, text: pct(cpu), series: item.cpu_series.clone(),
+        name: item.name.clone(), provider: item.provider.clone(), cpu, text: pct_text(cpu), series: item.cpu_series.clone(),
     }).collect()
 }
 
@@ -204,9 +182,32 @@ mod tests {
 
     #[test]
     fn bands_never_pass_the_full_ring_and_missing_cpu_is_empty() {
+        // O mesmo corte da página (`fit`): passou da volta, as faixas encolhem na proporção, bordas a 0,5 %.
         let icon = icon(Some(&with_pc(1000, [600, 600, 600], [None, Some(90.), Some(50.)])), false);
-        assert!(close(icon.memory, [0.6, 0.4, 0.]), "{:?}", icon.memory);
-        assert!(close(icon.cpu, [0., 0.9, 0.1]), "{:?}", icon.cpu);
+        assert!(close(icon.memory, [0.335, 0.33, 0.335]), "{:?}", icon.memory);
+        assert!(close(icon.cpu, [0., 0.645, 0.355]), "{:?}", icon.cpu);
+    }
+
+    #[test]
+    fn noise_below_half_a_percent_keeps_the_same_icon() {
+        let icon_of = |rss| icon(Some(&with_pc(1000, rss, [Some(2.), Some(20.), Some(8.)])), false);
+        assert_eq!(icon_of([101, 250, 150]), icon_of([100, 250, 150]), "0,1 % a mais não muda o ícone");
+        assert_ne!(icon_of([110, 250, 150]), icon_of([100, 250, 150]));
+    }
+
+    #[test]
+    fn the_popover_shows_the_numbers_of_the_page() {
+        crate::i18n::english_in_this_thread(false);
+        let snapshot = base();
+        let panel = panel(&snapshot);
+        let (pc, host) = (snapshot.pc.as_ref().expect("faixas"), snapshot.host.as_ref().expect("host"));
+        let memory = panel.memory.expect("bloco de memória");
+        assert_eq!(memory.bands, memory_bands(pc, host), "o mesmo corte das faixas da página");
+        assert_eq!(memory.legend, ["966 MB", "3,2 GB", "17,1 GB"], "os mesmos textos da tabela das faixas");
+        let cpu = panel.cpu.expect("bloco de CPU");
+        assert_eq!(cpu.bands, cpu_bands(pc));
+        assert_eq!(cpu.legend[2], "21,7 %");
+        assert_eq!(panel.sessions, Some(12), "o `open`, dormindo incluídas");
     }
 
     #[test]

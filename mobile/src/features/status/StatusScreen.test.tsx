@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,9 +14,23 @@ const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 't
 
 type Bucket = { server: Server; error: string | null; offlineSince?: number };
 const calls = vi.hoisted(() => ({
-  getStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(), params: {} as { jump?: string },
+  getStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(), scrollTo: vi.fn(),
+  params: {} as { jump?: string }, paramsListeners: new Set<() => void>(), pathname: '/',
+  // Com valor, todo View informa essa posição ao montar (o mock do react-native não mede nada).
+  layoutY: undefined as number | undefined,
   servers: [] as Server[], activeId: null as string | null, byServer: [] as Bucket[],
 }));
+
+vi.mock('react-native', async (original) => {
+  const rn = await original<Record<string, unknown> & { View: (props: Record<string, unknown>) => ReactNode }>();
+  const View = (props: { onLayout?: (e: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void }) => {
+    useEffect(() => {
+      if (calls.layoutY !== undefined) props.onLayout?.({ nativeEvent: { layout: { x: 0, y: calls.layoutY, width: 320, height: 100 } } });
+    }, []);
+    return createElement(rn.View, props);
+  };
+  return { ...rn, View };
+});
 
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
@@ -34,14 +48,26 @@ vi.mock('../../stores/sessions', () => ({
 }));
 vi.mock('expo-router', async () => {
   const { useEffect } = await import('react');
+  // Como o real: trocar o parâmetro redesenha quem o lê.
+  const router = {
+    push: (path: string) => calls.push(path),
+    setParams: (p: { jump?: string }) => { calls.setParams(p); calls.params = { ...calls.params, ...p }; calls.paramsListeners.forEach((l) => l()); },
+  };
+  const subscribe = (l: () => void) => { calls.paramsListeners.add(l); return () => { calls.paramsListeners.delete(l); }; };
   return { Stack: { Screen: () => null }, useFocusEffect: (cb: () => void | (() => void)) => { useEffect(() => cb(), [cb]); },
-    useRouter: () => ({ push: calls.push, setParams: calls.setParams }), useLocalSearchParams: () => calls.params };
+    useRouter: () => router, usePathname: () => calls.pathname, useLocalSearchParams: () => useSyncExternalStore(subscribe, () => calls.params) };
 });
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
-vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
+vi.mock('../config/Pagina', () => ({
+  Pagina: ({ children, scrollRef }: { children: ReactNode; scrollRef?: { current: unknown } }) => {
+    if (scrollRef) scrollRef.current = { scrollTo: calls.scrollTo };
+    return createElement('main', null, children);
+  },
+}));
 vi.mock('../config/InfoNotice', () => ({ InfoNotice: ({ text }: { text: string }) => createElement('p', null, text) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('../../ui/AnchoredPanel', () => ({ AnchoredPanel: ({ open, children }: { open: boolean; children: ReactNode }) => (open ? createElement('div', null, children) : null) }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: () => {}, erro: () => {} } }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: () => {}, success: () => {}, error: () => {} } }));
 vi.mock('../usage/CostsVisuals', () => ({
@@ -57,6 +83,8 @@ vi.mock('../usage/ReportUI', () => ({
 
 import StatusScreen from './StatusScreen';
 import { HealthIcon } from './HealthIcon';
+import { HealthPanel } from './HealthPanel';
+import { SPACE } from '../../theme/scale';
 import { bandsOf, bytes, memoryGroups, pct, sessionRows } from './format';
 import { dayIndex, dayStartOf, weekBounds } from './StatusBlocks';
 import { minutesBefore } from './StatusParts';
@@ -97,6 +125,8 @@ beforeEach(() => {
   calls.byServer = [{ server: a, error: null }];
   calls.parked.mockReturnValue(false);
   calls.params = {};
+  calls.pathname = '/';
+  calls.layoutY = undefined;
   _resetStatusFeedsForTests();
 });
 afterEach(async () => {
@@ -418,13 +448,6 @@ describe('tela Status', () => {
     expect(out.sessions!.items![3]).not.toBe(items[3]);
   });
 
-  it('"Ver no Status" do painel rola até o bloco e limpa o pedido', async () => {
-    calls.params = { jump: 'machines' };
-    calls.getStatus.mockResolvedValue(FIXTURE);
-    calls.openStream.mockReturnValue(fakeSource());
-    await mount();
-    expect(calls.setParams).toHaveBeenCalledWith({ jump: undefined });
-  });
 
   it('ícone: número só para problema sério de agora; servidor fora vira "!"', async () => {
     calls.getStatus.mockResolvedValue(FIXTURE);
@@ -468,6 +491,40 @@ describe('tela Status', () => {
     expect(sources[2].close).toHaveBeenCalled();
   });
 
+  it('painel: sessões abertas contam as dormindo, como no nativo', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.add(root);
+    await act(async () => root.render(createElement(HealthPanel, {
+      open: true, anchor: null, view: { kind: 'ok', label: 'Casa', snap: FIXTURE }, serverId: 'a', onRetry: () => {}, onClose: () => {},
+    })));
+    expect(FIXTURE.sessions!.items!.some((s) => s.asleep)).toBe(true);
+    expect(container.textContent).toContain(m.status_pop_sessions({ count: String(FIXTURE.sessions!.open) }));
+  });
+
+  it('painel com a tela de Status já aberta: "Ver no Status" troca o pedido dela em vez de empilhar outra', async () => {
+    calls.pathname = '/config/status';
+    const onClose = vi.fn();
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.add(root);
+    const render = () => act(async () => root.render(createElement(HealthPanel, {
+      open: true, anchor: null, view: { kind: 'ok', label: 'Casa', snap: FIXTURE }, serverId: 'a', onRetry: () => {}, onClose,
+    })));
+    await render();
+    const view = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
+      .find((b) => b.getAttribute('aria-label')!.startsWith(`${m.status_pop_view()}: `))!;
+    await act(async () => view.click());
+    expect(calls.setParams).toHaveBeenCalledExactlyOnceWith({ jump: 'machines' });
+    expect(calls.push).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+    // Noutra tela, o mesmo toque abre o Status no bloco.
+    calls.pathname = '/';
+    await render();
+    await act(async () => view.click());
+    expect(calls.push).toHaveBeenCalledExactlyOnceWith('/config/status?jump=machines');
+  });
+
   it('os valores da tabela das faixas saem do retrato', async () => {
     calls.getStatus.mockResolvedValue(FIXTURE);
     calls.openStream.mockReturnValue(fakeSource());
@@ -498,6 +555,24 @@ describe('tela Status', () => {
       await tick(1000);
       expect(calls.getStatus).toHaveBeenCalledTimes(2);
       expect(calls.openStream).toHaveBeenCalledTimes(2);
+    });
+
+    it('"Ver no Status" rola até o bloco, realça e só então limpa o pedido', async () => {
+      calls.layoutY = 400;
+      calls.params = { jump: 'machines' };
+      calls.getStatus.mockResolvedValue(FIXTURE);
+      calls.openStream.mockReturnValue(fakeSource());
+      const c = await mount();
+      const frame = () => c.querySelector<HTMLElement>(`section[aria-label="${m.status_machines_title()}"]`)!.parentElement!;
+      expect(calls.setParams).not.toHaveBeenCalled();
+      await tick(350);
+      // Celular (390 de largura no mock): uma coluna, a posição do bloco é a da rolagem.
+      expect(calls.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 400 - SPACE[3], animated: true });
+      expect(frame().style.borderColor).not.toBe('transparent');
+      expect(calls.setParams).toHaveBeenCalledExactlyOnceWith({ jump: undefined });
+      await tick(1200);
+      expect(frame().style.borderColor).toBe('transparent');
+      expect(calls.scrollTo).toHaveBeenCalledOnce();
     });
 
     for (const how of ['ping', 'queda'] as const) {

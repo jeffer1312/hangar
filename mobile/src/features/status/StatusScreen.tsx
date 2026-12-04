@@ -72,14 +72,14 @@ function Body({ snap, scroll, serverId }: { snap: StatusSnapshot; scroll: RefObj
   useEffect(() => {
     const target = TARGETS.find((t) => t === asked);
     if (!target) return;
-    // Espera os blocos medirem antes de rolar.
-    const t = setTimeout(() => jump(target), 350);
-    router.setParams({ jump: undefined });
+    // Espera os blocos medirem antes de rolar. O pedido só sai depois do pulo: tirá-lo antes muda
+    // `asked` e a limpeza deste efeito cancelaria o pulo.
+    const t = setTimeout(() => { jump(target); router.setParams({ jump: undefined }); }, 350);
     return () => clearTimeout(t);
   }, [asked, jump, router]);
-  const at = (target: StatusAttentionTarget, row?: string): Place => ({ flash: flash === target, onLayout: place(target, wide ? row : undefined) });
-  // No tablet, duas colunas lado a lado; no celular, uma embaixo da outra.
-  const pair = (row: string, left: ReactNode, right: ReactNode, ratio = 1) => wide && left && right
+  const at = (target: StatusAttentionTarget, row?: string): Place => ({ flash: flash === target, onLayout: place(target, row) });
+  // No tablet, duas colunas lado a lado; no celular, uma embaixo da outra. `row` só vem quando a linha existe.
+  const pair = (row: string | undefined, left: ReactNode, right: ReactNode, ratio = 1) => row
     ? <View onLayout={placeRow(row)} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: SPACE[4] }}>
       <View style={{ flex: ratio, minWidth: 0, gap: SPACE[4] }}>{left}</View>
       <View style={{ flex: 1, minWidth: 0, gap: SPACE[4] }}>{right}</View>
@@ -89,21 +89,24 @@ function Body({ snap, scroll, serverId }: { snap: StatusSnapshot; scroll: RefObj
   const { host, pc, sessions } = snap;
   const items = sessions?.items;
   const groups = memoryGroups(snap);
+  // A linha decidida antes dos blocos: quem está nela mede a posição dentro dela, quem não está, na rolagem.
+  const pcRow = wide && (items || pc) ? 'pc' : undefined;
+  const cpuRow = wide && pc && snap.machines ? 'cpu' : undefined;
   // Servidor antigo (sem faixas ou sem a lista de sessões): os blocos de antes no lugar dos novos.
-  const pcBlock = host && pc ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} {...at('exits', 'pc')} />
+  const pcBlock = host && pc ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} />
     : <>
-      {snap.server ? <ServerTiles server={snap.server} onLayout={place('server')} /> : null}
-      {snap.exits || snap.update ? <DaysCard exits={snap.exits} update={snap.update} today={today} {...at('exits')} /> : null}
+      {snap.server ? <ServerTiles server={snap.server} onLayout={place('server', pcRow)} /> : null}
+      {snap.exits || snap.update ? <DaysCard exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} /> : null}
     </>;
   const side = items || pc ? <>
     {items ? <SessionsKindCard items={items} /> : null}
-    {pc ? <HangarPartsCard pc={pc} {...at('server', 'pc')} /> : null}
+    {pc ? <HangarPartsCard pc={pc} {...at('server', pcRow)} /> : null}
   </> : null;
   return <>
     <HealthCard attention={snap.attention} server={snap.server} onJump={jump} />
-    {pair('pc', pcBlock, side)}
-    {pair('cpu', pc ? <CpuLiveCard history={pc.cpu_history ?? []} /> : null,
-      snap.machines ? <MachinesCard machines={snap.machines} {...at('machines', 'cpu')} /> : null, 2)}
+    {pair(pcRow, pcBlock, side)}
+    {pair(cpuRow, pc ? <CpuLiveCard history={pc.cpu_history ?? []} /> : null,
+      snap.machines ? <MachinesCard machines={snap.machines} {...at('machines', cpuRow)} /> : null, 2)}
     {groups && host ? <MemoryCard groups={groups} used={host.mem_total - host.mem_available} total={host.mem_total} /> : null}
     {sessions ? items ? <SessionTableCard sessions={sessions} serverId={serverId} {...at('sessions')} /> : <SessionsCard sessions={sessions} {...at('sessions')} /> : null}
     {snap.slow ? <SlowCard slow={snap.slow} {...at('slow')} /> : null}

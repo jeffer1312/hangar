@@ -1,4 +1,4 @@
-import { Suspense, lazy, useContext, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useContext, useEffect, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
@@ -45,6 +45,9 @@ export function HealthIcon({ tour = false, markColor }: { tour?: boolean; markCo
   const { view, retry, serverId } = useStatus('icon', !covered);
   const anchor = useTourAnchor(tour ? 'health-icon' : null);
   const [node, setNode] = useState<View | null>(null);
+  // A mesma função em todo retrato: uma nova faria o React soltar e prender a peça a cada leitura.
+  const anchorRef = anchor.ref;
+  const setRef = useCallback((v: View | null) => { anchorRef(v); setNode(v); }, [anchorRef]);
   const [open, setOpen] = useState(false);
   // O painel só nasce na primeira abertura.
   const [opened, setOpened] = useState(false);
@@ -57,7 +60,7 @@ export function HealthIcon({ tour = false, markColor }: { tour?: boolean; markCo
   const state = down ? m.status_dot_down() : health ? healthTitle(health) : '';
   return <>
     <Pressable
-      ref={(v) => { anchor.ref(v as View | null); setNode(v as View | null); }}
+      ref={setRef}
       onLayout={anchor.onLayout}
       collapsable={false}
       disabled={view.kind === 'none'}
