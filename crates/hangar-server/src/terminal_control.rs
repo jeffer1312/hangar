@@ -826,6 +826,9 @@ impl Observer {
             });
             let ok = shadow.seed(info.columns, info.rows, info.cursor_x, info.cursor_y, info.alternate, info.modes, &seeded_text);
             if ok {
+                if info.alternate && let Some(history_size) = info.history_size {
+                    shadow.set_alt_screen_has_history(history_size > 0);
+                }
                 if !dirty && !shadow.missing_alt_history(request.lines) {
                     self.shadow_dirty = false;
                     self.shadow_life = info.life;

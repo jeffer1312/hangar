@@ -310,6 +310,12 @@ impl ShadowScreen {
             && self.alt_screen_has_history
     }
 
+    /// Informa explicitamente se o tmux reportou `#{history_size} > 0` na semeadura da tela alternativa,
+    /// sem depender da contagem de `\n` (que pode ser reduzida por `capture-pane -J` em linhas quebradas).
+    pub fn set_alt_screen_has_history(&mut self, has_history: bool) {
+        self.alt_screen_has_history = has_history && self.term.mode().contains(TermMode::ALT_SCREEN);
+    }
+
     /// Exporta até `history_lines` linhas de histórico mais o viewport visível,
     /// com a mesma convenção de `tmux capture-pane -p [-e] [-J] -S -<history_lines>`.
     pub fn render(&self, history_lines: u32, colors: bool, join: bool) -> String {

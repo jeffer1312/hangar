@@ -643,9 +643,14 @@ async fn respawn_pane_clear_history_and_alt_screen_scrollback_match_tmux() {
     assert_eq!(after_clear, server.run(&["capture-pane", "-p", "-t", "=fixture:", "-S", "-200"]));
 
     // `respawn-pane` mantém o ID e a geometria mas troca o PID; `capture()` invalida a sombra pelo PID.
-    server.run(&["respawn-pane", "-k", "-t", "=fixture:", "python3 -u -c 'import sys,time; [print(f\"alt-hist-{i}\") for i in range(40)]; sys.stdout.write(\"\\x1b[?1049hALT_BODY\"); sys.stdout.flush(); time.sleep(30)'"]);
-    let after_respawn = server.await_text(&pool, &r, "ALT_BODY").await;
-    assert!(after_respawn.contains("alt-hist-0"), "scrollback acima da tela alternativa deve ser preservado: {after_respawn}");
+    // Semear primeiro com `lines: 0` (só viewport) numa tela alternativa com histórico e linha quebrada
+    // deve usar `#{history_size}` para manter fallback quando `capture_shadow` pedir `lines: 200` depois.
+    server.run(&["respawn-pane", "-k", "-t", "=fixture:", "python3 -u -c 'import sys,time; [print(f\"alt-hist-{i}\") for i in range(40)]; sys.stdout.write(\"\\x1b[?1049h\" + \"A\"*150 + \"ALT_BODY\"); sys.stdout.flush(); time.sleep(30)'"]);
+    let mut viewport_only = r.clone();
+    viewport_only.lines = 0;
+    server.await_text(&pool, &viewport_only, "ALT_BODY").await;
+    let after_respawn = pool.capture_shadow(r.clone()).await.unwrap().text;
+    assert!(after_respawn.contains("alt-hist-0"), "scrollback acima da tela alternativa deve ser preservado mesmo após seed com lines=0: {after_respawn}");
     assert_eq!(after_respawn, server.run(&["capture-pane", "-p", "-t", "=fixture:", "-S", "-200"]));
     pool.release("state").await.unwrap();
 }
