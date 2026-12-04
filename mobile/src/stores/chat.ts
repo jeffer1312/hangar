@@ -1027,16 +1027,19 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     }
     clearTimeout(queueErrorTimer);
     useChatStore.setState({ queueBusy: true, queueError: null });
+    // A troca de conversa libera a fila: o fim de uma ação de antes não mexe na trava nem no aviso da nova.
+    const gen = convGen;
     try {
       await run(target);
       return true;
     } catch (err) {
+      if (gen !== convGen) return false;
       const message = formataErro(err) ?? (err instanceof Error ? err.message : String(err));
       onError?.(message);
       showQueueError(message);
       return false;
     } finally {
-      useChatStore.setState({ queueBusy: false });
+      if (gen === convGen) useChatStore.setState({ queueBusy: false });
     }
   }
 
@@ -1134,6 +1137,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       queuePanel: null,
       queueEdit: null,
       queueEditExit: null,
+      queueBusy: false,
+      queueError: null,
       error: '',
       olderFailed: '',
       loading: false,

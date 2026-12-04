@@ -3476,10 +3476,10 @@ impl Hangar {
                 let resumed = self.chat.state.state == "awaiting_input" && state.state == "working";
                 let turned = (self.chat.state.state == "working") != (state.state == "working");
                 // A duração sai do começo antes de ele ser zerado: é ela que a linha final mostra.
-                if finished { self.chat.turn_done = Some(turn_done_text(self.turn_start())); }
+                if finished { self.chat.turn_done = Some(turn_done_text(self.turn_start(), received_at)); }
                 else if state.state == "working" { self.chat.turn_done = None; }
                 // Estado vazio é a conversa recém-aberta: o turno já corria, e quem conta é o último envio.
-                if turned { self.turn_seen = (state.state == "working" && !self.chat.state.state.is_empty()).then(Instant::now); }
+                if turned { self.turn_seen = (state.state == "working" && !self.chat.state.state.is_empty()).then_some(received_at); }
                 if state.state == "working" { self.sent_until = None; }
                 // A escolha enviada já teve efeito quando a sessão sai da pergunta ou passa a outra.
                 if (state.state != "awaiting_input" || state.interaction_id != self.chat.state.interaction_id)
@@ -4919,6 +4919,8 @@ impl Hangar {
 
     /// Devolve se a pergunta mudou.
     fn sync_transcript_question(&mut self) -> bool {
+        // Os eventos na tela são da conversa que está sendo substituída: a pergunta deles já não vale.
+        if self.replace_on_history { return false; }
         let provider = self.provider().0.to_owned();
         if matches!(provider.as_str(), "pi" | "omp" | "kimi") {
             let derived = interaction::ask_from_events(&self.chat.events, &provider)
@@ -8718,11 +8720,12 @@ pub(crate) fn cache_chip_at(cache: crate::chat::LastCache, now: f64) -> Stateful
 }
 
 /// "Trabalhou por 7s · 14:59"; conversa aberta no meio do turno não sabe quando ele começou, e fica só a hora.
-fn turn_done_text(start: Option<Instant>) -> String {
-    let now = chrono::Local::now();
+/// `end`: quando o fim do turno chegou, que vem antes de ser aplicado se ficou retido esperando o histórico.
+fn turn_done_text(start: Option<Instant>, end: Instant) -> String {
+    let now = chrono::Local::now() - chrono::Duration::from_std(end.elapsed()).unwrap_or_default();
     let clock = clock(Some(now.timestamp() as f64)).unwrap_or_default();
     match start {
-        Some(start) => tr("turn_done").replace("{time}", &chrome::format_elapsed(start.elapsed())).replace("{clock}", &clock),
+        Some(start) => tr("turn_done").replace("{time}", &chrome::format_elapsed(end.saturating_duration_since(start))).replace("{clock}", &clock),
         None => tr("turn_done_clock").replace("{clock}", &clock),
     }
 }
