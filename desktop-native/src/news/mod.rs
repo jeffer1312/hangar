@@ -41,6 +41,7 @@ mod adopt_cliproxy;
 mod scheduled_tasks;
 mod hide_from_list;
 mod group_tags;
+mod health_icon;
 mod image_reveal;
 mod linked_children;
 mod lettered_answers;
@@ -161,6 +162,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "perguntas-no-painel" => Some(questions_panel::render),
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
+        "saude-do-hangar" => Some(health_icon::render),
         _ => None,
     }
 }

@@ -2,7 +2,7 @@
 //! As leituras e a lista de atenção são do crate `hangar-status`; aqui ficam as rotas, o hub e a coleta
 //! das fontes que só o servidor tem (lista, registro, peers, presença, atualização).
 //!
-//! O hub segue o `ListHub`: um produtor por servidor, ligado só enquanto há tela aberta. Com `?light=1`
+//! O hub segue o `ListHub`: um produtor por servidor, ligado enquanto há assinante (a tela ou o ícone de saúde). Com `?light=1`
 //! (quem não mostra a tela) o retrato sai sem as séries longas das faixas e das partes. Servidor e
 //! máquina a cada 5 s, processos e sessões a cada 15 s, peers e atualização a cada 30 s; diário e
 //! pastas pelos caches do crate. O amostrador do processo roda sempre (`spawn_sampler`). Bloco que

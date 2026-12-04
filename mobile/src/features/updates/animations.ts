@@ -38,6 +38,7 @@ import { VaultAnimation } from './VaultAnimation';
 import { WorktreeFreshAnimation } from './WorktreeFreshAnimation';
 import { SessionSettingsAnimation } from './SessionSettingsAnimation';
 import { StatusAnimation } from './StatusAnimation';
+import { HealthIconAnimation } from './HealthIconAnimation';
 import { WorkReviewAnimation } from './WorkReviewAnimation';
 import { WhatsAppReadonlyAnimation } from './WhatsAppReadonlyAnimation';
 import { WhatsAppDraftAnimation } from './WhatsAppDraftAnimation';
@@ -96,6 +97,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'sonho-da-memoria': DreamAnimation,
   'sugestao-de-nome': RenameSuggestionAnimation,
   'tela-de-status': StatusAnimation,
+  'saude-do-hangar': HealthIconAnimation,
   'worktree-atualizada': WorktreeFreshAnimation,
   'whatsapp-somente-leitura': WhatsAppReadonlyAnimation,
   'whatsapp-draft': WhatsAppDraftAnimation,

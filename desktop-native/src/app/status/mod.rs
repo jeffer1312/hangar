@@ -16,6 +16,8 @@ pub(crate) mod parts {
         working_head, working_steps, working_sub};
     pub(crate) use super::down::{down_head, silent_for, start_button};
     pub(crate) use super::model::{Block, Pc, view_model};
+    pub(crate) use super::pulse::{Badge, Glow, icon};
+    pub(crate) use super::pulse_view::band_colors;
     pub(crate) use super::view::{health_card, status_days, status_hangar_parts};
 }
 
