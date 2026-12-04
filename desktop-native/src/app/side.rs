@@ -1419,13 +1419,10 @@ impl Hangar {
         }
         let view = cx.entity().downgrade();
         let on_open: std::rc::Rc<dyn Fn(Option<String>, &mut Window, &mut App)> =
-            std::rc::Rc::new(move |pane_id, _, cx| {
+            std::rc::Rc::new(move |pane_id, window, cx| {
                 let Some(pane_id) = pane_id else { return };
                 let _ = view.update(cx, |this, cx| {
-                    if let Some(key) = this.selected_key() {
-                        this.plugin_presentations.entry(key).or_default().restore();
-                    }
-                    this.show_plugin(pane_id, cx);
+                    this.open_plugin(Some(&pane_id), window, cx);
                     this.redraw(panes::Area::Bottom, cx);
                 });
             });

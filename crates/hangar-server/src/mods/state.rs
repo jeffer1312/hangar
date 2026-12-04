@@ -254,36 +254,69 @@ pub struct ExternalUi {
     pub caps: Vec<String>,
 }
 
-/// Coleta os `plugin_id` nativos presentes na árvore de faixa ou de painéis de um `plugin_ui`.
-fn extract_native_plugins(ui: &Value) -> BTreeSet<String> {
-    fn walk(node: &Value, out: &mut BTreeSet<String>) {
-        if let Some(plugin) = node.get("part").and_then(|p| p.get("plugin")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+/// Coleta todos os `plugin_id` encontrados em uma subárvore (formato real do engine `press.plugin`,
+/// `group.plugin`, além de `part.plugin` e `plugin` direto).
+fn collect_tree_plugins(node: &Value, out: &mut BTreeSet<String>) {
+    for path in [&["press", "plugin"][..], &["group", "plugin"][..], &["part", "plugin"][..]] {
+        let mut cur = node;
+        for key in path {
+            let Some(next) = cur.get(*key) else {
+                cur = &Value::Null;
+                break;
+            };
+            cur = next;
+        }
+        if let Some(plugin) = cur.as_str().filter(|s| !s.is_empty()) {
             out.insert(plugin.to_owned());
         }
-        if let Some(children) = node.get("children").and_then(Value::as_array) {
-            for child in children {
-                walk(child, out);
-            }
+    }
+    if let Some(plugin) = node.get("plugin").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        out.insert(plugin.to_owned());
+    }
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            collect_tree_plugins(child, out);
         }
     }
+}
+
+/// Coleta os `plugin_id` nativos presentes na árvore de faixa ou de painéis de um `plugin_ui`.
+fn extract_native_plugins(ui: &Value) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     if let Some(above) = ui.get("above") {
-        walk(above, &mut out);
+        collect_tree_plugins(above, &mut out);
     }
     if let Some(panes) = ui.get("panes").and_then(Value::as_array) {
         for pane in panes {
+            if let Some(plugin) = pane.get("plugin").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                out.insert(plugin.to_owned());
+            }
             if let Some(tree) = pane.get("tree") {
-                walk(tree, &mut out);
+                collect_tree_plugins(tree, &mut out);
             }
         }
     }
     out
 }
 
-/// Remove recursivamente nós de uma árvore pertencentes a algum plugin em `plugins`.
+fn subtree_has_engine(node: &Value) -> bool {
+    if node.get("type").and_then(Value::as_str) == Some("engine") {
+        return true;
+    }
+    node.get("children")
+        .and_then(Value::as_array)
+        .is_some_and(|children| children.iter().any(subtree_has_engine))
+}
+
+/// Remove recursivamente subárvores pertencentes exclusivamente a plugins em `plugins`, preservando
+/// nós do motor (`type == "engine"`) e ramos de outros mods.
 fn strip_plugin_nodes(node: &Value, plugins: &BTreeSet<&str>) -> Option<Value> {
-    if node.get("part").and_then(|p| p.get("plugin")).and_then(Value::as_str).is_some_and(|p| plugins.contains(p)) {
-        return None;
+    if !subtree_has_engine(node) {
+        let mut found = BTreeSet::new();
+        collect_tree_plugins(node, &mut found);
+        if !found.is_empty() && found.iter().all(|p| plugins.contains(p.as_str())) {
+            return None;
+        }
     }
     let Some(obj) = node.as_object() else { return Some(node.clone()) };
     let Some(children) = obj.get("children").and_then(Value::as_array) else {
@@ -291,7 +324,7 @@ fn strip_plugin_nodes(node: &Value, plugins: &BTreeSet<&str>) -> Option<Value> {
     };
     let had_children = !children.is_empty();
     let kept: Vec<Value> = children.iter().filter_map(|child| strip_plugin_nodes(child, plugins)).collect();
-    if had_children && kept.is_empty() && obj.get("part").is_none() {
+    if had_children && kept.is_empty() && obj.get("type").and_then(Value::as_str) != Some("engine") {
         return None;
     }
     let mut cloned = obj.clone();
@@ -299,13 +332,14 @@ fn strip_plugin_nodes(node: &Value, plugins: &BTreeSet<&str>) -> Option<Value> {
     Some(Value::Object(cloned))
 }
 
-fn tree_has_any_plugin(node: &Value, plugins: &BTreeSet<&str>) -> bool {
-    if node.get("part").and_then(|p| p.get("plugin")).and_then(Value::as_str).is_some_and(|p| plugins.contains(p)) {
+fn pane_belongs_to_any(pane: &Value, plugins: &BTreeSet<&str>) -> bool {
+    if pane.get("plugin").and_then(Value::as_str).is_some_and(|p| plugins.contains(p)) {
         return true;
     }
-    node.get("children")
-        .and_then(Value::as_array)
-        .is_some_and(|children| children.iter().any(|child| tree_has_any_plugin(child, plugins)))
+    let Some(tree) = pane.get("tree") else { return false };
+    let mut found = BTreeSet::new();
+    collect_tree_plugins(tree, &mut found);
+    found.iter().any(|p| plugins.contains(p.as_str()))
 }
 
 /// Compõe a UI nativa (`Surface`/`Terminal`/`Loose`) com a 3.ª fonte `External`, respeitando a
@@ -354,7 +388,7 @@ fn compose_with_external(native_raw: Option<&str>, external: &BTreeMap<String, E
                 return true;
             }
             let id_clashed = pane.get("id").and_then(Value::as_str).is_some_and(|id| preferred_pane_ids.contains(id));
-            let plugin_clashed = pane.get("tree").is_some_and(|tree| tree_has_any_plugin(tree, &preferred));
+            let plugin_clashed = pane_belongs_to_any(pane, &preferred);
             !id_clashed && !plugin_clashed
         })
         .collect();
@@ -383,8 +417,11 @@ fn compose_with_external(native_raw: Option<&str>, external: &BTreeMap<String, E
         }
         for pane in &ext.panes {
             if seen_panes.insert(pane.id.clone())
-                && let Ok(val) = serde_json::to_value(pane)
+                && let Ok(mut val) = serde_json::to_value(pane)
             {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("external".into(), Value::Bool(true));
+                }
                 panes.push(val);
             }
         }
@@ -915,23 +952,29 @@ impl Mods {
     }
 
     /// Publica UI da 3.ª fonte (`External`) para `(session, plugin_id)`, aplicando precedência sobre
-    /// mods nativos e entregando apenas se o quadro composto mudar.
+    /// mods nativos e entregando a vista adequada a cada harness sem vazar UI nativa.
     pub fn external_ui(&self, session: &str, plugin_id: &str, ui: ExternalUi) {
         let lock = self.publishing(session);
         let _publishing = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let deliver = {
             let mut inner = self.inner.lock().unwrap();
-            inner.external.entry(session.to_owned()).or_default().insert(plugin_id.to_owned(), ui);
+            let entry = inner.external.entry(session.to_owned()).or_default();
+            if entry.get(plugin_id) == Some(&ui) {
+                return;
+            }
+            entry.insert(plugin_id.to_owned(), ui);
             let native = inner.sessions.get(session).and_then(|s| s.ui.clone())
                 .or_else(|| inner.loose.get(session).and_then(|l| l.ui.clone()));
-            let prev = inner.composed_ui.get(session).cloned().or_else(|| native.clone());
-            let next = Self::compose_locked(&mut inner, session, native.as_deref())
+            let with_native = Self::compose_locked(&mut inner, session, native.as_deref())
                 .unwrap_or_else(|| Arc::from(empty_ui("external").to_string()));
-            (prev.as_ref() != Some(&next)).then_some(next)
+            let ext_only = inner.external.get(session)
+                .filter(|m| !m.is_empty())
+                .and_then(|ext| compose_with_external(None, ext))
+                .map(|v| Arc::<str>::from(v.to_string()))
+                .unwrap_or_else(|| Arc::from(empty_ui("external").to_string()));
+            (with_native, ext_only)
         };
-        if let Some(raw) = deliver {
-            self.deliver_external(session, "plugin_ui", &raw);
-        }
+        self.deliver_external_ui(session, &deliver.0, &deliver.1);
     }
 
     /// Remove a UI da 3.ª fonte (`External`) de `(session, plugin_id)` e republica/limpa a sessão.
@@ -952,14 +995,16 @@ impl Mods {
             }
             let native = inner.sessions.get(session).and_then(|s| s.ui.clone())
                 .or_else(|| inner.loose.get(session).and_then(|l| l.ui.clone()));
-            let prev = inner.composed_ui.get(session).cloned().or_else(|| native.clone());
-            let next = Self::compose_locked(&mut inner, session, native.as_deref())
+            let with_native = Self::compose_locked(&mut inner, session, native.as_deref())
                 .unwrap_or_else(|| Arc::from(empty_ui("external").to_string()));
-            (prev.as_ref() != Some(&next)).then_some(next)
+            let ext_only = inner.external.get(session)
+                .filter(|m| !m.is_empty())
+                .and_then(|ext| compose_with_external(None, ext))
+                .map(|v| Arc::<str>::from(v.to_string()))
+                .unwrap_or_else(|| Arc::from(empty_ui("external").to_string()));
+            (with_native, ext_only)
         };
-        if let Some(raw) = deliver {
-            self.deliver_external(session, "plugin_ui", &raw);
-        }
+        self.deliver_external_ui(session, &deliver.0, &deliver.1);
     }
 
     /// Remove toda a UI publicada por `plugin_id` em todas as sessões (chamado automaticamente no EOF do canal IPC).
@@ -1295,6 +1340,12 @@ impl Mods {
         }
     }
 
+    fn deliver_external_ui(&self, name: &str, with_native: &str, ext_only: &str) {
+        if let Some(hubs) = self.hubs.get().and_then(WeakHubs::upgrade) {
+            hubs.deliver_external_ui(name, with_native, ext_only);
+        }
+    }
+
     /// O nome solto passou a outro processo: a faixa e os avisos do anterior saem do retrato do hub e dos aparelhos.
     fn forget_loose(&self, name: &str, replacement_ui: Option<&str>) {
         if let Some(hubs) = self.hubs.get().and_then(WeakHubs::upgrade) {
@@ -1401,10 +1452,15 @@ mod tests {
         assert_eq!(ui["context_cards"][0]["plugin"], "demo");
         assert_eq!(ui["panes"].as_array().unwrap().len(), 1);
 
-        // Sessão Claude com mod nativo "demo": External("demo") em FallbackWhenNoNative não duplica!
+        // Sessão Claude com mod nativo "demo" no formato real do engine (`press.plugin`): External("demo") em FallbackWhenNoNative não duplica!
         mods.attach("claude-1", 10, Arc::new(Quiet));
         mods.publish_ui("claude-1", 10, json!({
-            "above": {"type": "Box", "part": {"plugin": "demo"}},
+            "above": {
+                "type": "Box",
+                "children": [
+                    {"type": "Button", "props": {"key": "open"}, "press": {"plugin": "demo", "handle": 1}}
+                ]
+            },
             "panes": [],
             "shown_id": null,
             "columns": 80,
@@ -1413,7 +1469,7 @@ mod tests {
         assert_eq!(mods.native_plugins("claude-1"), vec!["demo"]);
         mods.external_ui("claude-1", "demo", ExternalUi {
             policy: UiPolicy::FallbackWhenNoNative,
-            above: Some(json!({"type": "Box", "part": {"plugin": "demo"}})),
+            above: Some(json!({"type": "Box", "press": {"plugin": "demo", "handle": 1}})),
             context_card: Some(json!({"title": "Duplicado"})),
             panes: vec![],
             shown_id: None,
@@ -1447,13 +1503,23 @@ mod tests {
             "above": {
                 "type": "Box",
                 "children": [
-                    {"type": "Text", "part": {"plugin": "demo"}, "text": "nativo"},
-                    {"type": "Text", "part": {"plugin": "keep"}, "text": "outro"}
+                    {
+                        "type": "Box",
+                        "children": [
+                            {"type": "Text", "text": "rotulo-nativo"},
+                            {"type": "Button", "props": {"key": "b1"}, "press": {"plugin": "demo", "handle": 1}}
+                        ]
+                    },
+                    {
+                        "type": "Box",
+                        "group": {"plugin": "keep", "id": "g1"},
+                        "children": [{"type": "Text", "text": "outro"}]
+                    }
                 ]
             },
             "panes": [
-                {"id": "demo-pane", "title": "Nativo", "placement": "inline", "tree": {"type": "Box", "part": {"plugin": "demo"}}},
-                {"id": "keep-pane", "title": "Keep", "placement": "inline", "tree": {"type": "Box", "part": {"plugin": "keep"}}}
+                {"id": "demo-pane", "title": "Nativo", "placement": "inline", "tree": {"type": "Button", "press": {"plugin": "demo", "handle": 2}}},
+                {"id": "keep-pane", "title": "Keep", "placement": "inline", "tree": {"type": "Box", "group": {"plugin": "keep", "id": "g2"}}}
             ],
             "shown_id": "demo-pane",
             "columns": 80,
@@ -1461,25 +1527,27 @@ mod tests {
         }));
         mods.external_ui("claude-2", "demo", ExternalUi {
             policy: UiPolicy::PreferExternal,
-            above: Some(json!({"type": "Text", "part": {"plugin": "demo"}, "text": "externo"})),
+            above: Some(json!({"type": "Text", "text": "externo"})),
             context_card: Some(json!({"title": "Externo"})),
             panes: vec![TerminalPane {
                 id: "demo-ext".into(),
                 title: "Externo".into(),
                 placement: "inline".into(),
                 columns: None,
-                tree: json!({"type": "Box", "part": {"plugin": "demo"}}),
+                tree: json!({"type": "Box"}),
                 data: None,
             }],
             shown_id: Some("demo-ext".into()),
             caps: vec!["ui.context_card.v1".into()],
         });
         let composed: Value = serde_json::from_str(&mods.replay("claude-2")[0].1).unwrap();
-        let pane_ids: Vec<&str> = composed["panes"].as_array().unwrap().iter().filter_map(|p| p["id"].as_str()).collect();
+        let panes = composed["panes"].as_array().unwrap();
+        let pane_ids: Vec<&str> = panes.iter().filter_map(|p| p["id"].as_str()).collect();
         assert_eq!(pane_ids, vec!["keep-pane", "demo-ext"]);
+        assert_eq!(panes[1]["external"], json!(true));
         assert_eq!(composed["shown_id"], "demo-ext");
         assert!(composed["above"].to_string().contains("externo"));
-        assert!(!composed["above"].to_string().contains("nativo"));
+        assert!(!composed["above"].to_string().contains("rotulo-nativo"));
         assert!(composed["above"].to_string().contains("outro"));
 
         // `replay_for(name, false)` (ex.: Antigravity/Codex) nunca vaza a camada nativa.

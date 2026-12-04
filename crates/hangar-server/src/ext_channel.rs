@@ -219,8 +219,16 @@ async fn run_event_bridge(deps: ExtDeps, hub: ChannelHub, mut stop_rx: watch::Re
         let mut observer = deps.hub.observe();
         if let Some(rows) = observer.rows_and_update() {
             let (s, g) = build_snapshot(&rows, &deps.mods);
-            prev_sessions = s.into_iter().map(|item| (item.name.clone(), item)).collect();
-            prev_groups = g.into_iter().map(|item| (item.id.clone(), item)).collect();
+            let next_sessions: BTreeMap<String, SessionSummary> =
+                s.into_iter().map(|item| (item.name.clone(), item)).collect();
+            let next_groups: BTreeMap<String, GroupSummary> =
+                g.into_iter().map(|item| (item.id.clone(), item)).collect();
+            // Difunde contra `prev` vazio para não perder sessões abertas entre `snapshot()` e o despertar do `ListHub`.
+            for (event, payload) in diff_snapshots(&prev_sessions, &next_sessions, &prev_groups, &next_groups) {
+                hub.broadcast_event(event, payload);
+            }
+            prev_sessions = next_sessions;
+            prev_groups = next_groups;
         } else {
             prev_sessions.clear();
             prev_groups.clear();

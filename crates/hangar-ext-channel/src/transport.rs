@@ -116,12 +116,16 @@ impl Listener {
     }
 
     pub(crate) async fn accept(&mut self) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
-        let mut server = match self.next.take() {
+        let server = match self.next.take() {
             Some(existing) => existing,
             None => create_pipe_instance(&self.address, &self.sid, false)?,
         };
         if let Err(error) = server.connect().await {
-            self.next = Some(server);
+            // Cria uma instância nova antes de soltar a falha para não reutilizar handle corrompido nem abrir janela sem escuta.
+            if let Ok(replacement) = create_pipe_instance(&self.address, &self.sid, false) {
+                self.next = Some(replacement);
+            }
+            drop(server);
             return Err(error);
         }
         // Recria a próxima instância de escuta; falha transitória deixa `self.next = None` para tentar na volta seguinte.

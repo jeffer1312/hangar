@@ -958,6 +958,15 @@ impl Hub {
         self.deliver_frame(event, data, binding.provider == Provider::Claude);
     }
 
+    /// `plugin_ui` da 3.ª fonte (`External`): hubs com mods nativos (`takes_mods()`) recebem a vista composta
+    /// (`with_native`), enquanto os demais harnesses recebem apenas a vista externa (`ext_only`), sem vazar UI nativa.
+    fn deliver_external_ui(&self, with_native: &str, ext_only: &str) {
+        let bound = self.bound.lock().unwrap();
+        let Some(binding) = bound.as_ref().map(|bound| &bound.binding) else { return };
+        let data = if binding.takes_mods() { with_native } else { ext_only };
+        self.deliver_frame("plugin_ui", data, binding.provider == Provider::Claude);
+    }
+
     /// Outro processo assumiu o nome: os avisos do anterior saem do retrato e a faixa vazia vai aos aparelhos.
     fn forget_mods(&self, empty_ui: &str) {
         let bound = self.bound.lock().unwrap();
@@ -1367,6 +1376,14 @@ impl Hubs {
         let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
         if let Some(hub) = hub {
             hub.deliver_external_mods(event, data);
+        }
+    }
+
+    /// Entrega `plugin_ui` externo escolhendo `with_native` (Claude) ou `ext_only` (demais harnesses) sob a trava do hub.
+    pub fn deliver_external_ui(&self, name: &str, with_native: &str, ext_only: &str) {
+        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        if let Some(hub) = hub {
+            hub.deliver_external_ui(with_native, ext_only);
         }
     }
 

@@ -10026,9 +10026,11 @@ impl Hangar {
     }
 
     /// Troca de aba: seguindo o `shown_id`, a aba só muda quando o novo chega; sem ele (servidor antigo) ou em
-    /// plugins externos do canal IPC, a troca é local. O servidor é avisado nos casos nativos, menos em sessão só leitura.
+    /// painéis externos do canal IPC, a troca é local. O servidor é avisado nos casos nativos, menos em sessão só leitura.
     fn show_plugin(&mut self, site: String, cx: &mut Context<Self>) {
-        let local_only = self.plugin_source == Some(crate::plugin_ui::UiSource::External);
+        let is_external_pane = self.plugin_panes.iter()
+            .any(|p| p["id"].as_str() == Some(site.as_str()) && p["external"].as_bool() == Some(true));
+        let local_only = self.plugin_source == Some(crate::plugin_ui::UiSource::External) || is_external_pane;
         if local_only || !crate::plugin_ui::follows_server(&crate::plugin_ui::pane_ids(&self.plugin_panes), &self.plugin_shown) {
             self.plugin_local_tab = Some(site.clone());
             if local_only {
