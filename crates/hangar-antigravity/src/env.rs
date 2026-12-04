@@ -76,27 +76,40 @@ pub fn cli_env(account: &Account, home: &std::path::Path, inherited: impl IntoIt
     let mut env = process_env(account, inherited);
     let (Some(cli_home), Some(dir)) = (account.cli_home(home), account.gemini_home.as_ref()) else { return Ok(env) };
     link_gemini(&cli_home.join(".gemini"), dir)?;
-    env.unset.retain(|key| key != "HOME");
-    env.set.push(("HOME".to_owned(), cli_home.to_string_lossy().into_owned()));
+    // No Windows a casa do `agy` vem do USERPROFILE.
+    let keys: &[&str] = if cfg!(windows) { &["HOME", "USERPROFILE"] } else { &["HOME"] };
+    env.unset.retain(|key| !keys.contains(&key.as_str()));
+    env.set.retain(|(key, _)| !keys.contains(&key.as_str()));
+    env.set.extend(keys.iter().map(|key| ((*key).to_owned(), cli_home.to_string_lossy().into_owned())));
     Ok(env)
 }
 
 fn link_gemini(link: &std::path::Path, dir: &std::path::Path) -> std::io::Result<()> {
     if std::fs::read_link(link).is_ok_and(|target| target == dir) { return Ok(()) }
     if let Some(parent) = link.parent() { std::fs::create_dir_all(parent)?; }
-    match std::fs::remove_file(link) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    // Atalho num nome próprio e troca por rename: lista, catálogo e cota leem a mesma conta ao mesmo tempo, e
+    // `.gemini` faltando um instante faria o `agy` criar ali uma pasta de verdade.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staged = link.with_file_name(format!(".gemini.{}.{seq}", std::process::id()));
     #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(dir, link);
+    std::os::unix::fs::symlink(dir, &staged)?;
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_dir(dir, link);
-    // Lista, catálogo e cota leem a mesma conta ao mesmo tempo: o atalho que outra chamada criou já serve.
-    match made {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && std::fs::read_link(link).is_ok_and(|target| target == dir) => Ok(()),
-        other => other,
+    std::os::windows::fs::symlink_dir(dir, &staged)?;
+    // O Windows não troca por cima de um atalho de pasta: o velho sai antes, com `remove_dir`.
+    #[cfg(windows)]
+    if let Err(error) = std::fs::remove_dir(link) && error.kind() != std::io::ErrorKind::NotFound {
+        let _ = remove_link(&staged);
+        return Err(error);
     }
+    std::fs::rename(&staged, link).or_else(|error| {
+        let _ = remove_link(&staged);
+        if std::fs::read_link(link).is_ok_and(|target| target == dir) { Ok(()) } else { Err(error) }
+    })
+}
+
+fn remove_link(link: &std::path::Path) -> std::io::Result<()> {
+    if cfg!(windows) { std::fs::remove_dir(link) } else { std::fs::remove_file(link) }
 }
 
 #[cfg(test)]
@@ -141,6 +154,20 @@ mod tests {
         assert_eq!(std::fs::read_link(cli_home.join(".gemini")).unwrap(), dir);
         assert_eq!(cli_env(&account, home.path(), []).unwrap(), env, "a segunda chamada reaproveita o atalho");
         assert_eq!(value(&cli_env(&Account::default(), home.path(), []).unwrap(), "HOME"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gemini_link_to_another_folder_is_swapped_for_the_account_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".antigravity-x");
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = home.path().join(".hangar/antigravity-home/x/.gemini");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(home.path(), &link).unwrap();
+        cli_env(&Account::extra(dir.clone()), home.path(), []).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), dir);
+        assert_eq!(std::fs::read_dir(link.parent().unwrap()).unwrap().count(), 1, "nenhum atalho provisório sobra");
     }
 
     #[test]

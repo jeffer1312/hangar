@@ -301,12 +301,20 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                         "não consegui confirmar a conta da sessão '{creator}' — escolha a conta (`conta` no MCP, `--conta` no hangar-send)")))?;
                     source = AccountSource::Inherited;
                 }
+                // Para o Antigravity: a conta Google da criadora Antigravity.
+                if config_dir.is_none() && provider == AgentProvider::Antigravity && info.provider == AgentProvider::Antigravity {
+                    config_dir = info.config_dir.clone().map_err(|()| OpenError::new(409, "erro_conta_criadora", format!(
+                        "não consegui confirmar a conta da sessão '{creator}' — escolha a conta (`conta` no MCP, `--conta` no hangar-send)")))?;
+                    source = AccountSource::Inherited;
+                }
                 // Para o Codex: a conta Codex da criadora Codex.
                 if provider == AgentProvider::Codex && codex_account.is_none() && info.provider == AgentProvider::Codex {
                     codex_account = Some(info.codex_account.clone().unwrap_or_else(|| "default".into()));
                     source = AccountSource::Inherited;
                 }
-                if headless.is_none() && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && !request.read_only {
+                // A conta adicional do Antigravity já decide sem terminal: a superfície da criadora não conta.
+                let agy_extra = provider == AgentProvider::Antigravity && config_dir.is_some();
+                if headless.is_none() && !agy_extra && matches!(provider, AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Antigravity) && !request.read_only {
                     headless = Some(info.headless);
                 }
                 // O 1º recado de uma criadora em bypass para uma irmã em Manual fica retido no receptor.

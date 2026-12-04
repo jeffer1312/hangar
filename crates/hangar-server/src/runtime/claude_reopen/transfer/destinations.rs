@@ -821,7 +821,7 @@ async fn check_antigravity_target(
             format!("antigravity:{}", dir.display()) == id
         })
         .ok_or_else(|| error("session_transfer_unknown_account").with_status(400))?;
-    // A transferência abre o `agy` com terminal, que só lê `~/.gemini`: a conta adicional abriria na padrão.
+    // A transferência ainda só leva a conta padrão do Antigravity.
     if !account.is_default() {
         return Err(error("erro_conta_antigravity_adicional").with_status(409));
     }

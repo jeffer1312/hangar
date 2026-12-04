@@ -2046,7 +2046,8 @@ impl NewSession {
                     .or_else(|| default_agy_account(&accounts)).or_else(|| accounts.first())
                     .and_then(|chosen| accounts.iter().position(|a| a.id == chosen.id));
                 let id = at.map(|n| accounts[n].id.clone()).unwrap_or_default();
-                if id != self.agy_route() && !(id.is_empty() && self.agy_account.is_empty()) {
+                // Lista que não veio não apaga a conta escolhida.
+                if self.agy.ok().is_some() && id != self.agy_route() && !(id.is_empty() && self.agy_account.is_empty()) {
                     self.agy_account = id;
                     self.restore_saved_permission();
                     self.build_permission_pick(window, cx);
