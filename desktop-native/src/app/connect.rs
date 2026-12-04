@@ -488,7 +488,7 @@ pub(super) fn connect_mark(id: &str, size: f32, pulse: bool, reduce: bool) -> An
         mark = mark.child(arc(path).with_animation(SharedString::from(format!("{id}-arc-{at}")), Animation::new(MARK_IN).with_easing(crate::motion::ease_out),
             move |el, t| el.opacity(lit(t, from)).top(px(3. * (1. - lit(t, from))))));
     }
-    if !pulse { return mark.into_any_element(); }
+    if !pulse || !super::chrome::window_active() { return mark.into_any_element(); }
     mark.with_animation(SharedString::from(format!("{id}-pulse")), Animation::new(MARK_PULSE).repeat(),
         |el, t| el.opacity(0.55 + 0.45 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos()))).into_any_element()
 }

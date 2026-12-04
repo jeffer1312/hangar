@@ -802,7 +802,7 @@ export function summarizeToolInput(
       ? summarizeText(one('query'), TOOL_MAX)
       : summarizeValues(strList(input['queries']), MULTI_KEYS.queries);
   }
-  if (name === 'AskUserQuestion') {
+  if (name === 'AskUserQuestion' || name === 'ask_question') {
     // `questions` e uma lista de OBJETOS, e o fallback generico la embaixo faria String() nela:
     // o card saia literalmente "AskUserQuestion [object Object]". A linha util e a pergunta (a
     // primeira, quando ha varias abas) — as opcoes o usuario ve no stepper, que abre por cima.

@@ -1699,13 +1699,17 @@ fn card_head(icon: AnyElement, title: String, sub: String, action: AnyElement) -
     )
 }
 
-/// Bolinha que pulsa: algo está trabalhando agora.
+/// Bolinha que pulsa: algo está trabalhando agora. Fora de foco fica parada.
 fn pulse_dot(id: &str, size: f32) -> AnyElement {
-    div()
+    let dot = div()
         .size(px(size))
         .flex_shrink_0()
         .rounded_full()
-        .bg(theme::accent())
+        .bg(theme::accent());
+    if !super::super::chrome::window_active() {
+        return dot.into_any_element();
+    }
+    dot
         .with_animation(SharedString::from(format!("dream-pulse-{id}")), Animation::new(Duration::from_millis(1200)).repeat(), |el, t| {
             el.opacity(0.3 + 0.7 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos()))
         })

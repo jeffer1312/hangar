@@ -8,6 +8,7 @@ import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { semEmoji } from '../../ui/semEmoji';
 import { superficie } from '../../theme/superficie';
+import { useAskColor } from '../../ui/AskFill';
 
 interface Props {
   payload: AskQuestionPayload;
@@ -104,14 +105,15 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
 
   const currentPick = picks[step] as PickState | undefined;
   const selectedIndices = currentPick?.kind === 'option' ? currentPick.indices : [];
+  const askColor = useAskColor();
   const statusHeader = (
     <View style={styles.statusRow}>
       <View style={[styles.statusGlyph, { backgroundColor: superficie(theme, 0.8) }]}>
-        <Text style={[styles.statusGlyphText, { color: theme.tokens.accent.base }]}>?</Text>
+        <Text style={[styles.statusGlyphText, { color: askColor }]}>?</Text>
       </View>
       <Text style={[styles.statusLabel, { color: theme.tokens.text.secondary }]}>{m.board_precisa_de_voce()}</Text>
-      <View style={[styles.statusBadge, { backgroundColor: `${theme.tokens.status.warning}20` }]}>
-        <Text style={[styles.statusBadgeText, { color: theme.tokens.status.warning }]}>{m.estado_aguardando()}</Text>
+      <View style={[styles.statusBadge, { backgroundColor: `${askColor}20` }]}>
+        <Text style={[styles.statusBadgeText, { color: askColor }]}>{m.estado_aguardando()}</Text>
       </View>
       {payload.more_after ? (
         <Text style={[styles.counter, { color: theme.tokens.text.muted }]}>{m.askq_more_after({ n: payload.more_after })}</Text>
@@ -137,7 +139,7 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
         <View style={styles.reviewList}>
           {questions.map((q, qi) => (
             <View key={qi} style={[styles.reviewItem, { backgroundColor: superficie(theme), borderColor: theme.tokens.border.subtle }]}>
-              <Text style={[styles.reviewQ, { color: theme.tokens.text.secondary }]}>{q.header}</Text>
+              <Text style={[styles.reviewQ, { color: theme.tokens.text.secondary }]}>{q.header || q.question}</Text>
               <Text style={[styles.reviewA, { color: theme.tokens.text.primary }]}>{pickLabel(qi)}</Text>
             </View>
           ))}
@@ -163,6 +165,17 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
   }
 
   const q = questions[step];
+  // Mesma regra de `desktop-native/src/interaction.rs`: no Antigravity o campo livre só existe quando
+  // a pergunta traz "Other" em escolha única (ou não traz opções), e "Conversar sobre isso" não existe.
+  const isCodex = payload.provider === 'codex';
+  const isAntigravity = payload.provider === 'antigravity';
+  const allowsText = isCodex
+    ? Boolean(q.isOther) || q.options.length === 0
+    : isAntigravity
+      ? (Boolean(q.isOther) && !q.multiSelect) || q.options.length === 0
+      : true;
+  const allowsChat = !isCodex && !isAntigravity;
+  const directTextOnly = (isCodex || isAntigravity) && q.options.length === 0;
 
   return (
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
@@ -241,18 +254,20 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
         </Pressable>
       ) : null}
 
-      {!textOpen && !(payload.provider === 'codex' && q.options.length === 0) ? (
-        payload.provider !== 'codex' || q.isOther ? (
+      {!textOpen && !directTextOnly ? (
+        allowsText || allowsChat ? (
         <View style={[styles.escapes, { borderTopColor: theme.tokens.border.subtle }]}>
-          <Pressable
-            onPress={() => setTextOpen(true)}
-            style={[styles.ghostOpt, { borderColor: theme.tokens.border.default }]}
-            accessibilityRole="button"
-          >
-            <Icon name="PenLine" size={14} color={theme.tokens.text.secondary} />
-            <Text style={[styles.ghostOptTxt, { color: theme.tokens.text.primary }]}>{semEmoji(m.askq_digitar_resposta())}</Text>
-          </Pressable>
-          {payload.provider !== 'codex' ? (
+          {allowsText ? (
+            <Pressable
+              onPress={() => setTextOpen(true)}
+              style={[styles.ghostOpt, { borderColor: theme.tokens.border.default }]}
+              accessibilityRole="button"
+            >
+              <Icon name="PenLine" size={14} color={theme.tokens.text.secondary} />
+              <Text style={[styles.ghostOptTxt, { color: theme.tokens.text.primary }]}>{semEmoji(m.askq_digitar_resposta())}</Text>
+            </Pressable>
+          ) : null}
+          {allowsChat ? (
             <Pressable
               onPress={setChat}
               style={[styles.ghostOpt, { borderColor: theme.tokens.border.default }]}

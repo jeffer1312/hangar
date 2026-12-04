@@ -436,6 +436,16 @@ impl Pages {
         { self.warm = None; }
     }
 
+    /// Pausa o screencast de todas as páginas vivas (ex.: janela escondida na bandeja).
+    pub fn hide_all(&self) {
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        for view in self.views.values() {
+            if let Some(running) = &view.running {
+                running.engine.hide();
+            }
+        }
+    }
+
     /// Tela cheia fechou: a vaga dela volta para os cartões.
     pub fn unpin(&mut self) {
         self.budget.unpin();
@@ -987,7 +997,7 @@ impl Hangar {
             let inside = view.page.url.is_some() || scrolls_inside(&view.page, width, view.reported);
             let site = view.page.url.clone().map(|start| view.running.as_ref().and_then(|r| r.at.clone()).unwrap_or(start));
             let (paint, origin, width_cell, mark) = (self.pages.paint.clone(), view.origin.clone(), self.pages.width.clone(), id.clone());
-            let shown = engine.clone();
+            let shown = if self.window_tray.hidden { None } else { engine.clone() };
             let latch = self.pages.wheel_latch.clone();
             let surface = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, _| {
                 origin.set(bounds.origin);

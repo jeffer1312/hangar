@@ -1,6 +1,6 @@
 import 'react-native-url-polyfill/auto';
 import '../src/theme/unistyles';
-import { useEffect, useMemo, useRef } from 'react';
+import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Dimensions, Platform, type AppStateStatus } from 'react-native';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useGlobalSearchParams, usePathname, useRouter, useSegments } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
@@ -18,11 +18,6 @@ import { isTabletLandscape, useTabletLandscape } from '../src/features/tablet/la
 import { TabletShell } from '../src/features/tablet/TabletShell';
 import { aplicarMaterial } from '../src/theme/aplicarMaterial';
 import { Toaster, toast } from '../src/ui/Toast';
-import { TourHost } from '../src/features/tour/TourHost';
-import { LiveVoiceRoot } from '../src/features/voice/LiveVoiceRoot';
-import { VaultRequestSheet } from '../src/features/vault/VaultRequests';
-import { IntegrationRequestSheet } from '../src/features/integrations/IntegrationRequests';
-import { OutboxRequestSheet } from '../src/features/whatsapp/OutboxRequests';
 import { applyOrientationLock } from '../src/features/tablet/orientationLock';
 import { setFatalErrorRoute, takeFatalErrorNotice } from '../src/net/fatalErrors';
 import * as m from '../src/paraglide/messages';
@@ -30,10 +25,20 @@ import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retr
 import { getLocale } from '../src/paraglide/runtime';
 import { autoReportUnanswered, registrarDiag, telemetryUnanswered } from '@hangar/core';
 import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
-import { TelemetryNoticeHost } from '../src/features/machines/TelemetryNotice';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 import { trackStateSince } from '../src/features/sessions/rowParts';
+
+const DeferredOverlays = lazy(() => import('../src/features/layout/DeferredOverlays'));
+
+class OverlayBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: unknown) {
+    registrarDiag({ evento: 'layout.overlays_failed', nivel: 'erro', codigo: 'deferred_overlays_failed', detalhe: error instanceof Error ? error.message : String(error) });
+  }
+  render() { return this.state.failed ? null : this.props.children; }
+}
 
 configureCore();
 // No carregamento do módulo, antes de qualquer tela: o expo-video recusa mudar o teto com algum player vivo.
@@ -84,6 +89,28 @@ export default function Layout() {
   const servers = useServers((s) => s.servers);
   const aviso = useServers((s) => s.aviso);
   const limparAviso = useServers((s) => s.limparAviso);
+  const [overlaysReady, setOverlaysReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let firstFrame: number | undefined;
+    let secondFrame: number | undefined;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    // Duplo requestAnimationFrame garante que o Frame 0 foi submetido antes de avaliar/montar os overlays globais.
+    if (typeof requestAnimationFrame === 'function') {
+      firstFrame = requestAnimationFrame(() => {
+        secondFrame = requestAnimationFrame(() => { if (!cancelled) setOverlaysReady(true); });
+      });
+    } else {
+      fallbackTimer = setTimeout(() => { if (!cancelled) setOverlaysReady(true); }, 0);
+    }
+    return () => {
+      cancelled = true;
+      if (firstFrame !== undefined) cancelAnimationFrame(firstFrame);
+      if (secondFrame !== undefined) cancelAnimationFrame(secondFrame);
+      if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
+    };
+  }, []);
 
   useEffect(() => {
     const apply = (screen = Dimensions.get('screen')) => {
@@ -110,10 +137,18 @@ export default function Layout() {
   // Único dono do primeiro plano: os stores conservam transcript, pergunta e rascunho ao sair
   // e ignoram repetição do mesmo estado, então voltar não duplica REST/SSE.
   useEffect(() => {
-    syncChatTranscripts(useSessions.getState().rows);
-    trackStateSince(useSessions.getState().rows);
+    // Só listas já carregadas ao vivo alimentam `syncChatTranscripts`: snapshot de boot pode trazer
+    // `jsonl`/`lifecycle_id` antigos e causaria reset/rebind indevido ao chegar a lista atual.
+    const liveRowsOf = (state: ReturnType<typeof useSessions.getState>) =>
+      state.byServer ? state.byServer.filter((bucket) => bucket.loaded).flatMap((bucket) => bucket.sessions) : state.rows;
+    const initialState = useSessions.getState();
+    syncChatTranscripts(liveRowsOf(initialState));
+    trackStateSince(initialState.rows);
     // Antes do desenho da lista nova: os tempos das linhas leem o início que esta gravação deixou.
-    return useSessions.subscribe(state => { syncChatTranscripts(state.rows); trackStateSince(state.rows); });
+    return useSessions.subscribe((state) => {
+      syncChatTranscripts(liveRowsOf(state));
+      trackStateSince(state.rows);
+    });
   }, []);
 
   useEffect(() => {
@@ -242,12 +277,13 @@ export default function Layout() {
         </Stack>
         </ThemeProvider>
         </TabletShell>
-        <LiveVoiceRoot />
-        <VaultRequestSheet />
-        <IntegrationRequestSheet />
-        <OutboxRequestSheet />
-        <TelemetryNoticeHost />
-        <TourHost enabled={!withoutServer} />
+        {overlaysReady ? (
+          <OverlayBoundary>
+            <Suspense fallback={null}>
+              <DeferredOverlays tourEnabled={!withoutServer} />
+            </Suspense>
+          </OverlayBoundary>
+        ) : null}
         <Toaster position="top-center" />
       </GestureHandlerRootView>
     </KeyboardProvider>

@@ -222,7 +222,7 @@ impl Hangar {
                 Some(pending) if pending > 0 => tab_pill(pending.to_string(), WorkReviewTone::Warning),
                 _ => tab_dot(theme::warning()).into_any_element(),
             },
-            WorkReviewState::Running if !cx.reduce_motion() => tab_dot(theme::accent()).with_animation("work-review-tab-pulse",
+            WorkReviewState::Running if !cx.reduce_motion() && chrome::window_active() => tab_dot(theme::accent()).with_animation("work-review-tab-pulse",
                 Animation::new(Duration::from_millis(1200)).repeat(), |el, t| el.opacity(0.4 + 0.6 * (0.5 + 0.5 * (t * std::f32::consts::TAU).cos()))).into_any_element(),
             WorkReviewState::Running => tab_dot(theme::accent()).into_any_element(),
             WorkReviewState::Done => tab_pill("✓".into(), WorkReviewTone::Success),
@@ -841,7 +841,7 @@ pub(super) fn cover(image: Arc<RenderImage>, w: f32, h: f32, dx: f32) -> AnyElem
 fn render_steps(steps: &crate::api::dto::WorkReviewSteps, state: WorkReviewState, inner: f32, cx: &App) -> Div {
     let n = steps.labels.len().max(1);
     let width = ((inner - (n as f32 - 1.) * 8.) / n as f32).clamp(36., 70.);
-    let still = cx.reduce_motion();
+    let still = cx.reduce_motion() || !chrome::window_active();
     let mut trail = div().flex().items_start().mt(px(12.)).mb(px(14.));
     for (k, label) in steps.labels.iter().enumerate() {
         let step = model::step_status(steps, state, k);

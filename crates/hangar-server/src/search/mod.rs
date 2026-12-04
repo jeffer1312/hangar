@@ -269,14 +269,35 @@ impl Index {
         self.pass(&mut writer)
     }
 
+    /// Passada incremental: atualiza apenas os caminhos informados; sem índice pronto, cai na completa.
+    pub fn update_paths(&self, paths: &[PathBuf]) -> Result<(), IndexError> {
+        let mut writer = self.inner.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.ready() {
+            return self.pass(&mut writer);
+        }
+        self.pass_paths(&mut writer, paths)
+    }
+
     fn pass(&self, writer: &mut Option<Connection>) -> Result<(), IndexError> {
+        self.run_pass(writer, None)
+    }
+
+    fn pass_paths(&self, writer: &mut Option<Connection>, paths: &[PathBuf]) -> Result<(), IndexError> {
+        self.run_pass(writer, Some(paths))
+    }
+
+    fn run_pass(&self, writer: &mut Option<Connection>, paths: Option<&[PathBuf]>) -> Result<(), IndexError> {
         if writer.is_none() {
             *writer = Some(self.open()?);
         }
         let conn = writer.as_mut().unwrap();
         let started = Instant::now();
         let accounts = (self.inner.accounts)().map_err(IndexError::Catalog)?;
-        if let Err(e) = ingest::pass(conn, &accounts, self.agents(), self) {
+        let res = match paths {
+            Some(paths) => ingest::pass_paths(conn, &accounts, self.agents(), self, paths),
+            None => ingest::pass(conn, &accounts, self.agents(), self),
+        };
+        if let Err(e) = res {
             // Conexão sobre arquivo corrompido não se recupera: solta, apaga, e a próxima passada refaz.
             if matches!(&e, IndexError::Sqlite(s) if db::corrupt(s)) {
                 *writer = None;
@@ -299,16 +320,16 @@ impl Index {
         self.recovered("busca.ingestao_falhou", "");
         self.inner.rebuilds.store(0, Ordering::Release);
         self.recovered("busca.indice_corrompido_seguido", "");
-        if !self.ready() {
+        if paths.is_none() && !self.ready() {
             conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('built', ?)", [now_text()])?;
             self.inner.ready.store(true, Ordering::Release);
         }
         *self.inner.last_pass.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =Some(Instant::now());
         let spent = started.elapsed();
         if slow_pass(spent) {
-            tracing::info!(secs = spent.as_secs_f64(), "índice da busca atualizado");
+            tracing::info!(secs = spent.as_secs_f64(), incremental = paths.is_some(), "índice da busca atualizado");
         } else {
-            tracing::debug!(secs = spent.as_secs_f64(), "índice da busca atualizado");
+            tracing::debug!(secs = spent.as_secs_f64(), incremental = paths.is_some(), "índice da busca atualizado");
         }
         Ok(())
     }

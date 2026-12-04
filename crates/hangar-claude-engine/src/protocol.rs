@@ -110,6 +110,10 @@ pub enum Effect {
     /// Claude sem terminal: o eco (`isReplay`, mesmo `uuid`) da mensagem escrita por esta operação saiu, então
     /// ela entrou na conversa (o prompt barrado por hook não ecoa).
     InputEchoed { operation_id: String },
+    /// O protocolo confirmou que o agente aceitou ou iniciou a entrada (ex.: resposta OK de `turn/start`
+    /// ou `turn/steer` no Codex, ou primeira saída do turno no Antigravity), antes do eco no transcript:
+    /// marca a linha como consumida para limpar o aviso de espera na interface.
+    InputConsumed { operation_id: String },
     /// Claude sem terminal: veio um resultado de ferramenta com mensagem "Na conversa" guardada na CLI; o
     /// transcript é relido para confirmá-la sem esperar a próxima volta da conferência.
     RecheckInputs,

@@ -19,6 +19,10 @@ pub fn find(tree: &Value, plugin: Option<&str>, key: &str, kinds: &[&str]) -> Op
     }
 }
 
+fn is_hidden(node: &Value) -> bool {
+    node.get("props").is_some_and(|props| props["display"] == "none")
+}
+
 /// Mais de um elemento de um dos `kinds` do mod `plugin` com esta `key`; `plugin: None` conta os de todos
 /// os mods.
 pub fn ambiguous(tree: &Value, plugin: Option<&str>, key: &str, kinds: &[&str]) -> bool {
@@ -26,6 +30,7 @@ pub fn ambiguous(tree: &Value, plugin: Option<&str>, key: &str, kinds: &[&str]) 
     let mut seen = 0;
     while let Some(node) = stack.pop() {
         let Some(object) = node.as_object() else { continue };
+        if is_hidden(node) { continue; }
         if is_control(node, plugin, key, kinds) {
             seen += 1;
             if seen > 1 { return true; }
@@ -50,6 +55,7 @@ fn controls(tree: &Value, plugin: Option<&str>, key: &str, kinds: &[&str]) -> Ve
     let mut stack = vec![tree];
     while let Some(node) = stack.pop() {
         let Some(object) = node.as_object() else { continue };
+        if is_hidden(node) { continue; }
         if is_control(node, plugin, key, kinds)
             && let (Some(plugin), Some(handle)) = (node["press"]["plugin"].as_str(), node["press"]["handle"].as_i64()) {
             let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
@@ -72,6 +78,7 @@ pub fn label(tree: &Value, plugin: &str, key: &str) -> Option<String> {
     let mut stack = vec![tree];
     while let Some(node) = stack.pop() {
         let Some(object) = node.as_object() else { continue };
+        if is_hidden(node) { continue; }
         if is_control(node, Some(plugin), key, &["Button"]) {
             let text = match node["props"]["label"].as_str().filter(|label| !label.is_empty()) {
                 Some(label) => label.to_owned(),
@@ -103,6 +110,7 @@ pub fn label_count(tree: &Value, label: &str) -> usize {
             Value::String(text) => total += hits(Some(text)),
             Value::Object(object) => {
                 let props = &node["props"];
+                if props["display"] == "none" { continue; }
                 total += ["label", "placeholder", "value", "submitLabel", "source"].iter().map(|name| hits(props[*name].as_str())).sum::<usize>();
                 total += props["options"].as_array().map_or(0, |options| options.iter().map(|o| hits(o["label"].as_str())).sum());
                 if let Some(children) = object.get("children").and_then(Value::as_array) {
@@ -124,6 +132,7 @@ pub fn count_buttons(tree: &Value) -> usize {
     let mut total = 0;
     while let Some(node) = stack.pop() {
         let Some(object) = node.as_object() else { continue };
+        if is_hidden(node) { continue; }
         total += usize::from(object.get("type").and_then(Value::as_str) == Some("Button"));
         if let Some(children) = object.get("children").and_then(Value::as_array) {
             stack.extend(children);
@@ -145,6 +154,7 @@ pub fn anchor(tree: &Value) -> Option<String> {
                 }
             }
             Value::Object(object) => {
+                if object.get("props").is_some_and(|props| props["display"] == "none") { continue; }
                 if let Some(children) = object.get("children").and_then(Value::as_array) {
                     stack.extend(children.iter().rev());
                 }
@@ -157,4 +167,34 @@ pub fn anchor(tree: &Value) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn hidden_display_none_nodes_are_ignored_by_tree_queries() {
+        let tree = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                {
+                    "type": "Box",
+                    "props": { "key": "hangar:tasks:v1:{\"lists\":[]}", "display": "none" },
+                    "children": [
+                        { "type": "Text", "children": ["oculto"] },
+                        { "type": "Button", "props": { "key": "b1", "label": "Oculto" }, "press": { "plugin": "p", "handle": 1 } }
+                    ]
+                },
+                { "type": "Text", "children": ["Visível"] }
+            ]
+        });
+        assert_eq!(super::anchor(&tree).as_deref(), Some("Visível"));
+        assert_eq!(super::label_count(&tree, "oculto"), 0);
+        assert_eq!(super::label_count(&tree, "Visível"), 1);
+        assert_eq!(super::count_buttons(&tree), 0);
+        assert!(super::find(&tree, Some("p"), "b1", &["Button"]).is_none());
+        assert!(super::label(&tree, "p", "b1").is_none());
+    }
 }

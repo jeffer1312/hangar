@@ -9,6 +9,19 @@ fn status(value: crate::terminal_input::Disposition) -> Status {
         crate::terminal_input::Disposition::Unknown => Status::Unknown,
     }
 }
+/// Prazo curto para a observação pós-controle: confirma a entrega e mostra o estado novo sem esperar o ciclo ocioso.
+const POST_CONTROL_TICK: Duration = Duration::from_millis(50);
+
+pub(super) fn hurry_tick(tick: &mut std::pin::Pin<Box<tokio::time::Sleep>>, configured: Duration) {
+    if configured >= Duration::from_secs(60) {
+        return;
+    }
+    let soon = tokio::time::Instant::now() + POST_CONTROL_TICK;
+    if tick.deadline() > soon {
+        tick.as_mut().reset(soon);
+    }
+}
+
 /// A troca de conta ou de agente segurou a fila: nada vai ao terminal de origem.
 fn queue_held(target: &OtherTarget, options: &OtherOptions) -> bool {
     options
@@ -119,9 +132,9 @@ pub(super) async fn drain(
     }
     let op = format!("other-send:{id}");
     let wire = format!("terminal:{}:{id}:{}", target.generation, state.next_seq);
-    for (suffix, action) in [
+    let actions = vec![
         (
-            "prepare",
+            format!("physical:{id}:prepare:{}", state.next_seq),
             Action::Prepare {
                 id: op.clone(),
                 entry_id: Some(id.clone()),
@@ -129,14 +142,14 @@ pub(super) async fn drain(
             },
         ),
         (
-            "bind",
+            format!("physical:{id}:bind:{}", state.next_seq),
             Action::BindDispatch {
                 id: op.clone(),
                 cursor: serde_json::to_value(cursor).map_err(|_| failed("receipt_cursor"))?,
             },
         ),
         (
-            "begin",
+            format!("physical:{id}:begin:{}", state.next_seq),
             Action::BeginDispatch {
                 id: op.clone(),
                 wire_id: wire.clone(),
@@ -144,23 +157,17 @@ pub(super) async fn drain(
             },
         ),
         (
-            "writing",
+            format!("physical:{id}:writing:{}", state.next_seq),
             Action::MarkWriting {
                 id: op.clone(),
                 wire_id: wire,
             },
         ),
-    ] {
-        queue
-            .exec(
-                target.generation,
-                &format!("physical:{id}:{suffix}:{}", state.next_seq),
-                clock(),
-                action,
-            )
-            .await
-            .map_err(|_| failed("queue_io"))?;
-    }
+    ];
+    queue
+        .exec_batch(target.generation, clock(), actions)
+        .await
+        .map_err(|_| failed("queue_io"))?;
     let mut composer_checked = |empty| episode.composer_checked(empty);
     let result = if matches!(
         target.provider,
@@ -196,6 +203,8 @@ pub(super) async fn drain(
         )
         .await
         .map_err(|_| failed("queue_io"))?;
+    // O `Finish` adiado já devolve a linha à fila, ou a desiste na última tentativa: lida depois dele,
+    // a desistida não volta a `delivered: false` e a devolvida não ganha outra gravação.
     if outcome == Status::Deferred
         && queue
             .snapshot()
@@ -203,7 +212,7 @@ pub(super) async fn drain(
             .map_err(|_| failed("queue_io"))?
             .rows
             .iter()
-            .any(|row| row["id"] == id && row["desistiu"] != true)
+            .any(|row| row["id"] == id && row["desistiu"] != true && row["delivered"] != false)
     {
         queue
             .exec(

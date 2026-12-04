@@ -118,6 +118,12 @@ impl Hangar {
     pub(super) fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.set_hidden(true);
         self.window_tray.hidden = true;
+        // No Wayland `set_hidden(true)` não dispara callback de perda de foco: marcar inativa para
+        // frear animações e atividades ligadas ao foco.
+        chrome::set_window_active(false);
+        // Pausa screencasts de navegadores e páginas da conversa enquanto a janela está na bandeja.
+        self.sync_browser(window, cx);
+        self.pages.hide_all();
         self.client_telemetry.hidden(Instant::now());
         self.presence_leave();
         // Na bandeja ninguém lê a página: a conexão do retrato fecha já, sem esperar o próximo evento.
@@ -141,7 +147,8 @@ impl Hangar {
     }
 
     pub(super) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.window_tray.hidden {
+        let was_hidden = self.window_tray.hidden;
+        if was_hidden {
             window.set_hidden(false);
             self.window_tray.hidden = false;
             self.client_telemetry.shown(Instant::now());
@@ -154,6 +161,12 @@ impl Hangar {
             }
         }
         window.activate_window();
+        chrome::set_window_active(true);
+        if was_hidden {
+            self.sync_browser(window, cx);
+            self.redraw(panes::Area::Conversation, cx);
+            self.redraw(panes::Area::Side, cx);
+        }
         cx.notify();
     }
 

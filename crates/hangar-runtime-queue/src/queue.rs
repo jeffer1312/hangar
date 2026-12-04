@@ -19,6 +19,10 @@ const VERSION: u32 = 2;
 /// Janela de chamadas recentes que nunca sai: cobre a repetição da mesma chamada e o ACK atrasado
 /// de uma fase. Mesmo valor de `_RECENT_CALLS` em runtime_queue.py.
 const RECENT_CALLS: u64 = 256;
+/// Limite de tentativas antigas retidas em `op.wire_attempts` quando não há envio em voo.
+const MAX_WIRE_ATTEMPTS: usize = 8;
+/// Acima deste tamanho serializado, o recibo de `Prepare` guarda só o hash da intenção.
+const PREPARE_RECEIPT_INLINE_LIMIT: usize = 4096;
 const RECEIPT_METADATA: &[&str] = &["native", "message_id", "native_status", "cleanup", "code", "stage", "batch_id",
     "preserve_binding", "queued", "already_confirmed", "disposition", "draft",
     // A repetição da reabertura em bypass só se reconhece por estes campos (`reopen_claude`).
@@ -54,11 +58,23 @@ impl Operation {
         Self { id:id.into(), payload, entry_id, status:Status::Prepared,
             result:Value::Null, dispatch_cursor:Value::Null, wire_attempts:BTreeMap::new(), seq:0, terminal_finalized:false, entry_materialized:false }
     }
-    fn slim(&mut self) {
-        self.result = slim(&self.result);
-        for attempt in self.wire_attempts.values_mut() {
-            if attempt.get("result").is_some() { attempt["result"] = slim(&attempt["result"]); }
+    fn slim(&mut self) -> bool {
+        let mut changed = false;
+        let slimmed = slim(&self.result);
+        if slimmed != self.result {
+            self.result = slimmed;
+            changed = true;
         }
+        for attempt in self.wire_attempts.values_mut() {
+            if let Some(result) = attempt.get("result") {
+                let slimmed = slim(result);
+                if slimmed != *result {
+                    attempt["result"] = slimmed;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
     fn group<'a>(&'a self, key: &'a str) -> &'a str { self.payload["logical_id"].as_str().unwrap_or(key) }
     /// A ocorrência ainda pode confirmar esta operação? Na dúvida, sim.
@@ -109,11 +125,85 @@ fn slim(result: &Value) -> Value {
 
 /// O recibo guarda a ação sem o volume: basta para detectar reuso do mesmo identificador.
 fn receipt_payload(mut action: Value) -> Value {
-    if action["kind"] == "set_runtime_state" { action["state"] = Value::Null; }
-    // A repetição do avanço ainda precisa distinguir outro estado; a vista inteira (comandos incluídos) não.
-    else if action["kind"] == "advance_lifecycle" && !action["state"].is_string() { action["state"] = Value::String(fingerprint(&action["state"])); }
-    else if action.get("result").is_some() { action["result"] = slim(&action["result"]); }
+    shrink_receipt_payload(&mut action);
     action
+}
+
+struct LimitCounter { written: usize, limit: usize }
+impl io::Write for LimitCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
+        if self.written > self.limit { return Err(io::Error::other("limit")); }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
+fn exceeds_json_limit(value: &Value, limit: usize) -> bool {
+    let mut counter = LimitCounter { written: 0, limit };
+    serde_json::to_writer(&mut counter, value).is_err() && counter.written > limit
+}
+
+fn shrink_receipt_payload(action: &mut Value) -> bool {
+    if action["kind"] == "set_runtime_state" {
+        let changed = !action["state"].is_null();
+        action["state"] = Value::Null;
+        return changed;
+    }
+    // A repetição do avanço ainda precisa distinguir outro estado; a vista inteira (comandos incluídos) não.
+    if action["kind"] == "advance_lifecycle" && !action["state"].is_string() {
+        action["state"] = Value::String(fingerprint(&action["state"]));
+        return true;
+    }
+    // Intenção grande (ex.: frame com imagem em base64) já mora na operação; no recibo basta o hash.
+    if action["kind"] == "prepare" && !action["payload"].is_string()
+        && exceeds_json_limit(&action["payload"], PREPARE_RECEIPT_INLINE_LIMIT) {
+        action["payload"] = Value::String(fingerprint(&action["payload"]));
+        return true;
+    }
+    if action.get("result").is_some() {
+        let slimmed = slim(&action["result"]);
+        if slimmed != action["result"] {
+            action["result"] = slimmed;
+            return true;
+        }
+    }
+    false
+}
+
+fn wire_attempt_order(wire_id: &str) -> (u64, &str) {
+    let tail = wire_id.rsplit(':').next().and_then(|part| part.parse::<u64>().ok()).unwrap_or(0);
+    (tail, wire_id)
+}
+
+/// Mantém `op.wire_attempts` limitado quando não há tentativa em voo, preservando os predicados
+/// lidos pela recuperação (`!is_empty()`, `terminal:<gen>:`, `terminal:` e tentativa != `not_written`).
+/// Só tentativas do terminal: as de fase e de RPC são lidas uma a uma (`maybe_written`, `LateRpcResolution`).
+fn prune_wire_attempts(op: &mut Operation, generation: u64) -> bool {
+    if matches!(op.status, Status::Dispatching | Status::Unknown) || op.wire_attempts.len() <= MAX_WIRE_ATTEMPTS
+        || !op.wire_attempts.keys().all(|key| key.starts_with("terminal:")) {
+        return false;
+    }
+    let current_prefix = format!("terminal:{generation}:");
+    let mut ranked: Vec<String> = op.wire_attempts.keys().cloned().collect();
+    ranked.sort_by(|a, b| wire_attempt_order(b).cmp(&wire_attempt_order(a)));
+    let mut keep = BTreeSet::new();
+    if let Some(key) = ranked.iter().find(|key| key.starts_with(&current_prefix)) {
+        keep.insert(key.clone());
+    }
+    if let Some(key) = ranked.iter().find(|key| key.starts_with("terminal:")) {
+        keep.insert(key.clone());
+    }
+    if let Some(key) = ranked.iter().find(|key| op.wire_attempts[key.as_str()]["status"] != "not_written") {
+        keep.insert(key.clone());
+    }
+    for key in ranked {
+        if keep.len() >= MAX_WIRE_ATTEMPTS { break; }
+        keep.insert(key);
+    }
+    let before = op.wire_attempts.len();
+    op.wire_attempts.retain(|key, _| keep.contains(key));
+    op.wire_attempts.len() < before
 }
 
 /// sha256 do JSON com as chaves ordenadas, como a igualdade de `Value`, que ignora a ordem.
@@ -215,14 +305,14 @@ impl State {
         if migrated { state.version = VERSION; state.next_seq = RECENT_CALLS + 1; }
         if state.version != VERSION || state.next_seq == 0 || !state.rows.iter().all(Value::is_object)
             || !state.runtime_state.is_object() { return Err(invalid("estado da fila incompatível")); }
-        // Recibo gravado antes do corte encolhe já na leitura; o arquivo emagrece na próxima gravação.
+        // Recibo gravado antes do corte encolhe já na leitura; se enxugou volume antigo, regrava ao abrir.
         for (_, receipt) in state.operations.iter_mut().filter(|(key, _)| key.starts_with(CALL_PREFIX)) {
-            receipt.payload = receipt_payload(std::mem::take(&mut receipt.payload));
+            migrated |= shrink_receipt_payload(&mut receipt.payload);
         }
         if !needs_terminal_recovery(&state) {
             migrated |= confirm_answered_commands(&mut state);
             migrated |= confirm_side_questions(&mut state);
-            state.compact();
+            migrated |= state.compact_inner();
         }
         Ok((state, migrated))
     }
@@ -233,6 +323,11 @@ impl State {
     /// de quem ficou. Operação final que fica perde o conteúdo da resposta (`slim`). Ocorrência
     /// usada só sai quando nenhuma operação restante pode casá-la.
     pub fn compact(&mut self) {
+        self.compact_inner();
+    }
+
+    fn compact_inner(&mut self) -> bool {
+        let mut shrunk = false;
         let cutoff = self.next_seq.saturating_sub(RECENT_CALLS);
         let open_rows: BTreeSet<&str> = self.rows.iter().filter(|r| r["confirmed"] != true)
             .flat_map(|row|std::iter::once(row_id(row)).chain(row["batch_entries"].as_array().into_iter().flatten().map(row_id))).collect();
@@ -244,13 +339,24 @@ impl State {
         let keep: BTreeSet<String> = self.operations.iter().filter(|(key, op)| held(key, op)
             || !key.starts_with(CALL_PREFIX) && groups.contains(op.group(key))).map(|(key, _)| key.clone()).collect();
         self.operations.retain(|key, _| keep.contains(key));
-        for (_, op) in self.operations.iter_mut().filter(|(key, op)| !key.starts_with(CALL_PREFIX)
-            && matches!(op.status, Status::Accepted | Status::Rejected | Status::Confirmed)) { op.slim(); }
-        // A intenção já mora na operação e no recibo do Prepare; quem repete a chamada só lê
-        // `status` e `result`. Sem isto cada fase copiava a intenção inteira (anexo incluído).
+        let generation = self.generation;
+        for (_, op) in self.operations.iter_mut().filter(|(key, _)| !key.starts_with(CALL_PREFIX)) {
+            if matches!(op.status, Status::Accepted | Status::Rejected | Status::Confirmed) { shrunk |= op.slim(); }
+            shrunk |= prune_wire_attempts(op, generation);
+        }
+        // A intenção e o histórico de tentativas já moram na operação; quem repete a chamada só lê
+        // `status` e `result`. Sem isto cada fase copiava a intenção inteira e todas as `wire_attempts`.
         for (_, receipt) in self.operations.iter_mut().filter(|(key, receipt)| key.starts_with(CALL_PREFIX)
             && OPERATION_RECEIPTS.contains(&receipt.payload["kind"].as_str().unwrap_or(""))) {
-            if let Some(intent) = receipt.result.get_mut("payload") { *intent = Value::Null; }
+            if let Some(intent) = receipt.result.get_mut("payload") && !intent.is_null() {
+                *intent = Value::Null;
+                shrunk = true;
+            }
+            if let Some(attempts) = receipt.result.get_mut("wire_attempts").and_then(Value::as_object_mut)
+                && !attempts.is_empty() {
+                attempts.clear();
+                shrunk = true;
+            }
         }
         // O conteúdo selado mora na linha; recibo de reserva só precisa lembrar quais IDs escolheu.
         for receipt in self.operations.values_mut().filter(|receipt|receipt.payload["kind"]=="claim_batch") {
@@ -262,6 +368,7 @@ impl State {
         let candidates: Vec<&Operation> = self.operations.iter().filter(|(key, op)| !key.starts_with(CALL_PREFIX)
             && !op.entry_id.as_deref().is_some_and(|id| confirmed_rows.contains(id))).map(|(_, op)| op).collect();
         self.used_occurrences.retain(|_, record| !record.is_object() || candidates.iter().any(|op| op.may_confirm(record)));
+        shrunk
     }
 
     fn protected(&self, entry_id: &str) -> bool {
@@ -513,6 +620,129 @@ impl Store {
         self.exec_validated(generation,call_id,clock,action,hold,None)
     }
 
+    /// Executa várias ações em sequência numa única gravação durável (`persist`) e numa única
+    /// sincronização da projeção. Preserva idempotência por `call_id` e atomicidade: se qualquer
+    /// ação falhar, nem o estado em memória nem o disco mudam.
+    pub fn exec_batch(
+        &mut self,
+        generation: u64,
+        clock: ClockSample,
+        actions: Vec<(String, Action)>,
+    ) -> io::Result<Vec<Value>> {
+        self.exec_batch_held(generation, clock, actions, false)
+    }
+
+    pub fn exec_batch_held(
+        &mut self,
+        generation: u64,
+        clock: ClockSample,
+        actions: Vec<(String, Action)>,
+        hold: bool,
+    ) -> io::Result<Vec<Value>> {
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+        let was_held = self.held;
+        self.unfence()?;
+        let mut state = (*self.state).clone();
+        let mut results = Vec::with_capacity(actions.len());
+        let mut mutated = false;
+        let mut recovered = false;
+        let mut next_held = was_held;
+        let mut need_projection_readonly = false;
+
+        for (call_id, action) in actions {
+            if call_id.is_empty() {
+                return Err(invalid("operação da fila sem identificador"));
+            }
+            let binds = matches!(&action, Action::BindDispatch { .. } | Action::BindDispatchIfPrepared { .. });
+            let receipt_id = format!("{CALL_PREFIX}{call_id}");
+            let payload = receipt_payload(serde_json::to_value(&action)?);
+            if generation != state.generation {
+                let same_advance = matches!(&action, Action::AdvanceLifecycle { generation: next, .. }
+                    if generation.checked_add(1) == Some(*next) && *next == state.generation)
+                    && state.operations.get(&receipt_id).is_some_and(|receipt| receipt.payload == payload);
+                if !same_advance {
+                    return Err(invalid("geração da fila mudou"));
+                }
+            }
+            if let Some(previous) = state.operations.get(&receipt_id) {
+                if receipt_payload(previous.payload.clone()) != payload {
+                    return Err(invalid("identificador reutilizado com outra operação"));
+                }
+                let result = if previous.payload["kind"] == "claim_batch" {
+                    json!(previous.result.as_array().into_iter().flatten().filter_map(|claimed|
+                        state.rows.iter().find(|row| row_id(row) == row_id(claimed)).cloned()).collect::<Vec<_>>())
+                } else {
+                    previous.result.clone()
+                };
+                need_projection_readonly = true;
+                next_held = false;
+                results.push(result);
+                continue;
+            }
+            let readonly = matches!(&action, Action::Load | Action::EntryDelivered { .. } | Action::EnsureProjection);
+            if readonly {
+                need_projection_readonly = true;
+                next_held = false;
+            }
+            let target = match &action {
+                Action::Prepare { id, .. } | Action::BindDispatch { id, .. } | Action::BindDispatchIfPrepared { id, .. }
+                | Action::BeginDispatch { id, .. } | Action::MarkWriting { id, .. }
+                | Action::Finish { id, .. } | Action::LateRpcResolution { id, .. } | Action::ConfirmOccurrence { id, .. }
+                | Action::ReserveAsyncAnswer { entry_id: id, .. } => Some(id.clone()),
+                _ => None,
+            };
+            let targeted = target.is_some();
+            if self.recover_before_compact && !recovered && !readonly && !matches!(&action, Action::Recover) {
+                apply(&mut state, Action::Recover, clock, &call_id)?;
+                recovered = true;
+            }
+            let result = apply(&mut state, action, clock, &call_id)?;
+            if !readonly {
+                let seq = state.next_seq;
+                state.next_seq += 1;
+                if let Some(op) = target.and_then(|id| state.operations.get_mut(&id)) {
+                    op.seq = seq;
+                }
+                let mut receipt = Operation::new(&receipt_id, payload, None);
+                receipt.status = Status::Accepted;
+                receipt.result = result.clone();
+                if targeted && receipt.result.is_object() {
+                    let mut op: Operation = serde_json::from_value(receipt.result.clone())?;
+                    op.slim();
+                    receipt.result = serde_json::to_value(op)?;
+                }
+                receipt.seq = seq;
+                state.operations.insert(receipt_id, receipt);
+                mutated = true;
+                next_held = hold || (binds && next_held);
+            }
+            results.push(result);
+        }
+
+        if mutated {
+            state.compact();
+            self.fenced = true;
+            persist(&self.state_path, &mut state, &mut self.commands_hash)?;
+            if let Some(observer) = self.observer && (observer.tracks)(&state.name) {
+                for row in newly_confirmed(&self.state, &state) {
+                    (observer.delivered)(&state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
+                }
+            }
+            self.state = Arc::new(state);
+            self.fenced = false;
+            self.recover_before_compact = false;
+            self.held = next_held;
+            if !self.held {
+                self.ensure_projection()?;
+            }
+        } else if need_projection_readonly {
+            self.ensure_projection()?;
+        }
+        Ok(results)
+    }
+
     fn exec_validated(&mut self, generation:u64, call_id:&str, clock:ClockSample, action:Action, hold:bool, validate:Option<BatchValidator>) -> io::Result<Value> {
         // Lido sem zerar: ação que falha antes de gravar deixa a linha segurada para a próxima publicar.
         let was_held = self.held;
@@ -645,7 +875,9 @@ fn terminal_input(state:&State,op:&Operation)->bool {
     if let Some(generation)=op.payload["payload"].get("_terminal_generation") {return generation.as_u64()==Some(state.generation);}
     op.wire_attempts.keys().any(|wire|wire.starts_with(&format!("terminal:{}:",state.generation)))
         || state.operations.iter().any(|(call,receipt)|call.starts_with("call::terminal:queue:") && receipt.payload["kind"]=="prepare"
-            && receipt.payload["id"]==op.id && receipt.payload["payload"]==op.payload
+            && receipt.payload["id"]==op.id
+            && (receipt.payload["payload"]==op.payload
+                || receipt.payload["payload"].as_str().is_some_and(|hash|hash==fingerprint(&op.payload)))
             && receipt.payload["entry_id"].as_str()==op.entry_id.as_deref())
 }
 
@@ -1461,6 +1693,7 @@ use hangar_core::fs::{atomic_write, read_replaced};
 pub type BatchValidator = Box<dyn FnOnce(&mut Value)->io::Result<()> + Send>;
 enum QueueMessage {
     Exec { generation:u64, call_id:String, clock:ClockSample, action:Action, hold:bool, validate:Option<BatchValidator>, reply:oneshot::Sender<io::Result<Value>> },
+    ExecBatch { generation:u64, clock:ClockSample, actions:Vec<(String, Action)>, hold:bool, reply:oneshot::Sender<io::Result<Vec<Value>>> },
     Stop,
     Snapshot(oneshot::Sender<io::Result<Arc<State>>>),
 }
@@ -1504,6 +1737,18 @@ impl QueueActor {
                             Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
                         }
                     }
+                    QueueMessage::ExecBatch { generation,clock,actions,hold,reply } => {
+                        let lease = lease.clone();
+                        let job = tokio::task::spawn_blocking(move || {
+                            let _lease = lease;
+                            let result = store.exec_batch_held(generation,clock,actions,hold);
+                            (store,result)
+                        }).await;
+                        match job {
+                            Ok((next,result)) => { store = next; let _ = reply.send(result); }
+                            Err(_) => { let _ = reply.send(Err(invalid("persistência da fila interrompida"))); break; }
+                        }
+                    }
                 }
             }
         });
@@ -1524,6 +1769,17 @@ impl QueueActor {
     pub async fn exec_validated(&self,generation:u64,call_id:&str,clock:ClockSample,action:Action,hold:bool,validate:Option<BatchValidator>) -> io::Result<Value> {
         let (reply,response) = oneshot::channel();
         self.sender.send(QueueMessage::Exec { generation,call_id:call_id.into(),clock,action,hold,validate,reply }).await
+            .map_err(|_|invalid("fila encerrada"))?;
+        response.await.map_err(|_|invalid("fila encerrada sem recibo"))?
+    }
+
+    pub async fn exec_batch(&self,generation:u64,clock:ClockSample,actions:Vec<(String, Action)>) -> io::Result<Vec<Value>> {
+        self.exec_batch_held(generation,clock,actions,false).await
+    }
+
+    pub async fn exec_batch_held(&self,generation:u64,clock:ClockSample,actions:Vec<(String, Action)>,hold:bool) -> io::Result<Vec<Value>> {
+        let (reply,response) = oneshot::channel();
+        self.sender.send(QueueMessage::ExecBatch { generation,clock,actions,hold,reply }).await
             .map_err(|_|invalid("fila encerrada"))?;
         response.await.map_err(|_|invalid("fila encerrada sem recibo"))?
     }
@@ -2025,5 +2281,223 @@ mod panel_tests {
         assert_eq!(exec(&mut store,"cancel",Action::Cancel { entry_id:"t".into() }),json!("cancelled"));
         assert!(store.exec(1,"recover",clock(20.0),Action::Recover).is_ok());
         assert!(store.state().rows.is_empty());
+    }
+
+    #[test]
+    fn repeated_deferred_dispatches_cap_wire_attempts_and_strip_call_receipts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        append(&mut store, "a");
+        let intent = json!({"kind":"input","payload":{"text":"texto a","_terminal_generation":1}});
+        for step in 1..=20u64 {
+            let wire = format!("terminal:1:a:{step}");
+            exec(&mut store, &format!("p:{step}"), Action::Prepare { id: "other-send:a".into(), payload: intent.clone(), entry_id: Some("a".into()) });
+            exec(&mut store, &format!("b:{step}"), Action::BeginDispatch { id: "other-send:a".into(), wire_id: wire.clone(), staged: true });
+            exec(&mut store, &format!("w:{step}"), Action::MarkWriting { id: "other-send:a".into(), wire_id: wire });
+            exec(&mut store, &format!("f:{step}"), Action::Finish {
+                id: "other-send:a".into(),
+                status: Status::Deferred,
+                result: json!({"operation_id":"other-send:a","disposition":"deferred","payload":{"code":"busy","cleanup":"not_needed"}}),
+            });
+        }
+        let op = &store.state().operations["other-send:a"];
+        assert_eq!(op.wire_attempts.len(), MAX_WIRE_ATTEMPTS);
+        assert!(op.wire_attempts.contains_key("terminal:1:a:20"), "tentativa mais recente preservada");
+        assert!(op.wire_attempts.keys().any(|k| k.starts_with("terminal:1:")));
+        for (key, receipt) in &store.state().operations {
+            if key.starts_with(CALL_PREFIX) && OPERATION_RECEIPTS.contains(&receipt.payload["kind"].as_str().unwrap_or("")) {
+                assert!(receipt.result["wire_attempts"].as_object().is_none_or(serde_json::Map::is_empty), "recibo {key} ainda guarda wire_attempts");
+            }
+        }
+    }
+
+    #[test]
+    fn attempts_outside_the_terminal_are_never_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        append(&mut store, "a");
+        let intent = json!({"kind":"input","payload":{"text":"texto a","_terminal_generation":1}});
+        for step in 1..=12u64 {
+            exec(&mut store, &format!("p:{step}"), Action::Prepare { id: "other-send:a".into(), payload: intent.clone(), entry_id: Some("a".into()) });
+            let wire = format!("phase:a:{step}");
+            exec(&mut store, &format!("b:{step}"), Action::BeginDispatch { id: "other-send:a".into(), wire_id: wire.clone(), staged: true });
+            exec(&mut store, &format!("w:{step}"), Action::MarkWriting { id: "other-send:a".into(), wire_id: wire });
+            exec(&mut store, &format!("f:{step}"), Action::Finish {
+                id: "other-send:a".into(),
+                status: Status::Deferred,
+                result: json!({"operation_id":"other-send:a","disposition":"deferred","payload":{"code":"busy","cleanup":"not_needed"}}),
+            });
+        }
+        assert_eq!(store.state().operations["other-send:a"].wire_attempts.len(), 12);
+    }
+
+    #[test]
+    fn large_prepare_payload_is_fingerprinted_in_call_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        let big = json!({"kind":"wire","frame":{"image":"A".repeat(PREPARE_RECEIPT_INLINE_LIMIT * 2)}});
+        exec(&mut store, "prep-big", Action::Prepare { id: "op-big".into(), payload: big.clone(), entry_id: None });
+        let receipt = &store.state().operations["call::prep-big"];
+        assert_eq!(receipt.payload["payload"].as_str().map(str::len), Some(64), "recibo grande guarda só o sha256");
+        assert!(receipt.result["payload"].is_null());
+        // Mesma intenção com o mesmo call_id é idempotente.
+        assert!(store.exec(1, "prep-big", clock(20.0), Action::Prepare { id: "op-big".into(), payload: big, entry_id: None }).is_ok());
+        // Outra intenção grande no mesmo call_id continua sendo recusada.
+        let other = json!({"kind":"wire","frame":{"image":"B".repeat(PREPARE_RECEIPT_INLINE_LIMIT * 2)}});
+        let err = store.exec(1, "prep-big", clock(21.0), Action::Prepare { id: "op-big".into(), payload: other, entry_id: None }).unwrap_err();
+        assert_eq!(refusal(&err), Some("identificador reutilizado com outra operação"));
+    }
+
+    #[test]
+    fn open_shrinks_bloated_receipts_and_wire_attempts_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("state.json");
+        let projection_dir = dir.path().join("filas");
+        let mut attempts = serde_json::Map::new();
+        for i in 1..=30u64 {
+            attempts.insert(format!("terminal:1:e:{i}"), json!({"status":"dispatching","result":null}));
+        }
+        let big_payload = json!({"kind":"wire","frame":{"blob":"X".repeat(PREPARE_RECEIPT_INLINE_LIMIT * 2)}});
+        let raw = json!({
+            "version": 2,
+            "owner_key": "k",
+            "generation": 1,
+            "name": "s",
+            "rows": [],
+            "operations": {
+                "op1": {
+                    "id": "op1",
+                    "payload": big_payload,
+                    "entry_id": null,
+                    "status": "deferred",
+                    "result": null,
+                    "dispatch_cursor": null,
+                    "wire_attempts": attempts,
+                    "seq": 5
+                },
+                "call::prep1": {
+                    "id": "call::prep1",
+                    "payload": {"kind": "prepare", "id": "op1", "payload": big_payload, "entry_id": null},
+                    "entry_id": null,
+                    "status": "accepted",
+                    "result": {
+                        "id": "op1",
+                        "payload": big_payload,
+                        "entry_id": null,
+                        "status": "deferred",
+                        "result": null,
+                        "dispatch_cursor": null,
+                        "wire_attempts": attempts,
+                        "seq": 5
+                    },
+                    "dispatch_cursor": null,
+                    "wire_attempts": {},
+                    "seq": 5
+                }
+            },
+            "used_occurrences": {},
+            "runtime_state": {},
+            "next_seq": 6
+        });
+        let raw_bytes = serde_json::to_vec(&raw).unwrap();
+        std::fs::write(&state_path, &raw_bytes).unwrap();
+        let opened = Store::open(&state_path, &projection_dir, State::new("k", 1, "s", vec![])).unwrap();
+        assert_eq!(opened.state().operations["op1"].wire_attempts.len(), MAX_WIRE_ATTEMPTS);
+        let receipt = &opened.state().operations["call::prep1"];
+        assert_eq!(receipt.payload["payload"].as_str().map(str::len), Some(64));
+        assert!(receipt.result["payload"].is_null());
+        assert!(receipt.result["wire_attempts"].as_object().is_some_and(serde_json::Map::is_empty));
+        let disk_after = std::fs::read(&state_path).unwrap();
+        assert!(disk_after.len() < raw_bytes.len() / 2, "state.json encolhe já no Store::open");
+    }
+
+    #[test]
+    fn open_rewrites_v2_when_only_accepted_result_is_bloated() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_path = dir.path().join("state.json");
+        let projection_dir = dir.path().join("filas");
+        let raw = json!({
+            "version": 2,
+            "owner_key": "k",
+            "generation": 1,
+            "name": "s",
+            "rows": [],
+            "operations": {
+                "op1": {
+                    "id": "op1",
+                    "payload": {"kind": "input"},
+                    "entry_id": null,
+                    "status": "accepted",
+                    "result": {"disposition": "accepted", "payload": {"huge": "Y".repeat(10_000)}},
+                    "dispatch_cursor": null,
+                    "wire_attempts": {},
+                    "seq": 5
+                }
+            },
+            "used_occurrences": {},
+            "runtime_state": {},
+            "next_seq": 6
+        });
+        let raw_bytes = serde_json::to_vec(&raw).unwrap();
+        std::fs::write(&state_path, &raw_bytes).unwrap();
+        let _opened = Store::open(&state_path, &projection_dir, State::new("k", 1, "s", vec![])).unwrap();
+        let disk_after = std::fs::read(&state_path).unwrap();
+        assert!(disk_after.len() < raw_bytes.len() / 2, "op.slim() dispara regravação no Store::open");
+        let (_, migrated_again) = State::load(&disk_after).unwrap();
+        assert!(!migrated_again, "segunda abertura do arquivo já enxuto não regrava");
+    }
+
+    #[test]
+    fn exec_batch_persists_all_actions_atomically_and_replays_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        let actions = vec![
+            ("b:append".into(), Action::Append { text: "oi".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("e1".into()) }),
+            ("b:prepare".into(), Action::Prepare { id: "e1".into(), payload: json!({"kind":"input"}), entry_id: Some("e1".into()) }),
+            ("b:bind".into(), Action::BindDispatch { id: "e1".into(), cursor: json!({"offset": 1}) }),
+            ("b:begin".into(), Action::BeginDispatch { id: "e1".into(), wire_id: "w1".into(), staged: false }),
+        ];
+        let first = store.exec_batch(1, clock(10.0), actions.clone()).unwrap();
+        assert_eq!(first.len(), 4);
+        assert_eq!(store.state().rows.len(), 1);
+        assert_eq!(store.state().rows[0]["delivered"], true);
+        assert_eq!(store.state().operations["e1"].status, Status::Dispatching);
+        assert!(store.state().operations.contains_key("call::b:append"));
+        assert!(store.state().operations.contains_key("call::b:begin"));
+
+        // Reexecução com os mesmos call_ids devolve os mesmos recibos sem duplicar nem avançar seq.
+        let seq_before = store.state().next_seq;
+        let replay = store.exec_batch(1, clock(11.0), actions).unwrap();
+        assert_eq!(replay.len(), 4);
+        assert_eq!(store.state().next_seq, seq_before);
+        assert_eq!(store.state().rows.len(), 1);
+
+        // Falha na segunda ação não grava a primeira nem em memória nem no disco.
+        let err = store.exec_batch(1, clock(12.0), vec![
+            ("b:append2".into(), Action::Append { text: "dois".into(), delivered: false, ts: Some(12.0), pre_transcript: false, entry_id: Some("e2".into()) }),
+            ("b:append".into(), Action::Append { text: "outro".into(), delivered: false, ts: Some(12.0), pre_transcript: false, entry_id: Some("e3".into()) }),
+        ]);
+        assert!(err.is_err());
+        assert_eq!(store.state().rows.len(), 1, "rollback completo em memória");
+        let reopened = Store::open(&dir.path().join("state.json"), dir.path(), State::new("key", 1, "session", vec![])).unwrap();
+        assert_eq!(reopened.state().rows.len(), 1, "rollback completo no disco");
+    }
+
+    #[test]
+    fn exec_batch_held_keeps_projection_held_until_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        let projection = dir.path().join("session.jsonl");
+        store.exec_batch_held(1, clock(10.0), vec![
+            ("h:append".into(), Action::Append { text: "segurada".into(), delivered: false, ts: Some(10.0), pre_transcript: false, entry_id: Some("h1".into()) }),
+            ("h:prepare".into(), Action::Prepare { id: "h1".into(), payload: json!({"kind":"input"}), entry_id: Some("h1".into()) }),
+        ], true).unwrap();
+        assert!(std::fs::read_to_string(&projection).unwrap().is_empty(), "hold mantém projeção sem publicar");
+
+        store.exec_batch(1, clock(11.0), vec![
+            ("h:bind".into(), Action::BindDispatch { id: "h1".into(), cursor: json!({"offset": 0}) }),
+            ("h:begin".into(), Action::BeginDispatch { id: "h1".into(), wire_id: "w1".into(), staged: false }),
+        ]).unwrap();
+        assert!(std::fs::read_to_string(&projection).unwrap().contains("segurada"), "BeginDispatch publica projeção");
     }
 }

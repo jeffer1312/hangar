@@ -222,6 +222,7 @@ impl Hangar {
             }
             // Só o stream de uma sessão avisa; o da lista nunca chega aqui com isto.
             RemoteUpdate::Stream(Update::CaughtUp) => {}
+            RemoteUpdate::Stream(Update::Frames(batch)) => { let _ = batch.applied.send(true); }
             RemoteUpdate::Stream(Update::Offline(error)) => {
                 let before = (list.online, list.sessions.len(), list.error.take());
                 list.online = false;

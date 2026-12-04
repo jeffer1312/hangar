@@ -2,7 +2,6 @@ import { Alert, Linking } from 'react-native';
 import { router } from 'expo-router';
 import { SETTINGS_CONSENT_SCOPE, TELEMETRY_CONSENT_SCOPE, putAutoReportEm, putTelemetry, registrarDiag, type PendingTelemetry, type Server } from '@hangar/core';
 import { onTelemetrySaved } from '../../net/telemetrySaved';
-import { showTelemetryNotice } from './TelemetryNotice';
 import { toast } from '../../ui/Toast';
 import * as m from '../../paraglide/messages';
 import { getLocale } from '../../paraglide/runtime';
@@ -66,6 +65,7 @@ export async function askTelemetry(pending: readonly PendingTelemetry[]): Promis
   const notice = open.filter(({ shown }) => shown.notice === true);
   if (notice.length) {
     const labels = labelsOf(notice);
+    const { showTelemetryNotice } = await import('./TelemetryNotice');
     const choice = await showTelemetryNotice(labels.join(', '));
     if (choice) save(notice, labels, true);
     // Quem foi às Configurações não recebe outra pergunta por cima delas; as outras ficam para a próxima abertura.

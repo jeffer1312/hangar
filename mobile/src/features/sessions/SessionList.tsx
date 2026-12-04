@@ -85,12 +85,19 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const searchAnchor = useTourAnchor(home ? 'list-search' : null);
   const { theme } = useUnistyles();
   const router = useRouter();
-  const todos = useServers((s) => s.servers);
-  // A entrada do par de fora não é máquina desta pessoa: não conta nem aparece como servidor.
-  const servers = useMemo(() => ownServers(todos), [todos]);
+  const savedTodos = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
   const rows = useSessions((s) => s.rows);
   const loading = useSessions((s) => s.loading);
+  const byServer = useSessions((s) => s.byServer);
+  // Antes do SecureStore resolver, usa os servidores do snapshot de boot para manter o agrupamento estável no Frame 0.
+  const todos = useMemo(
+    () => (!ready && savedTodos.length === 0 && byServer.length > 0 ? byServer.map((b) => b.server) : savedTodos),
+    [ready, savedTodos, byServer],
+  );
+  const liveServers = useMemo(() => ownServers(savedTodos), [savedTodos]);
+  // A entrada do par de fora não é máquina desta pessoa: não conta nem aparece como servidor.
+  const servers = useMemo(() => ownServers(todos), [todos]);
   const agrupar = useAparencia((s) => s.agrupar);
   const organizar = useAparencia((s) => s.organizar);
   const conversas = !home && organizar === 'conversations';
@@ -104,11 +111,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     if (target) homeList.current?.getScrollResponder()?.scrollTo({ ...target, animated: false });
   }, []);
   const activeId = useServers((s) => s.activeId);
-  const byServer = useSessions((s) => s.byServer);
   const noticeNow = useNoticeClock(byServer);
-  // Grupo entre máquinas na lista: só então se lê o identificador de cada máquina, como a PWA.
+  // Grupo entre máquinas na lista: só lê o identificador com servidores reais carregados do SecureStore
+  // (servidores do snapshot de boot têm token vazio e disparariam 401 em laço).
   const crossMachine = useMemo(() => rows.some((r) => r.pair_owner || r.pair_peers?.some((p) => p.includes('::'))), [rows]);
-  const { identities } = useIdentities(crossMachine ? servers : NO_SERVERS);
+  const { identities } = useIdentities(ready && crossMachine ? liveServers : NO_SERVERS);
   const crossBadges = useMemo(() => groupBadges(rows, identities), [rows, identities]);
   const pairGroups = useMemo(() => groupGlobal(rows, identities), [rows, identities]);
   // Filhas ligadas por pai, contadas uma vez por lista: a peça "Filhas" das linhas lê daqui.
@@ -639,8 +646,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     </View>
   );
 
+  const bootWaiting = !ready && rows.length === 0;
   const machineErrors = byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow));
-  const machineStatus = home ? byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow) || (!bucket.error && !bucket.loaded)).map((bucket) => (
+  const machineStatus = home && !bootWaiting ? byServer.filter((bucket) => machineNoticeVisible(bucket, noticeNow) || (!bucket.error && !bucket.loaded)).map((bucket) => (
     <View key={bucket.server.id} style={styles.machineStatus}>
       {bucket.error ? (
         <Text style={styles.machineError} accessibilityRole="alert" selectable>
@@ -653,7 +661,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     .map((bucket) => <KeyringNotice key={bucket.server.id} server={bucket.server} />);
 
   let corpo: ReactNode;
-  if (!ready) corpo = vazio(null, m.comum_carregando(), false, true);
+  if (bootWaiting) corpo = vazio(null, m.comum_carregando(), false, true);
   else if ((home ? todos.length : servers.length) === 0) corpo = vazio(m.lista_nenhum_servidor(), m.lista_pareie_qr());
   else if (conversas) {
     corpo = <ConversationList header={itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)} onClose={onClose} looks={looks} />;

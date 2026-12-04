@@ -82,6 +82,7 @@ conversation_slot! {
     terminal_suggestion: String,
     recent: Option<Recent>,
     plugin_band: Value,
+    plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
     plugin_panes: Vec<Value>,
     plugin_shown: Option<Option<String>>,
     plugin_columns: Option<f64>,
@@ -109,7 +110,7 @@ impl ConversationSlot {
             stats: None, composer, composer_placeholder: String::new(), ask_form: AskForm::default(), ask_scroll: Default::default(),
             plan_scroll: Default::default(), plan_view: None, plan_review: Default::default(), suggest_pick: 0, slash_open: false,
             suggest_dismissed: None, mention: Default::default(), command_panel: false, context_card: false, confirm: None,
-            confirm_no_ask: false, terminal_suggestion: String::new(), recent: None, plugin_band: Value::Null, plugin_panes: Vec::new(),
+            confirm_no_ask: false, terminal_suggestion: String::new(), recent: None, plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_panes: Vec::new(),
             plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None,
             plugin_question_seen: None, plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(),
             plugin_fields: HashMap::new(),
@@ -120,7 +121,9 @@ impl ConversationSlot {
     pub(super) fn owns(&self, key: &str) -> bool {
         let base = key.split([':', '#']).next().unwrap_or(key);
         let base = base.strip_prefix(PINNED).unwrap_or(base);
-        self.row_ids.iter().any(|id| id == base || id == key) || self.chat.events.iter().any(|event| event.id == base)
+        self.row_ids.iter().any(|id| id == base || id == key || key.strip_prefix(id.as_str()).is_some_and(|rest| rest.starts_with('#')))
+            || self.chat.events.iter().any(|event| event.id == base)
+            || self.conversation.items.last().is_some_and(|item| matches!(item, Item::Tasks { id, .. } if id == base))
     }
 }
 
@@ -564,6 +567,14 @@ impl Hangar {
                     Update::Offline(error)=>{
                         if let Some(preview)=self.tab_preview.as_mut().filter(|p|!p.loaded) {preview.error=Some(Hangar::fetch_failure(&error));}
                         self.with_tab_preview_slot(cx,|this,_|this.chat_online=false);
+                    }
+                    Update::Frames(batch)=>{
+                        let applied=self.with_tab_preview_slot(cx,|this,cx|{
+                            let mut ok=true;
+                            for (event,data) in batch.frames { if !this.accept_chat_frame(&event,data,window,cx).0 {ok=false; break;} }
+                            ok
+                        }).unwrap_or(false);
+                        let _=batch.applied.send(applied);
                     }
                     Update::Frame(frame)=>{
                         if frame.event=="reset" {self.reset_preview_history(window,cx);let _=frame.applied.send(true);}
