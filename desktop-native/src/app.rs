@@ -2522,12 +2522,18 @@ impl Hangar {
                     let mut changes = Vec::with_capacity(batch.frames.len());
                     for (event, data) in batch.frames {
                         let (applied, changed) = self.accept_chat_frame(&event, data, window, cx);
-                        all_applied &= applied;
                         changes.push(changed);
+                        // Como no quadro avulso: o que vem depois do quadro recusado volta na reconexão.
+                        if !applied { all_applied = false; break; }
                     }
                     let (any_rows, any_visible, only_tail, any_bottom) = merge_batch_changes(&changes);
                     (rows, visible, tail) = (any_rows, any_visible, only_tail);
                     if any_bottom { self.redraw(panes::Area::Bottom, cx); }
+                    // Lote com prévia ao vivo e outra mudança de tela: as linhas do fim também se refazem.
+                    if changes.contains(&Changed::Tail) && !any_rows && !only_tail {
+                        self.sync_tail_rows(cx);
+                        self.redraw(panes::Area::Conversation, cx);
+                    }
                 } else {
                     visible = false;
                 }

@@ -564,7 +564,7 @@ impl Hangar {
                     Update::Frames(batch)=>{
                         let applied=self.with_tab_preview_slot(cx,|this,cx|{
                             let mut ok=true;
-                            for (event,data) in batch.frames { ok&=this.accept_chat_frame(&event,data,window,cx).0; }
+                            for (event,data) in batch.frames { if !this.accept_chat_frame(&event,data,window,cx).0 {ok=false; break;} }
                             ok
                         }).unwrap_or(false);
                         let _=batch.applied.send(applied);

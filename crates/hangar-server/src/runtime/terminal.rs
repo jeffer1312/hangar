@@ -623,7 +623,7 @@ impl Executor {
                         if let Err(failure)=result {self.enter_error(failure).await?;}
                         continue;
                     }
-                    _=tokio::time::sleep_until(self.drain_poll_at.unwrap_or_else(tokio::time::Instant::now)),if self.drain_poll_at.is_some() && !closed.load(Ordering::Acquire) && self.last_error.is_none() && !self.held() && self.parked.is_empty()=>{
+                    _=tokio::time::sleep_until(self.drain_poll_at.unwrap_or_else(tokio::time::Instant::now)),if self.drain_poll_at.is_some() && !closed.load(Ordering::Acquire) && self.last_error.is_none() && !self.held() && self.parked.is_empty() && self.starting.is_empty()=>{
                         self.drain_poll_at=None;
                         if let Err(failure)=self.drain_once(None,false).await {self.enter_error(failure).await?;}
                         continue;

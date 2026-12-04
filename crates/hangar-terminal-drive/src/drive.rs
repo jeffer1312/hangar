@@ -24,8 +24,11 @@ use tokio::time::Instant;
 
 const SETTLE: Duration = Duration::from_millis(300);
 const OPEN_SETTLE: Duration = Duration::from_millis(700);
-const INPUT_SETTLE: Duration = Duration::from_millis(40);
-const MULTILINE_SETTLE: Duration = Duration::from_millis(100);
+const INPUT_SETTLE: Duration = Duration::from_millis(200);
+const MULTILINE_SETTLE: Duration = Duration::from_millis(500);
+/// Espera curta do prompt antes da prova; sem prova da caixa, o Enter ainda espera a cheia acima.
+const PROMPT_SETTLE: Duration = Duration::from_millis(40);
+const PROMPT_MULTILINE_SETTLE: Duration = Duration::from_millis(100);
 const READY_POLL: Duration = Duration::from_millis(100);
 const PROOF_INTERVAL: Duration = Duration::from_millis(50);
 static READY_WARNED: LazyLock<Mutex<HashSet<(String, u64, String)>>> =
@@ -424,12 +427,15 @@ async fn prompt_inner(
         );
     }
     let slash = text.trim_start().starts_with('/');
+    let multiline = text.contains('\n');
+    let typed_at = Instant::now();
+    let full_settle = if slash { SETTLE } else if multiline { MULTILINE_SETTLE } else { INPUT_SETTLE };
     tokio::time::sleep(if slash {
         SETTLE
-    } else if text.contains('\n') {
-        MULTILINE_SETTLE
+    } else if multiline {
+        PROMPT_MULTILINE_SETTLE
     } else {
-        INPUT_SETTLE
+        PROMPT_SETTLE
     })
     .await;
     if life(target, io).await.is_err() {
@@ -487,6 +493,9 @@ async fn prompt_inner(
                 "other_terminal_life_changed",
             );
         }
+    }
+    if !positive {
+        tokio::time::sleep_until(typed_at + full_settle).await;
     }
     for submit in 0..if slash { 2 } else { 1 } {
         if !pending(target, io)
