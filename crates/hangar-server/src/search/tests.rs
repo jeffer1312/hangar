@@ -1730,4 +1730,21 @@ fn incremental_update_indexes_only_modified_paths_and_wakes_classifies_events() 
     let remove = Ok(notify::Event::new(notify::EventKind::Remove(notify::event::RemoveKind::File))
         .add_path(second));
     assert!(matches!(watch::wakes(&remove), Some(watch::Wake::Changed)));
+    let transfer = Ok(notify::Event::new(notify::EventKind::Modify(notify::event::ModifyKind::Data(notify::event::DataChange::Content)))
+        .add_path(PathBuf::from("/h/.hangar/conversation-transfers/11111111-1111-4111-8111-111111111111.json")));
+    assert!(matches!(watch::wakes(&transfer), Some(watch::Wake::Changed)), "fase de transferência pede passada completa");
+}
+
+#[cfg(unix)]
+#[test]
+fn incremental_update_that_cannot_read_a_file_fails_so_the_next_pass_is_full() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::small(quiet());
+    let file = env.write(SID, &[line("alfa inicial", "a1", "user")], false);
+    env.index.update().unwrap();
+    append(&file, format!("{}\n", line("beta ilegivel", "a2", "user")).as_bytes());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = env.index.update_paths(std::slice::from_ref(&file));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(result.is_err(), "arquivo ilegível não some calado: a passada seguinte vira completa");
 }

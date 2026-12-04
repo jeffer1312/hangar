@@ -384,6 +384,7 @@ pub(super) fn pass_paths(conn: &mut Connection, accounts: &[Account], agents: Op
             }
             Err(e) => {
                 index.report_once("busca.indice_transcript_ilegivel", &raw_key, || format!("{raw_key}: {e}"));
+                failure.get_or_insert(IndexError::Io(e));
                 continue;
             }
         };
@@ -407,7 +408,10 @@ pub(super) fn pass_paths(conn: &mut Connection, accounts: &[Account], agents: Op
                 else { index.recovered("busca.linha_enorme", &path_str); }
             }
             Err(IndexError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(IndexError::Io(e)) => index.report_once("busca.indice_transcript_ilegivel", &path_str, || format!("{path_str}: {e}")),
+            Err(IndexError::Io(e)) => {
+                index.report_once("busca.indice_transcript_ilegivel", &path_str, || format!("{path_str}: {e}"));
+                failure.get_or_insert(IndexError::Io(e));
+            }
             Err(e) => {
                 tracing::warn!(path = %path_str, error = %e, "busca: ingestão incremental falhou; fica para a próxima passada");
                 failure.get_or_insert(e);

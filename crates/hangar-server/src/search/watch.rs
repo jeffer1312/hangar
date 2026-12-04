@@ -294,6 +294,11 @@ pub(super) fn targets(index: &Index) -> Option<Targets> {
         };
         if !out.contains(&target) { out.push(target); }
     }
+    // A fase da transferência libera o rollout para a busca; a pasta só existe depois da primeira troca.
+    if let Some(transfers) = index.agents().map(|env| env.home.join(".hangar").join("conversation-transfers")).filter(|d| d.is_dir()) {
+        let target = (transfers, RecursiveMode::NonRecursive);
+        if !out.contains(&target) { out.push(target); }
+    }
     Some(out)
 }
 
@@ -317,7 +322,9 @@ pub(super) fn wakes(event: &notify::Result<notify::Event>) -> Option<Wake> {
     let full_marker = e.paths.iter().any(|p| {
         p.file_name().is_some_and(|n| n == "projects" || n == "session_index.jsonl" || n == "history.jsonl")
     });
-    if folder || full_marker {
+    // Registro de transferência mudou de fase: o rollout que esperava `complete` não é escrito de novo.
+    let transfer = e.paths.iter().any(|p| p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "conversation-transfers"));
+    if folder || full_marker || transfer {
         return Some(Wake::Changed);
     }
     let jsonl_paths: Vec<PathBuf> = e.paths.iter()

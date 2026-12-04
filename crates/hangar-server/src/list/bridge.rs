@@ -947,6 +947,8 @@ impl ListBridge {
                 };
                 let key = dir.clone();
                 let done = tokio::task::spawn_blocking(move || {
+                    // A pasta só chega aqui com refs/índice mudados ou pelo teto: o resumo guardado por 3 s é o de antes.
+                    hangar_workspace::git::invalidate(Path::new(&dir));
                     let summary = hangar_workspace::git::summary(Some(&dir), false);
                     let diff = hangar_workspace::git::summary(Some(&dir), true);
                     // Sem `.git` o nulo é "não é repositório"; com ele, a consulta falhou.

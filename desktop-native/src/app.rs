@@ -2535,8 +2535,13 @@ impl Hangar {
                             self.list_error = None;
                             if changed {
                                 self.replace_sessions(sessions, window, cx);
-                            } else if self.tour_planner.list_read() {
-                                self.tour_dirty = true;
+                            } else {
+                                // A sessão aberta que sumiu numa troca de conta só se resolve no prazo: lista igual também conta.
+                                if self.open_api.is_none() && self.selected_target().is_some_and(|t| self.sidebar.moving.contains_key(&t)) {
+                                    let list = self.sessions.clone();
+                                    self.follow_open(&list, window, cx);
+                                }
+                                if self.tour_planner.list_read() { self.tour_dirty = true; }
                             }
                             true
                         }
