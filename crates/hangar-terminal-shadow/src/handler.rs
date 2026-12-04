@@ -23,6 +23,8 @@ pub(crate) struct ShadowHandler<'a> {
     pub(crate) zerowidth_hint: &'a mut usize,
     pub(crate) needs_resync: bool,
     pub(crate) budget_exceeded: bool,
+    #[cfg(test)]
+    pub(crate) input_calls: usize,
 }
 
 impl<'a> ShadowHandler<'a> {
@@ -39,6 +41,8 @@ impl<'a> ShadowHandler<'a> {
             zerowidth_hint,
             needs_resync: false,
             budget_exceeded: false,
+            #[cfg(test)]
+            input_calls: 0,
         }
     }
 
@@ -105,6 +109,10 @@ macro_rules! delegate {
 
 impl Handler for ShadowHandler<'_> {
     fn input(&mut self, c: char) {
+        #[cfg(test)]
+        {
+            self.input_calls = self.input_calls.saturating_add(1);
+        }
         if self.budget_exceeded {
             return;
         }

@@ -25,6 +25,9 @@ pub const DEFAULT_SCROLLBACK: usize = 200;
 /// para impedir crescimento ilimitado de `zerowidth` em memória.
 pub(crate) const MAX_ZEROWIDTH_PER_CELL: usize = 32;
 pub(crate) const MAX_GRID_ZEROWIDTH: usize = 16_384;
+/// Fatia máxima passada por chamada a `Processor::advance`, permitindo interromper o parser
+/// logo após um estouro de orçamento sem percorrer o restante de um delta malicioso.
+const FEED_CHUNK_BYTES: usize = 64;
 
 const ATTR_BOLD: u8 = 1 << 0;
 const ATTR_DIM: u8 = 1 << 1;
@@ -88,6 +91,8 @@ pub struct ShadowScreen {
     zerowidth_hint: usize,
     /// Trava ligada após estouro do orçamento de combinantes até uma nova semeadura limpa.
     budget_exceeded: bool,
+    #[cfg(test)]
+    last_input_calls: usize,
 }
 
 impl ShadowScreen {
@@ -110,6 +115,8 @@ impl ShadowScreen {
             alt_screen_has_history: false,
             zerowidth_hint: 0,
             budget_exceeded: false,
+            #[cfg(test)]
+            last_input_calls: 0,
         }
     }
 
@@ -158,9 +165,14 @@ impl ShadowScreen {
                         &mut self.alt_screen_has_history,
                         &mut self.zerowidth_hint,
                     );
-                    self.parser.advance(&mut handler, line.as_bytes());
-                    if handler.budget_exceeded {
-                        budget_exceeded = true;
+                    for chunk in line.as_bytes().chunks(FEED_CHUNK_BYTES) {
+                        self.parser.advance(&mut handler, chunk);
+                        if handler.budget_exceeded {
+                            budget_exceeded = true;
+                            break;
+                        }
+                    }
+                    if budget_exceeded {
                         break;
                     }
                 }
@@ -226,16 +238,37 @@ impl ShadowScreen {
                 budget_exceeded: true,
             };
         }
-        let (needs_resync, budget_exceeded) = {
+        let needs_resync_and_budget = {
             let mut handler = ShadowHandler::new(
                 &mut self.term,
                 &mut self.seeded_in_alternate,
                 &mut self.alt_screen_has_history,
                 &mut self.zerowidth_hint,
             );
-            self.parser.advance(&mut handler, bytes);
-            (handler.needs_resync, handler.budget_exceeded)
+            for chunk in bytes.chunks(FEED_CHUNK_BYTES) {
+                self.parser.advance(&mut handler, chunk);
+                if handler.budget_exceeded {
+                    break;
+                }
+            }
+            #[cfg(test)]
+            let input_calls = handler.input_calls;
+            #[cfg(test)]
+            {
+                (handler.needs_resync, handler.budget_exceeded, input_calls)
+            }
+            #[cfg(not(test))]
+            {
+                (handler.needs_resync, handler.budget_exceeded)
+            }
         };
+        #[cfg(test)]
+        let (needs_resync, budget_exceeded) = {
+            self.last_input_calls = needs_resync_and_budget.2;
+            (needs_resync_and_budget.0, needs_resync_and_budget.1)
+        };
+        #[cfg(not(test))]
+        let (needs_resync, budget_exceeded) = needs_resync_and_budget;
         self.budget_exceeded = budget_exceeded;
         self.revision = self.revision.saturating_add(1);
         FeedOutcome {
@@ -733,7 +766,8 @@ mod tests {
         let rep_cmd = format!("\x1b[{}b", MAX_ZEROWIDTH_PER_CELL + 4);
         assert!(rep.feed(rep_cmd.as_bytes()).budget_exceeded);
 
-        // Vários `CSI Ps b` (inclusive com subparâmetro `:` ou NUL embutido) interrompem no próprio `Handler::input`.
+        // Vários `CSI Ps b` (inclusive com subparâmetro `:` ou NUL embutido) interrompem após a primeira fatia
+        // sem deixar o parser processar o restante do delta (não executa os ~65M de chamadas de 1.000× `CSI 65535 b`).
         for seq in ["\x1b[100b", "\x1b[100:b", "\x1b[65535\x00b"] {
             let mut multi_rep = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
             assert!(multi_rep.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
@@ -744,6 +778,11 @@ mod tests {
             storm.push_str("TAIL_NEVER_REACHED");
             assert!(multi_rep.feed(storm.as_bytes()).budget_exceeded, "seq={seq:?}");
             assert!(!multi_rep.render(0, false, false).contains("TAIL_NEVER_REACHED"), "seq={seq:?}");
+            assert!(
+                multi_rep.last_input_calls < 500_000,
+                "parser deve interromper na primeira fatia em vez de executar 65M de REP ({seq:?}: {} chamadas)",
+                multi_rep.last_input_calls
+            );
         }
 
         // Excesso seguido de entrada na tela alternativa no mesmo delta e saída em delta ASCII separado.
