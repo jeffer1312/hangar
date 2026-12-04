@@ -833,11 +833,74 @@ fn agy_is_permission_menu(lines: &[&str], above: usize, question: &str, options:
     })
 }
 
+fn agy_is_nav_footer(line: &str) -> bool {
+    line.to_ascii_lowercase().contains("↑/↓ navigate")
+}
+
+/// Detecta a pesquisa de feedback proativa do `agy` (`ProactiveFeedbackModel`),
+/// que pede avaliação da experiência da CLI e oferece `esc dismiss` no rodapé.
+/// Restringe a leitura ao bloco ativo no fim da tela para não casar com histórico,
+/// permissões, Termos ou perguntas `ask_question`.
+pub fn agy_feedback_survey(pane: &str) -> bool {
+    let lines = lines(pane);
+    if agy_terms_question(&lines).is_some() || agy_onboarding_list(pane).is_some() {
+        return false;
+    }
+    let Some(nav) = lines.iter().rposition(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower.contains("↑/↓ navigate") && lower.contains("esc dismiss")
+    }) else {
+        return false;
+    };
+    let tail_non_empty: Vec<&str> = lines[nav + 1..]
+        .iter()
+        .map(|l| trim(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    if tail_non_empty.len() > 2
+        || tail_non_empty.iter().any(|l| {
+            *l == ">"
+                || l.starts_with("> ")
+                || agy_option(l).is_some()
+                || *l == "Requesting permission for:"
+                || agy_is_nav_footer(l)
+        })
+    {
+        return false;
+    }
+    let mut end = nav;
+    while end > 0 && trim(lines[end - 1]).is_empty() { end -= 1; }
+    let mut start = end;
+    while start > 0 && agy_option(lines[start - 1]).is_some() { start -= 1; }
+    if end - start < 2 {
+        return false;
+    }
+    let block_start = lines[..start]
+        .iter()
+        .rposition(|l| agy_is_separator(l))
+        .map_or(0, |at| at + 1);
+    let block = &lines[block_start..start];
+    if block.iter().any(|l| trim(l) == "Requesting permission for:") {
+        return false;
+    }
+    let header = block
+        .iter()
+        .map(|l| trim(l))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    header.contains("How's the CLI experience so far?")
+        || header.contains("What went wrong? Select a category to assist your report:")
+}
+
 /// Detecta uma pergunta `ask_question` na tela do `agy` (menu numerado fora de permissão/Termos/onboarding),
 /// separando a opção "Other" e eventuais caixas de seleção múltipla para o cartão de perguntas do Hangar.
 pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     let lines = lines(pane);
-    if agy_terms_question(&lines).is_some() || agy_onboarding_list(pane).is_some() {
+    if agy_terms_question(&lines).is_some()
+        || agy_onboarding_list(pane).is_some()
+        || agy_feedback_survey(pane)
+    {
         return None;
     }
     let nav = lines.iter().rposition(|l| l.contains("↑/↓ Navigate"))?;
@@ -901,7 +964,10 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
 }
 
 fn agy_menu(lines: &[&str]) -> Option<TerminalQuestion> {
-    let nav = lines.iter().rposition(|l| l.contains("↑/↓ Navigate"))?;
+    let nav = lines.iter().rposition(|l| agy_is_nav_footer(l))?;
+    if lines[nav + 1..].iter().map(|l| trim(l)).any(|l| l == ">" || l.starts_with("> ")) {
+        return None;
+    }
     let mut end = nav;
     while end > 0 && trim(lines[end - 1]).is_empty() { end -= 1; }
     let mut start = end;

@@ -535,3 +535,89 @@ async fn agy_prompt_avoids_redundant_prove_calls() {
     // (as provas de escrita ficam no `GuardedIo::command` do `ProcessOtherIo`).
     assert_eq!(io.proves.load(Ordering::SeqCst), 3, "provas redundantes no driver");
 }
+
+#[test]
+fn agy_feedback_survey_matches_only_active_survey_and_never_false_positives() {
+    let step1 = concat!(
+        "● Resposta normal da sessão\n",
+        "────────────────────────────────────────────────────────────\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "> 1. Good\n",
+        "  2. Fine\n",
+        "  3. Bad\n",
+        "\n",
+        "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+        "auto · Gemini 4 Neon · high\n",
+    );
+    let step1_wrapped = concat!(
+        "──────────────────────────\n",
+        "How's the CLI experience\n",
+        "so far? Help us improve:\n",
+        "> 1. Good\n",
+        "  2. Fine\n",
+        "  3. Bad\n",
+        "↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+    );
+    let step2 = concat!(
+        "────────────────────────────────────────────────────────────\n",
+        "What went wrong? Select a category to assist your report:\n",
+        "> 1. Repeated itself (e.g., stuck running the same tool over again)\n",
+        "  2. Got stuck (e.g., unable to recover from an error)\n",
+        "  3. Other\n",
+        "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+    );
+    let quoted_above_composer = format!("{step1}{}", screen("idle.txt"));
+    let ask_q = "Question\n────────────────────\nQual banco?\n> 1. Postgres\n  2. Outro\n↑/↓ Navigate · Enter Select\n";
+
+    assert!(hangar_core::terminal_state::agy_feedback_survey(step1));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(step1_wrapped));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(step2));
+
+    // Nunca vira formulário ask_question; se o Escape falhar, cai no menu comum de fallback.
+    assert!(hangar_core::terminal_state::agy_question(step1).is_none());
+    assert!(hangar_core::terminal_state::agy_question(step2).is_none());
+    let fallback = hangar_core::terminal_state::agy_analyze(step1);
+    assert_eq!(fallback.state, "awaiting_input");
+    assert_eq!(fallback.options, Some(vec!["Good".into(), "Fine".into(), "Bad".into()]));
+
+    // Nunca dispara em permissão, Termos, idle, ask_question nem citação no histórico acima do composer.
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&screen("permission.txt")));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&screen("terms.txt")));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&screen("idle.txt")));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(ask_q));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&quoted_above_composer));
+    assert_eq!(hangar_core::terminal_state::agy_analyze(&quoted_above_composer).state, "idle");
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_dismiss_feedback_sends_escape_only_when_fresh_frame_still_shows_survey() {
+    let survey = concat!(
+        "────────────────────────────────────────────────────────────\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "> 1. Good\n",
+        "  2. Fine\n",
+        "  3. Bad\n",
+        "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+    );
+    let idle = screen("idle.txt");
+    let agy = target();
+
+    // Pesquisa aberta no quadro fresco: envia um Escape e comprova fechamento.
+    let io_ok = Screens::texts(&[survey, &idle]);
+    let dismissed = crate::drive::dismiss_agy_feedback(&agy, &io_ok).await.unwrap();
+    assert!(dismissed.is_some());
+    assert_eq!(io_ok.keys(), ["Escape"]);
+
+    // Pesquisa já fechou ou virou permissão antes do envio: não aperta nenhuma tecla.
+    let perm = screen("permission.txt");
+    let io_gone = Screens::texts(&[&perm]);
+    let already_gone = crate::drive::dismiss_agy_feedback(&agy, &io_gone).await.unwrap();
+    assert!(already_gone.is_some());
+    assert!(io_gone.keys().is_empty(), "nunca pode apertar Escape quando a pesquisa já saiu");
+
+    // Se o Escape não fechar a pesquisa, devolve None após enviar um único Escape.
+    let io_stuck = Screens::texts(&[survey]);
+    let stuck = crate::drive::dismiss_agy_feedback(&agy, &io_stuck).await.unwrap();
+    assert!(stuck.is_none());
+    assert_eq!(io_stuck.keys(), ["Escape"]);
+}

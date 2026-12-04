@@ -160,6 +160,38 @@ fn codex_busy(target: &OtherTarget, frame: &OtherFrame) -> Option<DeliveryResult
         .map(|_| result(Disposition::Deferred, DeliveryStage::Composer, Cleanup::NotNeeded, "composer_busy"))
 }
 /// Recusas já decididas pela tela capturada, antes de reivindicar a fila ou esperar prontidão.
+/// Dispensa a pesquisa de feedback proativa do `agy` com `Escape`.
+/// Reconfere um quadro fresco antes de enviar tecla e só devolve `Ok(Some(frame))`
+/// quando comprova que a pesquisa saiu da tela.
+pub async fn dismiss_agy_feedback(
+    target: &OtherTarget,
+    io: &dyn OtherIo,
+) -> Result<Option<OtherFrame>, RuntimeError> {
+    if target.provider != hangar_transcript::Provider::Antigravity {
+        return Ok(None);
+    }
+    let current = capture(target, io).await?;
+    if !hangar_core::terminal_state::agy_feedback_survey(&current.text) {
+        return Ok(Some(current));
+    }
+    write_io(target, io, "Escape", false, None).await?;
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        tokio::time::sleep(PROOF_INTERVAL).await;
+        let after = capture(target, io).await?;
+        if !hangar_core::terminal_state::agy_feedback_survey(&after.text) {
+            tracing::info!(
+                session = %target.name,
+                "pesquisa de feedback do Antigravity dispensada automaticamente"
+            );
+            return Ok(Some(after));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+    }
+}
+
 pub fn preflight(target: &OtherTarget, frame: &OtherFrame) -> Option<DeliveryResult> {
     if let Some(refused) = codex_busy(target, frame) {
         return Some(refused);

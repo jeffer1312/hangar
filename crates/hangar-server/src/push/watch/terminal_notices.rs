@@ -53,7 +53,15 @@ impl Sources for super::Watch {
             };
             let captured=capture_text(&self.st.list.env().capture_program,&row.name,target,self.st.accounts.env.clone(),crate::state::capture::TIMEOUT).await;
             if let Some(code)=captured.error {self.st.diag.report("rust.push_capture_failed",&row.name,&code,"captura do aviso sem resposta válida do multiplexador");}
-            Ok(if row.provider=="antigravity" {crate::terminal_state::agy_analyze(&captured.text)} else {crate::terminal_state::analyze(&captured.text)})
+            Ok(if row.provider=="antigravity" {
+                if crate::terminal_state::agy_feedback_survey(&captured.text) {
+                    PaneAnalysis::default()
+                } else {
+                    crate::terminal_state::agy_analyze(&captured.text)
+                }
+            } else {
+                crate::terminal_state::analyze(&captured.text)
+            })
         })
     }
     fn sleep(&self,duration:Duration)->BoxFuture<'_,()> {Box::pin(tokio::time::sleep(duration))}

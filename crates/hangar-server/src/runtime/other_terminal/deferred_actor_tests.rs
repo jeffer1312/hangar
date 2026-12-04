@@ -433,3 +433,185 @@ async fn agy_open_question_defers_without_claiming_or_churning_queue() {
         .collect();
     assert_eq!(counts, vec![1, 6]);
 }
+
+const AGY_FEEDBACK_PANE: &str = concat!(
+    "● Resposta concluída.\n",
+    "────────────────────────────────────────────────────────────\n",
+    "How's the CLI experience so far? Help us improve:\n",
+    "> 1. Good\n",
+    "  2. Fine\n",
+    "  3. Bad\n",
+    "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+);
+const AGY_IDLE_PANE: &str = concat!(
+    "────────────────────────────────────────────────────────────\n",
+    "> \n",
+    "────────────────────────────────────────────────────────────\n",
+    "? for shortcuts                          auto · Gemini 4 Neon · high\n",
+);
+
+struct AgyFeedbackIo {
+    dismiss_on_escape: bool,
+    state: std::sync::Mutex<String>,
+    keys: std::sync::Mutex<Vec<String>>,
+}
+impl AgyFeedbackIo {
+    fn new(dismiss_on_escape: bool) -> Self {
+        Self {
+            dismiss_on_escape,
+            state: std::sync::Mutex::new(AGY_FEEDBACK_PANE.into()),
+            keys: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+    fn keys(&self) -> Vec<String> {
+        self.keys.lock().unwrap().clone()
+    }
+}
+impl OtherIo for AgyFeedbackIo {
+    fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+        Box::pin(async { Ok(true) })
+    }
+    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+        let text = self.state.lock().unwrap().clone();
+        Box::pin(async move { Ok(OtherFrame::from_styled(text)) })
+    }
+    fn write<'a>(
+        &'a self,
+        _: &'a OtherTarget,
+        value: &'a str,
+        literal: bool,
+        _: Option<&'a OtherWriteGuard>,
+    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        self.keys.lock().unwrap().push(value.to_owned());
+        let mut pane = self.state.lock().unwrap();
+        if !literal && value == "Escape" && self.dismiss_on_escape {
+            *pane = AGY_IDLE_PANE.into();
+        } else if literal && pane.contains("\n> \n") {
+            *pane = AGY_IDLE_PANE.replace("\n> \n", &format!("\n> {value}\n"));
+        } else if !literal && value == "Enter" && !pane.contains("esc dismiss") {
+            *pane = AGY_IDLE_PANE.into();
+        }
+        Box::pin(async { Ok(()) })
+    }
+    fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn release<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn agy_feedback_survey_is_auto_dismissed_and_unblocks_sending() {
+    let root = tempfile::tempdir().unwrap();
+    let mut target = tests::target();
+    target.provider = hangar_transcript::Provider::Antigravity;
+    target.transcript = root.path().join("transcript_full.jsonl");
+    std::fs::write(&target.transcript, b"").unwrap();
+    target.state_path = root.path().join("state.json");
+    target.lease_path = root.path().join("state.lock");
+    target.projection_dir = root.path().join("queue");
+    let store = super::super::queue::Store::open(
+        &target.state_path,
+        &target.projection_dir,
+        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
+    )
+    .unwrap();
+    let queue = QueueActor::start(
+        store,
+        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
+    );
+    let io = Arc::new(AgyFeedbackIo::new(true));
+    let mut options = OtherOptions::new(
+        crate::terminal_control::TerminalPool::new(),
+        crate::provider_models::inbox::Store::new(),
+        Arc::new(crate::list::procs::SystemProcs::default()),
+        Arc::new(crate::interactions::InteractionStore::default()),
+    );
+    options.io_override = Some(io.clone());
+    options.tick = Duration::from_secs(3600);
+    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
+    let mut frames = handle.last_frame();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while frames.borrow().is_none() {
+            frames.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!(snap["view"]["public_state"]["state"], "idle");
+    assert_eq!(io.keys(), vec!["Escape"]);
+
+    let reply = handle
+        .control("op-msg".into(), "input".into(), json!({"text": "continuar"}))
+        .await
+        .unwrap();
+    assert_eq!(reply.disposition, Disposition::Accepted, "{reply:?}");
+    assert_eq!(io.keys(), vec!["Escape", "continuar", "Enter"]);
+    handle.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn agy_feedback_survey_falls_back_to_menu_after_exhausting_dismiss_attempts() {
+    let root = tempfile::tempdir().unwrap();
+    let mut target = tests::target();
+    target.provider = hangar_transcript::Provider::Antigravity;
+    target.transcript = root.path().join("transcript_full.jsonl");
+    std::fs::write(&target.transcript, b"").unwrap();
+    target.state_path = root.path().join("state.json");
+    target.lease_path = root.path().join("state.lock");
+    target.projection_dir = root.path().join("queue");
+    let store = super::super::queue::Store::open(
+        &target.state_path,
+        &target.projection_dir,
+        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
+    )
+    .unwrap();
+    let queue = QueueActor::start(
+        store,
+        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
+    );
+    let io = Arc::new(AgyFeedbackIo::new(false));
+    let mut options = OtherOptions::new(
+        crate::terminal_control::TerminalPool::new(),
+        crate::provider_models::inbox::Store::new(),
+        Arc::new(crate::list::procs::SystemProcs::default()),
+        Arc::new(crate::interactions::InteractionStore::default()),
+    );
+    options.io_override = Some(io.clone());
+    options.tick = Duration::from_secs(3600);
+    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
+    let mut frames = handle.last_frame();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while frames.borrow().is_none() {
+            frames.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    // 1ª tentativa no tick falhou: expõe o menu de fallback em awaiting_input.
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!(snap["view"]["public_state"]["state"], "awaiting_input");
+    assert_eq!(snap["view"]["public_state"]["options"], json!(["Good", "Fine", "Bad"]));
+    assert_eq!(io.keys(), vec!["Escape"]);
+
+    // 2ª tentativa ao tentar enviar também falha e atinge o limite de 2 tentativas.
+    let r1 = handle
+        .control("op-1".into(), "input".into(), json!({"text": "primeiro"}))
+        .await
+        .unwrap();
+    assert_eq!(r1.disposition, Disposition::Deferred);
+    assert_eq!(io.keys(), vec!["Escape", "Escape"]);
+
+    // 3º envio não repete mais Escape: para de insistir e preserva o fallback.
+    let r2 = handle
+        .control("op-2".into(), "input".into(), json!({"text": "segundo"}))
+        .await
+        .unwrap();
+    assert_eq!(r2.disposition, Disposition::Deferred);
+    assert_eq!(io.keys(), vec!["Escape", "Escape"]);
+    handle.stop().await.unwrap();
+}
