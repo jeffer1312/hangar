@@ -18,6 +18,30 @@ const DRIFT: Pixels = px(1.);
 /// layouts every frame, so after this many misses it stops skipping.
 const MAX_DRIFTS: u32 = 3;
 
+/// `whole.width` comes from post-layout pixel-snapped bounds, while Taffy's
+/// measure closure receives the unsnapped width; for a fixed layout they can
+/// differ by strictly less than 1 device pixel (`round(x + w) - round(x)` vs `w`).
+fn same_snapped_width(measured: Pixels, whole: Pixels, scale_factor: f32) -> bool {
+    let dp = 1.0 / scale_factor.max(1.0);
+    (measured - whole).abs() < px(dp)
+}
+
+/// Keeps an already device-pixel-snapped length from bumping by +1 dp when
+/// GPUI passes a custom-measured leaf size through `ceil_to_device_pixel`
+/// (e.g. `(n / 1.2) * 1.2` or `(n / 1.75) * 1.75` rounding up by 1 ULP in `f32`).
+fn exact_for_ceil(length: Pixels, scale_factor: f32) -> Pixels {
+    let raw = f32::from(length);
+    if raw <= 0.0 || scale_factor <= 0.0 {
+        return length;
+    }
+    let target = (raw * scale_factor).round();
+    if (raw * scale_factor).ceil() > target {
+        px(f32::from_bits(raw.to_bits().saturating_sub(1)))
+    } else {
+        length
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -30,6 +54,7 @@ pub(crate) struct BlockPlaces {
     /// Held, not just its address: a freed document's address can come back.
     document: Option<Arc<Vec<BlockNode>>>,
     size: Size<Pixels>,
+    scale_factor: f32,
     places: Vec<Bounds<Pixels>>,
     /// Frames in a row that measured the same document at the same width.
     /// While a window resizes or a message streams this stays at zero, so
@@ -51,21 +76,25 @@ impl BlockPlaces {
         self.document.as_ref().is_some_and(|known| Arc::ptr_eq(known, document))
     }
 
-    fn known(&self, document: &Arc<Vec<BlockNode>>) -> bool {
+    fn known(&self, document: &Arc<Vec<BlockNode>>, scale_factor: f32) -> bool {
         self.is_document(document)
             && self.settled > 0
             && self.drifts < MAX_DRIFTS
             && !self.stale
             && !self.places.is_empty()
+            && (self.scale_factor - scale_factor).abs() < f32::EPSILON
     }
 
     fn measured(
         &mut self,
         document: &Arc<Vec<BlockNode>>,
         size: Size<Pixels>,
+        scale_factor: f32,
         places: Vec<Bounds<Pixels>>,
     ) {
-        let same = self.is_document(document) && self.size.width == size.width;
+        let same = self.is_document(document)
+            && self.size.width == size.width
+            && (self.scale_factor - scale_factor).abs() < f32::EPSILON;
         self.settled = if same { self.settled + 1 } else { 0 };
         if !same {
             self.drifts = 0;
@@ -73,6 +102,7 @@ impl BlockPlaces {
         self.stale = false;
         self.document = Some(document.clone());
         self.size = size;
+        self.scale_factor = scale_factor;
         self.places = places;
     }
 
@@ -168,23 +198,29 @@ impl Element for BlockColumn {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let scale_factor = window.scale_factor();
         let places = self.places.borrow();
-        if self.skip_unseen && places.known(&self.blocks) {
+        if self.skip_unseen && places.known(&self.blocks, scale_factor) {
             let whole = places.size;
             let shared = self.places.clone();
             let layout = window.request_measured_layout(
                 Style::default(),
-                move |known, available, _, _| {
+                move |known, available, window, _| {
+                    let scale = window.scale_factor();
                     let width = known.width.unwrap_or(match available.width {
                         AvailableSpace::Definite(width) => width,
                         _ => whole.width,
                     });
-                    if width == whole.width {
-                        return size(width, known.height.unwrap_or(whole.height));
+                    if same_snapped_width(width, whole.width, scale) {
+                        return size(
+                            exact_for_ceil(whole.width, scale),
+                            known.height.unwrap_or_else(|| exact_for_ceil(whole.height, scale)),
+                        );
                     }
                     // Text rewraps about in proportion until the next frame measures it.
                     shared.borrow_mut().stale = true;
-                    size(width, known.height.unwrap_or(whole.height * (whole.width / width)))
+                    let safe_width = if width > px(0.) { width } else { whole.width };
+                    size(width, known.height.unwrap_or(whole.height * (whole.width / safe_width)))
                 },
             );
             return (layout, BlockColumnLayout::Seen);
@@ -221,7 +257,7 @@ impl Element for BlockColumn {
                         Bounds::new(place.origin - bounds.origin, place.size)
                     })
                     .collect();
-                self.places.borrow_mut().measured(&self.blocks, bounds.size, places);
+                self.places.borrow_mut().measured(&self.blocks, bounds.size, window.scale_factor(), places);
                 for child in &mut self.children {
                     child.prepaint(window, cx);
                 }
@@ -278,7 +314,7 @@ impl Element for BlockColumn {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILT, BlockPlaces, MAX_DRIFTS};
+    use super::{BUILT, BlockPlaces, MAX_DRIFTS, exact_for_ceil, same_snapped_width};
     use crate::text::{TextView, TextViewState};
     use gpui::{
         AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -395,19 +431,19 @@ mod tests {
         let whole = gpui::size(px(300.), px(900.));
         let place = vec![gpui::Bounds::new(point(px(0.), px(0.)), whole)];
         let mut places = BlockPlaces::default();
-        places.measured(&document, whole, place.clone());
-        places.measured(&document, whole, place.clone());
-        assert!(places.known(&document));
+        places.measured(&document, whole, 1.0, place.clone());
+        places.measured(&document, whole, 1.0, place.clone());
+        assert!(places.known(&document, 1.0));
         for _ in 0..MAX_DRIFTS {
             places.drifted();
-            places.measured(&document, whole, place.clone());
-            places.measured(&document, whole, place.clone());
+            places.measured(&document, whole, 1.0, place.clone());
+            places.measured(&document, whole, 1.0, place.clone());
         }
-        assert!(!places.known(&document));
+        assert!(!places.known(&document, 1.0));
         let wider = gpui::size(px(400.), px(900.));
-        places.measured(&document, wider, place.clone());
-        places.measured(&document, wider, place);
-        assert!(places.known(&document), "another width starts over");
+        places.measured(&document, wider, 1.0, place.clone());
+        places.measured(&document, wider, 1.0, place);
+        assert!(places.known(&document, 1.0), "another width starts over");
     }
 
     #[test]
@@ -416,12 +452,62 @@ mod tests {
         let whole = gpui::size(px(300.), px(900.));
         let place = vec![gpui::Bounds::new(point(px(0.), px(0.)), whole)];
         let mut places = BlockPlaces::default();
-        places.measured(&document, whole, place.clone());
-        places.measured(&document, whole, place.clone());
+        places.measured(&document, whole, 1.0, place.clone());
+        places.measured(&document, whole, 1.0, place.clone());
         places.stale = true;
-        assert!(!places.known(&document));
-        places.measured(&document, whole, place);
-        assert!(places.known(&document));
+        assert!(!places.known(&document, 1.0));
+        places.measured(&document, whole, 1.0, place);
+        assert!(places.known(&document, 1.0));
+    }
+
+    #[test]
+    fn same_snapped_width_and_exact_for_ceil_cover_fractional_scales() {
+        for scale in [1.0_f32, 1.1, 1.2, 1.25, 1.5, 1.75, 2.0] {
+            let dp = 1.0 / scale;
+            assert!(same_snapped_width(px(657.6 + dp * 0.49), px(657.6), scale));
+            assert!(same_snapped_width(px(657.6 - dp * 0.49), px(657.6), scale));
+            assert!(!same_snapped_width(px(657.6 + dp * 1.01), px(657.6), scale));
+            assert!(!same_snapped_width(px(657.6 - dp * 1.01), px(657.6), scale));
+
+            for n in 1..4000 {
+                let logical = px(n as f32 / scale);
+                let adjusted = exact_for_ceil(logical, scale);
+                assert_eq!((f32::from(adjusted) * scale).ceil(), n as f32, "scale={scale} n={n}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn fractional_width_does_not_oscillate_or_change_height(cx: &mut TestAppContext) {
+        struct FlexRow {
+            state: Entity<TextViewState>,
+            scroll: ScrollHandle,
+        }
+        impl Render for FlexRow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // Percentage + centering mirrors `row_frame` + `column_box`: Taffy resolves
+                // `395 * 0.76 = 300.2` (unsnapped) while `bounds.size.width` snaps to `301.0`.
+                div().w(px(395.)).h(px(200.)).flex().justify_center().child(
+                    div().w(gpui::relative(0.76)).h_full().child(
+                        div().id("viewport").size_full().overflow_y_scroll().track_scroll(&self.scroll)
+                            .child(TextView::new(&self.state).scrollable(false)),
+                    ),
+                )
+            }
+        }
+        cx.update(crate::init);
+        let (row, cx) = cx.add_window_view(|_, cx| FlexRow {
+            state: cx.new(|cx| TextViewState::markdown(&document(), cx)),
+            scroll: ScrollHandle::new(),
+        });
+        cx.run_until_parked();
+        settle(cx);
+        let whole = row.read_with(cx, |row, _| row.scroll.max_offset().y);
+        for _ in 0..6 {
+            let built = frame(cx);
+            assert!(built > 0 && built < BLOCKS / 2, "must stay in Seen without ping-ponging to All, built {built} of {BLOCKS}");
+            assert_eq!(row.read_with(cx, |row, _| row.scroll.max_offset().y), whole, "height must stay identical across redraws");
+        }
     }
 
     #[gpui::test]

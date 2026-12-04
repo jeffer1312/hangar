@@ -385,3 +385,44 @@ fn agent_text_gets_the_white_dot_before_it(cx: &mut TestAppContext) {
     // Centrado na primeira linha de 27 px.
     assert_eq!(dot.size.height, px(27.));
 }
+
+#[gpui::test]
+fn fractional_width_long_thinking_keeps_identical_height_across_redraws(cx: &mut TestAppContext) {
+    struct ClippedThinkingSurface {
+        text: Entity<TextViewState>,
+        scroll: gpui::ScrollHandle,
+    }
+    impl Render for ClippedThinkingSurface {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // Largura por porcentagem + centralização espelha `row_frame` + `column_box`:
+            // `395 * 0.76 = 300.2` sem arredondamento no Taffy, contra `301.0` nos bounds do `BlockColumn`.
+            div().w(px(395.)).h(px(200.)).flex().justify_center().child(
+                div().w(gpui::relative(0.76)).h_full().child(
+                    div().id("viewport").size_full().overflow_y_scroll().track_scroll(&self.scroll)
+                        .child(gpui_kit::base::TextView::new(&self.text).selectable(true).scrollable(false)),
+                ),
+            )
+        }
+    }
+    cx.update(gpui_kit::init);
+    let body = (0..40)
+        .map(|i| format!("Parágrafo {i} com texto longo suficiente para quebrar linha na coluna fracionária."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (view, cx) = cx.add_window_view(|_, cx| ClippedThinkingSurface {
+        text: cx.new(|cx| TextViewState::markdown(&body, cx)),
+        scroll: gpui::ScrollHandle::new(),
+    });
+    cx.run_until_parked();
+    for _ in 0..4 {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    let settled_height = view.read_with(cx, |v, _| v.scroll.max_offset().y);
+    assert!(settled_height > px(200.), "documento longo deve ultrapassar a janela");
+    for frame_ix in 0..8 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let height = view.read_with(cx, |v, _| v.scroll.max_offset().y);
+        assert_eq!(height, settled_height, "altura oscilou no quadro {frame_ix}");
+    }
+}

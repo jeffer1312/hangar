@@ -56,5 +56,7 @@ Acessibilidade: o parágrafo do markdown (`text/inline_flow.rs`) entrega o texto
 à árvore por `Window::a11y_text`.
 
 Rolagem: `text/block_column.rs` guarda onde cada bloco de um documento sem rolagem própria fica e, a partir de oito
-blocos, monta só os que estão dentro da máscara de conteúdo. Seleção, revelação, fade do texto chegando, `max_lines` e
-mudança de largura ou de altura voltam a montar todos.
+blocos, monta só os que estão dentro da máscara de conteúdo. Seleção, revelação, fade do texto chegando, `max_lines`,
+mudança real de largura (>= 1 pixel físico) ou de escala e desvio de altura voltam a montar todos; diferenças menores
+que 1 pixel físico entre a largura crua do Taffy e a largura arredondada dos bounds não marcam a coluna como `stale`
+nem reescalam a altura.
