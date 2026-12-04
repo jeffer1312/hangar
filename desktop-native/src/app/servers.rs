@@ -160,6 +160,7 @@ impl Hangar {
             super::whatsapp_outbox::drop_outbox(&mut self.whatsapp_outbox, &key, cx);
         }
         self.tags.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
+        self.input_history.retain(|target, _| target.server == active || wanted.iter().any(|s| norm(&s.address) == target.server));
         for s in &self.servers { api::route::seed(&s.address, s.invite, s.lan.as_ref(), s.connect.as_ref(), s.connect_refused); }
         for entry in wanted {
             let key = norm(&entry.address);
@@ -284,14 +285,18 @@ impl Hangar {
 
     pub(super) fn server_entry(&self, key: &str) -> Option<&ServerEntry> { self.servers.iter().find(|s| norm(&s.address) == key) }
 
-    /// Sessões que saíram de uma lista boa da máquina `server`: a lista de comandos delas não é mais lida. A aberta
-    /// nessa máquina fica, porque trocando de conta ela some da lista e volta; a de mesmo nome em outra não a segura.
-    pub(super) fn forget_closed(&mut self, server: &str, gone: &[String]) {
+    /// Sessões que saíram de uma lista boa da máquina `server`: lista de comandos, histórico enviado e navegadores saem. A
+    /// aberta nessa máquina fica, porque trocando de conta ela some da lista e volta; a de mesmo nome em outra não a segura.
+    pub(super) fn forget_closed(&mut self, server: &str, gone: &[String], cx: &mut Context<Self>) {
         if gone.is_empty() { return; }
         let open = self.selected.as_ref().filter(|_| self.open_server() == server).map(|s| s.name.clone());
         let closed = |key: &String| commands_of_closed(key, server, gone, open.as_deref());
         self.commands.retain(|key, _| !closed(key));
         self.commands_latest.retain(|key, _| !closed(key));
+        let moving = &self.sidebar.moving;
+        let renaming = &self.sidebar.renaming;
+        self.input_history.retain(|target, _| !history_of_closed(target, server, gone, open.as_deref(), moving.contains_key(target), renaming.contains(target)));
+        self.forget_closed_browsers(server, gone, cx);
     }
 
     /// Clique numa sessão de outra máquina: abre nela sem trocar o servidor ativo; lista ainda não lida abre quando chegar.
@@ -542,6 +547,12 @@ fn commands_of_closed(key: &str, server: &str, gone: &[String], open: Option<&st
     norm(owner) == server && Some(name) != open && gone.iter().any(|g| g == name)
 }
 
+/// O histórico de mensagens enviadas pertence a uma sessão que realmente encerrou na máquina `server`?
+/// Sessão aberta, trocando de conta/modo (`moving`) ou renomeando (`renaming`) conserva o histórico.
+fn history_of_closed(target: &super::sidebar::Target, server: &str, gone: &[String], open: Option<&str>, moving: bool, renaming: bool) -> bool {
+    target.server == server && !moving && !renaming && Some(target.name.as_str()) != open && gone.iter().any(|g| g == &target.name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,6 +568,20 @@ mod tests {
         assert!(!closed("https://notebook.ts.net/|claude|api", None), "mesmo nome em outra máquina fica");
         assert!(!closed("http://127.0.0.1:8765/|claude|web", Some("web")), "a aberta fica");
         assert!(!closed("sem-separador", None));
+    }
+
+    #[test]
+    fn input_history_leaves_only_for_a_truly_closed_session_of_that_machine() {
+        use crate::app::sidebar::Target;
+        let (server, gone) = (norm("http://127.0.0.1:8765"), vec!["agy".to_owned(), "codex".to_owned()]);
+        let local = |name: &str| Target::new(&server, name);
+        let remote = Target::new(&norm("https://notebook.ts.net"), "agy");
+        assert!(history_of_closed(&local("agy"), &server, &gone, None, false, false));
+        assert!(!history_of_closed(&local("viva"), &server, &gone, None, false, false), "sessão viva fica");
+        assert!(!history_of_closed(&remote, &server, &gone, None, false, false), "outra máquina fica");
+        assert!(!history_of_closed(&local("agy"), &server, &gone, Some("agy"), false, false), "a aberta fica");
+        assert!(!history_of_closed(&local("agy"), &server, &gone, None, true, false), "troca de conta/modo fica");
+        assert!(!history_of_closed(&local("agy"), &server, &gone, None, false, true), "renomear em voo fica");
     }
 
     /// A máquina desligada ou removida sai pela lista de `leaving`, que é por onde os rascunhos de WhatsApp dela são esvaziados.

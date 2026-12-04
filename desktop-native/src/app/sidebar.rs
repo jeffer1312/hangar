@@ -305,7 +305,7 @@ pub(super) struct Sidebar {
     /// o pedido nem a pergunta do grupo.
     revealed: HashMap<Target, std::time::Instant>,
     pub(super) editing: Option<Edit>,
-    renaming: HashSet<Target>,
+    pub(super) renaming: HashSet<Target>,
     /// Reabrindo a sessão caída: o servidor leva minutos, e o botão não repete o pedido enquanto isso.
     pub(super) reopening: HashSet<Target>,
     /// Aberta e renomeada: o nome novo abre assim que aparecer na lista.
@@ -1805,6 +1805,9 @@ impl Hangar {
                     (Write::Rename(new, _), Ok(value)) => {
                         self.sidebar.renaming.remove(&target);
                         let new = Target::new(&target.server, value.get("name").and_then(Value::as_str).unwrap_or(new));
+                        if let Some(history) = self.input_history.remove(&target) {
+                            self.input_history.insert(new.clone(), history);
+                        }
                         // A principal escolhida à mão segue o nome novo; o servidor já trocou o `lead` do grupo.
                         if self.sidebar.group_leads.values().any(|lead| *lead == target) {
                             for lead in self.sidebar.group_leads.values_mut().filter(|lead| **lead == target) { *lead = new.clone(); }
@@ -2213,8 +2216,9 @@ fn fill_menu(menu: PopupMenu, hangar: &WeakEntity<Hangar>, target: &Target, sess
         let label = if idle { label } else { format!("{label} · {}", web("modo_so_ociosa")) };
         item(label, |this, target, window, cx| this.confirm_mode(target, window, cx)).disabled(!idle)
     });
-    // Relança na mesma conversa com o comando de hoje (plugin, nome, conta); só Claude e parada, como a troca de modo.
-    let reload = (session.provider == "claude").then(|| {
+    // Relança na mesma conversa com o comando de hoje (plugin, nome, conta); só parada, como a troca de modo. O Codex só
+    // sem terminal: com terminal o servidor recusa.
+    let reload = (session.provider == "claude" || session.provider == "codex" && session.headless).then(|| {
         let label = if idle { tr("reload") } else { format!("{} · {}", tr("reload"), web("modo_so_ociosa")) };
         item(label, |this, target, window, cx| this.confirm_reload(target, window, cx)).disabled(!idle)
     });

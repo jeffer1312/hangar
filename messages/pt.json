@@ -10496,6 +10496,7 @@
   "native_session_transfer_unavailable": "A sessão precisa estar parada, sem perguntas pendentes e com histórico identificado.",
   "native_session_transfer_accounts_hint": "Escolha uma conta Claude para mover a conversa ou uma conta Codex para escolher modelo e esforço antes da troca.",
   "session_transfer_context_budget_exceeded": "O contexto da transferência não cabe na capacidade disponível do modelo escolhido. Escolha outro modelo.",
+  "session_transfer_context_budget_exceeded_detail": "O contexto da transferência não cabe na capacidade disponível do modelo escolhido (precisa de ~{estimated} tokens; {limit} disponíveis). Escolha outro modelo.",
   "session_transfer_model_capacity_unknown": "Não foi possível confirmar a capacidade de contexto do modelo escolhido.",
   "session_transfer_model_media_unsupported": "O modelo escolhido não aceita as imagens presentes na conversa.",
   "session_transfer_codex_version_unsupported": "A versão instalada do Codex não oferece suporte a esta transferência.",

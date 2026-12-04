@@ -305,3 +305,131 @@ async fn other_terminal_respects_queue_held_for_drain_input_and_steer() {
 
     drop(handle);
 }
+
+struct AgyQuestionIo;
+impl OtherIo for AgyQuestionIo {
+    fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+        Box::pin(async { Ok(true) })
+    }
+    fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+        Box::pin(async {
+            Ok(OtherFrame::from_styled(
+                "Question\n────────────────────────────────\nQual erro específico está aparecendo?\n> 1. Erro de rede\n  2. Outro\n↑/↓ Navigate · Enter Select\n"
+                    .into(),
+            ))
+        })
+    }
+    fn write<'a>(
+        &'a self,
+        _: &'a OtherTarget,
+        _: &'a str,
+        _: bool,
+        _: Option<&'a OtherWriteGuard>,
+    ) -> BoxFuture<'a, Result<(), RuntimeError>> {
+        Box::pin(async { panic!("pergunta aberta no agy não autoriza escrita") })
+    }
+    fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn release<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn agy_open_question_defers_without_claiming_or_churning_queue() {
+    let root = tempfile::tempdir().unwrap();
+    let diary = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagClient::new().with_diary(Some(diary.path().to_owned()));
+    let registry = Arc::new(
+        super::super::gateway::RuntimeRegistry::new("test".into())
+            .with_diagnostics(diag.clone()),
+    );
+    let mut target = tests::target();
+    target.provider = hangar_transcript::Provider::Antigravity;
+    target.transcript = root.path().join("conversation.jsonl");
+    std::fs::write(&target.transcript, b"").unwrap();
+    target.state_path = root.path().join("state.json");
+    target.lease_path = root.path().join("state.lock");
+    target.projection_dir = root.path().join("queue");
+    let store = super::super::queue::Store::open(
+        &target.state_path,
+        &target.projection_dir,
+        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
+    )
+    .unwrap();
+    let queue = QueueActor::start(
+        store,
+        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
+    );
+    let mut options = OtherOptions::new(
+        crate::terminal_control::TerminalPool::new(),
+        crate::provider_models::inbox::Store::new(),
+        Arc::new(crate::list::procs::SystemProcs::default()),
+        Arc::new(crate::interactions::InteractionStore::default()),
+    );
+    options.registry = Some(Arc::downgrade(&registry));
+    options.io_override = Some(Arc::new(AgyQuestionIo));
+    options.tick = Duration::from_secs(3600);
+    let state_path = target.state_path.clone();
+    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
+    let mut frames = handle.last_frame();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while frames.borrow().is_none() {
+            frames.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    handle
+        .queue(
+            "append".into(),
+            Action::Append {
+                text: "esperar resposta".into(),
+                delivered: false,
+                ts: None,
+                pre_transcript: false,
+                entry_id: Some("entry".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let before_disk: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    let mut snapshot_rx = handle.snapshot.clone();
+    let _ = snapshot_rx.borrow_and_update();
+
+    for _ in 0..6 {
+        handle.drain().await.unwrap();
+    }
+
+    assert!(
+        !snapshot_rx.has_changed().unwrap(),
+        "drain com pergunta aberta no agy não pode republicar nem alternar a fila"
+    );
+    let after_disk: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert_eq!(
+        after_disk["next_seq"], before_disk["next_seq"],
+        "pergunta aberta no agy não pode reivindicar nem regravar a fila"
+    );
+    assert_eq!(
+        after_disk["operations"],
+        before_disk["operations"],
+        "pergunta aberta no agy não pode abrir operação de envio"
+    );
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!(snap["queue"][0]["id"], "entry");
+    assert_eq!(snap["queue"][0]["delivered"], false);
+
+    handle.stop().await.unwrap();
+    diag.flush().await;
+    let rows = crate::diag::test_support::rows(diary.path());
+    let counts: Vec<_> = rows
+        .iter()
+        .filter(|row| row["codigo"] == "input_unavailable")
+        .map(|row| row["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, vec![1, 6]);
+}

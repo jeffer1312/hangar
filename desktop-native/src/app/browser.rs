@@ -3617,8 +3617,8 @@ impl Hangar {
         }).detach();
     }
 
-    /// Tira o navegador da sessão `key` (verbo `close` e o × da última aba): sidecar, cópias de upload e a aba do
-    /// painel lateral saem junto. Diz se havia navegador.
+    /// Tira o navegador da sessão `key` (verbo `close`, o × da última aba e sessão encerrada): sidecar, cópias de
+    /// upload e a aba do painel lateral saem junto. Diz se havia navegador.
     fn drop_browser(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(browser) = self.side.browsers.remove(key) else { return false };
         #[cfg(not(target_os = "macos"))]
@@ -3628,10 +3628,41 @@ impl Hangar {
             crate::browser::server::remove_uploads(key);
         }
         drop(browser);
+        // Sem nenhum navegador aberto, solta a alça pré-aquecida para o último `Rc<Browser>` cair e o Chromium encerrar.
+        #[cfg(target_os = "linux")]
+        if self.side.browsers.is_empty() { self.side.warm = None; }
         self.side.browser_open.remove(key);
         cx.notify();
         true
     }
+
+    /// Remove navegadores (locais e remotos) de sessões que saíram de uma lista boa da máquina `server`. A sessão
+    /// aberta e as que estão trocando de conta ou de nome ficam, pois somem brevemente da lista e podem voltar.
+    pub(super) fn forget_closed_browsers(&mut self, server: &str, gone: &[String], cx: &mut Context<Self>) {
+        if gone.is_empty() { return; }
+        let open = self.selected.as_ref().filter(|_| self.open_server() == server).map(|s| s.name.as_str());
+        let busy = |name: &str| {
+            let target = super::sidebar::Target::new(server, name);
+            self.sidebar.moving.contains_key(&target) || self.is_renaming(&target)
+        };
+        let keys = closed_browser_keys(server, gone, open, busy);
+        for key in keys {
+            #[cfg(not(target_os = "macos"))]
+            self.drop_browser(&key, cx);
+            if let Some(remote) = self.side.remote_browsers.remove(&key) {
+                remote.update(cx, |view, cx| view.set_shown(false, cx));
+            }
+            self.side.tabs.remove(&key);
+        }
+    }
+}
+
+/// Chaves `server::name` elegíveis para poda quando `gone` sai da lista da máquina `server`.
+fn closed_browser_keys(server: &str, gone: &[String], open: Option<&str>, busy: impl Fn(&str) -> bool) -> Vec<String> {
+    gone.iter()
+        .filter(|name| open != Some(name.as_str()) && !busy(name.as_str()))
+        .map(|name| format!("{server}::{name}"))
+        .collect()
 }
 
 impl BrowserPanel {
@@ -4074,5 +4105,12 @@ mod tab_tests {
         assert_eq!(tab_suffix("shot", 3, None).as_deref(), Some(" (aba 1 de 3)"));
         assert_eq!(tab_suffix("url", 2, Some(2)), None);
         assert_eq!(tab_suffix("shot", 1, Some(1)), None);
+    }
+
+    #[test]
+    fn closed_browser_keys_skips_open_moving_and_renaming_sessions() {
+        let gone = vec!["aberta".to_owned(), "trocando".to_owned(), "renomeando".to_owned(), "fechada".to_owned()];
+        let keys = super::closed_browser_keys("http://127.0.0.1:8765", &gone, Some("aberta"), |n| n == "trocando" || n == "renomeando");
+        assert_eq!(keys, vec!["http://127.0.0.1:8765::fechada".to_owned()]);
     }
 }

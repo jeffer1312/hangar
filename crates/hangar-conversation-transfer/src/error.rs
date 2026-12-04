@@ -68,6 +68,18 @@ impl TransferError {
             "session_transfer_invalid_record" => "O registro da transferência não corresponde à conversa solicitada.",
             _ => "Não foi possível transferir a conversa.",
         }.to_owned();
+        if self.code == "session_transfer_context_budget_exceeded"
+            && let (Some(estimated), Some(limit)) = (
+                self.params["estimated"].as_u64(),
+                self.params["limit"].as_u64(),
+            )
+        {
+            message = format!(
+                "O contexto da transferência não cabe na capacidade disponível do modelo escolhido (precisa de ~{} tokens; {} disponíveis). Escolha outro modelo.",
+                format_tokens(estimated),
+                format_tokens(limit),
+            );
+        }
         if self.code == "session_transfer_restore_failed" {
             message.push(' ');
             message.push_str(match self.params["phase"].as_str().unwrap_or_default() {
@@ -95,6 +107,21 @@ impl TransferError {
         json!({"code":self.code,"msg":message,"params":self.params})
     }
 }
+fn format_tokens(count: u64) -> String {
+    if count >= 999_500 {
+        let tenths = count.saturating_add(50_000) / 100_000;
+        if tenths.is_multiple_of(10) {
+            format!("{}M", tenths / 10)
+        } else {
+            format!("{}.{}M", tenths / 10, tenths % 10)
+        }
+    } else if count >= 1_000 {
+        format!("{}k", count.saturating_add(500) / 1_000)
+    } else {
+        count.to_string()
+    }
+}
+
 impl std::fmt::Display for TransferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.code)
@@ -109,5 +136,21 @@ impl From<std::io::Error> for TransferError {
 impl From<serde_json::Error> for TransferError {
     fn from(_: serde_json::Error) -> Self {
         Self::new("session_transfer_invalid_record")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_budget_exceeded_includes_needed_and_available_when_provided() {
+        let with = TransferError::new("session_transfer_context_budget_exceeded")
+            .with_params(json!({"estimated": 512_000, "limit": 450_000}))
+            .public();
+        let msg = with["msg"].as_str().unwrap();
+        assert!(msg.contains("512k") && msg.contains("450k"), "{msg}");
+        let plain = TransferError::new("session_transfer_context_budget_exceeded").public();
+        assert!(!plain["msg"].as_str().unwrap().contains("precisa de"));
     }
 }

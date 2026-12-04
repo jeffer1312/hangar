@@ -41,6 +41,22 @@ describe('recusas novas dos mods', () => {
     expect(texto).not.toBe('texto-do-servidor');
     expect(texto).not.toBe(code);
   });
+
+  it('session_transfer_context_budget_exceeded inclui necessidade e capacidade quando informadas', () => {
+    const comValores = formataErro({
+      code: 'session_transfer_context_budget_exceeded',
+      params: { estimated: 512_000, limit: 450_000 },
+      msg: 'x',
+    });
+    expect(comValores).toContain('512k');
+    expect(comValores).toContain('450k');
+    const semValores = formataErro({
+      code: 'session_transfer_context_budget_exceeded',
+      params: {},
+      msg: 'x',
+    });
+    expect(semValores).toBe(m.session_transfer_context_budget_exceeded());
+  });
 });
 
 describe('resposta recusada por identidade da pergunta', () => {

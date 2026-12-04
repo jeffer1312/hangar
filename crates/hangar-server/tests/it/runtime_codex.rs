@@ -2364,7 +2364,7 @@ fn conversation_terminal_compact_waits_for_the_subscription_and_fast_does_not() 
     let mut engine = terminal();
     connect(&mut engine);
     let refused = engine.command(op("op-1",OperationKind::Compact,json!({})),clock(12.0)).err().unwrap();
-    assert_eq!(refused.code,"codex_command");
+    assert_eq!(refused.code,"codex_compact_unsubscribed");
     // Fast antes do 1º turno: sem rollout, a conferência aceita o aviso da própria thread.
     let effects = engine.command(op("op-1",OperationKind::SetServiceTier,json!({"service_tier":"default"})),clock(12.0)).unwrap();
     terminal_safe(&effects);
@@ -2408,6 +2408,22 @@ fn conversation_terminal_compact_ignores_an_expired_early_hook_read() {
     assert!(engine.command(compact("duplicate"), clock(43.2)).is_err());
     engine.apply(EngineInput::Tick, clock(74.0)).unwrap();
     assert!(engine.command(compact("after-timeout"), clock(74.1)).is_err());
+}
+
+#[test]
+fn conversation_terminal_compact_refusal_names_the_unanswered_request() {
+    let mut engine = modeled_terminal();
+    let effects = engine.command(op("models",OperationKind::ListModels,json!({})),clock(13.0)).unwrap();
+    assert_eq!(frames(&effects)[0]["method"],"model/list");
+
+    let refused = engine.command(op("compact",OperationKind::Compact,json!({})),clock(13.1)).err().unwrap();
+    assert_eq!(refused.code,"codex_compact_rpc_pending");
+    assert!(refused.message.contains("model/list"),"{}",refused.message);
+
+    engine.apply(EngineInput::Tick,clock(44.0)).unwrap();
+    let refused = engine.command(op("compact-late",OperationKind::Compact,json!({})),clock(44.1)).err().unwrap();
+    assert_eq!(refused.code,"codex_compact_rpc_pending");
+    assert!(refused.message.contains("há mais de 30 s"),"{}",refused.message);
 }
 
 #[test]
