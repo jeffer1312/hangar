@@ -5,7 +5,7 @@ import { Dimensions } from 'react-native';
 import { overwriteGetLocale } from '../paraglide/runtime';
 import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
-import { setPairNotice } from '../stores/sessions';
+import { configureBootSnapshotStorage, setPairNotice } from '../stores/sessions';
 import { useAparencia } from '../stores/aparencia';
 import { useRowOptions } from '../stores/rowOptions';
 import { useTabletPrefs } from '../stores/tabletPrefs';
@@ -17,6 +17,7 @@ import { TABLET_MIN_SIDE } from '../features/tablet/layout';
 import { settingsValues } from './settingsSnapshot';
 import { updateDeviceId } from '../features/updates/pending';
 import { createEventSource } from './sse';
+import { installHttpFetch } from './httpFetch';
 import { installDemoFetch, isDemoUrl, openDemoEventSource } from './demo';
 import { iniciarDiag } from './diag';
 import { deviceIdentity, deviceReady, loadDeviceId } from './deviceIdentity';
@@ -29,6 +30,7 @@ export function configureCore() {
     setItem: (key, value) => prefs.set(key, value),
     removeItem: (key) => { prefs.remove(key); },
   });
+  configureBootSnapshotStorage(prefs);
   // uma fonte só: o mesmo getLocale alimenta o runtime do core e o do paraglide mobile.
   // Escolha manual em Configurações vence o idioma do aparelho; `system` volta a segui-lo.
   const locale = (): 'pt' | 'en' => {
@@ -64,6 +66,7 @@ export function configureCore() {
   setPairNotice((text) => toast.aviso(text));
   configureLocale({ getLocale: locale });
   overwriteGetLocale(locale);
+  installHttpFetch();
   installDemoFetch();
   iniciarDiag(() => {
     const a = useAparencia.getState();
