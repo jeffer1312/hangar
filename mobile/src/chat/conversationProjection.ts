@@ -50,18 +50,9 @@ export interface ConversationProjection {
 
 const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'TaskCreate' || ev.tool_name === 'TaskUpdate' || ev.tool_name === 'TodoWrite');
 
-/** Enquanto há passos abertos, a lista fica no fim da conversa, logo acima do bloco final de ações. */
+/** Enquanto há passos abertos, a lista fica no fim absoluto da conversa, abaixo de mensagens e ações. */
 function activeTasksSlot(rows: readonly MessageRow[]): number {
-  let at = rows.length;
-  const last = rows[at - 1];
-  if (last?.type === 'fold' || last?.type === 'page') {
-    at -= 1;
-    const prev = rows[at - 1];
-    if (prev?.type === 'fold' && prev.source === 'pensamento' && (last.type !== 'fold' || last.source !== 'pensamento')) {
-      at -= 1;
-    }
-  }
-  return at;
+  return rows.length;
 }
 const visible = (ev: ChatEvent) => ev.kind === 'user_msg' ? !!ev.text || !!ev.image_count : ev.kind !== 'assistant_msg' || !!ev.text;
 const resultOf = (results: Map<string, ChatEvent>) => (ev: ChatEvent) => results.get(ev.tool_use_id ?? '') ?? null;

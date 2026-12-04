@@ -187,7 +187,7 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
     if let Some((at, id)) = tasks {
         let tasks = fold_tasks(events, &paired);
         if !tasks.is_empty() {
-            let slot = if has_open_tasks(&tasks) { active_tasks_slot(&items) } else { at };
+            let slot = if has_open_tasks(&tasks) { active_tasks_slot(items.len()) } else { at };
             items.insert(slot, Item::Tasks { id, tasks });
         }
     }
@@ -204,22 +204,9 @@ pub fn has_open_tasks(tasks: &[Task]) -> bool {
     tasks.iter().any(|t| !matches!(t.status, TaskStatus::Completed | TaskStatus::Skipped))
 }
 
-/// Posição da lista de tarefas enquanto há passos abertos: no fim da conversa, logo acima do bloco de ações atual
-/// (e do raciocínio imediatamente antes dele), para não sumir lá em cima durante o turno.
-pub(crate) fn active_tasks_slot(items: &[Item]) -> usize {
-    active_tasks_slot_of(items.len(), |i| &items[i])
-}
-
-pub(crate) fn active_tasks_slot_of<'a>(len: usize, item_at: impl Fn(usize) -> &'a Item) -> usize {
-    let mut at = len;
-    if len > 0 && matches!(item_at(len - 1), Item::Group { .. } | Item::Tool(_) | Item::Thinking { .. } | Item::Orphan(_)) {
-        at -= 1;
-        if at > 0 && matches!(item_at(at - 1), Item::Thinking { .. }) && !matches!(item_at(at), Item::Thinking { .. }) {
-            at -= 1;
-        }
-    }
-    at
-}
+/// Posição da lista de tarefas enquanto há passos abertos: sempre no fim absoluto da conversa, abaixo das
+/// mensagens, pensamentos e ações, para ficar colada acima do "Trabalhando" e nunca ser ultrapassada.
+pub(crate) fn active_tasks_slot(len: usize) -> usize { len }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
@@ -976,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn open_task_list_stays_at_the_bottom_above_trailing_actions_and_settles_when_done() {
+    fn open_task_list_stays_at_the_bottom_and_settles_when_done() {
         let todo = |id: &str, statuses: &[(&str, &str)]| with_input(
             call(id, id, "TodoWrite"),
             json!({"todos": statuses.iter().map(|(c, s)| json!({"content": c, "status": s})).collect::<Vec<_>>()}),
@@ -991,14 +978,14 @@ mod tests {
         ];
         let view = View::for_look(ToolLook::Terminal, ThinkingTools::Search, true);
         let items = super::build(&events, view, &HashSet::new());
-        // Acima do grupo final de ações (`b2`, `b3`), depois da mensagem `u2`.
+        // Sempre no fim absoluto, abaixo da mensagem `u2` e do grupo final de ações (`b2`, `b3`).
         assert!(matches!(items.as_slice(), [
             Item::Event(0),
             Item::Group { .. },
             Item::Event(5),
-            Item::Tasks { .. },
             Item::Group { .. },
-        ]), "esperava Tasks logo acima do grupo final de ações, veio {items:?}");
+            Item::Tasks { .. },
+        ]), "esperava Tasks no fim absoluto abaixo das ações, veio {items:?}");
 
         // Concluídos todos os passos, a lista fica na posição da chamada que fechou o último passo.
         let mut done = events;
