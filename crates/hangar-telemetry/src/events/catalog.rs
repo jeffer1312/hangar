@@ -223,7 +223,7 @@ pub const WARN_CODES: &[&str] = &[
     "dictation_vocabulary_truncated", "erro_corpo_invalido", "erro_grupo_identificador_divergente",
     "erro_grupo_identificador_trocado", "erro_grupo_membro_nao_confirmado", "erro_link_grupo", "erro_link_registro",
     "erro_sem_confirmacao_resposta", "erro_shortcut_io", "erro_shortcut_verify_io", "escopos_custos",
-    "estado_custos_ilegivel", "ext_channel_accept_failed", "ext_channel_start_failed", "external_pair_end_notice_failed", "external_pair_grant_failed",
+    "estado_custos_ilegivel", "ext_channel_accept_failed", "ext_channel_invalid_frame", "ext_channel_start_failed", "external_pair_end_notice_failed", "external_pair_grant_failed",
     "external_pair_grant_skipped", "external_pair_group_failed", "external_pair_group_notice_failed",
     "external_pair_group_read_failed", "external_pair_notice_failed", "external_pair_record_failed",
     "external_pair_redeem_failed", "external_pair_remote_not_told", "external_pair_remote_not_undone",

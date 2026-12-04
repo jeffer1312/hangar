@@ -29,11 +29,15 @@ const EVENT_HISTORY_LIMIT: usize = 256;
 const CLIENT_QUEUE_CAPACITY: usize = 128;
 const MAX_ID_CHARS: usize = 64;
 
+/// Mantém viva a origem do snapshot do `prime_snapshot` até o registro terminar.
+pub type PrimeGuard = Box<dyn std::any::Any + Send>;
+
 /// Ponte entre o canal IPC e o estado do servidor (`Mods`, sessões e grupos).
 pub trait ExtSink: Send + Sync + 'static {
     /// Aquece a origem do snapshot quando ociosa antes de `snapshot()` ser chamado no handshake.
-    fn prime_snapshot(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        Box::pin(async {})
+    /// O guarda devolvido segura a origem acordada até o registro ler o snapshot.
+    fn prime_snapshot(&self) -> Pin<Box<dyn Future<Output = Option<PrimeGuard>> + Send + '_>> {
+        Box::pin(async { None })
     }
 
     /// Snapshot atual de sessões e grupos vivos (sem texto de conversa).
@@ -98,7 +102,8 @@ impl ChannelHub {
         Self {
             token: Arc::from(token.into()),
             sink,
-            inner: Arc::default(),
+            // `seq` parte do relógio: o `last_seq` de um processo anterior fica abaixo do histórico deste e força resync.
+            inner: Arc::new(Mutex::new(HubInner { seq: epoch_seq(), ..HubInner::default() })),
             next_conn_id: Arc::new(AtomicU64::new(1)),
             active_count,
             shutdown,
@@ -153,15 +158,17 @@ impl ChannelHub {
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let (tx, mut rx) = mpsc::channel::<ServerMessage>(CLIENT_QUEUE_CAPACITY);
         let cancel = Arc::new(Notify::new());
-        let primed = tokio::select! {
+        let prime_guard = tokio::select! {
             biased;
-            _ = shutdown_rx.changed() => false,
-            () = self.sink.prime_snapshot() => true,
+            _ = shutdown_rx.changed() => return,
+            guard = self.sink.prime_snapshot() => guard,
         };
-        if !primed || *shutdown_rx.borrow() {
+        if *shutdown_rx.borrow() {
             return;
         }
-        let (registered_msg, missed) = match self.register_subscriber(conn_id, &registration, tx.clone(), cancel.clone()) {
+        let registered = self.register_subscriber(conn_id, &registration, tx.clone(), cancel.clone());
+        drop(prime_guard);
+        let (registered_msg, missed) = match registered {
             Ok(pair) => pair,
             Err((code, message)) => {
                 let _ = tokio::time::timeout(
@@ -200,7 +207,11 @@ impl ChannelHub {
                 _ = &mut writer_task => break,
                 frame = read_frame::<_, ClientMessage>(&mut reader) => match frame {
                     Ok(Some(msg)) => self.handle_client_message(&registration, &tx, msg),
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(code = "ext_channel_invalid_frame", plugin = %registration.plugin_id, %error, "quadro inválido do plugin externo; conexão encerrada");
+                        break;
+                    }
                 },
             }
         }
@@ -437,6 +448,11 @@ impl ChannelHub {
         // não publique antes da limpeza (ordem de travas única: `ChannelHub::inner` -> `Mods`, nunca o inverso).
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         inner.subscribers.remove(&conn_id);
+        if inner.subscribers.is_empty() {
+            // Sem assinante a ponte para de emitir: o histórico deixa de ser contínuo e quem voltar precisa de resync.
+            inner.history.clear();
+            inner.seq += 1;
+        }
         self.active_count.send_replace(inner.subscribers.len());
         let still_active = inner.subscribers.values().any(|sub| sub.plugin_id == plugin_id);
         if !still_active {
@@ -558,6 +574,10 @@ impl ExtChannelHandle {
         let _ = self.shutdown_tx.send(true);
         let _ = self.task.await;
     }
+}
+
+fn epoch_seq() -> u64 {
+    (hangar_core::clock::wall_now() * 1000.0) as u64
 }
 
 fn tokens_equal(expected: &[u8], provided: &[u8]) -> bool {
@@ -766,6 +786,7 @@ mod tests {
         let sink = Arc::new(BurstSink { hub_slot: Mutex::new(None), calls: AtomicU64::new(0) });
         let hub = ChannelHub::new("tok", sink.clone());
         *sink.hub_slot.lock().unwrap() = Some(hub.clone());
+        let base = hub.inner.lock().unwrap().seq;
 
         let (mut cli, srv) = tokio::io::duplex(8192);
         let task = {
@@ -786,12 +807,54 @@ mod tests {
         let reply: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
         match reply {
             ServerMessage::Registered { resync, seq, .. } => {
-                assert!(resync, "last_seq > seq_before após reinício deve exigir resync");
-                assert_eq!(seq, 300);
+                assert!(resync, "last_seq de outro processo deve exigir resync");
+                assert_eq!(seq, base + 300);
             }
             other => panic!("esperava Registered, veio {other:?}"),
         }
         assert_eq!(sink.calls.load(Ordering::SeqCst), 2, "deve refazer snapshot após estouro de histórico");
+        drop(cli);
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reconnect_after_idle_gap_forces_resync() {
+        let sink = Arc::new(FakeSink::default());
+        let hub = ChannelHub::new("tok", sink);
+        let register = |last_seq| ClientMessage::Register {
+            protocol: PROTOCOL_VERSION,
+            token: "tok".into(),
+            client_id: "c1".into(),
+            plugin_id: "demo".into(),
+            subscribe: vec![],
+            capabilities: vec![],
+            ui_policy: UiPolicy::FallbackWhenNoNative,
+            last_seq,
+        };
+
+        let (mut cli, srv) = tokio::io::duplex(8192);
+        let task = {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.serve_stream(srv).await })
+        };
+        write_frame(&mut cli, &register(None)).await.unwrap();
+        let _: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
+        let seq = hub.broadcast_event("session.updated", json!({"name": "s1"}));
+        let _: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
+        drop(cli);
+        task.await.unwrap();
+
+        // Sem assinante nada foi emitido: o cliente que volta com o último seq visto não pode receber `resync: false`.
+        let (mut cli, srv) = tokio::io::duplex(8192);
+        let task = {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.serve_stream(srv).await })
+        };
+        write_frame(&mut cli, &register(Some(seq))).await.unwrap();
+        match read_frame::<_, ServerMessage>(&mut cli).await.unwrap().unwrap() {
+            ServerMessage::Registered { resync, .. } => assert!(resync, "volta depois de período ocioso exige resync"),
+            other => panic!("esperava Registered, veio {other:?}"),
+        }
         drop(cli);
         task.await.unwrap();
     }

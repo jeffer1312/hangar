@@ -10,7 +10,7 @@ mod transport;
 pub use discovery::{discovery_path, read_discovery, remove_discovery, run_dir, unix_socket_path, write_discovery};
 pub use error::ChannelError;
 pub use framing::{MAX_FRAME_BYTES, read_frame, write_frame};
-pub use hub::{ChannelHub, ExtChannelHandle, ExtSink};
+pub use hub::{ChannelHub, ExtChannelHandle, ExtSink, PrimeGuard};
 pub use protocol::{
     ClientMessage, DiscoveryInfo, ExternalPane, GroupSummary, PROTOCOL_VERSION, SERVER_CAPABILITIES,
     ServerMessage, SessionSummary, ToastKind, UiPolicy,

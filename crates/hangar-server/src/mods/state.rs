@@ -425,8 +425,9 @@ fn compose_with_external(native_raw: Option<&str>, external: &BTreeMap<String, E
                 panes.push(val);
             }
         }
+        // Só ocupa a frente vazia: o painel nativo que a pessoa escolheu continua na frente.
         if let Some(candidate) = ext.shown_id.as_deref().filter(|id| seen_panes.contains(*id))
-            && (shown_id.is_none() || ext.policy == UiPolicy::PreferExternal)
+            && shown_id.is_none()
         {
             shown_id = Some(candidate.to_owned());
         }
@@ -1021,6 +1022,18 @@ impl Mods {
         }
     }
 
+    /// A sessão saiu da lista: a UI e os avisos externos dela não passam a outra sessão com o mesmo nome.
+    pub fn external_forget_session(&self, session: &str) {
+        let plugins: Vec<String> = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.external_toasts.remove(session);
+            inner.external.get(session).map(|map| map.keys().cloned().collect()).unwrap_or_default()
+        };
+        for plugin_id in plugins {
+            self.external_clear(session, &plugin_id);
+        }
+    }
+
     /// Publica um aviso (`toast`) da 3.ª fonte para qualquer sessão (inclusive harnesses sem entrada nativa).
     pub fn external_toast(&self, session: &str, plugin_id: &str, text: &str, timeout_ms: u64) {
         if text.trim().is_empty() {
@@ -1561,5 +1574,41 @@ mod tests {
         mods.attach_process("claude-2", "novo-processo", 2, Arc::new(Quiet));
         let after_replace: Value = serde_json::from_str(&mods.replay("claude-2")[0].1).unwrap();
         assert_eq!(after_replace["context_cards"][0]["plugin"], "demo");
+    }
+
+    #[test]
+    fn prefer_external_keeps_the_native_pane_in_front_and_closed_session_forgets_external_ui() {
+        let mods = Mods::default();
+        mods.attach("claude-3", 1, Arc::new(Quiet));
+        mods.publish_ui("claude-3", 1, json!({
+            "above": null,
+            "panes": [{"id": "keep-pane", "title": "Keep", "placement": "inline", "tree": {"type": "Box", "group": {"plugin": "keep", "id": "g"}}}],
+            "shown_id": "keep-pane",
+            "columns": 80,
+            "source": "surface"
+        }));
+        let ext = |title: &str| ExternalUi {
+            policy: UiPolicy::PreferExternal,
+            above: None,
+            context_card: Some(json!({"title": title})),
+            panes: vec![TerminalPane {
+                id: "demo-ext".into(),
+                title: "Externo".into(),
+                placement: "inline".into(),
+                columns: None,
+                tree: json!({"type": "Box"}),
+                data: None,
+            }],
+            shown_id: Some("demo-ext".into()),
+            caps: vec![],
+        };
+        mods.external_ui("claude-3", "demo", ext("Externo"));
+        let composed: Value = serde_json::from_str(&mods.replay("claude-3")[0].1).unwrap();
+        assert_eq!(composed["shown_id"], "keep-pane", "o painel nativo escolhido segue na frente");
+
+        mods.external_ui("agy-9", "demo", ext("Antiga"));
+        mods.external_toast("agy-9", "demo", "falhou", 3000);
+        mods.external_forget_session("agy-9");
+        assert!(mods.replay_for("agy-9", false).is_empty(), "sessão nova com o mesmo nome nasce sem a UI da anterior");
     }
 }

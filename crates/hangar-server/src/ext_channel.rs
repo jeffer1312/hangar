@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hangar_api::session::SessionRow;
 use hangar_ext_channel::{
-    ChannelHub, ExtChannelHandle, ExtSink, ExternalPane, GroupSummary, SessionSummary, ToastKind, UiPolicy,
+    ChannelHub, ExtChannelHandle, ExtSink, ExternalPane, GroupSummary, PrimeGuard, SessionSummary, ToastKind, UiPolicy,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -120,25 +120,28 @@ struct ServerSink {
 }
 
 impl ExtSink for ServerSink {
-    fn prime_snapshot(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn prime_snapshot(&self) -> Pin<Box<dyn Future<Output = Option<PrimeGuard>> + Send + '_>> {
         Box::pin(async move {
+            // A assinatura segura o `ListHub` acordado até o registro ler o snapshot: sem ela, a ponte ociosa
+            // pode limpar o cache e o produtor parar entre o aquecimento e o `snapshot()`.
+            let internal = self.hub.subscribe_internal(&self.list, &self.devices, &self.diag);
+            let guard: PrimeGuard = Box::new(internal);
             if self.cache.refresh_from_hub(&self.hub, &self.mods).is_some() {
-                return;
+                return Some(guard);
             }
-            // Partida fria: desperta o `ListHub` e aguarda um snapshot real antes de responder `Registered` (ou erro).
-            let _internal = self.hub.subscribe_internal(&self.list, &self.devices, &self.diag);
+            // Partida fria: aguarda um snapshot real antes de responder `Registered` (ou erro).
             let mut observer = self.hub.observe();
             let deadline = tokio::time::sleep(COLD_SNAPSHOT_WAIT);
             tokio::pin!(deadline);
             loop {
                 if self.cache.record_from_observer(&mut observer, &self.mods).is_some() {
-                    return;
+                    return Some(guard);
                 }
                 tokio::select! {
                     biased;
-                    _ = &mut deadline => return,
+                    _ = &mut deadline => return Some(guard),
                     changed = observer.changed() => {
-                        if changed.is_err() { return; }
+                        if changed.is_err() { return Some(guard); }
                     }
                 }
             }
@@ -233,6 +236,13 @@ pub(crate) fn build_snapshot(rows: &[SessionRow], mods: &Mods) -> (Vec<SessionSu
     (sessions, groups.into_values().collect())
 }
 
+/// A UI externa de uma sessão que saiu da lista não passa a outra sessão aberta depois com o mesmo nome.
+fn forget_closed(mods: &Mods, prev: &BTreeMap<String, SessionSummary>, next: &BTreeMap<String, SessionSummary>) {
+    for name in prev.keys().filter(|name| !next.contains_key(*name)) {
+        mods.external_forget_session(name);
+    }
+}
+
 /// Calcula os eventos de diferença entre dois snapshots consecutivos.
 pub(crate) fn diff_snapshots(
     prev_sessions: &BTreeMap<String, SessionSummary>,
@@ -288,10 +298,13 @@ async fn run_event_bridge(
     let mut prev_groups: BTreeMap<String, GroupSummary> = BTreeMap::new();
 
     loop {
-        // Sem assinante conectado: ocioso, sem manter o produtor da lista acordado.
+        // Sem assinante conectado: ocioso, sem manter o produtor da lista acordado. Quem já se registrou de novo
+        // mantém o snapshot que recebeu como linha de base.
         prev_sessions.clear();
         prev_groups.clear();
-        cache.clear();
+        if *subs.borrow_and_update() == 0 {
+            cache.clear();
+        }
         while *subs.borrow_and_update() == 0 {
             tokio::select! {
                 biased;
@@ -322,6 +335,7 @@ async fn run_event_bridge(
             for (event, payload) in diff_snapshots(&prev_sessions, &next_sessions, &prev_groups, &next_groups) {
                 hub.broadcast_event(event, payload);
             }
+            forget_closed(&deps.mods, &prev_sessions, &next_sessions);
             prev_sessions = next_sessions;
             prev_groups = next_groups;
         }
@@ -348,6 +362,7 @@ async fn run_event_bridge(
                     for (event, payload) in diff_snapshots(&prev_sessions, &next_sessions, &prev_groups, &next_groups) {
                         hub.broadcast_event(event, payload);
                     }
+                    forget_closed(&deps.mods, &prev_sessions, &next_sessions);
                     prev_sessions = next_sessions;
                     prev_groups = next_groups;
                 }
