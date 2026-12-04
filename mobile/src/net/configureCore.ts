@@ -77,7 +77,7 @@ export function configureCore() {
         theme: a.tema, background: a.fundo, backgroundEffect: a.efeito, palette: a.paleta, reading: a.leitura,
         textScale: a.conversa.texto, defaultTextScale: CONVERSA_PADRAO.texto, toolLook: a.ferramentas,
         thinkingTools: a.pensamentoTools, taskList: a.tarefas, tableChart: a.graficoTabela,
-        askHighlight: a.destaquePergunta, answerButtons: a.answerButtons, listGroup: a.agrupar, listOrganize: a.organizar,
+        askHighlight: a.destaquePergunta, answerButtons: a.answerButtons, listGroup: a.agrupar, listOrganize: a.organizar, sessionOrder: a.sessionOrder,
         homeScreen: a.homeScreen, language: a.idioma,
         tabletBar: tablet ? useTabletPrefs.getState().placement : undefined,
         delivery: useDeliveryMode.getState().mode, handsFree: useHandsFree.getState().on,

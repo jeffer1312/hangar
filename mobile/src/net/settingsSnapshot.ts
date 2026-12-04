@@ -20,6 +20,7 @@ export interface SettingsInput {
   answerButtons: AnswerButtons;
   listGroup: GroupBy;
   listOrganize: Organizar;
+  sessionOrder: 'auto' | 'manual';
   homeScreen: HomeScreen;
   /** Só no tablet: no celular a barra não existe e o valor guardado seria o de fábrica. */
   tabletBar?: SessionsBarPlacement;
@@ -52,6 +53,7 @@ export function settingsValues(s: SettingsInput): Record<string, string> {
     answer_buttons: s.answerButtons,
     list_group: s.listGroup,
     list_organize: s.listOrganize,
+    session_order: s.sessionOrder,
     home_screen: s.homeScreen === 'newConversation' ? 'new_conversation' : s.homeScreen,
     delivery: s.delivery === 'queued' ? 'queue' : s.delivery,
     hands_free: on(s.handsFree),

@@ -8,11 +8,12 @@ const keyOf = (s: AggSession) => `${s.serverId}::${s.name}`;
 export const isWorking = (s: AggSession) => s.state === 'working' && !s.limited;
 type TabOrder = { tabsWorkingFirst?: boolean; tabsRecentFirst?: boolean };
 
-export function barRows(rows: AggSession[], identities: ReadonlyMap<string, string>, groupsFirst = true, order: TabOrder = {}, current?: { serverId: string; name: string }): BarItem[] {
+// `manual`: posições da ordem manual; com ela a barra segue a lista, e o grupo fica onde está o primeiro membro.
+export function barRows(rows: AggSession[], identities: ReadonlyMap<string, string>, groupsFirst = true, order: TabOrder = {}, current?: { serverId: string; name: string }, manual?: ReadonlyMap<string, number> | null): BarItem[] {
   // Como as abas do nativo: a oculta sai da barra, menos a aberta, que fica até a pessoa trocar de sessão.
   const isCurrent = (s: AggSession) => s.serverId === current?.serverId && s.name === current?.name;
   const visible = current ? rows.map(s => s.hidden_from_list && isCurrent(s) ? { ...s, hidden_from_list: false } : s) : rows;
-  const ordered = buildSessionSections(visible, 'exclude', 'none', '', new Set()).flatMap(s => s.data);
+  const ordered = buildSessionSections(visible, 'exclude', 'none', '', new Set(), undefined, [], undefined, undefined, undefined, manual).flatMap(s => s.data);
   const byKey = new Map(ordered.map(s => [keyOf(s), s]));
   type Group = { key: string | null; members: Set<AggSession> };
   const groupOf = new Map<AggSession, Group>();
@@ -64,6 +65,7 @@ export function barRows(rows: AggSession[], identities: ReadonlyMap<string, stri
     const label = sorted.map(s => s.pair_task?.trim()).find(Boolean) || null;
     return [{ kind: 'group', key, label, members: sorted, look: groupLookOf(sorted, identities, key) }];
   });
+  if (manual) return items;
   if (order.tabsWorkingFirst || order.tabsRecentFirst) {
     const section = (item: BarItem) => item.kind === 'group' ? 0 : isWorking(item.session) ? 1 : 2;
     const recency = (item: BarItem) => {

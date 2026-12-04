@@ -52,6 +52,7 @@ mod search_conversations;
 mod server_status;
 mod session_description;
 mod session_ports;
+mod session_order;
 mod sleep_hidden;
 mod speech_pause;
 mod speed_choice;
@@ -159,6 +160,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "troca-automatica-agentes" => Some(limit_switch::render),
         "perguntas-no-painel" => Some(questions_panel::render),
         "letras-clicaveis" => Some(lettered_answers::render),
+        "ordem-manual" => Some(session_order::render),
         _ => None,
     }
 }

@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { dismissRenameSuggestion, renameSession, requestRenameSuggestion, requestRenameSuggestionOnce, setSessionDescription, type RenameSuggestionResult } from '@hangar/core';
 import * as m from '../paraglide/messages';
+import { useAparencia } from '../stores/aparencia';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { toast } from '../ui/Toast';
@@ -63,6 +64,7 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
     renameSession(name, suggestion, server)
       .then((r) => {
         toast.ok(r.name);
+        useAparencia.getState().renameInOrder(`${serverId}::${name}`, `${serverId}::${r.name}`);
         // `replace`, como a troca de sessão: a conversa de nome antigo não fica na pilha.
         if (r.name !== name) router.replace(`/s/${serverId}/${r.name}` as never);
         // A descrição sugerida só entra na sessão que ainda não tem uma. Depois do nome, sem segurar a troca de tela;
