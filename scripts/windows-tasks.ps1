@@ -161,7 +161,9 @@ function Start-HangarTask([string]$name, [int]$port) {
             throw "Tarefa ${name}: o Windows nao abriu o wscript.exe (0xC0000142); reinicie a sessao ou a maquina"
         }
     }
-    throw ("Tarefa $name nao iniciou depois de 3 tentativas (LastTaskResult 0x{0:X8})" -f ([int64]$after.LastTaskResult -band 0xFFFFFFFFL))
+    # Sem execucao nova, o LastTaskResult e de uma vida anterior e enganaria o relatorio.
+    $result = if ($after.LastRunTime -gt $before.LastRunTime) { "LastTaskResult 0x{0:X8}" -f ([int64]$after.LastTaskResult -band 0xFFFFFFFFL) } else { 'sem execucao nova' }
+    throw "Tarefa $name nao iniciou depois de 3 tentativas ($result)"
 }
 
 # Confere a identidade e para o processo. O que saiu sozinho entre a leitura e a parada (o

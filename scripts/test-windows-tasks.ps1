@@ -205,6 +205,7 @@ try {
     $failed = $null
     try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $failed = "$_" }
     Assert (@($script:events | Where-Object { $_ -eq 'start' }).Count -eq 3 -and $failed -match 'nao iniciou') "0xC0000142 antigo interrompeu as tentativas: $failed"
+    Assert ($failed -match 'sem execucao nova' -and $failed -notmatch 'LastTaskResult 0xC0000142') "Falha final citou o codigo de uma execucao antiga: $failed"
     # O hangar-server sai sozinho com o Python dele: sumir antes da parada nao pode cancelar o inicio.
     Reset-State
     $script:exitsBeforeStop = 11
