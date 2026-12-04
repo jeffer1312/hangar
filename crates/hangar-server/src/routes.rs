@@ -1115,7 +1115,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Sugestão de nome da sessão genérica: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/sessions/{name}/rename-suggestion", axum::routing::post(crate::dictation::rename_suggestion::route).delete(crate::dictation::rename_suggestion::route))
         // Descrição da sessão no cabeçalho: só o dono, nunca repassada (o Python não tem a rota).
-        .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route))
+        .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route).post(crate::session_description::route))
         // Continuar sozinho depois de queda: interruptor e Cancelar, só do dono (o Python não tem a rota).
         .route("/api/sessions/{name}/auto-continue", axum::routing::put(crate::auto_continue::route).delete(crate::auto_continue::route))
         .route("/api/peers", axum::routing::any(crate::machine_peers::handle))

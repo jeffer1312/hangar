@@ -100,99 +100,10 @@ async fn organize_before_deadline(
     } else {
         model.trim()
     };
-    let mut body = json!({"model":model,"messages":[{"role":"system","content":prompts::with_references(style,original.recent_messages.as_deref())},{"role":"user","content":raw}],"temperature":0});
-    if !config.llm_reasoning_effort.is_empty() {
-        body["reasoning_effort"] = json!(config.llm_reasoning_effort);
-    }
-    if openrouter_by_throughput(endpoint, model) {
-        body["provider"] = json!({"sort": "throughput"});
-    }
-    let client = match crate::http_client()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(client) => client,
-        Err(_) => {
-            return original.failed(
-                "dictation_organization_failed",
-                "Não foi possível iniciar a organização; foi mantida a transcrição original.",
-            );
-        }
-    };
-    let Ok(_slot) = state.dictation_slots.clone().try_acquire_owned() else {
-        return original.failed("dictation_busy", super::harness::detail("dictation_busy"));
-    };
-    // Só a causa e o status vão ao diário: nunca a chave nem a transcrição.
-    let failed = |original: OrganizationResult, code: &str, status: Option<u16>| {
-        tracing::warn!(code, status, "API externa de organização do ditado falhou");
-        let detail = match code {
-            "dictation_api_auth_rejected" => {
-                "A API de organização recusou a chave configurada; foi mantida a transcrição original."
-            }
-            "dictation_api_rate_limited" => {
-                "A API de organização atingiu o limite de uso; foi mantida a transcrição original."
-            }
-            "dictation_api_unavailable" => {
-                "A API de organização respondeu com erro; foi mantida a transcrição original."
-            }
-            "dictation_api_unreachable" => {
-                "Não foi possível conectar à API de organização; foi mantida a transcrição original."
-            }
-            _ => {
-                "A API de organização não devolveu texto válido; foi mantida a transcrição original."
-            }
-        };
-        original.failed(code, detail)
-    };
-    let response = client
-        .post(format!(
-            "{}/chat/completions",
-            endpoint.trim_end_matches('/')
-        ))
-        .bearer_auth(key)
-        .header("content-type", "application/json")
-        .header("user-agent", "hangar/1.0")
-        .body(body.to_string())
-        .timeout(deadline.saturating_duration_since(tokio::time::Instant::now()))
-        .send()
-        .await;
-    let response = match response {
-        Ok(response) => response,
-        Err(error) if error.is_timeout() => {
-            return original.failed(
-                "dictation_organization_timeout",
-                "A organização excedeu o prazo; foi mantida a transcrição original.",
-            );
-        }
-        Err(_) => return failed(original, "dictation_api_unreachable", None),
-    };
-    let status = response.status().as_u16();
-    match status {
-        200..=299 => {}
-        401 | 403 => return failed(original, "dictation_api_auth_rejected", Some(status)),
-        429 => return failed(original, "dictation_api_rate_limited", Some(status)),
-        _ => return failed(original, "dictation_api_unavailable", Some(status)),
-    }
-    let output = match tokio::time::timeout_at(deadline, response.bytes()).await {
-        Ok(Ok(bytes)) if bytes.len() <= 1024 * 1024 => serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .and_then(|value| {
-                value
-                    .pointer("/choices/0/message/content")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            }),
-        Ok(Err(_)) => return failed(original, "dictation_api_unreachable", Some(status)),
-        Ok(Ok(_)) => None,
-        Err(_) => {
-            return original.failed(
-                "dictation_organization_timeout",
-                super::harness::detail("dictation_organization_timeout"),
-            );
-        }
-    };
-    let Some(output) = output else {
-        return failed(original, "dictation_api_invalid_response", Some(status));
+    let system_prompt = prompts::with_references(style, original.recent_messages.as_deref());
+    let output = match send_external_chat(state, config, endpoint, key, model, &system_prompt, raw, deadline).await {
+        Ok(output) => output,
+        Err((code, status)) => return external_failed(original, code, status),
     };
     let output = guards::normalized(&output);
     if let Err(detail) = guards::validate(raw, &output, style) {
@@ -208,6 +119,146 @@ async fn organize_before_deadline(
         estilo_aplicado: applied.into(),
         ..original
     }
+}
+
+/// Executa um prompt curto na API externa configurada em `OrganizationConfig` (`llm_*`), sob as
+/// mesmas vagas (`dictation_slots`) e regras de timeout/tamanho da organização do ditado.
+pub(crate) async fn run_external_prompt(
+    state: &crate::routes::AppState,
+    config: &OrganizationConfig,
+    system_prompt: &str,
+    input: &str,
+    timeout: std::time::Duration,
+) -> Result<String, &'static str> {
+    let key = config.llm_api_key.trim();
+    if key.is_empty() {
+        return Err("dictation_api_key_missing");
+    }
+    let endpoint = if config.llm_base_url.trim().is_empty() {
+        "https://api.groq.com/openai/v1"
+    } else {
+        config.llm_base_url.trim()
+    };
+    let model = if config.llm_model.trim().is_empty() {
+        "openai/gpt-oss-120b"
+    } else {
+        config.llm_model.trim()
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
+    send_external_chat(state, config, endpoint, key, model, system_prompt, input, deadline)
+        .await
+        .map_err(|(code, _)| code)
+}
+
+const EXTERNAL_BODY_LIMIT: usize = 1024 * 1024;
+
+async fn send_external_chat(
+    state: &crate::routes::AppState,
+    config: &OrganizationConfig,
+    endpoint: &str,
+    key: &str,
+    model: &str,
+    system_prompt: &str,
+    input: &str,
+    deadline: tokio::time::Instant,
+) -> Result<String, (&'static str, Option<u16>)> {
+    let mut body = json!({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": input}
+        ],
+        "temperature": 0
+    });
+    if !config.llm_reasoning_effort.is_empty() {
+        body["reasoning_effort"] = json!(config.llm_reasoning_effort);
+    }
+    if openrouter_by_throughput(endpoint, model) {
+        body["provider"] = json!({"sort": "throughput"});
+    }
+    let client = crate::http_client()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| ("dictation_organization_failed", None))?;
+    let _slot = state
+        .dictation_slots
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ("dictation_busy", None))?;
+    let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if timeout.is_zero() {
+        return Err(("dictation_organization_timeout", None));
+    }
+    let response = client
+        .post(format!("{}/chat/completions", endpoint.trim_end_matches('/')))
+        .bearer_auth(key)
+        .header("content-type", "application/json")
+        .header("user-agent", "hangar/1.0")
+        .body(body.to_string())
+        .timeout(timeout)
+        .send()
+        .await
+        .map_err(|error| {
+            if error.is_timeout() { ("dictation_organization_timeout", None) } else { ("dictation_api_unreachable", None) }
+        })?;
+    let status = response.status().as_u16();
+    match status {
+        200..=299 => {}
+        401 | 403 => return Err(("dictation_api_auth_rejected", Some(status))),
+        429 => return Err(("dictation_api_rate_limited", Some(status))),
+        _ => return Err(("dictation_api_unavailable", Some(status))),
+    }
+    let bytes = read_limited_body(response, EXTERNAL_BODY_LIMIT, deadline, status).await?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|value| value.pointer("/choices/0/message/content").and_then(Value::as_str).map(str::to_owned))
+        .ok_or(("dictation_api_invalid_response", Some(status)))
+}
+
+async fn read_limited_body(
+    mut response: reqwest::Response,
+    limit: usize,
+    deadline: tokio::time::Instant,
+    status: u16,
+) -> Result<Vec<u8>, (&'static str, Option<u16>)> {
+    if response.content_length().is_some_and(|len| len > limit as u64) {
+        return Err(("dictation_api_invalid_response", Some(status)));
+    }
+    let mut buf = Vec::new();
+    loop {
+        let chunk = match tokio::time::timeout_at(deadline, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => return Ok(buf),
+            Ok(Err(_)) => return Err(("dictation_api_unreachable", Some(status))),
+            Err(_) => return Err(("dictation_organization_timeout", None)),
+        };
+        if buf.len().saturating_add(chunk.len()) > limit {
+            return Err(("dictation_api_invalid_response", Some(status)));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+}
+
+fn external_failed(original: OrganizationResult, code: &str, status: Option<u16>) -> OrganizationResult {
+    if code == "dictation_busy" {
+        return original.failed(code, super::harness::detail(code));
+    }
+    if code == "dictation_organization_timeout" {
+        return original.failed(code, super::harness::detail(code));
+    }
+    if code == "dictation_organization_failed" {
+        return original.failed(code, "Não foi possível iniciar a organização; foi mantida a transcrição original.");
+    }
+    // Só a causa e o status vão ao diário: nunca a chave nem a transcrição.
+    tracing::warn!(code, status, "API externa de organização do ditado falhou");
+    let detail = match code {
+        "dictation_api_auth_rejected" => "A API de organização recusou a chave configurada; foi mantida a transcrição original.",
+        "dictation_api_rate_limited" => "A API de organização atingiu o limite de uso; foi mantida a transcrição original.",
+        "dictation_api_unavailable" => "A API de organização respondeu com erro; foi mantida a transcrição original.",
+        "dictation_api_unreachable" => "Não foi possível conectar à API de organização; foi mantida a transcrição original.",
+        _ => "A API de organização não devolveu texto válido; foi mantida a transcrição original.",
+    };
+    original.failed(code, detail)
 }
 
 /// Sem ordem, o OpenRouter escolhe o provedor pelo preço e cai em quem leva 10x mais. Sufixo no modelo

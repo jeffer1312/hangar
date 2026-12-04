@@ -54,23 +54,24 @@ impl Hangar {
     }
 
     /// Pede a sugestão da aberta uma vez por sessão nesta vida do app, e a fraca de novo a cada pedido seu. 204 e falha
-    /// ficam calados: ninguém pediu nada.
-    pub(super) fn request_rename_suggestion(&mut self) {
-        let Some(target) = self.selected_target() else { return };
-        let Some(session) = self.target_session(&target) else { return };
+    /// ficam calados: ninguém pediu nada. Devolve `true` se o pedido saiu nesta chamada.
+    pub(super) fn request_rename_suggestion(&mut self) -> bool {
+        let Some(target) = self.selected_target() else { return false };
+        let Some(session) = self.target_session(&target) else { return false };
         if session.read_only() || (session.rename_suggestion.is_some() && !session.rename_weak)
-            || !looks_generic(&session.name, session.cwd.as_deref().unwrap_or_default()) { return; }
+            || !looks_generic(&session.name, session.cwd.as_deref().unwrap_or_default()) { return false; }
         let asked = self.chat.events.iter().filter(|event| event.kind == "user_msg" && !event.queued()).count();
-        if asked == 0 { return; }
+        if asked == 0 { return false; }
         let life = self.rename_life(&target);
-        if life.1.is_none() { return; }
-        if self.rename_suggest.asked.get(&life).is_some_and(|&last| !session.rename_weak || asked <= last) { return; }
-        let Some(api) = self.machine_api(&target.server) else { return };
+        if life.1.is_none() { return false; }
+        if self.rename_suggest.asked.get(&life).is_some_and(|&last| !session.rename_weak || asked <= last) { return false; }
+        let Some(api) = self.machine_api(&target.server) else { return false };
         self.rename_suggest.asked.insert(life, asked);
         self.runtime.spawn(async move {
             // O executor do ditado gera o nome; o prazo cobre a fila dele.
             let _ = api.server_send(reqwest::Method::POST, &["sessions", target.name.as_str(), "rename-suggestion"], None, 120).await;
         });
+        true
     }
 
     /// Faixa da aberta, enquanto a linha traz a sugestão e ninguém disse "Agora não".

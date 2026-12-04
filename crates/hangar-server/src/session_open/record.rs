@@ -39,8 +39,16 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
         None
     });
     match recorded {
-        Some(recorded) if recorded.auto_continue_off != spec.auto_continue_off || recorded.description != spec.description =>
-            write_at(home, &path, &SessionSpec { auto_continue_off: recorded.auto_continue_off, description: recorded.description, ..spec.clone() }),
+        Some(recorded) if recorded.auto_continue_off != spec.auto_continue_off || recorded.description != spec.description
+            || recorded.description_auto_done != spec.description_auto_done => {
+            let description_suggestion = if recorded.description.is_some() || recorded.description_auto_done {
+                None
+            } else {
+                spec.description_suggestion.clone()
+            };
+            write_at(home, &path, &SessionSpec { auto_continue_off: recorded.auto_continue_off, description: recorded.description,
+                description_auto_done: recorded.description_auto_done, description_suggestion, ..spec.clone() })
+        }
         _ => write_at(home, &path, spec),
     }
 }
@@ -54,10 +62,30 @@ pub(crate) fn write_description(home: &Path, key: &str, description: Option<&str
     };
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(mut spec) = read(home, key)? else { return Ok(false) };
-    if spec.description.as_deref() != description {
+    if spec.description.as_deref() != description || !spec.description_auto_done {
         spec.description = description.map(str::to_owned);
+        spec.description_auto_done = true;
         write_at(home, &path, &spec)?;
     }
+    Ok(true)
+}
+
+/// Preenchimento automático da descrição: grava só se a sessão ainda não tem descrição nem decisão do dono
+/// (escrita ou limpeza anterior). `true` quando gravou.
+pub(crate) fn write_auto_description(home: &Path, key: &str, description: &str) -> io::Result<bool> {
+    let path = match path(home, key) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(false),
+        other => other?,
+    };
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(mut spec) = read(home, key)? else { return Ok(false) };
+    if spec.description.is_some() || spec.description_auto_done {
+        return Ok(false);
+    }
+    spec.description = Some(description.to_owned());
+    spec.description_auto_done = true;
+    spec.description_suggestion = None;
+    write_at(home, &path, &spec)?;
     Ok(true)
 }
 
@@ -207,7 +235,8 @@ pub fn claude_live(home: &Path, meta: &Value, name: &str) -> io::Result<SessionS
     spec.created_at = recorded.created_at;
     (spec.name_auto, spec.rename_suggestion, spec.rename_weak_at, spec.rename_dismissed) =
         (recorded.name_auto, recorded.rename_suggestion, recorded.rename_weak_at, recorded.rename_dismissed);
-    (spec.description, spec.description_suggestion) = (recorded.description, recorded.description_suggestion);
+    (spec.description, spec.description_suggestion, spec.description_auto_done) =
+        (recorded.description, recorded.description_suggestion, recorded.description_auto_done);
     spec.auto_continue_off = recorded.auto_continue_off;
     Ok(spec)
 }
@@ -235,7 +264,7 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         read_only: meta["read_only"] == true, worktree: None, creator: None, created_at,
         conversation: text(meta, "session_id"),
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
-        description: None, description_suggestion: None,
+        description: None, description_suggestion: None, description_auto_done: false,
         // O sidecar guarda o settings da conversa: a sessão sem hooks continua sem hooks reconstruída por ele.
         hooks_off: meta["claude_settings"]["disableAllHooks"] == true,
         auto_continue_off: false,
@@ -275,7 +304,7 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
         subagent_model: None, customizations: None, jev: meta["jev"] == true, code_mode: false, read_only: meta["read_only"] == true,
         worktree: None, creator: None, created_at: created(&codex_path), conversation: text(&meta, "thread_id"),
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
-        description: None, description_suggestion: None, hooks_off: false,
+        description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         auto_continue_off: false,
     }))
 }

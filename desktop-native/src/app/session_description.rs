@@ -9,6 +9,9 @@ pub(crate) const LINE_HEIGHT: f32 = 18.;
 /// pode ter trocado a descrição logo depois.
 const SAVED_HOLD: Duration = Duration::from_secs(10);
 
+/// Limite de pedidos seus que disparam tentativa de descrição automática numa mesma vida da sessão.
+const AUTO_MAX_ATTEMPTS: usize = 3;
+
 pub(super) struct DescriptionEdit { target: Target, input: Entity<InputState>, saving: bool, _events: Subscription }
 
 #[derive(Default)]
@@ -18,6 +21,26 @@ pub(super) struct SessionDescription {
     saved: HashMap<Target, (Option<String>, Instant)>,
     /// Descrição sugerida que entra quando o "Renomear" da faixa de sugestão der certo, pelo nome de antes.
     pub(super) after_rename: HashMap<Target, String>,
+    /// `(último total de pedidos, tentativas feitas)` desta vida do app para o preenchimento automático.
+    auto_asked: HashMap<super::rename_suggest::Life, (usize, usize)>,
+}
+
+/// Decide se vale disparar `POST /sessions/{name}/description` agora: só sessão editável sem descrição,
+/// quando `rename-suggestion` não acabou de sair nesta rodada, com pedido novo e até o limite de tentativas.
+fn should_request_auto(
+    editable: bool,
+    read_only: bool,
+    has_description: bool,
+    rename_dispatched: bool,
+    asked: usize,
+    previous: Option<(usize, usize)>,
+) -> bool {
+    editable
+        && !read_only
+        && !has_description
+        && !rename_dispatched
+        && asked > 0
+        && previous.is_none_or(|(last_asked, attempts)| attempts < AUTO_MAX_ATTEMPTS && asked > last_asked)
 }
 
 /// O que o servidor grava: sem espaço nas pontas e cada trecho de espaços (quebra de linha também) virando um só; vazio
@@ -174,11 +197,32 @@ impl Hangar {
         let Some(text) = self.session_description.after_rename.remove(old) else { return };
         self.write(new.clone(), Write::Description(text), cx);
     }
+
+    /// Pede ao servidor o preenchimento automático da descrição quando a sessão ainda não tem uma (inclusive
+    /// já nomeadas e em qualquer harness). 204 e falha ficam calados.
+    pub(super) fn request_auto_description(&mut self, rename_dispatched: bool) {
+        let Some(target) = self.selected_target() else { return };
+        let Some((can_edit, read_only, row_desc)) = self.target_session(&target).map(|s| (
+            editable(s), s.read_only(), s.description.clone(),
+        )) else { return };
+        let life = self.rename_life(&target);
+        if life.1.is_none() { return; }
+        let asked = self.chat.events.iter().filter(|event| event.kind == "user_msg" && !event.queued()).count();
+        let has_description = self.current_description(&target, row_desc.as_deref()).and_then(|d| normalize(&d)).is_some();
+        let previous = self.session_description.auto_asked.get(&life).copied();
+        if !should_request_auto(can_edit, read_only, has_description, rename_dispatched, asked, previous) { return; }
+        let Some(api) = self.machine_api(&target.server) else { return };
+        let attempts = previous.map_or(0, |(_, count)| count) + 1;
+        self.session_description.auto_asked.insert(life, (asked, attempts));
+        self.runtime.spawn(async move {
+            let _ = api.server_send(reqwest::Method::POST, &["sessions", target.name.as_str(), "description"], None, 120).await;
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SAVED_HOLD, editable, line_text, normalize, saved_wins};
+    use super::{AUTO_MAX_ATTEMPTS, SAVED_HOLD, editable, line_text, normalize, saved_wins, should_request_auto};
     use crate::api::dto::SessionInfo;
     use std::time::Duration;
     // O glob pode trazer o `test` da gpui, que colide com o atributo padrão; o nome explícito vence o glob.
@@ -215,5 +259,19 @@ mod tests {
         assert!(!editable(&SessionInfo { guest_kind: Some("pair".into()), ..own.clone() }), "par de fora: só leitura");
         assert!(!editable(&SessionInfo { guest_kind: Some("share".into()), ..own.clone() }), "convidado");
         assert!(!editable(&SessionInfo { provider: "orq".into(), ..own }), "orquestrador");
+    }
+
+    #[test]
+    fn auto_description_triggers_once_per_new_request_up_to_the_cap() {
+        assert!(should_request_auto(true, false, false, false, 1, None));
+        assert!(should_request_auto(true, false, false, false, 12, None), "sessão já em andamento com muitos pedidos ainda tenta");
+        assert!(!should_request_auto(true, false, false, false, 0, None), "sem pedido ainda");
+        assert!(!should_request_auto(true, false, true, false, 1, None), "já tem descrição");
+        assert!(!should_request_auto(true, false, false, true, 1, None), "rename-suggestion saiu nesta rodada");
+        assert!(!should_request_auto(false, false, false, false, 1, None), "não editável");
+        assert!(!should_request_auto(true, true, false, false, 1, None), "somente leitura");
+        assert!(!should_request_auto(true, false, false, false, 12, Some((12, 1))), "mesma quantidade de pedidos");
+        assert!(should_request_auto(true, false, false, false, 13, Some((12, 1))), "novo pedido tenta de novo se a anterior foi fraca");
+        assert!(!should_request_auto(true, false, false, false, 14, Some((13, AUTO_MAX_ATTEMPTS))), "passou do teto de tentativas");
     }
 }

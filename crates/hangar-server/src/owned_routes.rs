@@ -131,7 +131,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         return true;
     }
     // Descrição da sessão no cabeçalho (`session_description`): só o dono, nunca repassada.
-    if *method == Method::PUT && tail == Some("description") {
+    if matches!(*method, Method::PUT | Method::POST) && tail == Some("description") {
         return true;
     }
     // Consertar o hook de um aviso do Claude (`notice_actions`): só o dono, nunca repassada.
