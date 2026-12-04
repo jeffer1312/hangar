@@ -163,19 +163,23 @@ function Flatline({ color }: { color: string }) {
   </View>;
 }
 
-/** Painel do ícone: o resumo do Status num toque, preso ao ícone. O celular não reinicia servidor. */
-export function HealthPanel({ open, anchor, view, serverId, onRetry, onClose }: {
-  open: boolean; anchor: View | null; view: StatusView; serverId?: string; onRetry: () => void; onClose: () => void;
+/**
+ * Painel do ícone: o resumo do Status num toque, preso ao ícone. O celular não reinicia servidor.
+ * `onNavigate` roda ao sair do painel para outra tela (a gaveta que o contém se fecha).
+ */
+export function HealthPanel({ open, anchor, view, serverId, onRetry, onClose, onNavigate }: {
+  open: boolean; anchor: View | null; view: StatusView; serverId?: string; onRetry: () => void; onClose: () => void; onNavigate?: () => void;
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const router = useRouter();
   const pathname = usePathname();
-  const go = (path: string) => { onClose(); router.push(path as never); };
+  const leave = () => { onClose(); onNavigate?.(); };
+  const go = (path: string) => { leave(); router.push(path as never); };
   // Com a tela de Status já aberta, o pedido vai a ela em vez de empilhar outra.
   const openStatus = (target?: StatusAttentionTarget) => {
     if (pathname !== STATUS) { go(target ? `${STATUS}?jump=${target}` : STATUS); return; }
-    onClose();
+    leave();
     if (target) router.setParams({ jump: target });
   };
   const error = theme.tokens.status.error;

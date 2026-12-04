@@ -34,7 +34,9 @@ vi.mock('../../stores/servers', () => ({
   useServers: (pick: (s: unknown) => unknown) => pick({ activeId: 'casa', servers: [state.server] }),
 }));
 // O ícone tem os testes dele na tela de Status; aqui só importa que ele está no cabeçalho.
-vi.mock('../status/HealthIcon', () => ({ HealthIcon: () => createElement('span', { 'data-health-icon': '' }) }));
+vi.mock('../status/HealthIcon', () => ({
+  HealthIcon: ({ onNavigate }: { onNavigate?: () => void }) => createElement('span', { 'data-health-icon': '', onClick: onNavigate }),
+}));
 vi.mock('../voice/liveVoiceStore', () => ({ useLiveVoice: { getState: () => ({ openFor: state.openVoice }) } }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
@@ -76,6 +78,12 @@ it('callback inline novo não redesenha recente e o toque usa o fechamento atual
 it('o cabeçalho da gaveta traz o ícone de saúde antes do nome', () => {
   const head = host.querySelector('[role="header"]')!.parentElement!;
   expect(head.firstElementChild!.hasAttribute('data-health-icon')).toBe(true);
+});
+
+it('o painel do ícone, ao levar a outra tela, fecha a gaveta', () => {
+  act(() => (host.querySelector('[data-health-icon]') as HTMLElement).click());
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(nav.push).not.toHaveBeenCalled();
 });
 
 it('Nova sessão fecha a gaveta e abre o formulário completo', () => {

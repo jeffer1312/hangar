@@ -34,7 +34,8 @@ export function DrawerMenu({ open, onClose, onOpenServers }: { open: boolean; on
 
   const closeRef = useRef(onClose);
   useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
-  const go = useCallback((path: string) => { closeRef.current(); router.push(path as never); }, [router]);
+  const close = useCallback(() => closeRef.current(), []);
+  const go = useCallback((path: string) => { close(); router.push(path as never); }, [router, close]);
   const openSession = useCallback((session: AggSession) => go(`/s/${session.serverId}/${session.name}`), [go]);
   const ink = theme.tokens.text.primary;
   const item = (icon: IconName, label: string, onPress: () => void, hint?: string) => (
@@ -49,7 +50,7 @@ export function DrawerMenu({ open, onClose, onOpenServers }: { open: boolean; on
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <View style={styles.head}>
-        <HealthIcon />
+        <HealthIcon onNavigate={close} />
         <Text style={styles.brand} accessibilityRole="header" numberOfLines={1}>{m.native_brand()}</Text>
         <Pressable onPress={() => go('/search')} style={styles.circle} hitSlop={4}
           accessibilityRole="button" accessibilityLabel={m.switcher_buscar_conversas()}>

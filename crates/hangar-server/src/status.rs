@@ -215,8 +215,10 @@ impl Default for Parts {
 impl Parts {
     fn absorb(&mut self, hub: &Hub, reading: Reading, report: &Report) {
         self.package_version = reading.package_version;
-        if reading.sessions.is_some() {
-            self.sessions_fresh = matches!(reading.sessions, Some(Ok(Some(_))));
+        let sessions_read = matches!(reading.sessions, Some(Ok(Some(_))));
+        if reading.sessions.is_some() { self.sessions_fresh = sessions_read; }
+        // Vêm da mesma leitura de processos: leitura que falhou não apaga os da última boa.
+        if sessions_read {
             self.rest_top = reading.rest_top;
             self.helpers = reading.helpers;
         }
@@ -1241,6 +1243,21 @@ mod tests {
         assert!(pc.cpu_history.is_empty(), "ponto de faixas só com as três CPUs");
         assert_eq!(pc.hangar_parts[0].cpu_series, [1.0], "a série da parte não depende das faixas");
         assert_eq!(snap.sessions.unwrap().items.unwrap()[0].cpu_series, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn status_failed_sessions_reading_keeps_rest_top_and_helpers() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let helpers = || Some(Part { key: "helpers".into(), count: 2, rss_bytes: Some(5), cpu_pct: None, cpu_series: vec![] });
+        parts.absorb(&hub, Reading { sessions: Some(Ok(Some(sessions_with(&[("a", 1.0)])))),
+            rest_top: vec![NamedUse { name: "chrome".into(), rss_bytes: 9 }], helpers: helpers(), ..Reading::default() }, &quiet());
+        parts.absorb(&hub, Reading { sessions: Some(Err("status_test_failed")), ..Reading::default() }, &quiet());
+        assert_eq!(parts.rest_top.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["chrome"], "falha não apaga os programas de fora");
+        assert_eq!(parts.helpers.as_ref().map(|p| p.key.as_str()), Some("helpers"), "falha não apaga os auxiliares");
+        assert!(!parts.sessions_fresh, "falha não dá ponto às séries");
+        parts.absorb(&hub, Reading { sessions: Some(Ok(Some(sessions_with(&[("a", 1.0)])))), ..Reading::default() }, &quiet());
+        assert!(parts.rest_top.is_empty() && parts.helpers.is_none(), "leitura boa seguinte manda");
     }
 
     #[test]

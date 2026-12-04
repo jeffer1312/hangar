@@ -14,7 +14,7 @@ import { RADIUS, SPACE } from '../../theme/scale';
 import { ActionButton } from './StatusParts';
 import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCard, MachinesCard, MemoryCard, OutsideCard, PcCard, ServerTiles,
   SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
-import { duration, memoryGroups } from './format';
+import { bandsOf, duration, memoryGroups } from './format';
 import { useStatus, type StatusFailure } from './useStatus';
 import * as m from '../../paraglide/messages';
 
@@ -93,7 +93,8 @@ function Body({ snap, scroll, serverId }: { snap: StatusSnapshot; scroll: RefObj
   const pcRow = wide && (items || pc) ? 'pc' : undefined;
   const cpuRow = wide && pc && snap.machines ? 'cpu' : undefined;
   // Servidor antigo (sem faixas ou sem a lista de sessões): os blocos de antes no lugar dos novos.
-  const pcBlock = host && pc ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} />
+  // Sem memória total (mem_total 0) não há faixas: os blocos de antes.
+  const pcBlock = host && pc && bandsOf({ host, pc }) ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} />
     : <>
       {snap.server ? <ServerTiles server={snap.server} onLayout={place('server', pcRow)} /> : null}
       {snap.exits || snap.update ? <DaysCard exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} /> : null}

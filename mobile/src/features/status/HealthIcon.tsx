@@ -36,9 +36,10 @@ function Shock({ color }: { color: string }) {
 
 /**
  * Marca do Hangar com dois anéis: fora a memória do PC, dentro a CPU, nas três faixas. O número
- * vermelho conta só problema sério de agora; o toque abre o resumo. `tour` registra a peça da dica.
+ * vermelho conta só problema sério de agora; o toque abre o resumo. `tour` registra a peça da dica;
+ * `onNavigate` roda quando o painel leva a outra tela (na gaveta, fecha a gaveta).
  */
-export function HealthIcon({ tour = false, markColor }: { tour?: boolean; markColor?: string }) {
+export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boolean; markColor?: string; onNavigate?: () => void }) {
   const { theme } = useUnistyles();
   // Tela coberta (conversa por cima da inicial): o ícone solta a conexão.
   const covered = useContext(WorkingMarkPaused);
@@ -76,7 +77,7 @@ export function HealthIcon({ tour = false, markColor }: { tour?: boolean; markCo
       </HealthGlyph>
     </Pressable>
     {opened ? <Suspense fallback={null}>
-      <HealthPanel open={open} anchor={node} view={view} serverId={serverId} onRetry={retry} onClose={() => setOpen(false)} />
+      <HealthPanel open={open} anchor={node} view={view} serverId={serverId} onRetry={retry} onClose={() => setOpen(false)} onNavigate={onNavigate} />
     </Suspense> : null}
   </>;
 }

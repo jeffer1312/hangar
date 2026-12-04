@@ -452,7 +452,8 @@ export const PcCard = memo(function PcCard({ host, pc, exits, update, today, fla
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const colors = useBandColors();
-  const bands = bandsOf({ host, pc })!;
+  const bands = bandsOf({ host, pc });
+  if (!bands) return null;
   const shares = { hangar: pc.hangar, agents: pc.agents, rest: pc.rest };
   const used = host.mem_total - host.mem_available;
   const memPct = host.mem_total > 0 ? used / host.mem_total * 100 : 0;

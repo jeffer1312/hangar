@@ -535,6 +535,63 @@ describe('tela Status', () => {
     expect(text).toContain(m.status_part_cpu({ value: pct(server.cpu_pct) }));
   });
 
+  it('memória total zero: sem faixas, a tela usa os blocos de antes', async () => {
+    calls.getStatus.mockResolvedValue({ ...FIXTURE, host: { ...FIXTURE.host!, mem_total: 0, mem_available: 0 } });
+    calls.openStream.mockReturnValue(fakeSource());
+    const text = (await mount()).textContent ?? '';
+    expect(text).not.toContain(m.status_pc_title());
+    expect(text).toContain(m.status_days_title());
+  });
+
+  it('painel na gaveta: abrir o Status, ver um aviso ou uma sessão também fecha a gaveta', async () => {
+    const onClose = vi.fn();
+    const onNavigate = vi.fn();
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.add(root);
+    await act(async () => root.render(createElement(HealthPanel, {
+      open: true, anchor: null, view: { kind: 'ok', label: 'Casa', snap: FIXTURE }, serverId: 'a', onRetry: () => {}, onClose, onNavigate,
+    })));
+    await act(async () => button(container, m.status_pop_open())!.click());
+    expect(calls.push).toHaveBeenLastCalledWith('/config/status');
+    const view = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
+      .find((b) => b.getAttribute('aria-label')!.startsWith(`${m.status_pop_view()}: `))!;
+    await act(async () => view.click());
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="hangar-status, "]')!.click());
+    expect(calls.push).toHaveBeenLastCalledWith('/s/a/hangar-status');
+    expect(onClose).toHaveBeenCalledTimes(3);
+    expect(onNavigate).toHaveBeenCalledTimes(3);
+  });
+
+  it('retrato guardado há mais de 30 s não volta aceso ao reassinar; dentro do prazo, volta', async () => {
+    let t = 1_000_000;
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => t);
+    try {
+      calls.getStatus.mockResolvedValue(FIXTURE);
+      calls.openStream.mockReturnValue(fakeSource());
+      const container = document.createElement('div');
+      const root = createRoot(container);
+      roots.add(root);
+      const show = (icon: boolean) => act(async () => root.render(icon ? createElement(HealthIcon) : createElement('div')));
+      const icon = () => container.querySelector<HTMLElement>(`button[aria-label="${m.status_icon_label()}"]`)!;
+      await show(true);
+      expect(icon().textContent).toBe('1');
+      await show(false);
+      // Daqui em diante a leitura nova nunca chega.
+      calls.getStatus.mockReturnValue(new Promise(() => {}));
+      t += 29_000;
+      await show(true);
+      expect(icon().textContent).toBe('1');
+      await show(false);
+      t += 2_000;
+      await show(true);
+      expect(icon().getAttribute('aria-valuetext')).toBeNull();
+      expect(icon().textContent).toBe('');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   describe('com relógio falso', () => {
     beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
     afterEach(() => { vi.useRealTimers(); });
@@ -573,6 +630,41 @@ describe('tela Status', () => {
       await tick(1200);
       expect(frame().style.borderColor).toBe('transparent');
       expect(calls.scrollTo).toHaveBeenCalledOnce();
+    });
+
+    it('primeira leitura em falha: mostra o erro e tenta de novo sozinha, com o mesmo recuo', async () => {
+      const boom = Object.assign(new Error('500: boom'), { status: 500 });
+      calls.getStatus.mockRejectedValueOnce(boom).mockRejectedValueOnce(boom).mockResolvedValue(FIXTURE);
+      calls.openStream.mockReturnValue(fakeSource());
+      const c = await mount();
+      expect(c.textContent).toContain(m.status_error_title());
+      await tick(1000);
+      expect(calls.getStatus).toHaveBeenCalledTimes(2);
+      expect(c.textContent).toContain(m.status_error_title());
+      await tick(1999);
+      expect(calls.getStatus).toHaveBeenCalledTimes(2);
+      await tick(1);
+      expect(calls.getStatus).toHaveBeenCalledTimes(3);
+      expect(c.textContent).toContain(m.status_host_title());
+    });
+
+    it('troca do leve para o completo com a releitura em falha: o retrato fica e tenta de novo', async () => {
+      calls.getStatus.mockResolvedValueOnce(FIXTURE)
+        .mockRejectedValueOnce(Object.assign(new Error('500: boom'), { status: 500 })).mockResolvedValue(FIXTURE);
+      calls.openStream.mockImplementation(() => fakeSource());
+      const container = document.createElement('div');
+      const root = createRoot(container);
+      roots.add(root);
+      const render = (screen: boolean) => act(async () => root.render(createElement('div', null,
+        createElement(HealthIcon), screen ? createElement(StatusScreen) : null)));
+      await render(false);
+      await render(true);
+      expect(calls.getStatus).toHaveBeenCalledTimes(2);
+      expect(container.textContent).not.toContain(m.status_error_title());
+      expect(container.textContent).toContain(m.status_host_title());
+      await tick(1000);
+      expect(calls.getStatus).toHaveBeenCalledTimes(3);
+      expect(calls.getStatus).toHaveBeenLastCalledWith(a, FULL);
     });
 
     for (const how of ['ping', 'queda'] as const) {

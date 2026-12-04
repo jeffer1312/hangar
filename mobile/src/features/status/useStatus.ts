@@ -16,6 +16,8 @@ export type StatusView =
   | { kind: 'ok'; label: string; snap: StatusSnapshot };
 
 const RETRY_MS = [1000, 2000, 5000, 10000];
+// Retrato guardado mais velho que isto não volta como atual ao reassinar: espera a leitura nova.
+export const STATUS_STALE_MS = 30_000;
 // O servidor manda `ping` a cada 10 s: dois perdidos e mais folga é conexão meio morta.
 export const STATUS_WATCHDOG_MS = 25_000;
 
@@ -53,7 +55,8 @@ export function keepUnchanged(prev: StatusSnapshot | undefined, next: StatusSnap
 // Uma conexão por servidor, dividida entre a tela e o ícone: o primeiro assinante abre, o último fecha.
 // Sem a tela aberta o retrato vem leve (sem as séries longas); abrir ou fechar a tela troca a conexão.
 // O último retrato fica por servidor depois de fechar, para a volta não piscar o carregando.
-type FeedState = { snap?: StatusSnapshot; failure?: StatusFailure };
+type FeedState = { snap?: StatusSnapshot; failure?: StatusFailure; at?: number };
+const isStale = (s: FeedState) => Date.now() - (s.at ?? 0) > STATUS_STALE_MS;
 type Feed = { screen: number; icon: number; light: boolean; stop: () => void };
 const feeds = new Map<string, Feed>();
 const states = new Map<string, FeedState>();
@@ -80,11 +83,12 @@ function connect(server: Server, light: boolean): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let watchdog: ReturnType<typeof setTimeout> | null = null;
   let tries = 0;
-  let had = false;
+  // Troca leve↔completo com retrato bom: a releitura que falha mantém o retrato e tenta de novo.
+  let had = !!states.get(server.id)?.snap;
   const unwatch = () => { if (watchdog) clearTimeout(watchdog); watchdog = null; };
   const close = () => { unwatch(); source?.close(); source = null; };
   const halt = () => { alive = false; if (timer) clearTimeout(timer); timer = null; close(); };
-  const keep = (snap: StatusSnapshot) => publish(server.id, { snap: keepUnchanged(states.get(server.id)?.snap, snap) });
+  const keep = (snap: StatusSnapshot) => publish(server.id, { snap: keepUnchanged(states.get(server.id)?.snap, snap), at: Date.now() });
   // Estacionado com a conexão aberta: para tudo e avisa quem assina, que passa a mostrar "parado".
   const stopIfParked = () => {
     if (!isServerParked(server.id)) return false;
@@ -128,9 +132,9 @@ function connect(server: Server, light: boolean): () => void {
       if (!alive) return;
       const failure = failureOf(e);
       registrarDiag({ evento: 'status.leitura_falhou', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
-      // Releitura depois de uma queda do SSE: o último retrato fica e tenta de novo; só a primeira vira erro.
-      if (had) later();
-      else publish(server.id, { failure });
+      // Com retrato, ele fica; sem retrato, o erro aparece. Nos dois casos tenta de novo com o mesmo recuo.
+      if (!had) publish(server.id, { failure });
+      later();
     }
   };
   void load();
@@ -152,6 +156,8 @@ function subscribe(server: Server, mode: Mode): () => void {
   const key = connectionKey(server);
   let feed = feeds.get(key);
   if (!feed) {
+    const kept = states.get(server.id);
+    if (kept?.snap && isStale(kept)) publish(server.id, {});
     feed = { screen: 0, icon: 0, light: mode === 'icon', stop: () => {} };
     feed.stop = connect(server, feed.light);
     feeds.set(key, feed);
@@ -252,7 +258,9 @@ function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: 
   if (!server) return { view: { kind: 'none' }, retry };
   const label = server.label;
   if (down) return { view: { kind: 'down', label, since: bucket?.offlineSince }, retry, serverId };
-  if (state?.snap) return { view: { kind: 'ok', label, snap: state.snap }, retry, serverId };
+  // Retrato velho sem conexão aberta (antes do efeito que reassina): carregando, não o estado de antes.
+  const stale = !!state?.snap && !feeds.has(connectionKey(server)) && isStale(state);
+  if (state?.snap && !stale) return { view: { kind: 'ok', label, snap: state.snap }, retry, serverId };
   if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, retry, serverId };
   return { view: { kind: 'loading', label }, retry, serverId };
 }
