@@ -8,7 +8,7 @@ use serde_json::Value;
 /// Versão atual do protocolo do canal IPC externo.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Capacidades anunciadas pelo servidor nesta fase.
+/// Capacidades anunciadas pelo servidor no handshake `registered`.
 pub const SERVER_CAPABILITIES: &[&str] = &[
     "ui.strip.v1",
     "ui.context_card.v1",
@@ -16,6 +16,17 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "ui.tasks.v1",
     "ui.toast",
 ];
+
+/// Classificação do aviso enviado por plugin externo: apenas `action_error` e `blocked` chegam à tela;
+/// `info` (padrão) vai apenas ao diário/log, seguindo a regra de não poluir a interface com status transitórios.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastKind {
+    #[default]
+    Info,
+    ActionError,
+    Blocked,
+}
 
 /// Política de precedência entre UI externa e mods nativos da mesma sessão (`plugin_id`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +133,8 @@ pub enum ClientMessage {
         text: String,
         #[serde(default)]
         timeout_ms: Option<u64>,
+        #[serde(default)]
+        kind: ToastKind,
     },
     Ping {
         #[serde(default)]

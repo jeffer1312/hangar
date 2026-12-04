@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hangar_api::session::SessionRow;
 use hangar_ext_channel::{
-    ChannelHub, ExtChannelHandle, ExtSink, ExternalPane, GroupSummary, SessionSummary, UiPolicy,
+    ChannelHub, ExtChannelHandle, ExtSink, ExternalPane, GroupSummary, SessionSummary, ToastKind, UiPolicy,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -74,10 +74,40 @@ impl Running {
 
 const COLD_SNAPSHOT_WAIT: Duration = Duration::from_secs(3);
 
+type Snapshot = (Vec<SessionSummary>, Vec<GroupSummary>);
+
 #[derive(Default)]
 struct SnapshotCache {
-    /// Último snapshot válido observado pelo bridge ou pelo sink; evita tratar erro do `ListHub` como lista vazia.
-    last_valid: Mutex<Option<(Vec<SessionSummary>, Vec<GroupSummary>)>>,
+    /// Serializa a leitura do `ListHub` com a gravação do último snapshot válido, impedindo regressões.
+    last_valid: Mutex<Option<Snapshot>>,
+}
+
+impl SnapshotCache {
+    fn refresh_from_hub(&self, hub: &ListHub, mods: &Mods) -> Option<Snapshot> {
+        let mut guard = self.last_valid.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(rows) = hub.observe().rows() {
+            let snap = build_snapshot(&rows, mods);
+            *guard = Some(snap.clone());
+            return Some(snap);
+        }
+        guard.clone()
+    }
+
+    fn record_from_observer(&self, observer: &mut crate::list::hub::PassiveObserver, mods: &Mods) -> Option<Snapshot> {
+        let mut guard = self.last_valid.lock().unwrap_or_else(PoisonError::into_inner);
+        let rows = observer.rows_and_update()?;
+        let snap = build_snapshot(&rows, mods);
+        *guard = Some(snap.clone());
+        Some(snap)
+    }
+
+    fn peek(&self) -> Option<Snapshot> {
+        self.last_valid.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn clear(&self) {
+        *self.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 struct ServerSink {
@@ -92,9 +122,7 @@ struct ServerSink {
 impl ExtSink for ServerSink {
     fn prime_snapshot(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
-            if self.hub.observe().rows().is_some()
-                || self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner).is_some()
-            {
+            if self.cache.refresh_from_hub(&self.hub, &self.mods).is_some() {
                 return;
             }
             // Partida fria: desperta o `ListHub` e aguarda um snapshot real antes de responder `Registered` (ou erro).
@@ -103,9 +131,7 @@ impl ExtSink for ServerSink {
             let deadline = tokio::time::sleep(COLD_SNAPSHOT_WAIT);
             tokio::pin!(deadline);
             loop {
-                if let Some(rows) = observer.rows_and_update() {
-                    let snap = build_snapshot(&rows, &self.mods);
-                    *self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some(snap);
+                if self.cache.record_from_observer(&mut observer, &self.mods).is_some() {
                     return;
                 }
                 tokio::select! {
@@ -119,13 +145,8 @@ impl ExtSink for ServerSink {
         })
     }
 
-    fn snapshot(&self) -> Option<(Vec<SessionSummary>, Vec<GroupSummary>)> {
-        if let Some(rows) = self.hub.observe().rows() {
-            let snap = build_snapshot(&rows, &self.mods);
-            *self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some(snap.clone());
-            return Some(snap);
-        }
-        self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    fn snapshot(&self) -> Option<Snapshot> {
+        self.cache.refresh_from_hub(&self.hub, &self.mods)
     }
 
     fn publish_ui(
@@ -165,8 +186,17 @@ impl ExtSink for ServerSink {
         self.mods.external_clear_plugin(plugin_id);
     }
 
-    fn toast(&self, plugin_id: &str, session: &str, text: &str, timeout_ms: u64) {
-        self.mods.external_toast(session, plugin_id, text, timeout_ms);
+    fn toast(&self, plugin_id: &str, session: &str, text: &str, timeout_ms: u64, kind: ToastKind) {
+        match kind {
+            ToastKind::ActionError | ToastKind::Blocked => {
+                self.mods.external_toast(session, plugin_id, text, timeout_ms);
+            }
+            // Aviso informativo/status transitório (ex.: reconexão) vai só ao diário e log, nunca à tela.
+            ToastKind::Info => {
+                tracing::info!(plugin = %plugin_id, session = %session, "aviso informativo de plugin externo mantido no log");
+                self.diag.report("rust.ext_channel", session, "ext_toast_info", "aviso informativo de plugin externo");
+            }
+        }
     }
 }
 
@@ -216,7 +246,7 @@ pub(crate) fn diff_snapshots(
             None => events.push(("session.opened", json!(next))),
             Some(prev) if prev != next => {
                 events.push(("session.updated", json!(next)));
-                if prev.state == "working" && next.state != "working" {
+                if prev.lifecycle_id == next.lifecycle_id && prev.state == "working" && next.state != "working" {
                     events.push((
                         "turn.finished",
                         json!({"name": next.name, "state": next.state, "provider": next.provider}),
@@ -261,7 +291,7 @@ async fn run_event_bridge(
         // Sem assinante conectado: ocioso, sem manter o produtor da lista acordado.
         prev_sessions.clear();
         prev_groups.clear();
-        *cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        cache.clear();
         while *subs.borrow_and_update() == 0 {
             tokio::select! {
                 biased;
@@ -274,25 +304,26 @@ async fn run_event_bridge(
             }
         }
 
+        // Semeia a linha de base com o snapshot já entregue no `Registered` para emitir `session.closed`
+        // caso alguma sessão tenha fechado entre o registro e a primeira observação da ponte.
+        if let Some((s, g)) = cache.peek() {
+            prev_sessions = s.into_iter().map(|item| (item.name.clone(), item)).collect();
+            prev_groups = g.into_iter().map(|item| (item.id.clone(), item)).collect();
+        }
+
         // Enquanto houver pelo menos um assinante externo, acompanha o `ListHub` por assinatura interna.
         let _internal = deps.hub.subscribe_internal(&deps.list, &deps.devices, &deps.diag);
         let mut observer = deps.hub.observe();
-        if let Some(rows) = observer.rows_and_update() {
-            let (s, g) = build_snapshot(&rows, &deps.mods);
-            *cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some((s.clone(), g.clone()));
+        if let Some((s, g)) = cache.record_from_observer(&mut observer, &deps.mods) {
             let next_sessions: BTreeMap<String, SessionSummary> =
                 s.into_iter().map(|item| (item.name.clone(), item)).collect();
             let next_groups: BTreeMap<String, GroupSummary> =
                 g.into_iter().map(|item| (item.id.clone(), item)).collect();
-            // Difunde contra `prev` vazio para não perder sessões abertas entre `snapshot()` e o despertar do `ListHub`.
             for (event, payload) in diff_snapshots(&prev_sessions, &next_sessions, &prev_groups, &next_groups) {
                 hub.broadcast_event(event, payload);
             }
             prev_sessions = next_sessions;
             prev_groups = next_groups;
-        } else {
-            prev_sessions.clear();
-            prev_groups.clear();
         }
 
         while *subs.borrow() > 0 {
@@ -309,9 +340,7 @@ async fn run_event_bridge(
                         tokio::time::sleep(Duration::from_millis(200)).await;
                         break;
                     }
-                    let Some(rows) = observer.rows_and_update() else { continue };
-                    let (s, g) = build_snapshot(&rows, &deps.mods);
-                    *cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some((s.clone(), g.clone()));
+                    let Some((s, g)) = cache.record_from_observer(&mut observer, &deps.mods) else { continue };
                     let next_sessions: BTreeMap<String, SessionSummary> =
                         s.into_iter().map(|item| (item.name.clone(), item)).collect();
                     let next_groups: BTreeMap<String, GroupSummary> =
@@ -366,5 +395,14 @@ mod tests {
         assert!(names.contains(&"session.opened"));
         assert!(names.contains(&"session.closed"));
         assert!(names.contains(&"group.changed"));
+
+        // Troca de vida (`lifecycle_id` diferente) no mesmo nome não pode emitir `turn.finished`.
+        let mut life_prev = BTreeMap::new();
+        life_prev.insert("s".into(), SessionSummary { lifecycle_id: Some("k:life1".into()), ..summary("s", "working", Some("main")) });
+        let mut life_next = BTreeMap::new();
+        life_next.insert("s".into(), SessionSummary { lifecycle_id: Some("k:life2".into()), ..summary("s", "idle", Some("main")) });
+        let life_events = diff_snapshots(&life_prev, &life_next, &BTreeMap::new(), &BTreeMap::new());
+        assert!(life_events.iter().any(|(ev, _)| *ev == "session.updated"));
+        assert!(!life_events.iter().any(|(ev, _)| *ev == "turn.finished"));
     }
 }

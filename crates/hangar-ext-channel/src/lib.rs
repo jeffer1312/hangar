@@ -13,7 +13,7 @@ pub use framing::{MAX_FRAME_BYTES, read_frame, write_frame};
 pub use hub::{ChannelHub, ExtChannelHandle, ExtSink};
 pub use protocol::{
     ClientMessage, DiscoveryInfo, ExternalPane, GroupSummary, PROTOCOL_VERSION, SERVER_CAPABILITIES,
-    ServerMessage, SessionSummary, UiPolicy,
+    ServerMessage, SessionSummary, ToastKind, UiPolicy,
 };
 pub use transport::{ChannelStream, ListenAddress};
 #[cfg(windows)]

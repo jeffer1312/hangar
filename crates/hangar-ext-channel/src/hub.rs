@@ -14,15 +14,16 @@ use tokio::sync::{Notify, mpsc, watch};
 
 use crate::discovery::{remove_discovery, write_discovery};
 use crate::error::ChannelError;
-use crate::framing::{read_frame, write_frame};
+use crate::framing::{MAX_FRAME_BYTES, read_frame, write_frame};
 use crate::protocol::{
     ClientMessage, DiscoveryInfo, ExternalPane, GroupSummary, PROTOCOL_VERSION, SERVER_CAPABILITIES,
-    ServerMessage, SessionSummary, UiPolicy,
+    ServerMessage, SessionSummary, ToastKind, UiPolicy,
 };
 use crate::transport::{ChannelStream, ListenAddress, Listener};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 const SNAPSHOT_RESYNC_RETRIES: usize = 3;
 const EVENT_HISTORY_LIMIT: usize = 256;
 const CLIENT_QUEUE_CAPACITY: usize = 128;
@@ -59,8 +60,8 @@ pub trait ExtSink: Send + Sync + 'static {
     /// Remove toda a UI publicada por `plugin_id` em todas as sessões (chamado no EOF/queda).
     fn clear_plugin(&self, plugin_id: &str);
 
-    /// Publica um aviso (`toast`) de `plugin_id` para `session`.
-    fn toast(&self, plugin_id: &str, session: &str, text: &str, timeout_ms: u64);
+    /// Publica um aviso (`toast`) de `plugin_id` para `session`, respeitando a classificação `kind`.
+    fn toast(&self, plugin_id: &str, session: &str, text: &str, timeout_ms: u64, kind: ToastKind);
 }
 
 #[derive(Clone)]
@@ -116,30 +117,23 @@ impl ChannelHub {
 
     /// Publica um evento em tempo real para todos os assinantes inscritos nele (ex.: `session.updated`).
     pub fn broadcast_event(&self, event: &str, payload: Value) -> u64 {
-        let (seq, targets): (u64, Vec<(mpsc::Sender<ServerMessage>, Arc<Notify>)>) = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.seq += 1;
-            let seq = inner.seq;
-            inner.history.push_back((seq, event.to_owned(), payload.clone()));
-            while inner.history.len() > EVENT_HISTORY_LIMIT {
-                inner.history.pop_front();
-            }
-            let targets = inner
-                .subscribers
-                .values()
-                .filter(|sub| sub.subscribe.is_empty() || sub.subscribe.contains(event))
-                .map(|sub| (sub.tx.clone(), sub.cancel.clone()))
-                .collect();
-            (seq, targets)
-        };
-        if targets.is_empty() {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.seq += 1;
+        let seq = inner.seq;
+        inner.history.push_back((seq, event.to_owned(), payload.clone()));
+        while inner.history.len() > EVENT_HISTORY_LIMIT {
+            inner.history.pop_front();
+        }
+        if inner.subscribers.is_empty() {
             return seq;
         }
+        // `try_send` sob a mesma trava garante entrega ao vivo na ordem estrita de `seq`.
         let frame = ServerMessage::Event { seq, event: event.to_owned(), payload };
-        for (tx, cancel) in targets {
-            if tx.try_send(frame.clone()).is_err() {
-                // Fila cheia ou canal fechado: derruba o assinante lento para reconectar e fazer resync.
-                cancel.notify_one();
+        for sub in inner.subscribers.values() {
+            if (sub.subscribe.is_empty() || sub.subscribe.contains(event))
+                && sub.tx.try_send(frame.clone()).is_err()
+            {
+                sub.cancel.notify_one();
             }
         }
         seq
@@ -152,7 +146,7 @@ impl ChannelHub {
             return;
         }
         let (mut reader, mut writer) = tokio::io::split(stream);
-        let Some(registration) = self.perform_handshake(&mut reader, &mut writer).await else {
+        let Some(registration) = self.perform_handshake(&mut reader, &mut writer, &mut shutdown_rx).await else {
             return;
         };
 
@@ -215,12 +209,25 @@ impl ChannelHub {
         self.unregister_subscriber(conn_id, &registration.plugin_id);
     }
 
-    async fn perform_handshake<R, W>(&self, reader: &mut R, writer: &mut W) -> Option<Registration>
+    async fn perform_handshake<R, W>(
+        &self,
+        reader: &mut R,
+        writer: &mut W,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) -> Option<Registration>
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
-        let reg = match tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame::<_, ClientMessage>(reader)).await {
+        if *shutdown_rx.borrow() {
+            return None;
+        }
+        let read_res = tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => return None,
+            res = tokio::time::timeout(HANDSHAKE_TIMEOUT, read_frame::<_, ClientMessage>(reader)) => res,
+        };
+        let reg = match read_res {
             Ok(Ok(Some(msg))) => msg,
             Ok(Ok(None)) => return None,
             Ok(Err(error)) => {
@@ -301,9 +308,9 @@ impl ChannelHub {
                     self.sink.clear_ui(&registration.plugin_id, &session);
                 }
             }
-            ClientMessage::UiToast { session, text, timeout_ms } => {
+            ClientMessage::UiToast { session, text, timeout_ms, kind } => {
                 if !session.trim().is_empty() && !text.trim().is_empty() {
-                    self.sink.toast(&registration.plugin_id, &session, &text, timeout_ms.unwrap_or(0));
+                    self.sink.toast(&registration.plugin_id, &session, &text, timeout_ms.unwrap_or(0), kind);
                 }
             }
             ClientMessage::Ping { ts } => {
@@ -395,6 +402,21 @@ impl ChannelHub {
                     continue;
                 }
             };
+            let registered = ServerMessage::Registered {
+                protocol: PROTOCOL_VERSION,
+                server_capabilities: SERVER_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
+                seq: current_seq,
+                resync,
+                sessions,
+                groups,
+            };
+            let encoded_len = serde_json::to_vec(&registered).map(|v| v.len()).unwrap_or(usize::MAX);
+            if encoded_len > MAX_FRAME_BYTES {
+                return Err((
+                    "snapshot_too_large",
+                    format!("snapshot inicial excede o limite de {MAX_FRAME_BYTES} bytes"),
+                ));
+            }
             inner.subscribers.insert(
                 conn_id,
                 Subscriber {
@@ -405,28 +427,18 @@ impl ChannelHub {
                 },
             );
             self.active_count.send_replace(inner.subscribers.len());
-            drop(inner);
-            let registered = ServerMessage::Registered {
-                protocol: PROTOCOL_VERSION,
-                server_capabilities: SERVER_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
-                seq: current_seq,
-                resync,
-                sessions,
-                groups,
-            };
             return Ok((registered, missed));
         }
         Err(("resync_busy", "rajada de eventos durante snapshot inicial; tente reconectar".into()))
     }
 
     fn unregister_subscriber(&self, conn_id: u64, plugin_id: &str) {
-        let still_active = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            inner.subscribers.remove(&conn_id);
-            self.active_count.send_replace(inner.subscribers.len());
-            inner.subscribers.values().any(|sub| sub.plugin_id == plugin_id)
-        };
-        // Só limpa a UI do plugin se não houver outra conexão ativa do mesmo `plugin_id` (reconexão sem piscar).
+        // Mantém `inner` retido durante `clear_plugin` para que reconexão concorrente do mesmo `plugin_id`
+        // não publique antes da limpeza (ordem de travas única: `ChannelHub::inner` -> `Mods`, nunca o inverso).
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.subscribers.remove(&conn_id);
+        self.active_count.send_replace(inner.subscribers.len());
+        let still_active = inner.subscribers.values().any(|sub| sub.plugin_id == plugin_id);
         if !still_active {
             self.sink.clear_plugin(plugin_id);
         }
@@ -495,19 +507,21 @@ impl ExtChannelHandle {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let accept_hub = hub.clone();
         let task = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
                     biased;
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() {
+                    changed = shutdown_rx.changed() => {
+                        if changed.is_err() || *shutdown_rx.borrow() {
                             break;
                         }
                     }
+                    Some(_) = connections.join_next(), if !connections.is_empty() => {}
                     accepted = listener.accept() => {
                         match accepted {
                             Ok(stream) => {
                                 let conn_hub = accept_hub.clone();
-                                tokio::spawn(async move { conn_hub.serve_stream(stream).await });
+                                connections.spawn(async move { conn_hub.serve_stream(stream).await });
                             }
                             Err(error) => {
                                 tracing::warn!(code = "ext_channel_accept_failed", %error, "conexão IPC externa recusada");
@@ -517,6 +531,11 @@ impl ExtChannelHandle {
                     }
                 }
             }
+            // Aguarda encerramento e limpeza (`unregister_subscriber`) das conexões ativas antes de soltar o listener.
+            let _ = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, async {
+                while connections.join_next().await.is_some() {}
+            }).await;
+            connections.abort_all();
         });
         Ok(Self { hub, address, home, shutdown_tx, task })
     }
@@ -534,9 +553,10 @@ impl ExtChannelHandle {
     /// Encerra o listener IPC, fecha conexões ativas e remove `~/.hangar/run/ext-channel.json` (e o socket Unix ao soltar o listener).
     pub async fn shutdown(self) {
         self.hub.close_all();
+        // Remove o arquivo de descoberta antes de soltar o `Listener` (e seu `flock`), evitando apagar o arquivo de outro servidor.
+        remove_discovery(&self.home);
         let _ = self.shutdown_tx.send(true);
         let _ = self.task.await;
-        remove_discovery(&self.home);
     }
 }
 
@@ -593,7 +613,7 @@ mod tests {
             self.cleared_plugins.lock().unwrap().push(plugin_id.into());
         }
 
-        fn toast(&self, plugin_id: &str, session: &str, text: &str, _timeout_ms: u64) {
+        fn toast(&self, plugin_id: &str, session: &str, text: &str, _timeout_ms: u64, _kind: ToastKind) {
             self.toasts.lock().unwrap().push((plugin_id.into(), session.into(), text.into()));
         }
     }
@@ -678,6 +698,7 @@ mod tests {
             session: "s1".into(),
             text: "ok".into(),
             timeout_ms: Some(3000),
+            kind: ToastKind::ActionError,
         }).await.unwrap();
         write_frame(&mut cli, &ClientMessage::Ping { ts: Some(7) }).await.unwrap();
         let pong: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
@@ -739,7 +760,7 @@ mod tests {
             fn publish_ui(&self, _: &str, _: UiPolicy, _: &str, _: Option<Value>, _: Option<Value>, _: Vec<ExternalPane>, _: Option<String>, _: Vec<String>) {}
             fn clear_ui(&self, _: &str, _: &str) {}
             fn clear_plugin(&self, _: &str) {}
-            fn toast(&self, _: &str, _: &str, _: &str, _: u64) {}
+            fn toast(&self, _: &str, _: &str, _: &str, _: u64, _: ToastKind) {}
         }
 
         let sink = Arc::new(BurstSink { hub_slot: Mutex::new(None), calls: AtomicU64::new(0) });

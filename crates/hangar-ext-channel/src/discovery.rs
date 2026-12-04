@@ -4,17 +4,16 @@ use std::path::{Path, PathBuf};
 
 use crate::protocol::DiscoveryInfo;
 
-/// Pasta de arquivos de execução do Hangar (`~/.hangar/run`).
 pub fn run_dir(home: &Path) -> PathBuf {
     home.join(".hangar").join("run")
 }
 
-/// Caminho do arquivo de descoberta (`~/.hangar/run/ext-channel.json`).
+/// `~/.hangar/run/ext-channel.json`.
 pub fn discovery_path(home: &Path) -> PathBuf {
     run_dir(home).join("ext-channel.json")
 }
 
-/// Caminho padrão do Unix Domain Socket no Linux/macOS (`~/.hangar/run/ext-channel.sock`).
+/// `~/.hangar/run/ext-channel.sock`.
 pub fn unix_socket_path(home: &Path) -> PathBuf {
     run_dir(home).join("ext-channel.sock")
 }
