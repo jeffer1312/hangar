@@ -136,8 +136,9 @@ impl Hangar {
 
     /// A sessão renomeada mantém o lugar.
     pub(super) fn order_renamed(&mut self, old: &Target, new: &Target) {
-        if !self.sidebar.order.contains(old) { return; }
-        let order = self.sidebar.order.iter().map(|t| if t == old { new.clone() } else { t.clone() }).collect();
+        if old == new || !self.sidebar.order.contains(old) { return; }
+        // Uma entrada antiga com o nome novo (sessão já fechada) sai, senão a renomeada herdaria o lugar dela.
+        let order = self.sidebar.order.iter().filter(|t| *t != new).map(|t| if t == old { new.clone() } else { t.clone() }).collect();
         self.save_order(order);
     }
 

@@ -454,10 +454,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     const { sections, rows, shownRows, hiddenOpen, modo, busca, recolhidos, pairGroups, identities, looks } = moveView.current;
     const ap = useAparencia.getState();
     const manual = ap.sessionOrder === 'manual';
-    // Passando para a manual, a ordem parte da lista inteira (sem busca, chip nem grupo recolhido), e o passo vale na
-    // lista já sem as seções do topo.
-    const full = () => buildSessionSections(rows, 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks);
-    const order = manual ? ap.manualOrder : seededOrder(ap.manualOrder, sectionBlocks(full()).flat(2));
+    // A ordem parte da lista inteira como ela aparece (sem busca, chip nem grupo recolhido): quem ainda não tem lugar
+    // ganha o que já tem na tela. Passando para a manual, o passo vale na lista já sem as seções do topo.
+    const full = buildSessionSections(rows, 'exclude', modo, '', new Set(), undefined, pairGroups, undefined, identities, looks, manual ? orderRanks(ap.manualOrder) : undefined);
+    const order = seededOrder(ap.manualOrder, sectionBlocks(full).flat(2));
     const view = manual ? sections
       : buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, orderRanks(order));
     const next = movedOrder(order, sectionBlocks(view), pickKey(s.serverId, s.name), step);

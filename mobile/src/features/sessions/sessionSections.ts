@@ -148,7 +148,8 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
   const rest = order
     ? agruparSessoes(own, mode).map((g) => ({ ...g, sessions: sortByOrder(g.sessions, order) }))
     : agruparSessoes(own.filter((r) => r.state !== 'awaiting_input' && r.state !== 'working'), mode);
-  if (mode === 'server') rest.sort((a, b) => a.label.localeCompare(b.label));
+  // Na ordem manual os projetos também ficam pelo nome, como no nativo: o estado de uma sessão não os troca de lugar.
+  if (mode === 'server' || (order && mode === 'project')) rest.sort((a, b) => a.label.localeCompare(b.label));
   if (mode === 'none' && top.some((g) => g.sessions.length)) rest[0].label = m.home_sessions_ready();
   // Buscando, o bloco abre: o membro achado pode não ser o primeiro.
   const gathered = gatherGroups([...top, ...rest], groupOf, search ? new Set() : collapsedGroups, identities, looks);

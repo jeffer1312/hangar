@@ -143,7 +143,8 @@ impl Hangar {
         };
         let hidden: Vec<_> = hidden.into_iter().filter(keep).collect();
         // Quem espera a pessoa primeiro, depois quem trabalha; dentro de cada faixa, a ordem por nome de antes.
-        shown.sort_by_key(|s| state_rank(s));
+        // Na ordem manual a bandeja fica na ordem escolhida.
+        if !appearance::get().manual_order { shown.sort_by_key(|s| state_rank(s)); }
         if filter == Filter::All && query.is_empty() { (shown, hidden) } else { (shown.into_iter().chain(hidden).collect(), vec![]) }
     }
 

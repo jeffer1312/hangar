@@ -42,5 +42,7 @@ export function movedOrder(order: readonly string[], sections: readonly (readonl
 
 /** A ordem com a sessão renomeada no mesmo lugar. */
 export function renamedInOrder(order: readonly string[], from: string, to: string): string[] | null {
-  return order.includes(from) ? order.map((key) => (key === from ? to : key)) : null;
+  if (from === to || !order.includes(from)) return null;
+  // Uma entrada antiga com o nome novo (sessão já fechada) sai, senão a renomeada herdaria o lugar dela.
+  return order.filter((key) => key !== to).map((key) => (key === from ? to : key));
 }

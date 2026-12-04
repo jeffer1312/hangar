@@ -833,6 +833,7 @@ impl Hangar {
                 self.request_group(origin, target, window, cx)
             }
             Some(Ok(DropAction::Leave)) => self.request_leave(origin, window, cx),
+            Some(Err(Refusal::SameGroup)) => { self.offer_tip("reorder"); }
             _ => {}
         }
     }
@@ -1420,8 +1421,8 @@ mod tests {
         let (nb, dp, ids) = two_machines();
         let none = std::collections::HashSet::new();
         for by_project in [false, true] {
-            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none) },
-                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none) }];
+            let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None) },
+                MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None) }];
             // Por máquina: Aguardando, Trabalhando, nb, dp. Nos outros: nb, Aguardando dela, o grupo dela; o mesmo para dp.
             for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, vec![5, 0, 5, 1, 0, 1])] {
                 let parts = sections(&machines, by_machine, true);

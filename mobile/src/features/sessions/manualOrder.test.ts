@@ -41,5 +41,6 @@ describe('manualOrder', () => {
   it('renomear mantém o lugar', () => {
     expect(renamedInOrder(['a', 'b'], 'a', 'c')).toEqual(['c', 'b']);
     expect(renamedInOrder(['a'], 'x', 'c')).toBeNull();
+    expect(renamedInOrder(['c', 'b', 'a'], 'a', 'c')).toEqual(['b', 'c']);
   });
 });
