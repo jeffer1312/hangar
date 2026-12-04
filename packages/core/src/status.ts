@@ -248,6 +248,42 @@ export function healthOf(snapshot: StatusSnapshot): StatusHealth {
   return { bad, warn, glow: bad > 0 ? 'bad' : hot ? 'warn' : 'ok' };
 }
 
+/**
+ * Frações das três faixas (Hangar, Agentes, Resto) num anel ou barra, a mesma conta do `fit` do nativo: valor não
+ * finito ou negativo vira 0; passou de uma volta, encolhem na proporção; as bordas acumuladas andam em passos de
+ * 0,5 %, para o ruído não reanimar o anel e a soma nunca passar de 1.
+ */
+export function fitBands(parts: readonly number[]): number[] {
+  const clean = parts.map((p) => (Number.isFinite(p) ? Math.max(p, 0) : 0));
+  const sum = clean.reduce((a, b) => a + b, 0);
+  const k = sum > 1 ? 1 / sum : 1;
+  let end = 0;
+  let edge = 0;
+  return clean.map((p) => {
+    end += p * k;
+    const next = Math.round(end * 200) / 200;
+    const share = next - edge;
+    edge = next;
+    return share;
+  });
+}
+
+/**
+ * Frações da máquina (0–1) por faixa, na ordem Hangar, Agentes, Resto: `mem` sobre a memória total e `cpu` sobre a
+ * CPU inteira, já passadas por `fitBands`. Servidor sem faixas: o uso todo entra em Resto. Sem a máquina, `null`.
+ */
+export function statusBands(snap: Pick<StatusSnapshot, 'host' | 'pc'>): { mem: number[]; cpu: number[] } | null {
+  const host = snap.host;
+  if (!host || host.mem_total <= 0) return null;
+  const total = host.mem_total;
+  const pc = snap.pc;
+  if (pc) {
+    const shares = [pc.hangar, pc.agents, pc.rest];
+    return { mem: fitBands(shares.map((s) => s.rss_bytes / total)), cpu: fitBands(shares.map((s) => (s.cpu_pct ?? 0) / 100)) };
+  }
+  return { mem: fitBands([0, 0, (total - host.mem_available) / total]), cpu: fitBands([0, 0, (host.cpu_pct ?? 0) / 100]) };
+}
+
 /** Nome do evento do SSE que carrega cada retrato. */
 export const STATUS_EVENT = 'status';
 

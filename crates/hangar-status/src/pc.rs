@@ -77,6 +77,24 @@ pub fn bands(host: &HostBlock, server: Option<&ServerBlock>, app: Option<&AppRep
     }
 }
 
+/// Raízes de `helpers`: o servidor (só empresta os filhos), o app nativo pelo nome e, dos outros executáveis do
+/// Hangar, só os deste servidor: os ancestrais dele (o lançador) e os canos que ele conhece (`bound`: sidecars e
+/// reservas). Outro servidor do mesmo usuário (de teste, de outra worktree) e os canos dele ficam no resto do PC.
+/// `procs` = (pid, nome) dos processos do usuário do servidor.
+pub fn helper_roots<'a>(server_pid: u32, parent: impl Fn(u32) -> Option<u32>, procs: impl IntoIterator<Item = (u32, &'a str)>,
+    bound: &HashSet<u32>) -> Vec<(u32, bool)> {
+    let mut ancestors = HashSet::new();
+    let mut pid = server_pid;
+    // O conjunto também para um ciclo de pais (pid reaproveitado no meio da leitura).
+    while let Some(up) = parent(pid).filter(|up| *up != 0 && ancestors.insert(*up)) { pid = up; }
+    let mut roots = vec![(server_pid, false)];
+    roots.extend(procs.into_iter().filter(|(pid, _)| *pid != server_pid).filter_map(|(pid, name)| match hangar_process(name)? {
+        false => Some((pid, false)),
+        true => (ancestors.contains(&pid) || bound.contains(&pid)).then_some((pid, true)),
+    }));
+    roots
+}
+
 /// Parte `helpers`: o que o Hangar abriu fora das sessões (o Chromium do app, o WebView2, o que o servidor
 /// e as reservas pré-aquecidas lançaram). `roots` = (pid, conta o próprio processo): a raiz que não conta
 /// (servidor e app, que já têm parte) só empresta os filhos. Pid em `taken` (as sessões) fica de fora, e
@@ -214,6 +232,27 @@ mod tests {
 
         let mut alone = HashSet::new();
         assert_eq!(helpers(&[(7, false)], &HashMap::new(), &mut alone, &procs), None, "sem processo, a parte não sai");
+    }
+
+    #[test]
+    fn another_hangar_server_of_the_same_user_and_its_canos_stay_out_of_helpers() {
+        // systemd(1) → lançador(60) → servidor(7) → cano(100); outro servidor(200) → cano(201) → claude(202); cano da
+        // reserva(300, conhecido) → claude(301); cano solto(400) de ninguém; app(80).
+        let parents = HashMap::from([(60, 1), (7, 60), (100, 7), (201, 200), (202, 201), (301, 300)]);
+        let names = [(1, "systemd"), (60, "hangar-launcher"), (7, "hangar-server"), (100, "hangar-cano"), (200, "hangar-server"),
+            (201, "hangar-cano"), (202, "claude"), (300, "hangar-cano"), (301, "claude"), (400, "hangar-cano"), (80, "hangar-native")];
+        let roots = helper_roots(7, |pid| parents.get(&pid).copied(), names, &HashSet::from([300]));
+        assert_eq!(roots, [(7, false), (60, true), (300, true), (80, false)], "o lançador, a reserva conhecida e o app; o outro servidor não");
+
+        let procs = fake(&[(60, "hangar-launcher", 5, 0.0), (7, "hangar-server", 400, 4.0), (100, "hangar-cano", 30, 1.0),
+            (200, "hangar-server", 700, 9.0), (201, "hangar-cano", 40, 1.0), (202, "claude", 900, 20.0), (300, "hangar-cano", 20, 0.5),
+            (301, "claude", 150, 3.0), (400, "hangar-cano", 10, 0.0), (80, "hangar-native", 300, 2.0)]);
+        let children: Children = HashMap::from([(1, vec![60]), (60, vec![7]), (7, vec![100]), (200, vec![201]), (201, vec![202]),
+            (300, vec![301])]);
+        let mut taken = HashSet::new();
+        let part = helpers(&roots, &children, &mut taken, &procs).expect("ajudantes");
+        assert_eq!((part.count, part.rss_bytes), (4, Some(5 + 30 + 20 + 150)), "lançador, cano do servidor, reserva e o claude dela");
+        for pid in [200, 201, 202, 400] { assert!(!taken.contains(&pid), "{pid} é de outro servidor ou de ninguém: resto do PC"); }
     }
 
     #[test]

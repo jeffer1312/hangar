@@ -403,16 +403,21 @@ describe('tela Status', () => {
     expect(calls.push).toHaveBeenCalledWith('/s/a/pi-notas');
   });
 
-  it('faixas: frações da memória total e da CPU da máquina; sem faixas, tudo em Resto', () => {
+  it('faixas: frações da memória total e da CPU da máquina, no corte do nativo; sem faixas, tudo em Resto', () => {
     const host = FIXTURE.host!;
     const pc = FIXTURE.pc!;
     const bands = bandsOf(FIXTURE)!;
-    expect(bands.mem).toEqual([pc.hangar.rss_bytes / host.mem_total, pc.agents.rss_bytes / host.mem_total, pc.rest.rss_bytes / host.mem_total]);
-    [pc.hangar, pc.agents, pc.rest].forEach((s, i) => expect(bands.cpu[i]).toBeCloseTo(s.cpu_pct! / 100, 9));
+    // Bordas em passos de 0,5 %: cada faixa fica a no máximo meio ponto da fração crua.
+    [pc.hangar, pc.agents, pc.rest].forEach((s, i) => {
+      expect(Math.abs(bands.mem[i] - s.rss_bytes / host.mem_total)).toBeLessThanOrEqual(0.005 + 1e-9);
+      expect(Math.abs(bands.cpu[i] - s.cpu_pct! / 100)).toBeLessThanOrEqual(0.005 + 1e-9);
+    });
+    for (const edge of [bands.mem[0], bands.mem[0] + bands.mem[1]]) expect(Math.abs(edge * 200 - Math.round(edge * 200))).toBeLessThan(1e-6);
     const old = bandsOf(OLD)!;
-    expect(old.mem).toEqual([0, 0, (host.mem_total - host.mem_available) / host.mem_total]);
+    expect(old.mem.slice(0, 2)).toEqual([0, 0]);
+    expect(old.mem[2]).toBeCloseTo(Math.round(((host.mem_total - host.mem_available) / host.mem_total) * 200) / 200, 9);
     expect(old.cpu.slice(0, 2)).toEqual([0, 0]);
-    expect(old.cpu[2]).toBeCloseTo(host.cpu_pct! / 100, 9);
+    expect(old.cpu[2]).toBeCloseTo(Math.round(host.cpu_pct! * 2) / 200, 9);
     expect(bandsOf({ ...FIXTURE, host: undefined })).toBeNull();
   });
 

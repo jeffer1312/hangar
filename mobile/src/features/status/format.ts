@@ -1,4 +1,4 @@
-import { intlLocale, type StatusAttention, type StatusHealth, type StatusExit, type StatusPart, type StatusSessionUse, type StatusSnapshot, type StatusUpdateBlock } from '@hangar/core';
+import { intlLocale, statusBands, type StatusAttention, type StatusHealth, type StatusExit, type StatusPart, type StatusSessionUse, type StatusSnapshot, type StatusUpdateBlock } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 
 const MIB = 1024 * 1024;
@@ -113,21 +113,8 @@ export function bandName(band: Band): string {
   return band === 'hangar' ? m.status_band_hangar() : band === 'agents' ? m.status_band_agents() : m.status_band_rest();
 }
 
-/**
- * Frações da máquina (0–1) por faixa, na ordem Hangar, Agentes, Resto: `mem` sobre a memória total e
- * `cpu` sobre a CPU inteira. Servidor sem faixas: o uso todo entra em Resto. Sem a máquina, `null`.
- */
-export function bandsOf(snap: Pick<StatusSnapshot, 'host' | 'pc'>): { mem: number[]; cpu: number[] } | null {
-  const host = snap.host;
-  if (!host || host.mem_total <= 0) return null;
-  const total = host.mem_total;
-  const pc = snap.pc;
-  if (pc) {
-    const shares = [pc.hangar, pc.agents, pc.rest];
-    return { mem: shares.map((s) => s.rss_bytes / total), cpu: shares.map((s) => (s.cpu_pct ?? 0) / 100) };
-  }
-  return { mem: [0, 0, (total - host.mem_available) / total], cpu: [0, 0, (host.cpu_pct ?? 0) / 100] };
-}
+/** As faixas do core (`statusBands`), com o mesmo corte do nativo. */
+export const bandsOf = statusBands;
 
 export type SessionSort = 'cpu' | 'memory' | 'age';
 export type SessionFilter = 'all' | 'terminal' | 'headless';

@@ -2,7 +2,8 @@
 //! As leituras e a lista de atenção são do crate `hangar-status`; aqui ficam as rotas, o hub e a coleta
 //! das fontes que só o servidor tem (lista, registro, peers, presença, atualização).
 //!
-//! O hub segue o `ListHub`: um produtor por servidor, ligado enquanto há assinante (a tela ou o ícone de saúde). Com `?light=1`
+//! O hub segue o `ListHub`: um produtor por servidor, ligado enquanto há assinante (a tela ou o ícone de saúde) e por
+//! `STOP_GRACE` depois do último, para quem volta logo manter as séries. Com `?light=1`
 //! (quem não mostra a tela) o retrato sai sem as séries longas das faixas e das partes. Servidor e
 //! máquina a cada 5 s, processos e sessões a cada 15 s, peers e atualização a cada 30 s; diário e
 //! pastas pelos caches do crate. O amostrador do processo roda sempre (`spawn_sampler`). Bloco que
@@ -47,6 +48,9 @@ const PING_EVERY: Duration = Duration::from_secs(10);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
 /// Envio preso por 30 s fecha a conexão, como na lista.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Sem assinante, o produtor espera isto antes de parar: a troca leve↔completo e o `GET` seguido do SSE soltam
+/// e reassinam em seguida, e parar ali zeraria as séries.
+const STOP_GRACE: Duration = Duration::from_secs(30);
 /// Quanto o `GET` espera o primeiro retrato quando o produtor estava parado (peers levam até 3 s).
 const FIRST_WAIT: Duration = Duration::from_secs(20);
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -125,6 +129,8 @@ pub(crate) struct Hub {
     refs: Mutex<Refs>,
     /// Acorda o produtor quando a última tela fecha, sem esperar a cadência.
     idle: Notify,
+    /// Acorda o produtor parado no prazo de graça quando alguém volta a assinar.
+    back: Notify,
     /// Blocos em falha agora: um aviso por episódio, não por rodada.
     failing: Mutex<HashSet<&'static str>>,
     reported: AtomicU64,
@@ -132,7 +138,7 @@ pub(crate) struct Hub {
 
 impl Default for Hub {
     fn default() -> Self {
-        Self { tx: watch::channel(None).0, refs: Mutex::default(), idle: Notify::new(), failing: Mutex::default(), reported: AtomicU64::new(0) }
+        Self { tx: watch::channel(None).0, refs: Mutex::default(), idle: Notify::new(), back: Notify::new(), failing: Mutex::default(), reported: AtomicU64::new(0) }
     }
 }
 
@@ -164,7 +170,7 @@ impl Hub {
             refs.subscribers += 1;
             !std::mem::replace(&mut refs.running, true)
         };
-        if start { tokio::spawn(supervise(self.clone(), make(), report)); }
+        if start { tokio::spawn(supervise(self.clone(), make(), report)); } else { self.back.notify_one(); }
         Subscription { hub: self.clone(), rx: self.tx.subscribe(), light }
     }
 
@@ -291,20 +297,34 @@ async fn supervise(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
     }
 }
 
-/// O laço único. Para quando a última tela fecha; quem abrir depois religa.
+/// Sem assinante, espera `STOP_GRACE` por um que volte, sem coletar; `false` = parou. Decidir parar e marcar
+/// `running` sob a mesma trava: quem assina nesse instante religa outro produtor ou acorda este.
+async fn keep_running(hub: &Hub) -> bool {
+    let deadline = tokio::time::Instant::now() + STOP_GRACE;
+    loop {
+        {
+            let mut refs = lock(&hub.refs);
+            if refs.subscribers > 0 { return true; }
+            if tokio::time::Instant::now() >= deadline {
+                refs.running = false;
+                // Quem abrir depois não recebe primeiro o retrato de quando esta fechou.
+                hub.tx.send_replace(None);
+                return false;
+            }
+        }
+        tokio::select! {
+            () = hub.back.notified() => {}
+            () = tokio::time::sleep_until(deadline) => {}
+        }
+    }
+}
+
+/// O laço único. Para `STOP_GRACE` depois da última tela fechar; quem abrir depois religa.
 async fn produce(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
     let mut parts = Parts::default();
     let mut round: u64 = 0;
     loop {
-        {
-            let mut refs = lock(&hub.refs);
-            if refs.subscribers == 0 {
-                refs.running = false;
-                // Quem abrir depois não recebe primeiro o retrato de quando esta fechou.
-                hub.tx.send_replace(None);
-                return;
-            }
-        }
+        if !keep_running(&hub).await { return; }
         let due = Due { medium: round % MEDIUM_EVERY == 0, slow: round % SLOW_EVERY == 0 };
         let reading = collect.collect(due).await;
         parts.absorb(&hub, reading, &report);
@@ -664,9 +684,10 @@ impl Live {
                 let procs: Vec<_> = system.processes().iter().filter(|(_, p)| p.thread_kind().is_none()).collect();
                 // Só os do nosso usuário: o Hangar de outro usuário da máquina não é deste servidor.
                 let own_user = system.process(sysinfo::Pid::from_u32(server_pid)).and_then(|p| p.user_id().cloned());
-                let mut roots = vec![(server_pid, false)];
-                roots.extend(procs.iter().filter(|(_, p)| own_user.is_some() && p.user_id() == own_user.as_ref())
-                    .filter_map(|(pid, p)| hangar_status::pc::hangar_process(&p.name().to_string_lossy()).map(|own| (pid.as_u32(), own))));
+                let ours: Vec<(u32, String)> = procs.iter().filter(|(_, p)| own_user.is_some() && p.user_id() == own_user.as_ref())
+                    .map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned())).collect();
+                let parent = |pid: u32| system.process(sysinfo::Pid::from_u32(pid)).and_then(sysinfo::Process::parent).map(sysinfo::Pid::as_u32);
+                let roots = hangar_status::pc::helper_roots(server_pid, parent, ours.iter().map(|(pid, name)| (*pid, name.as_str())), &bound);
                 let mut taken = seen.clone();
                 let helpers = hangar_status::pc::helpers(&roots, &children, &mut taken, &*system);
                 let named: Vec<(u32, String, u64)> = procs.iter().map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned(), p.memory())).collect();
@@ -1137,7 +1158,12 @@ mod tests {
         assert!(hub.running(), "ainda há uma tela aberta");
         drop(second);
         settle_tasks().await;
-        assert!(!hub.running(), "para com o último, sem esperar a cadência");
+        assert!(hub.running(), "sem assinante, espera o prazo de graça");
+        let idle_at = script.rounds();
+        tokio::time::sleep(STOP_GRACE + Duration::from_secs(1)).await;
+        settle_tasks().await;
+        assert!(!hub.running(), "passado o prazo, para");
+        assert_eq!(script.rounds(), idle_at, "no prazo de graça não coleta");
         let stopped_at = script.rounds();
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(script.rounds(), stopped_at, "parado não coleta");
@@ -1147,6 +1173,45 @@ mod tests {
         let mut back = hub.subscribe({ let again = again.clone(); move || again as Arc<dyn Collect> }, quiet(), false);
         assert!(back.first().await.is_some());
         assert!(hub.running() && again.rounds() >= 1, "quem abre depois religa");
+    }
+
+    /// Cada rodada lê a sessão "a" com a CPU igual ao número da rodada.
+    struct Counting(AtomicUsize);
+
+    impl Collect for Counting {
+        fn collect(&self, _due: Due) -> BoxFuture<'_, Reading> {
+            let round = self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Reading { sessions: Some(Ok(Some(sessions_with(&[("a", round as f64)])))), ..Reading::default() } })
+        }
+    }
+
+    /// A série da sessão "a" no último retrato publicado.
+    fn series_of(subscription: &mut Subscription) -> Vec<f64> {
+        let snapshot: StatusSnapshot = subscription.current().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+        snapshot.sessions.and_then(|s| s.items).and_then(|items| items.into_iter().next()).map(|a| a.cpu_series).unwrap_or_default()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_hub_keeps_the_series_when_someone_comes_back_within_the_grace() {
+        let hub = Arc::new(Hub::default());
+        let script = Arc::new(Counting(AtomicUsize::new(0)));
+        let mut first = hub.subscribe({ let script = script.clone(); move || script as Arc<dyn Collect> }, quiet(), true);
+        while series_of(&mut first).len() < 2 { tokio::time::sleep(Duration::from_secs(1)).await; }
+        drop(first);
+        settle_tasks().await;
+
+        // A troca leve↔completo: solta e reassina antes do prazo.
+        tokio::time::sleep(STOP_GRACE - Duration::from_secs(1)).await;
+        assert!(hub.running(), "ainda no prazo de graça");
+        let mut back = hub.subscribe(|| unreachable!("o mesmo produtor continua"), quiet(), false);
+        while series_of(&mut back).len() < 3 { tokio::time::sleep(Duration::from_secs(1)).await; }
+        assert_eq!(series_of(&mut back), [0.0, 1.0, 2.0], "a série segue de onde estava");
+
+        drop(back);
+        settle_tasks().await;
+        tokio::time::sleep(STOP_GRACE + Duration::from_secs(1)).await;
+        settle_tasks().await;
+        assert!(!hub.running() && hub.tx.borrow().is_none(), "sem ninguém depois do prazo, para");
     }
 
     #[tokio::test]

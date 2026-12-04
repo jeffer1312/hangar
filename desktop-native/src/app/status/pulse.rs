@@ -4,7 +4,7 @@
 use hangar_api::status::{Attention, HostBlock, MachineState, PcBlock, Severity, StatusSnapshot};
 
 use crate::i18n::tr;
-use super::model::{cpu_bands, fill, gb_number, mb, memory_bands, pct_text};
+use super::model::{cpu_bands, fill, fit, gb_number, mb, memory_bands, pct_text};
 use super::super::costs::dec;
 
 /// Memória usada ou CPU da máquina a partir daqui acendem o brilho amarelo (`HEALTH_WARN_PCT` do core).
@@ -46,7 +46,8 @@ pub(super) fn cpu_used(pc: &PcBlock, host: Option<&HostBlock>) -> Option<f64> {
     host.and_then(|h| h.cpu_pct).or_else(|| [pc.hangar, pc.agents, pc.rest].iter().map(|s| s.cpu_pct).sum::<Option<f64>>())
 }
 
-/// O ícone, com as frações da página (passos de 0,5 %): igual ao anterior, nada redesenha nem reanima. Servidor fora do ar:
+/// O ícone, com as frações da página (passos de 0,5 %): igual ao anterior, nada redesenha nem reanima. Servidor sem faixas
+/// (versão antiga): a memória usada e a CPU da máquina entram no Resto, como o `statusBands` do core. Servidor fora do ar:
 /// anéis vazios e o "!", com o brilho vermelho; sem retrato, só a marca.
 pub(crate) fn icon(snapshot: Option<&StatusSnapshot>, down: bool) -> Icon {
     const EMPTY: Bands = [0.; 3];
@@ -56,6 +57,8 @@ pub(crate) fn icon(snapshot: Option<&StatusSnapshot>, down: bool) -> Icon {
     let (memory, cpu) = match (&snapshot.pc, &snapshot.host) {
         (Some(pc), Some(host)) => (memory_bands(pc, host), cpu_bands(pc)),
         (Some(pc), None) => (EMPTY, cpu_bands(pc)),
+        (None, Some(host)) if host.mem_total > 0 =>
+            (fit([0., 0., memory_pct(host).unwrap_or(0.) / 100.]), fit([0., 0., host.cpu_pct.unwrap_or(0.) / 100.])),
         _ => (EMPTY, EMPTY),
     };
     Icon { memory, cpu, glow: health.glow, badge: if health.bad > 0 { Badge::Count(health.bad) } else { Badge::None } }
@@ -193,6 +196,19 @@ mod tests {
         let icon_of = |rss| icon(Some(&with_pc(1000, rss, [Some(2.), Some(20.), Some(8.)])), false);
         assert_eq!(icon_of([101, 250, 150]), icon_of([100, 250, 150]), "0,1 % a mais não muda o ícone");
         assert_ne!(icon_of([110, 250, 150]), icon_of([100, 250, 150]));
+    }
+
+    #[test]
+    fn without_the_bands_the_rest_ring_takes_the_machine_use() {
+        let mut snapshot = with_pc(1000, [0; 3], [None; 3]);
+        snapshot.pc = None;
+        let host = snapshot.host.as_mut().expect("host na fixture");
+        (host.mem_available, host.cpu_pct) = (400, Some(33.3));
+        let icon = icon(Some(&snapshot), false);
+        assert!(close(icon.memory, [0., 0., 0.6]), "{:?}", icon.memory);
+        assert!(close(icon.cpu, [0., 0., 0.335]), "passos de 0,5 %: {:?}", icon.cpu);
+        snapshot.host = None;
+        assert_eq!((super::icon(Some(&snapshot), false).memory, super::icon(Some(&snapshot), false).cpu), ([0.; 3], [0.; 3]), "sem máquina, vazio");
     }
 
     #[test]
