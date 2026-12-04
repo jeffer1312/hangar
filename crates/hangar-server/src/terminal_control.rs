@@ -167,6 +167,12 @@ impl ControlParser {
             // cliente "atual" ao anexar), em qualquer codificação. Não é quadro nosso; derrubar o
             // observador por ela não serve.
             else if !line.starts_with(b"%") {}
+            // `%output` / `%extended-output` carregam bytes crus do PTY (UTF-8 pode vir partido entre linhas).
+            else if line.starts_with(b"%output ") || line.starts_with(b"%extended-output ") {
+                if self.shadow && let Some(out) = parse_output_event(&line) {
+                    events.push(out);
+                }
+            }
             else if std::str::from_utf8(&line).is_err() { return Err(TerminalError("invalid notification UTF-8")); }
             else if line.starts_with(b"%exit") { events.push(ControlEvent::Exit); }
             else if self.shadow && let Some(out) = parse_output_event(&line) { events.push(out); }
@@ -928,5 +934,28 @@ mod tests {
         }
         assert!(PaneInfo::parse("%3\tfixture\t80\t24\t0\t0\t0\t1794329077\n", "fixture").is_err());
         assert!(PaneInfo::parse("%3\toutra\t80\t24\t0\t0\t0\t1794329077\t1042814\n", "fixture").is_err());
+    }
+
+    #[test]
+    fn split_utf8_across_output_notifications_is_preserved() {
+        let mut parser = ControlParser::with_shadow();
+        let mut payload = Vec::new();
+        // `á` (0xC3 0xA1) partido entre duas linhas `%extended-output`, como o tmux faz em chunks de PTY.
+        payload.extend_from_slice(b"%extended-output %0 0 : ol");
+        payload.push(0xc3);
+        payload.push(b'\n');
+        payload.extend_from_slice(b"%extended-output %0 0 : ");
+        payload.push(0xa1);
+        payload.extend_from_slice(b" mundo\n");
+
+        let events = parser.push(&payload).expect("UTF-8 partido em %extended-output não pode derrubar o parser");
+        let mut shadow = ShadowScreen::new(40, 4, DEFAULT_SCROLLBACK);
+        for event in events {
+            if let ControlEvent::Output { pane, bytes } = event {
+                assert_eq!(pane, "%0");
+                shadow.feed(&bytes);
+            }
+        }
+        assert!(shadow.render(0, false, false).contains("olá mundo"));
     }
 }
