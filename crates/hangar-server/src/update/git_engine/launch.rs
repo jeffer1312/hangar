@@ -1,6 +1,6 @@
 //! Lança o motor fora do serviço que ele vai reiniciar.
 use super::{Service, releases};
-use crate::update::executor::{Detached, Spawner};
+use crate::update::executor::{Detached, Spawner, TASK_RESTART, TASK_UPDATE, round_start};
 use serde_json::{Value, json};
 impl Service {
     pub fn start(
@@ -31,7 +31,7 @@ impl Service {
         } else {
             None
         };
-        self.state().try_write(if restart{json!({"fase":"rodando","ok":null,"erro":null,"pid":null,"etapa":null,"passo":0,"total":2,"texto":"Começando o reinício","commit_de":"","commit_para":null,"backend_pid":null,"reinicio_erro":null,"avisos":[],"waiting_for_server_build":false,"request_id":request})}else{json!({"fase":"rodando","ok":null,"erro":null,"pid":null,"passo":0,"total":6,"texto":"Começando"})})?;
+        self.state().try_write(if restart{round_start(TASK_RESTART,json!({"fase":"rodando","ok":null,"erro":null,"pid":null,"etapa":null,"passo":0,"total":2,"texto":"Começando o reinício","commit_de":"","backend_pid":null,"reinicio_erro":null,"avisos":[],"waiting_for_server_build":false,"request_id":request}))}else{round_start(TASK_UPDATE,json!({"fase":"rodando","ok":null,"erro":null,"pid":null,"passo":0,"total":6,"texto":"Começando","commit_de":""}))})?;
         let authorization = releases::nonce().map_err(|e| e.to_string())?;
         let args = vec![
             "checkout-update".into(),

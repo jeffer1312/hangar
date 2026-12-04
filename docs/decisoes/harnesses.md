@@ -61,10 +61,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`), achado pelo bilhete do hook desta vida do pane e,
   sem ele, pelo `--conversation <id>` do argv do `agy` (a reabertura numa conversa conhecida não espera o primeiro
   pedido para mostrar o chat); a tela diz permissão e ocupado
-  (`agy_analyze`), e o rodapé (`agy_footer`) diz modo e modelo. Com terminal só existe a conta
-  padrão: o `agy` ignora o `GEMINI_HOME`, e conta adicional é 409 `erro_conta_antigravity_adicional`
-  na abertura, no criar conta e no login. O código de conta por pasta (`hangar-antigravity`) fica para
-  o modo sem terminal, que precisa medir se o `agy acp` respeita a pasta. Login por `agy acp --login`,
+  (`agy_analyze`), e o rodapé (`agy_footer`) diz modo e modelo. Conta adicional
+  (`~/.antigravity-<nome>`) só abre sem terminal: o `agy` interativo só lê `~/.gemini`, e só o `agy acp` aceita
+  `--gemini-dir`, que a sessão, o login e o logout da conta levam. Escolher a conta sem dizer a superfície abre sem
+  terminal; pedir terminal é 409 `erro_conta_antigravity_adicional`, e os Termos (tela do `agy` com terminal)
+  ficam só na padrão. `agy models` e `/usage`, que não aceitam a pasta, rodam com o HOME de
+  `Account::cli_home` (`~/.hangar/antigravity-home/<nome>`, com `.gemini` apontando para a conta, fora dela
+  para nada que a percorra entrar em laço). O login da conta adicional vai para arquivo pelo `SSH_CONNECTION`
+  falso de `env::process_env`
+  ([medição](#conta-adicional-do-antigravity-sem-terminal-04122026)). Login por `agy acp --login`,
   com o link aberto e o código colado pela pessoa. O Hangar nunca lê o token, nunca chama endpoint
   do Google, nunca troca de conta sozinho e nunca aceita os Termos pela pessoa; a atualização
   automática do `agy` fica desligada. Abrir em "manual" com terminal é 409
@@ -6573,3 +6578,17 @@ sessão.
 - `desktop-native`, `packages/core`, `mobile` e `frontend`: testes de estado/parsing da tela de Troca
   automática, transferência no seletor, âncoras/dicas do tour, animações de novidade, escala de fonte
   (`fontScaleGuard.test.ts`) e paridade de traduções (`i18nGuard.test.ts`).
+
+## Conta adicional do Antigravity sem terminal (04/12/2026)
+
+- **Medido no `agy` 1.5.24 (Linux), sem login:** `GEMINI_HOME` continua ignorado (`agy models` gravou o log em
+  `~/.gemini/antigravity-cli/log`). `agy acp --gemini-dir <pasta>` criou `config/` e `antigravity-cli/` dentro da
+  pasta e nada novo em `~/.gemini`; o `initialize` respondeu e o `session/new` pediu login ("Authentication
+  required"). O CLI principal recusa a opção (`flags provided but not defined: -gemini-dir`). Com `HOME` trocado e
+  `$HOME/.gemini` sendo um atalho para a pasta da conta, `agy models` gravou só na pasta da conta.
+- **Referência:** o T3 Code roda cada conta Google como instância própria com
+  `agy acp --gemini-dir <perfil> --app-data-dir antigravity-acp`, `GEMINI_HOME`, `SSH_CONNECTION` falso e
+  `AGY_ACP_FORCE_FILE_STORAGE=1`, e o `agy usage` com `HOME` próprio. O token fica em
+  `<app-data-dir>/antigravity-oauth-token`; o Hangar usa o `app-data-dir` padrão (`antigravity-cli`), o mesmo que o
+  `HOME` próprio enxerga.
+- **`AGY_ACCOUNT`** do binário escolhe a conta de plugin (`gh` etc.), não a conta Google.

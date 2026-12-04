@@ -55,6 +55,39 @@ pub enum Task {
     Migrate { checkout: Option<PathBuf> },
 }
 
+/// O que o `estado.json` grava em `tarefa`; o relatório automático traduz pelos mesmos nomes.
+pub(crate) const TASK_UPDATE: &str = "atualizacao";
+pub(crate) const TASK_RESTART: &str = "reinicio";
+pub(crate) const TASK_DEV_MODE_ON: &str = "modo_desenvolvedor";
+pub(crate) const TASK_DEV_MODE_OFF: &str = "modo_pacote";
+pub(crate) const TASK_MIGRATE: &str = "migracao";
+
+impl Task {
+    /// O que o `estado.json` grava em `tarefa`: o relatório da falha diz qual foi a rodada.
+    pub fn state_name(&self) -> &'static str {
+        match self {
+            Task::Update { .. } | Task::Dev => TASK_UPDATE,
+            Task::Restart { .. } => TASK_RESTART,
+            Task::DevMode(DevRequest::On(_)) => TASK_DEV_MODE_ON,
+            Task::DevMode(DevRequest::Off) => TASK_DEV_MODE_OFF,
+            Task::Migrate { .. } => TASK_MIGRATE,
+        }
+    }
+}
+
+/// O estado é mesclado: sem zerar estes, a rodada nova herdaria a versão e o commit da anterior, o
+/// relatório os citaria e a subida leria um reinício como a atualização de antes (`versao_para`).
+const ROUND_KEYS: [&str; 4] = ["versao_de", "versao_para", "commit_de", "commit_para"];
+
+/// O começo de uma rodada no estado: `ROUND_KEYS` zerados e a `tarefa`, com `fields` por cima.
+pub(crate) fn round_start(tarefa: &str, fields: serde_json::Value) -> serde_json::Value {
+    let mut round: serde_json::Map<String, serde_json::Value> =
+        ROUND_KEYS.iter().map(|key| ((*key).to_owned(), serde_json::Value::Null)).collect();
+    round.insert("tarefa".into(), tarefa.into());
+    if let serde_json::Value::Object(fields) = fields { round.extend(fields); }
+    round.into()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
     pub task: Task,
@@ -196,16 +229,22 @@ fn scope_refusal(prefix_empty: bool, require: bool) -> Option<String> {
 
 /// O executor saiu com erro antes de gravar o pid dele: o estado de "começando" vira a falha, com o
 /// código de saída, o fim do log e o `pid` que o `start` devolveu (a tela casa o fim por ele). Quem
-/// já gravou o pid é dono do estado e escreve o próprio desfecho.
-pub fn conclude_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: Option<&Path>) {
+/// já gravou o pid é dono do estado e escreve o próprio desfecho. `log`: o arquivo e o tamanho dele
+/// antes do lançamento; só o que veio depois é desta rodada (o log só cresce).
+pub fn conclude_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: Option<(&Path, u64)>) {
     let state = StateFile::new(state_dir);
     let current = state.read();
     if current.get("fase").and_then(serde_json::Value::as_str) != Some("rodando") || current.get("pid").is_some_and(|p| !p.is_null()) { return; }
-    let text = log.and_then(|l| std::fs::read_to_string(l).ok()).unwrap_or_default();
+    let text = log.map(|(path, len)| super::startup_output::tail_from(path, len)).unwrap_or_default();
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
-    let erro = format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()));
-    tracing::warn!("update: {erro}");
+    let erro = if hangar_terminal_launch::scope_unit_missing(text.as_bytes()).is_some() {
+        format!("o systemd do usuário recusou criar o processo (systemd-run --scope); nada foi trocado nem reiniciado: {tail}")
+    } else {
+        format!("o processo da atualização saiu com {} antes de começar: {tail}", code.map_or("sinal".to_owned(), |c| c.to_string()))
+    };
+    // O systemd recusa o escopo quando o tmpfs do usuário enche: o espaço que sobrou diz se foi isso.
+    tracing::warn!(runtime_dir_livre_mb = %hangar_terminal_launch::runtime_dir_free(), "update: {erro}");
     state.write(json!({"fase": "pronto", "ok": false, "erro": erro, "voltou": false, "no_ar": true, "pid": pid}));
 }
 
@@ -255,6 +294,7 @@ impl Spawner for Detached {
             let _ = std::fs::create_dir_all(l.parent()?);
             std::fs::OpenOptions::new().create(true).append(true).open(l).ok()
         });
+        let log_start = out.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
         let (stdout, stderr) = match out.as_ref().map(|f| (f.try_clone(), f.try_clone())) {
             Some((Ok(a), Ok(b))) => (Stdio::from(a), Stdio::from(b)),
             _ => (Stdio::null(), Stdio::null()),
@@ -269,10 +309,11 @@ impl Spawner for Detached {
         std::thread::spawn(move || {
             let mut child = child;
             if let Ok(status) = child.wait() && !status.success() {
+                let log = log.as_deref().map(|path| (path, log_start));
                 if checkout {
-                    conclude_checkout_early_exit(&state_dir, pid, status.code(), log.as_deref());
+                    conclude_checkout_early_exit(&state_dir, pid, status.code(), log);
                 } else {
-                    conclude_early_exit(&state_dir, pid, status.code(), log.as_deref());
+                    conclude_early_exit(&state_dir, pid, status.code(), log);
                 }
             }
         });
@@ -351,8 +392,8 @@ pub fn start(home: &Path, claude_base: &Path, args: &Args, spawner: &dyn Spawner
     // A trava do executor de pé.
     if matches!(UpdateLock::try_acquire(&layout), Err(super::UpdateError::Locked)) { return Err(StartError::Busy); }
     let state = StateFile::new(&state_dir);
-    let mut fresh = json!({"fase": "rodando", "ok": null, "erro": null, "pid": null, "passo": 0, "total": super::state::STEPS.len(),
-        "texto": "Começando", "voltou": null, "no_ar": null, "reiniciar_manual": false, "avisos": [], "log": []});
+    let mut fresh = round_start(args.task.state_name(), json!({"fase": "rodando", "ok": null, "erro": null, "pid": null, "passo": 0,
+        "total": super::state::STEPS.len(), "texto": "Começando", "voltou": null, "no_ar": null, "reiniciar_manual": false, "avisos": [], "log": []}));
     // Rodada que não é de pacote zera a `origem` da anterior: o servidor conta só a atualização de pacote.
     fresh["origem"] = match &args.task { Task::Update { origin, .. } => origin.as_str().into(), _ => serde_json::Value::Null };
     fresh["codigo"] = serde_json::Value::Null;
@@ -400,13 +441,11 @@ pub fn launch(home: &Path, claude_base: &Path, args: &Args, require_scope: bool)
 pub async fn restart_only<R: Restarter, H: HealthProbe>(parts: &Parts, request_id: &str, restarter: &R, health: &H, settings: &Settings) -> bool {
     let state = StateFile::new(&parts.state_dir);
     let Some(_lock) = lock(parts, &state) else { return false };
-    if !state.publish(json!({"fase": "rodando", "ok": null, "erro": null, "voltou": null, "no_ar": null, "resgate": null,
-        "pid": std::process::id(), "reinicio_erro": null, "avisos": [], "log": [], "commit_de": "", "commit_para": null,
-        // As versões são da última atualização: a subida leria este reinício como ela.
-        "versao_de": null, "versao_para": null,
+    if !state.publish(round_start(TASK_RESTART, json!({"fase": "rodando", "ok": null, "erro": null, "voltou": null, "no_ar": null, "resgate": null,
+        "pid": std::process::id(), "reinicio_erro": null, "avisos": [], "log": [], "commit_de": "",
         // Chamado direto pela CLI, sem o `start`: sem isto a subida contaria de novo a atualização de antes.
         "origem": null, "codigo": null, "duracoes": null, "canal": null,
-        "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false, "request_id": request_id})) { return false; }
+        "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false, "request_id": request_id}))) { return false; }
     for note in &parts.notes { state.warn(note); }
     state.step("reiniciar");
     let before = match health.read().await { Reading::Rust { pid, .. } => pid, _ => None };
@@ -445,10 +484,9 @@ pub async fn dev_update<R: Restarter, H: HealthProbe>(parts: &Parts, root: &Path
         if !state.publish(json!({"fase": "pronto", "ok": false, "erro": erro, "voltou": false, "no_ar": no_ar})) { return false; }
         false
     };
-    if !state.publish(json!({"fase": "rodando", "ok": null, "erro": null, "resgate": null, "voltou": null, "no_ar": null, "pid": std::process::id(),
-        "commit_de": "", "commit_para": null, "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false,
-        "request_id": null, "log": [], "avisos": [], "passos_invalidos": [],
-        "origem": null, "codigo": null, "duracoes": null, "canal": null})) { return false; }
+    if !state.publish(round_start(TASK_UPDATE, json!({"fase": "rodando", "ok": null, "erro": null, "resgate": null, "voltou": null, "no_ar": null,
+        "pid": std::process::id(), "commit_de": "", "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false,
+        "request_id": null, "log": [], "avisos": [], "passos_invalidos": [], "origem": null, "codigo": null, "duracoes": null, "canal": null}))) { return false; }
     for note in &parts.notes { state.warn(note); }
     state.step("baixar");
     let root_owned = root.to_path_buf();
@@ -489,12 +527,12 @@ pub async fn dev_mode<R: Restarter, H: HealthProbe>(parts: &Parts, request: &Dev
     settings: &Settings, runner: Arc<dyn super::StepRunner + Send + Sync>) -> bool {
     use super::dev_mode::{Outcome as DevOutcome, BUSY, ROLLED_BACK};
     let state = StateFile::new(&parts.state_dir);
+    let tarefa = Task::DevMode(request.clone()).state_name();
     // O pid só entra depois das recusas: antes, o `other_engine` da troca o tomaria pelo motor git.
     let on_step = |key: &str| {
         if key == "trocar" {
-            state.write(json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null, "resgate": null,
-                "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_para": null, "reiniciar_manual": false,
-                "log": [], "avisos": []}));
+            state.write(round_start(tarefa, json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null,
+                "resgate": null, "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "reiniciar_manual": false, "log": [], "avisos": []})));
             for note in &parts.notes { state.warn(note); }
         }
         state.step(key);
@@ -511,9 +549,8 @@ pub async fn dev_mode<R: Restarter, H: HealthProbe>(parts: &Parts, request: &Dev
                 "codigo": super::dev_mode::BUSY, "voltou": false, "no_ar": true, "pid": std::process::id()}));
             return false;
         };
-        if !state.publish(json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null, "resgate": null,
-            "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_para": null, "reiniciar_manual": false,
-            "log": [], "avisos": []})) { return false; }
+        if !state.publish(round_start(tarefa, json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null,
+            "resgate": null, "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "reiniciar_manual": false, "log": [], "avisos": []}))) { return false; }
         state.step("baixar");
         let downloaded = super::download_published(&parts.release, &parts.layout, &parts.home, settings).await;
         drop(lock);
@@ -574,9 +611,8 @@ pub async fn dev_mode<R: Restarter, H: HealthProbe>(parts: &Parts, request: &Dev
 /// Numa thread comum: o `migrate::run` cria o próprio runtime.
 async fn migrate(parts: &Parts, checkout: Option<PathBuf>) -> bool {
     let state = StateFile::new(&parts.state_dir);
-    if !state.publish(json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null, "resgate": null,
-        "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "versao_para": null, "reiniciar_manual": false,
-        "log": [], "avisos": []})) { return false; }
+    if !state.publish(round_start(TASK_MIGRATE, json!({"fase": "rodando", "ok": null, "erro": null, "codigo": null, "voltou": null, "no_ar": null,
+        "resgate": null, "pid": std::process::id(), "reinicio_erro": null, "request_id": null, "reiniciar_manual": false, "log": [], "avisos": []}))) { return false; }
     // Um dos passos que a tela conhece (`state::STEPS`): chave fora da lista cairia no "Baixando".
     state.step("trocar");
     let args: Vec<String> = checkout.map(|dir| vec!["--checkout".to_owned(), dir.display().to_string()]).unwrap_or_default();
@@ -912,6 +948,26 @@ mod tests {
         assert_eq!((state.read()["fase"].clone(), state.read()["pid"].clone()), (json!("rodando"), json!(77)));
     }
 
+    /// A troca que falha não herda versão nem commit da atualização anterior: o relatório citaria os dela.
+    #[tokio::test]
+    async fn update_dev_mode_failure_does_not_inherit_the_previous_round_target() {
+        struct Refused;
+        impl Restarter for Refused {
+            async fn restart(&self, _why: RestartIntent) -> Result<(), String> { Err("recusado".into()) }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (parts, checkout) = packaged(dir.path());
+        let state = StateFile::new(&parts.state_dir);
+        state.write(json!({"fase": "pronto", "ok": true, "versao_de": "0.1.0.13100", "versao_para": "0.1.0.13130",
+            "commit_de": "0123456789ab", "commit_para": "46aac092ffff"}));
+        let counter = AtomicUsize::new(0);
+        assert!(!dev_mode(&parts, &DevRequest::On(checkout), false, &Refused, &Health(&counter, false), &fast(), silent()).await);
+        let read = state.read();
+        assert_eq!((read["ok"].clone(), read["etapa"].clone()), (json!(false), json!("reiniciar")), "falhou depois da troca");
+        assert_eq!([&read["versao_de"], &read["versao_para"], &read["commit_de"], &read["commit_para"]], [&json!(null); 4], "{read:?}");
+        assert_eq!(read["tarefa"], "modo_desenvolvedor");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn update_dev_refuses_a_dirty_checkout_without_touching_it_and_pulls_a_clean_one() {
@@ -1010,7 +1066,7 @@ mod review_tests {
         let log = dir.path().join("executor.log");
         std::fs::write(&log, "linha velha\nhangar-server update: argumento inesperado: --x\n").unwrap();
         state.write(json!({"fase": "rodando", "pid": null}));
-        conclude_early_exit(dir.path(), 4242, Some(2), Some(&log));
+        conclude_early_exit(dir.path(), 4242, Some(2), Some((&log, 0)));
         let read = state.read();
         assert_eq!((read["fase"].clone(), read["ok"].clone(), read["pid"].clone()), (json!("pronto"), json!(false), json!(4242)),
             "a tela casa o fim pelo pid que o pedido devolveu");
@@ -1019,8 +1075,40 @@ mod review_tests {
 
         // Quem já gravou o pid é dono do estado.
         state.write(json!({"fase": "rodando", "pid": 77, "ok": null, "erro": null}));
-        conclude_early_exit(dir.path(), 4242, Some(1), Some(&log));
+        conclude_early_exit(dir.path(), 4242, Some(1), Some((&log, 0)));
         assert_eq!(state.read()["fase"], "rodando");
+    }
+
+    #[test]
+    fn update_child_that_dies_early_reports_only_the_log_written_after_its_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateFile::new(dir.path());
+        let log = dir.path().join("executor.log");
+        std::fs::write(&log, "update: executor de pé\nupdate: fase reiniciar\nupdate: fim outcome=Updated\n").unwrap();
+        let before = std::fs::metadata(&log).unwrap().len();
+        let mut appended = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        std::io::Write::write_all(&mut appended, b"hangar-server update: runtime: sem threads\n").unwrap();
+        state.write(json!({"fase": "rodando", "pid": null}));
+        conclude_early_exit(dir.path(), 4242, Some(1), Some((&log, before)));
+        let erro = state.read()["erro"].as_str().unwrap().to_owned();
+        assert!(erro.contains("sem threads"), "{erro}");
+        assert!(!erro.contains("outcome=Updated") && !erro.contains("fase reiniciar"), "linhas da rodada anterior: {erro}");
+    }
+
+    /// A recusa do `systemd-run --scope` (a mesma linha do dublê de `tests/scope_retry.rs`) diz que nada mudou.
+    #[test]
+    fn update_child_refused_by_the_systemd_scope_says_nothing_was_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = StateFile::new(dir.path());
+        let log = dir.path().join("executor.log");
+        std::fs::write(&log, "Failed to start transient scope unit: Unit run-p1-i1.scope not found.\n").unwrap();
+        state.write(json!({"fase": "rodando", "pid": null}));
+        conclude_early_exit(dir.path(), 4242, Some(1), Some((&log, 0)));
+        let read = state.read();
+        assert_eq!((read["ok"].clone(), read["pid"].clone()), (json!(false), json!(4242)));
+        let erro = read["erro"].as_str().unwrap();
+        assert!(erro.contains("systemd") && erro.contains("nada foi trocado nem reiniciado"), "{erro}");
+        assert!(!erro.contains("antes de começar"), "{erro}");
     }
 
     struct Ok1(AtomicUsize);
@@ -1065,7 +1153,7 @@ mod review_tests {
 }
 
 /// Conclusão do filho do checkout, separada da política do motor de pacote.
-pub fn conclude_checkout_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: Option<&Path>) {
+pub fn conclude_checkout_early_exit(state_dir: &Path, pid: u32, code: Option<i32>, log: Option<(&Path, u64)>) {
     let _guard = match super::git_engine::Service::transition_guard_at(state_dir) {
         Ok(Some(guard)) => guard,
         Ok(None) => return,

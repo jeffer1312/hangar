@@ -34,7 +34,7 @@ fn checked_stamp(path: &Path) -> std::io::Result<Stamp> {
 
 fn stamp(path: &Path) -> Option<Stamp> { checked_stamp(path).ok() }
 
-static HEADERS: LazyLock<Mutex<Capped<PathBuf, (Stamp, Option<Identity>)>>> =
+static HEADERS: LazyLock<Mutex<Capped<PathBuf, (Stamp, Header)>>> =
     LazyLock::new(|| Mutex::new(Capped::new(SESSION_CAP * 4)));
 static DIRECTORIES: LazyLock<Mutex<Capped<PathBuf, Arc<Directory>>>> =
     LazyLock::new(|| Mutex::new(Capped::new(SESSION_CAP)));
@@ -60,14 +60,30 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
+/// A primeira linha do rollout. O carimbo do cache muda quando o arquivo cresce: `Unborn` não fica preso.
+#[derive(Clone)]
+enum Header {
+    /// Arquivo vazio ou primeira linha ainda sem fim: o Codex só grava o `session_meta` na primeira mensagem.
+    Unborn,
+    /// Primeira linha inteira que não é um `session_meta` válido: arquivo estragado.
+    Broken,
+    Session(Identity),
+}
+
 fn header(path: &Path) -> std::io::Result<Option<Identity>> {
+    Ok(match first_line(path)? { Header::Session(identity) => Some(identity), Header::Unborn | Header::Broken => None })
+}
+
+const FIRST_LINE_MAX: u64 = 1024 * 1024;
+
+fn first_line(path: &Path) -> std::io::Result<Header> {
     let seen = checked_stamp(path)?;
-    if let Some((old, identity)) = HEADERS.lock().unwrap_or_else(PoisonError::into_inner).get(path)
-        && *old == seen { return Ok(identity.clone()); }
+    if let Some((old, header)) = HEADERS.lock().unwrap_or_else(PoisonError::into_inner).get(path)
+        && *old == seen { return Ok(header.clone()); }
     // O cabeçalho é pequeno; um arquivo que não termina a primeira linha não prende a consulta.
     let mut first = Vec::new();
     let file = std::fs::File::open(path)?;
-    BufReader::new(file.take(1024 * 1024)).read_until(b'\n', &mut first)?;
+    BufReader::new(file.take(FIRST_LINE_MAX)).read_until(b'\n', &mut first)?;
     let record = decode_line(&first).unwrap_or(Value::Null);
     let value = &record["payload"];
     let identity = (|| {
@@ -86,11 +102,28 @@ fn header(path: &Path) -> std::io::Result<Option<Identity>> {
             forked: value["forked_from_id"].as_str().is_some_and(|id| !id.is_empty()),
         })
     })();
-    HEADERS.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), (seen, identity.clone()));
-    Ok(identity)
+    let header = match identity {
+        Some(identity) => Header::Session(identity),
+        // Linha que encheu o limite sem terminar não vai terminar como cabeçalho.
+        None if first.ends_with(b"\n") || first.len() as u64 >= FIRST_LINE_MAX => Header::Broken,
+        None => Header::Unborn,
+    };
+    HEADERS.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), (seen, header.clone()));
+    Ok(header)
 }
 
-pub(super) fn parent_thread_id(path: &Path) -> Option<String> { header(path).ok().flatten().map(|identity| identity.id) }
+/// A conversa principal; `Ok(None)` enquanto ela não nasceu: o Codex só cria o arquivo e grava o
+/// `session_meta` na primeira mensagem. Primeira linha inteira que não é o cabeçalho é arquivo estragado.
+pub(super) fn parent_thread(path: &Path) -> Result<Option<String>, &'static str> {
+    const UNREADABLE: &str = "codex_subagents_source_unavailable";
+    match first_line(path) {
+        Ok(Header::Session(identity)) => Ok(Some(identity.id)),
+        Ok(Header::Unborn) => Ok(None),
+        Ok(Header::Broken) => Err(UNREADABLE),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(UNREADABLE),
+    }
+}
 
 fn sessions_root(path: &Path) -> Option<PathBuf> {
     let real = path.canonicalize().ok()?;
@@ -335,6 +368,20 @@ mod tests {
     }
 
     fn event(when: &str, kind: &str) -> Value { json!({"timestamp":when,"type":"event_msg","payload":{"type":kind}}) }
+
+    #[test]
+    fn a_conversation_not_born_yet_has_no_parent_and_a_broken_one_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sessions/2026/10/28");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, content: &str| { let path = dir.join(name); std::fs::write(&path, content).unwrap(); path };
+        assert_eq!(parent_thread(&dir.join("rollout-2026-10-28T09-00-00-ausente.jsonl")), Ok(None));
+        assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-vazio.jsonl", "")), Ok(None));
+        assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-meio.jsonl", r#"{"type":"session_me"#)), Ok(None));
+        assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-ruim.jsonl", "lixo\n")), Err("codex_subagents_source_unavailable"));
+        assert_eq!(parent_thread(&file("rollout-2026-10-28T09-00-00-grande.jsonl", &"x".repeat(1024 * 1024 + 1))), Err("codex_subagents_source_unavailable"));
+        assert_eq!(parent_thread(&write(root.path(), "parent", None, &[])), Ok(Some("parent".into())));
+    }
 
     #[test]
     fn only_direct_children_in_the_same_account_are_listed_and_readable() {

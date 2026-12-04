@@ -2,7 +2,7 @@
 //! achar o binário. Port de `subir_cano_processo`, `_matar_grupo` e `matar_orfaos`
 //! (`backend/app/adapters/claude_headless/adapter.py`). Não grava o arquivo da sessão: quem grava é
 //! o Python, pela política que o ator pede.
-use hangar_terminal_launch::{SCOPE_RETRY, SCOPE_UNIT_MISSING, scope_unit_missing, scope_wait};
+use hangar_terminal_launch::{SCOPE_RETRY, SCOPE_UNIT_MISSING, runtime_dir_free, scope_unit_missing, scope_wait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -230,11 +230,11 @@ pub(crate) fn scope_prefix() -> &'static [std::ffi::OsString] {
             return &[];
         };
         let Some(wait) = waits.next() else {
-            tracing::warn!(code = SCOPE_UNIT_MISSING, refusal, "sondagem do escopo systemd recusada em todas as tentativas; esta subida segue sem escopo");
+            tracing::warn!(code = SCOPE_UNIT_MISSING, refusal, runtime_dir_livre_mb = %runtime_dir_free(), "sondagem do escopo systemd recusada em todas as tentativas; esta subida segue sem escopo");
             return &[];
         };
         let wait = scope_wait(*wait);
-        tracing::warn!(code = SCOPE_UNIT_MISSING, wait_ms = wait.as_millis() as u64, "sondagem do escopo systemd recusada; nova tentativa");
+        tracing::warn!(code = SCOPE_UNIT_MISSING, wait_ms = wait.as_millis() as u64, runtime_dir_livre_mb = %runtime_dir_free(), "sondagem do escopo systemd recusada; nova tentativa");
         std::thread::sleep(wait);
     }
 }
@@ -323,11 +323,11 @@ pub async fn spawn_recipe(spec:PreparedRecipe)->Result<Cano,ProcessError> {
             Err(Started::Failed(error)) => return Err(error),
             Err(Started::UnitMissing(refusal)) => {
                 let Some(wait) = waits.next() else {
-                    tracing::warn!(code = SCOPE_UNIT_MISSING, "escopo do systemd recusado em todas as tentativas; o cano não subiu");
+                    tracing::warn!(code = SCOPE_UNIT_MISSING, runtime_dir_livre_mb = %runtime_dir_free(), "escopo do systemd recusado em todas as tentativas; o cano não subiu");
                     return Err(ProcessError::Spawn(refusal));
                 };
                 let wait = scope_wait(*wait);
-                tracing::warn!(code = SCOPE_UNIT_MISSING, wait_ms = wait.as_millis() as u64, "escopo do systemd recusado ao subir o cano; nova tentativa");
+                tracing::warn!(code = SCOPE_UNIT_MISSING, wait_ms = wait.as_millis() as u64, runtime_dir_livre_mb = %runtime_dir_free(), "escopo do systemd recusado ao subir o cano; nova tentativa");
                 tokio::time::sleep(wait).await;
             }
         }

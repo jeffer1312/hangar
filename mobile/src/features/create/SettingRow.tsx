@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef, useState, type ComponentProps } from 'react';
+import { Children, Fragment, forwardRef, useImperativeHandle, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Keyboard, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
@@ -6,6 +6,7 @@ import { SettingsList } from '../../ui/SettingsList';
 import { Icon, type IconName } from '../../ui/Icon';
 import * as m from '../../paraglide/messages';
 import type { PillAction } from './QuietPill';
+import { superficie } from '../../theme/superficie';
 
 type Props = {
   icon: IconName;
@@ -66,7 +67,19 @@ export const SettingRow = forwardRef<View, Props>(function SettingRow(
   );
 });
 
+// Grupo de linhas do formulário: o fio entre elas sai sozinho, também quando uma linha condicional some.
+export function RowGroup({ children }: { children: ReactNode }) {
+  const rows = Children.toArray(children);
+  return (
+    <View style={styles.group}>
+      {rows.map((row, i) => <Fragment key={i}>{i ? <View style={styles.sep} /> : null}{row}</Fragment>)}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  group: { backgroundColor: superficie(theme), borderRadius: theme.base.radius.lg, overflow: 'hidden' },
+  sep: { height: StyleSheet.hairlineWidth, marginLeft: theme.base.space[10] + theme.base.space[0.5], backgroundColor: theme.tokens.border.default },
   row: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[3] },
   pressed: { backgroundColor: theme.tokens.bg.hover },
   disabled: { opacity: 0.5 },

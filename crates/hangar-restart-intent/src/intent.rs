@@ -74,6 +74,8 @@ pub struct RestartIntent {
     pub cause: &'static str,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// A versão cujos scripts de reinício derrubam o servidor de pé; sem ela, a do `current`.
+    pub scripts: Option<PathBuf>,
 }
 
 impl RestartIntent {
@@ -83,7 +85,13 @@ impl RestartIntent {
             cause,
             from: None,
             to: None,
+            scripts: None,
         }
+    }
+
+    pub fn with_scripts(mut self, root: Option<PathBuf>) -> Self {
+        self.scripts = root;
+        self
     }
 
     pub fn between(mut self, from: Option<&str>, to: Option<&str>) -> Self {
