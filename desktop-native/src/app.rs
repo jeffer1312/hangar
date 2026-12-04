@@ -206,6 +206,11 @@ const LIVE_TOOL: &str = "__tool__";
 const PREVIEW: &str = "__preview__";
 /// Linha da página publicada que o transcript ainda não trouxe (evento `page`), seguida do id da página.
 const PENDING_PAGE: &str = "pending-page:";
+/// Lista de tarefas em aberto da conversa, sempre colada acima do "Trabalhando" (depois de prévias e pensamentos ao vivo).
+const ACTIVE_TASKS: &str = "__active_tasks__";
+/// Prefixo de cartão de tarefas publicado por um mod via contrato genérico `hangar:tasks:v1:`, seguido do id da lista.
+/// Sem `:`, para `ConversationSlot::owns` e `row_of` casarem o prefixo antes de `#` direto em `row_ids`.
+const PLUGIN_TASKS: &str = "plg-tasks-";
 const WORKING: &str = "__working__";
 /// Entrada da linha "trabalhando"; a marca, desenhada fora da conversa, entra no mesmo tempo.
 const WORKING_FADE: Duration = motion::WORKING.duration();
@@ -1014,6 +1019,8 @@ pub struct Hangar {
     terminal_suggestion: String,
     /// Faixa acima do prompt que os mods do Claude Code desenham, como veio do SSE `plugin_ui`.
     plugin_band: Value,
+    /// Listas de tarefas extraídas da faixa via contrato genérico `hangar:tasks:v1:`.
+    plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
     /// Painéis que os mods abriram e o terminal desenhou, do mesmo SSE.
     plugin_panes: Vec<Value>,
     /// Painel na frente segundo o servidor (`shown_id`); `None` quando o servidor não manda.
@@ -1484,7 +1491,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_presentations: HashMap::new(), linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_presentations: HashMap::new(), linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -2020,6 +2027,7 @@ impl Hangar {
         self.confirm = None;
         self.terminal_suggestion.clear();
         self.plugin_band = Value::Null;
+        self.plugin_tasks.clear();
         self.plugin_panes.clear();
         self.plugin_shown = None;
         self.plugin_columns = None;
@@ -3190,6 +3198,7 @@ impl Hangar {
         self.confirm = None;
         self.terminal_suggestion.clear();
         self.plugin_band = Value::Null;
+        self.plugin_tasks.clear();
         self.plugin_panes.clear();
         self.plugin_shown = None;
         self.plugin_columns = None;
@@ -3371,6 +3380,9 @@ impl Hangar {
                 self.plugin_local_tab = crate::plugin_ui::follow_local(&old_ids, &crate::plugin_ui::pane_ids(&s.panes),
                     self.plugin_local_tab.as_deref());
                 self.plugin_band = s.above;
+                let next_tasks = crate::plugin_ui::extract_task_lists(&self.plugin_band);
+                let tasks_changed = self.plugin_tasks != next_tasks;
+                self.plugin_tasks = next_tasks;
                 self.plugin_panes = s.panes;
                 if let Some(key) = self.selected_key() {
                     let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
@@ -3385,6 +3397,10 @@ impl Hangar {
                 self.plugin_caps = s.caps;
                 self.plugin_draws += 1;
                 self.keep_plugin_hovered();
+                if tasks_changed {
+                    self.sync_tail_rows(cx);
+                    self.redraw(panes::Area::Conversation, cx);
+                }
                 return (true, Changed::Screen);
             }
             "queue" => {
@@ -3609,6 +3625,7 @@ impl Hangar {
                 self.media_panel.release();
                 self.terminal_suggestion.clear();
                 self.plugin_band = Value::Null;
+                self.plugin_tasks.clear();
                 self.plugin_panes.clear();
                 self.plugin_shown = None;
                 self.plugin_columns = None;
@@ -3749,6 +3766,10 @@ impl Hangar {
             })
         // Chave de uma parte da linha ("<linha>#…"): passo da lista de tarefas, tabela da resposta.
         }).or_else(|| self.row_ids.iter().position(|id| key.strip_prefix(id.as_str()).is_some_and(|rest| rest.starts_with('#'))))
+        // Lista de tarefas aberta movida para a cauda (`ACTIVE_TASKS`) mantém o id original nas chaves `<id>#...`.
+        .or_else(|| self.trailing_active_tasks()
+            .filter(|(task_id, _)| key == *task_id || key.strip_prefix(*task_id).is_some_and(|rest| rest.starts_with('#')))
+            .and_then(|_| self.row_ids.iter().position(|id| id == ACTIVE_TASKS)))
     }
 
     fn cancel_preview_drop(&mut self) {
@@ -4988,29 +5009,46 @@ impl Hangar {
         false
     }
 
-    /// Só as linhas do fim (pensamento, ferramenta e prévia ao vivo, trabalhando, agentes fixos) mudaram: os eventos são
-    /// os mesmos, e os itens, o texto preparado e as assinaturas da última reconstrução continuam valendo.
+    /// Último item da conversa é a lista de tarefas em aberto: ela é movida para a cauda (logo acima de `WORKING`),
+    /// de modo que prévias, pensamentos e ferramentas ao vivo apareçam sempre acima dela.
+    fn trailing_active_tasks(&self) -> Option<(&str, &[conversation::Task])> {
+        match self.conversation.items.last() {
+            Some(Item::Tasks { id, tasks }) if conversation::has_open_tasks(tasks) => Some((id.as_str(), tasks.as_slice())),
+            _ => None,
+        }
+    }
+
+    /// Prefixo de `conversation.items` que corresponde 1-a-1 às linhas antes da cauda (exclui o `Item::Tasks` aberto movido).
+    fn prefix_items(&self) -> &[Item] {
+        let len = self.conversation.items.len() - usize::from(self.trailing_active_tasks().is_some());
+        &self.conversation.items[..len]
+    }
+
+    /// Só as linhas do fim (pensamento, ferramenta e prévia ao vivo, tarefas abertas, trabalhando, agentes fixos)
+    /// mudaram: os eventos são os mesmos, e os itens, o texto preparado e as assinaturas da última reconstrução continuam valendo.
     fn sync_tail_rows(&mut self, cx: &mut Context<Self>) {
+        let prefix_items = self.prefix_items().len();
         // Lista zerada (troca de sessão, reset) ainda sem os itens: só a reconstrução inteira sabe as linhas.
-        let full = self.row_ids.len() < self.conversation.items.len();
+        let full = self.row_ids.len() < prefix_items;
         if full { self.sync_rows(cx) } else { self.sync_row_ids(None, cx) }
     }
 
     /// Reconstrói somente o sufixo invalidado; as linhas anteriores conservam vetores e caches.
     fn sync_row_ids(&mut self, rebuilt: Option<conversation::incremental::Delta>, cx: &mut Context<Self>) {
-        let items = self.conversation.items.len();
-        let from = rebuilt.map_or(items, |delta| delta.from).min(self.row_ids.len());
+        let items = self.prefix_items().len();
+        let from = rebuilt.map_or(items, |delta| delta.from).min(items).min(self.row_ids.len());
         let stable = rebuilt.map_or(self.chat.events.len(), |delta| delta.stable_events);
         let opening = self.opening_row_shown();
         self.idle_tick(cx);
         let local_send = self.local_send_shown();
         let queue = self.chat.queue_panel();
         let events = &self.chat.events;
-        let (mut ids, mut signatures): (Vec<String>, Vec<String>) = self.conversation.items[from..].iter().enumerate().map(|(n, item)| {
+        let prefix = &self.conversation.items[..items];
+        let (mut ids, mut signatures): (Vec<String>, Vec<String>) = prefix[from..].iter().enumerate().map(|(n, item)| {
             let id = item.id(events);
             let day = matches!(item, Item::Event(_)) && self.orq_days.contains(&id);
             let signature = if day { format!("day{}", signature(item, events)) } else { signature(item, events) };
-            let signature = if after_card(&self.conversation.items, events, from + n) { format!("card{signature}") } else { signature };
+            let signature = if after_card(prefix, events, from + n) { format!("card{signature}") } else { signature };
             // Entrar ou sair do painel muda a altura da linha sem mudar o evento. A enviada com a sessão parada e a que é
             // destino de uma viagem ficam na conversa mesmo listadas na fila.
             let signature = match self.queue_hidden(&id, &queue) {
@@ -5035,6 +5073,16 @@ impl Hangar {
         if let Some(tool) = &self.chat.live_tool { ids.push(LIVE_TOOL.into()); signatures.push(format!("{}{}", tool.name, tool.input)); }
         if !self.visible_preview.text.is_empty() { ids.push(PREVIEW.into()); signatures.push(String::new()); }
         if opening { ids.push(landing::OPENING.into()); signatures.push(String::new()); }
+        if let Some((id, tasks)) = self.trailing_active_tasks() {
+            ids.push(ACTIVE_TASKS.into());
+            signatures.push(format!("{id}:{tasks:?}"));
+        }
+        if appearance::get().task_list {
+            for list in &self.plugin_tasks {
+                ids.push(format!("{PLUGIN_TASKS}{}", list.id));
+                signatures.push(format!("{list:?}"));
+            }
+        }
         if self.working_row_shown() { ids.push(WORKING.into()); signatures.push(String::new()); }
         for agent in self.conversation.running_agents().filter(|agent| self.subagent_pin_running(agent)) {
             ids.push(format!("{PINNED}{}", events[agent.call].id));
@@ -5065,7 +5113,7 @@ impl Hangar {
                 for key in assets.prepared { self.prepared.remove(&key); }
                 for id in assets.parts { self.tree_parts.remove(&id); old_parts.insert(id); }
             }
-            for item in &self.conversation.items[from..] {
+            for item in &self.conversation.items[from..items] {
                 if let Item::Event(i) = item {
                     self.prepared.insert(events[*i].id.clone(), prepare_message(&events[*i], &self.cites.dead));
                 }
@@ -5395,10 +5443,21 @@ impl Hangar {
             return div().id(SharedString::from(id)).into_any_element();
         }
         self.tree_motion = false;
-        let inner = match (id.as_str(), self.conversation.items.get(index).cloned()) {
+        let inner = match (id.as_str(), self.prefix_items().get(index).cloned()) {
             (PREVIEW, _) => self.render_message(index, &id, cx),
             (LIVE_THINKING, _) => self.render_live_thinking(cx),
             (LIVE_TOOL, _) => self.render_live_tool(),
+            (ACTIVE_TASKS, _) => match self.trailing_active_tasks().map(|(task_id, tasks)| (task_id.to_owned(), tasks.to_vec())) {
+                Some((task_id, tasks)) => self.render_tasks(&task_id, &tasks, window, cx),
+                None => div().into_any_element(),
+            },
+            (plg, _) if plg.starts_with(PLUGIN_TASKS) => {
+                let list_id = &plg[PLUGIN_TASKS.len()..];
+                match self.plugin_tasks.iter().find(|list| list.id == list_id).cloned() {
+                    Some(list) => self.render_plugin_tasks(&list, window, cx),
+                    None => div().into_any_element(),
+                }
+            }
             (WORKING, _) => self.render_working(cx),
             (landing::OPENING, _) => self.render_opening_bubble(cx),
             (send_flight::LOCAL_SEND, _) => self.render_local_send(cx),
@@ -5424,8 +5483,8 @@ impl Hangar {
         };
         if self.tree_motion { motion::request_frame(window, cx); }
         // A linha de aviso tem o ritmo das linhas de ferramenta, não o de uma mensagem.
-        let message = id == PREVIEW || id == landing::OPENING || id == send_flight::LOCAL_SEND || notice.is_none() && matches!(self.conversation.items.get(index), Some(Item::Event(_)));
-        let card_gap = after_card(&self.conversation.items, &self.chat.events, index);
+        let message = id == PREVIEW || id == landing::OPENING || id == send_flight::LOCAL_SEND || notice.is_none() && matches!(self.prefix_items().get(index), Some(Item::Event(_)));
+        let card_gap = after_card(self.prefix_items(), &self.chat.events, index);
         // Conversa nova (pele Terminal): o trilho que liga os passos, interrompido em volta do ponto de cada linha.
         let rail = self.rail_dot(index).map(|dot| Rail {
             top: index > 0 && self.rail_dot(index - 1).is_some(),
@@ -5466,7 +5525,8 @@ impl Hangar {
     fn rail_dot(&self, index: usize) -> Option<Option<f32>> {
         if !appearance::conversation_beta() || appearance::get().tool_look != appearance::ToolLook::Terminal { return None; }
         let id = self.row_ids.get(index)?;
-        if id.starts_with("queued-") || id.starts_with(PINNED) || [PREVIEW, LIVE_THINKING, LIVE_TOOL, WORKING, landing::OPENING, send_flight::LOCAL_SEND].contains(&id.as_str()) {
+        if id.starts_with("queued-") || id.starts_with(PINNED) || id.starts_with(PLUGIN_TASKS)
+            || [PREVIEW, LIVE_THINKING, LIVE_TOOL, ACTIVE_TASKS, WORKING, landing::OPENING, send_flight::LOCAL_SEND].contains(&id.as_str()) {
             return None;
         }
         // Medido dentro da coluna, sem o respiro da linha: o meio da linha de 19 px do cabeçalho.
@@ -9365,7 +9425,8 @@ impl Hangar {
         let active = crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref()).filter(|id| Some(id.as_str()) != gone);
         let pane = active.as_deref()
             .and_then(|id| self.plugin_panes.iter().find(|p| p["id"].as_str() == Some(id)).map(|p| (id, &p["tree"])));
-        let places: Vec<(&str, &Value)> = std::iter::once((crate::plugin_ui::BAND_SITE, &self.plugin_band)).chain(pane).collect();
+        let band = crate::plugin_ui::visible_band(&self.plugin_band, appearance::get().task_list);
+        let places: Vec<(&str, &Value)> = band.as_ref().map(|tree| (crate::plugin_ui::BAND_SITE, tree)).into_iter().chain(pane).collect();
         crate::plugin_ui::keep_hovered(&mut self.plugin_hovered, &places);
     }
 
@@ -9385,8 +9446,9 @@ impl Hangar {
     /// fica pendente (um redesenho atrasado não apaga o que se digita) e entra quando o campo perde o foco; logo depois
     /// do envio, entra mesmo com foco.
     fn sync_plugin_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let band = crate::plugin_ui::visible_band(&self.plugin_band, appearance::get().task_list);
         let wanted: Vec<(String, String, crate::plugin_ui::FieldSpec)> =
-            std::iter::once((crate::plugin_ui::BAND_SITE.to_owned(), &self.plugin_band))
+            band.as_ref().map(|tree| (crate::plugin_ui::BAND_SITE.to_owned(), tree)).into_iter()
                 .chain(self.plugin_panes.iter().map(|p| (p["id"].as_str().unwrap_or("").to_owned(), &p["tree"])))
                 .flat_map(|(site, tree)| crate::plugin_ui::fields(tree).into_iter()
                     .map(move |f| (crate::plugin_ui::field_id(&site, &f.control), site.clone(), f)))
@@ -9764,7 +9826,8 @@ impl Hangar {
         };
         let children = self.render_linked_children(window, cx).map(|el| in_column(el).into_any_element());
         // Sem espaço, a faixa rola por dentro e fica com uma linha à vista, em vez de sumir.
-        let band = readable.then(|| crate::plugin_ui::band(&self.plugin_band, &self.plugin_view(cx), height)).flatten()
+        let promote_tasks = appearance::get().task_list;
+        let band = readable.then(|| crate::plugin_ui::band(&self.plugin_band, &self.plugin_view(cx), height, promote_tasks)).flatten()
             .map(|band| in_column_with(band, true).min_h(px(BAND_MIN_HEIGHT)).into_any_element());
         let back = docked.then(|| self.render_question_docked(cx));
         space.into_iter().chain(back).chain(children).chain(band).collect()

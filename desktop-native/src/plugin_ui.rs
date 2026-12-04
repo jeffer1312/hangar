@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{button::Button, input::{Input, InputEvent, InputState}, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use serde_json::{json, Value};
-use crate::theme;
+use crate::{conversation::{Task, TaskStatus}, theme};
 
 mod btw;
 pub mod presentation;
@@ -18,6 +18,170 @@ pub mod presentation;
 pub const CELL_W: f32 = 7.2;
 const CELL_H: f32 = 17.;
 const TEXT_PX: f32 = 12.;
+
+/// Prefixo da `key` de um nó oculto (`display="none"`) que carrega o contrato genérico de tarefas
+/// de qualquer mod para o cartão nativo de passos do Hangar.
+pub const TASKS_META_PREFIX: &str = "hangar:tasks:v1:";
+
+/// Lista de tarefas publicada por um mod via contrato genérico `hangar:tasks:v1:`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginTaskList {
+    pub id: String,
+    pub title: String,
+    pub status: Option<String>,
+    pub note: Option<String>,
+    pub tasks: Vec<Task>,
+}
+
+impl PluginTaskList {
+    pub fn is_error(&self) -> bool {
+        matches!(self.status.as_deref(), Some("error" | "failed"))
+    }
+
+    pub fn is_alert(&self) -> bool {
+        matches!(self.status.as_deref(), Some("error" | "failed" | "waiting"))
+    }
+}
+
+fn parse_task_status(raw: Option<&str>) -> TaskStatus {
+    match raw {
+        Some("in_progress" | "active" | "running") => TaskStatus::InProgress,
+        Some("completed" | "done") => TaskStatus::Completed,
+        Some("skipped") => TaskStatus::Skipped,
+        Some("failed" | "error") => TaskStatus::Failed,
+        _ => TaskStatus::Pending,
+    }
+}
+
+fn unique_key(base: String, used: &mut HashSet<String>) -> String {
+    if used.insert(base.clone()) { return base; }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}-{suffix}");
+        if used.insert(candidate.clone()) { return candidate; }
+        suffix += 1;
+    }
+}
+
+fn parse_task_list(value: &Value, fallback_idx: &mut usize) -> Option<PluginTaskList> {
+    let steps = value.get("steps")?.as_array()?;
+    let mut tasks = Vec::with_capacity(steps.len());
+    let mut used_keys = HashSet::with_capacity(steps.len());
+    for (idx, step) in steps.iter().enumerate() {
+        let Some(title) = step.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let raw_key = step.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
+            .map(str::to_owned).unwrap_or_else(|| idx.to_string());
+        let key = unique_key(raw_key, &mut used_keys);
+        let active_form = step.get("active_form").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        let description = step.get("description").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+            .or_else(|| step.get("group").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or("").to_owned();
+        tasks.push(Task {
+            key,
+            subject: title.to_owned(),
+            description,
+            active_form,
+            status: parse_task_status(step.get("status").and_then(Value::as_str)),
+        });
+    }
+    if tasks.is_empty() { return None; }
+    let id = value.get("id").and_then(Value::as_str).filter(|s| !s.is_empty())
+        .map(str::to_owned).unwrap_or_else(|| {
+            let n = *fallback_idx;
+            *fallback_idx += 1;
+            format!("list-{n}")
+        });
+    let title = value.get("title").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+    let status = value.get("status").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let note = value.get("note").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(PluginTaskList { id, title, status, note, tasks })
+}
+
+enum MarkerParse {
+    None,
+    Empty,
+    Lists(Vec<PluginTaskList>),
+}
+
+fn parse_tasks_marker(node: &Value, fallback_idx: &mut usize) -> MarkerParse {
+    if node["type"] != "Box" || node["props"]["display"] != "none" { return MarkerParse::None; }
+    let Some(raw) = node["props"]["key"].as_str().and_then(|k| k.strip_prefix(TASKS_META_PREFIX)) else {
+        return MarkerParse::None;
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else { return MarkerParse::None; };
+    if let Some(arr) = parsed.get("lists").and_then(Value::as_array) {
+        let lists: Vec<PluginTaskList> = arr.iter().filter_map(|item| parse_task_list(item, fallback_idx)).collect();
+        return if lists.is_empty() { MarkerParse::Empty } else { MarkerParse::Lists(lists) };
+    }
+    match parse_task_list(&parsed, fallback_idx) {
+        Some(list) => MarkerParse::Lists(vec![list]),
+        None => MarkerParse::None,
+    }
+}
+
+fn has_direct_task_lists(node: &Value) -> bool {
+    if node["type"] != "Box" { return false; }
+    let mut dummy = 0usize;
+    children(node).iter().any(|child| matches!(parse_tasks_marker(child, &mut dummy), MarkerParse::Lists(_)))
+}
+
+/// Extrai listas de tarefas declaradas por qualquer mod via `<Box key="hangar:tasks:v1:<json>" display="none" />`.
+pub fn extract_task_lists(tree: &Value) -> Vec<PluginTaskList> {
+    fn walk(node: &Value, out: &mut Vec<PluginTaskList>, used: &mut HashSet<String>, fallback_idx: &mut usize) {
+        if !node.is_object() { return; }
+        if let MarkerParse::Lists(lists) = parse_tasks_marker(node, fallback_idx) {
+            for mut list in lists {
+                list.id = unique_key(list.id, used);
+                out.push(list);
+            }
+            return;
+        }
+        for child in children(node) { walk(child, out, used, fallback_idx); }
+    }
+    let mut out = Vec::new();
+    let mut used = HashSet::new();
+    let mut fallback_idx = 0usize;
+    walk(tree, &mut out, &mut used, &mut fallback_idx);
+    out
+}
+
+/// Remove da faixa os blocos cujo conteúdo foi promovido ao cartão nativo de passos.
+/// Se o bloco tiver apenas o marcador válido (ou se toda a faixa só tiver blocos promovidos), devolve `None`.
+pub fn strip_task_hosts(tree: &Value) -> Option<Value> {
+    fn strip_node(node: &Value) -> Option<Value> {
+        match node {
+            Value::String(_) | Value::Number(_) => Some(node.clone()),
+            Value::Object(obj) => {
+                if obj.get("type").and_then(Value::as_str) == Some("engine") { return None; }
+                let mut dummy = 0usize;
+                if !matches!(parse_tasks_marker(node, &mut dummy), MarkerParse::None) || has_direct_task_lists(node) {
+                    return None;
+                }
+                if obj.get("type").and_then(Value::as_str) == Some("Box") {
+                    let kids = children(node);
+                    if !kids.is_empty() {
+                        let kept: Vec<Value> = kids.iter().filter_map(strip_node).collect();
+                        if kept.is_empty() { return None; }
+                        let mut next = obj.clone();
+                        next.insert("children".into(), Value::Array(kept));
+                        return Some(Value::Object(next));
+                    }
+                }
+                Some(node.clone())
+            }
+            _ => None,
+        }
+    }
+    if is_empty(tree) { return None; }
+    strip_node(tree)
+}
+
+/// A árvore da faixa efetivamente desenhada (com ou sem supressão dos blocos promovidos a cartão de passos).
+pub fn visible_band(tree: &Value, promote_tasks: bool) -> Option<Value> {
+    if promote_tasks { strip_task_hosts(tree) } else if is_empty(tree) { None } else { Some(tree.clone()) }
+}
 
 /// Faixa sem nada para mostrar: ninguém desenhou, ou só o marcador do próprio engine.
 pub fn is_empty(tree: &Value) -> bool { !tree.is_object() || tree["type"] == "engine" }
@@ -512,15 +676,15 @@ pub fn tab_scroll_target(seen: Option<&str>, ids: &[String], active: Option<&str
 }
 
 fn frame() -> Div {
-    div().px(px(10.)).py(px(6.)).rounded(px(8.)).bg(theme::inset())
-        .font_family(theme::MONO).text_size(px(TEXT_PX)).line_height(px(CELL_H)).text_color(theme::text())
+    div().px(px(12.)).py(px(8.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed())
+        .font_family(theme::SANS).text_size(px(12.5)).line_height(px(18.)).text_color(theme::text())
 }
 
-pub fn band(tree: &Value, view: &View, max_height: f32) -> Option<AnyElement> {
-    if is_empty(tree) { return None; }
+pub fn band(tree: &Value, view: &View, max_height: f32, promote_tasks: bool) -> Option<AnyElement> {
+    let cleaned = visible_band(tree, promote_tasks)?;
     let c = Ctx { site: BAND_SITE, view, place: view.columns, links: Default::default() };
     Some(frame().id("plg-band").w_full().mb(px(4.)).min_h_0().flex_shrink(1.).max_h(px(max_height)).overflow_x_hidden().overflow_y_scroll()
-        .child(node(tree, &c, &Spot::root())).into_any_element())
+        .child(node(&cleaned, &c, &Spot::root())).into_any_element())
 }
 
 /// Minimizar é uma preferência visual do app; o painel continua aberto no mod.
@@ -601,6 +765,10 @@ fn plain(v: &Value) -> String {
     children(v).iter().map(|c| match c { Value::String(s) => s.clone(), Value::Number(n) => n.to_string(), _ => String::new() }).collect()
 }
 
+fn chrome_chevron(open: bool, tint: Hsla) -> AnyElement {
+    Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(12.)).text_color(tint).into_any_element()
+}
+
 fn is_settings_button(v: &Value) -> bool {
     if v["type"] != "Button" { return false; }
     let label = v["props"]["label"].as_str().map(str::to_owned).unwrap_or_else(|| plain(v));
@@ -673,23 +841,50 @@ fn element(v: &Value, c: &Ctx, at: &Spot) -> AnyElement {
             if c.site == BAND_SITE && let Some(pane) = captured_pane(v, &label, c.view.panes, c.view.active.as_deref()) {
                 let site = pane["id"].as_str().unwrap().to_owned();
                 let expanded = c.view.expanded && c.view.active.as_deref() == Some(site.as_str());
-                let label = format!("{}{}", if expanded { '▾' } else { '▸' }, &label['▸'.len_utf8()..]);
+                let title = label['▸'.len_utf8()..].trim().to_owned();
+                let tip = label.clone();
                 let toggle = c.view.toggle.clone();
+                let chevron = chrome_chevron(expanded, if expanded { theme::accent_text() } else { theme::muted() });
                 return div().id(SharedString::from(format!("plg-open-{site}"))).flex_shrink_0().cursor_pointer()
                     .focusable().tab_stop(true).role(Role::Button)
-                    .hover(|el| el.text_color(theme::accent_text()).underline())
-                    .focus_visible(|el| el.text_color(theme::accent_text()).underline())
+                    .flex().items_center().gap(px(4.)).h(px(24.)).px(px(8.)).rounded(px(6.)).border_1()
+                    .font_family(theme::SANS).text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM)
+                    .when(expanded, |el| el.bg(theme::accent_dim()).border_color(theme::accent().alpha(0.45)).text_color(theme::accent_text()))
+                    .when(!expanded, |el| el.bg(theme::raised()).border_color(theme::border()).text_color(theme::text()))
+                    .hover(|el| el.bg(theme::hover()).border_color(theme::accent()))
+                    .focus_visible(|el| el.border_color(theme::accent()))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(move |_, window, cx| toggle(&site, window, cx))
-                    .child(label).into_any_element();
+                    .child(chevron).child(title).into_any_element();
             }
             let settings = is_settings_button(v);
-            let plain = p["plain"] == true && !settings;
-            let content = if settings { Icon::new(IconName::Settings).size(px(15.)).into_any_element() }
-                else { div().child(label.clone()).into_any_element() };
-            let base = div().flex_shrink_0().font_family(theme::SANS).text_size(px(12.)).line_height(px(18.))
-                .when(!plain, |el| el.flex().items_center().justify_center().px_2().py_1().rounded(px(6.))
+            let is_plain = p["plain"] == true && !settings;
+            let in_band = c.site == BAND_SITE;
+            let chevron_label = label.strip_prefix('▸').map(|s| (false, s.trim().to_owned()))
+                .or_else(|| label.strip_prefix('▾').map(|s| (true, s.trim().to_owned())));
+            let has_explicit_color = color(&p["color"]).is_some() || color(&p["backgroundColor"]).is_some();
+            let ghost_plain = is_plain && (!in_band || p["dimColor"] == true);
+            let pill_plain = is_plain && !ghost_plain;
+            let content = if settings {
+                Icon::new(IconName::Settings).size(px(14.)).text_color(theme::muted()).into_any_element()
+            } else if let Some((open, text_part)) = chevron_label.filter(|(_, s)| !s.is_empty()) {
+                div().flex().items_center().gap(px(4.))
+                    .child(chrome_chevron(open, color(&p["color"]).unwrap_or_else(theme::muted)))
+                    .child(text_part).into_any_element()
+            } else {
+                div().child(label.clone()).into_any_element()
+            };
+            let base = div().flex_shrink_0().font_family(theme::SANS).text_size(px(12.)).line_height(px(16.))
+                .flex().items_center().justify_center()
+                .when(settings, |el| el.h(px(24.)).px(px(6.)).rounded(px(6.)).border_1().border_color(theme::border()).bg(theme::raised()))
+                .when(!is_plain && !settings, |el| el.h(px(26.)).px(px(10.)).rounded(px(7.)).font_weight(FontWeight::MEDIUM)
                     .border_1().border_color(theme::border()).bg(theme::raised()))
-                .when(p["dimColor"] == true, |el| el.opacity(0.6))
+                .when(pill_plain && !has_explicit_color, |el| el.h(px(24.)).px(px(8.)).rounded(px(6.)).font_weight(FontWeight::MEDIUM)
+                    .border_1().border_color(theme::border()).bg(theme::raised()))
+                .when(pill_plain && has_explicit_color, |el| el.h(px(24.)).px(px(8.)).rounded(px(6.)).font_weight(FontWeight::MEDIUM)
+                    .border_1().border_color(theme::border().alpha(0.6)).bg(theme::raised().alpha(0.6)))
+                .when(ghost_plain, |el| el.h(px(24.)).px(px(6.)).rounded(px(6.)))
+                .when(p["dimColor"] == true, |el| el.opacity(0.65))
                 .when(p["variant"] == "primary", |el| el.bg(theme::accent()).text_color(theme::on_accent()).border_color(theme::accent()))
                 // Estilo do rótulo como no web, das props ou do `hover` do escopo; o fundo vence o da pílula.
                 .when_some(color(&p["color"]), |el, fg| el.text_color(fg))
@@ -698,11 +893,21 @@ fn element(v: &Value, c: &Ctx, at: &Spot) -> AnyElement {
                 .when(p["italic"] == true, |el| el.italic())
                 .when(p["underline"] == true, |el| el.underline())
                 .when(p["strikethrough"] == true, |el| el.line_through());
+            let is_primary = p["variant"] == "primary";
+            let has_explicit_bg = color(&p["backgroundColor"]).is_some();
             match (button_control(v), c.view.press.clone()) {
                 (Some(button), Some(press)) => {
                     let site = c.site.to_owned();
                     base.id(SharedString::from(format!("plg-{site}-{}-{}", button.plugin, button.key))).cursor_pointer()
-                        .hover(move |el| if plain { el.text_color(theme::accent_text()).underline() } else { el.border_color(theme::accent()) })
+                        .hover(move |el| if ghost_plain {
+                            el.bg(theme::hover()).text_color(theme::text())
+                        } else if is_primary {
+                            el.opacity(0.9).border_color(theme::accent_text())
+                        } else if has_explicit_bg {
+                            el.opacity(0.9).border_color(theme::accent())
+                        } else {
+                            el.bg(theme::hover()).border_color(theme::accent())
+                        })
                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
                         .on_click(move |_, window, cx| press(&site, &button, window, cx))
                         .child(content).into_any_element()
@@ -792,8 +997,9 @@ fn box_background(p: &Value, place: Hsla) -> Option<Hsla> {
 fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if p["display"] == "none" { return div().into_any_element(); }
     let kids = children(v);
+    let has_raster = raster_row(v).is_some();
     let mut el = div().flex().min_w_0()
-        .when(raster_row(v).is_some(), |el| el.font_family(theme::MONO).text_size(px(TEXT_PX)).line_height(px(CELL_H)));
+        .when(has_raster, |el| el.font_family(theme::MONO).text_size(px(TEXT_PX)).line_height(px(CELL_H)));
     el = match p["flexDirection"].as_str() {
         Some("column") => el.flex_col(),
         Some("column-reverse") => el.flex_col_reverse(),
@@ -808,10 +1014,12 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
         Some("flex-end") => el.justify_end(),
         _ => el,
     };
+    let row_dir = matches!(p["flexDirection"].as_str(), None | Some("row" | "row-reverse"));
     el = match p["alignItems"].as_str() {
         Some("center") => el.items_center(),
         Some("flex-end") => el.items_end(),
         Some("flex-start") => el.items_start(),
+        _ if c.site == BAND_SITE && row_dir && !has_raster => el.items_center(),
         _ => el,
     };
     if let Some(g) = p["flexGrow"].as_f64() { el = el.flex_grow(g as f32); }
@@ -1073,6 +1281,121 @@ fn unmark(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extract_task_lists_and_strip_hosts_preserve_sibling_mods_and_invalid_fallbacks() {
+        let payload = json!({
+            "lists": [{
+                "id": "work",
+                "title": "Revisão",
+                "status": "in_progress",
+                "note": "aguardando build",
+                "steps": [
+                    { "id": "s1", "title": "Ler diff", "status": "completed", "group": "Preparo" },
+                    { "id": "s2", "title": "Rodar testes", "status": "in_progress" },
+                    { "id": "s3", "title": "Abrir PR", "status": "pending" }
+                ]
+            }]
+        });
+        let tasks_host = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::TASKS_META_PREFIX, payload), "display": "none" } },
+                { "type": "Text", "children": ["fallback terminal"] }
+            ]
+        });
+        let sibling = json!({
+            "type": "Box",
+            "props": { "flexDirection": "row" },
+            "children": [{ "type": "Button", "props": { "plain": true, "label": "Configuração" } }]
+        });
+        let combined = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [tasks_host.clone(), sibling.clone()]
+        });
+
+        let extracted = super::extract_task_lists(&combined);
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(extracted[0].id, "work");
+        assert_eq!(extracted[0].title, "Revisão");
+        assert_eq!(extracted[0].note.as_deref(), Some("aguardando build"));
+        assert_eq!(extracted[0].tasks.len(), 3);
+        assert_eq!(extracted[0].tasks[0].description, "Preparo");
+        assert_eq!(extracted[0].tasks[0].status, crate::conversation::TaskStatus::Completed);
+        assert_eq!(extracted[0].tasks[1].status, crate::conversation::TaskStatus::InProgress);
+        assert_eq!(extracted[0].tasks[2].status, crate::conversation::TaskStatus::Pending);
+
+        // Quando há outro mod na faixa, só o bloco de tarefas sai; o irmão permanece intacto.
+        let stripped = super::strip_task_hosts(&combined).expect("irmão deve permanecer na faixa");
+        assert_eq!(stripped["children"], json!([sibling]));
+
+        // Quando só há o bloco de tarefas, a faixa inteira fica vazia (sem caixa vazia acima do prompt).
+        assert!(super::strip_task_hosts(&tasks_host).is_none());
+
+        // Marcador com JSON inválido não extrai nem suprime o fallback visual do mod.
+        let invalid = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}not-json", super::TASKS_META_PREFIX), "display": "none" } },
+                { "type": "Text", "children": ["fallback intacto"] }
+            ]
+        });
+        assert!(super::extract_task_lists(&invalid).is_empty());
+        assert_eq!(super::strip_task_hosts(&invalid), Some(invalid));
+
+        // Filhos String e Number diretos dentro de Box continuam preservados na faixa.
+        let direct_text_box = json!({
+            "type": "Box",
+            "props": { "flexDirection": "row" },
+            "children": ["Build ", 42]
+        });
+        assert_eq!(super::strip_task_hosts(&direct_text_box), Some(direct_text_box));
+
+        // Marcador válido com lista vazia não deixa moldura vazia na faixa.
+        let empty_lists = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                { "type": "Box", "props": { "key": format!("{}{}", super::TASKS_META_PREFIX, json!({"lists": []})), "display": "none" } }
+            ]
+        });
+        assert!(super::extract_task_lists(&empty_lists).is_empty());
+        assert!(super::strip_task_hosts(&empty_lists).is_none());
+
+        // IDs ausentes ou repetidos entre mods e entre passos são desambiguados.
+        let dup_mods = json!({
+            "type": "Box",
+            "props": { "flexDirection": "column" },
+            "children": [
+                {
+                    "type": "Box",
+                    "props": { "key": format!("{}{}", super::TASKS_META_PREFIX, json!({
+                        "lists": [
+                            { "title": "A", "steps": [{ "id": "x", "title": "Um", "status": "pending" }, { "id": "x", "title": "Dois", "status": "in_progress" }] },
+                            { "id": "shared", "title": "B", "steps": [{ "title": "Três", "status": "completed" }] }
+                        ]
+                    })), "display": "none" }
+                },
+                {
+                    "type": "Box",
+                    "props": { "key": format!("{}{}", super::TASKS_META_PREFIX, json!({
+                        "lists": [
+                            { "title": "C", "steps": [{ "title": "Quatro", "status": "pending" }] },
+                            { "id": "shared", "title": "D", "steps": [{ "title": "Cinco", "status": "pending" }] }
+                        ]
+                    })), "display": "none" }
+                }
+            ]
+        });
+        let lists = super::extract_task_lists(&dup_mods);
+        let ids: Vec<&str> = lists.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, vec!["list-0", "shared", "list-1", "shared-2"]);
+        let step_keys: Vec<&str> = lists[0].tasks.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(step_keys, vec!["x", "x-2"]);
+    }
+
     #[test]
     fn project_launcher_uses_its_pane_namespace_and_keeps_the_active_tab() {
         let launcher = serde_json::json!({"type": "Button", "props": {"plain": true, "key": "project-open"},
