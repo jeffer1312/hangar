@@ -25,7 +25,7 @@ use std::{
     os::fd::AsRawFd,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
     thread_local,
@@ -115,6 +115,8 @@ enum ManagerHandoverState {
     InProgress {
         last_activity: Instant,
         active_incr: usize,
+        manager_window: Window,
+        generation: u64,
     },
     Finished,
 }
@@ -146,6 +148,7 @@ struct Inner {
     handover_state: Mutex<ManagerHandoverState>,
     handover_cv: Condvar,
 
+    generation: AtomicU64,
     active_incr: AtomicUsize,
     serve_stopped: AtomicBool,
 }
@@ -210,6 +213,8 @@ struct IncrTransfer {
     offset: usize,
     chunk_size: usize,
     last_progress: Instant,
+    for_handover: bool,
+    generation: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -243,6 +248,7 @@ impl Inner {
             secondary: Selection::default(),
             handover_state: Mutex::new(ManagerHandoverState::Idle),
             handover_cv: Condvar::new(),
+            generation: AtomicU64::new(0),
             active_incr: AtomicUsize::new(0),
             serve_stopped: AtomicBool::new(false),
         })
@@ -272,6 +278,9 @@ impl Inner {
         self.server.conn.flush().map_err(into_unknown)?;
 
         // Just setting the data, and the `serve_requests` will take care of the rest.
+        if matches!(selection, ClipboardKind::Clipboard) {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
         let selection = self.selection_of(selection);
         let mut data_guard = selection.data.write();
         *data_guard = Some(data);
@@ -701,6 +710,8 @@ impl Inner {
     fn handle_selection_request(
         &self,
         event: SelectionRequestEvent,
+        for_handover: bool,
+        generation: u64,
         incr_transfers: &mut HashMap<(Window, Atom), IncrTransfer>,
     ) -> Result<bool> {
         let selection = match self.kind_of(event.selection) {
@@ -755,13 +766,14 @@ impl Inner {
             if let Some(data_list) = &*data {
                 success = match data_list.iter().find(|d| d.format == event.target) {
                     Some(data) => {
-                        let max_chunk = self
+                        let max_request = self
                             .server
                             .conn
                             .maximum_request_bytes()
                             .saturating_sub(256)
-                            .clamp(1, 256 * 1024);
-                        if data.bytes.len() > max_chunk {
+                            .max(1);
+                        if data.bytes.len() > max_request {
+                            let chunk_size = max_request.min(256 * 1024);
                             let now = Instant::now();
                             incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
                             let size = data.bytes.len().min(u32::MAX as usize) as u32;
@@ -790,8 +802,10 @@ impl Inner {
                                         target: event.target,
                                         bytes: data.bytes.clone(),
                                         offset: 0,
-                                        chunk_size: max_chunk,
+                                        chunk_size,
                                         last_progress: now,
+                                        for_handover,
+                                        generation,
                                     },
                                 );
                                 started_incr = true;
@@ -876,6 +890,18 @@ impl Inner {
             return Ok(());
         }
 
+        let manager_window = self
+            .server
+            .conn
+            .get_selection_owner(self.atoms.CLIPBOARD_MANAGER)
+            .map_err(into_unknown)?
+            .reply()
+            .map_err(into_unknown)?
+            .owner;
+        if manager_window == NONE {
+            return Ok(());
+        }
+
         // It's important that we lock the state before sending the request
         // because we don't want the request server thread to lock the state
         // after the request but before we can lock it here.
@@ -895,9 +921,12 @@ impl Inner {
         self.server.conn.flush().map_err(into_unknown)?;
 
         let started = Instant::now();
+        let generation = self.generation.load(Ordering::Acquire);
         *handover_state = ManagerHandoverState::InProgress {
             last_activity: started,
             active_incr: self.active_incr.load(Ordering::Acquire),
+            manager_window,
+            generation,
         };
 
         // Mantém o handover vivo enquanto blocos INCR avançam; encerra apenas por inatividade do destinatário.
@@ -907,6 +936,7 @@ impl Inner {
                 ManagerHandoverState::InProgress {
                     last_activity,
                     active_incr,
+                    ..
                 } => {
                     let idle_limit = if active_incr > 0 {
                         HANDOVER_IDLE_TIMEOUT
@@ -990,21 +1020,44 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
     let mut notified = false;
     let mut incr_transfers: HashMap<(Window, Atom), IncrTransfer> = HashMap::new();
 
-    loop {
-        let Some(event) = next_server_event(&context.server.conn, &incr_transfers)? else {
-            let now = Instant::now();
-            incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
-            context.active_incr.store(incr_transfers.len(), Ordering::Release);
+    let prune_expired = |incr_transfers: &mut HashMap<(Window, Atom), IncrTransfer>,
+                         written: bool,
+                         notified: bool| {
+        if incr_transfers.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let before = incr_transfers.len();
+        incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
+        if incr_transfers.len() != before {
             let mut handover_state = context.handover_state.lock();
-            if let ManagerHandoverState::InProgress { active_incr, .. } = &mut *handover_state {
-                *active_incr = incr_transfers.len();
-                if written && notified && incr_transfers.is_empty() {
+            if let ManagerHandoverState::InProgress {
+                active_incr,
+                generation,
+                ..
+            } = &mut *handover_state
+            {
+                let handover_active = incr_transfers
+                    .values()
+                    .filter(|t| t.for_handover && t.generation == *generation)
+                    .count();
+                context.active_incr.store(handover_active, Ordering::Release);
+                *active_incr = handover_active;
+                if written && notified && handover_active == 0 {
                     handover_finished(&context, handover_state);
                 } else {
                     drop(handover_state);
                     context.handover_cv.notify_all();
                 }
+            } else {
+                context.active_incr.store(0, Ordering::Release);
             }
+        }
+    };
+
+    loop {
+        let Some(event) = next_server_event(&context.server.conn, &incr_transfers)? else {
+            prune_expired(&mut incr_transfers, written, notified);
             continue;
         };
         match event {
@@ -1039,41 +1092,66 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     context.atom_name(event.selection),
                     context.atom_name(event.target),
                 );
+                let current_gen = context.generation.load(Ordering::Acquire);
+                let is_handover_request = {
+                    let handover_state = context.handover_state.lock();
+                    matches!(
+                        *handover_state,
+                        ManagerHandoverState::InProgress {
+                            manager_window,
+                            generation,
+                            ..
+                        } if event.requestor == manager_window && current_gen == generation
+                    )
+                };
                 // Someone is requesting the clipboard content from us.
-                let started_incr = match context.handle_selection_request(event, &mut incr_transfers) {
+                let started_incr = match context.handle_selection_request(
+                    event,
+                    is_handover_request,
+                    current_gen,
+                    &mut incr_transfers,
+                ) {
                     Ok(started_incr) => started_incr,
                     Err(err) => {
                         log::warn!("X11 clipboard selection request failed: {err}");
+                        prune_expired(&mut incr_transfers, written, notified);
                         continue;
                     }
                 };
-                context.active_incr.store(incr_transfers.len(), Ordering::Release);
 
-                // if we are in the progress of saving to the clipboard manager
-                // make sure we save that we have finished writing
-                let mut handover_state = context.handover_state.lock();
-                if let ManagerHandoverState::InProgress {
-                    last_activity,
-                    active_incr,
-                } = &mut *handover_state
-                {
-                    *last_activity = Instant::now();
-                    *active_incr = incr_transfers.len();
-                    if started_incr {
-                        drop(handover_state);
-                        context.handover_cv.notify_all();
-                    } else if event.target != context.atoms.TARGETS {
-                        log::trace!("The contents were written to the clipboard manager.");
-                        written = true;
-                        if notified && incr_transfers.is_empty() {
-                            handover_finished(&context, handover_state);
+                // Só pedidos do gerenciador para a geração atual renovam ou concluem o handover.
+                if is_handover_request {
+                    let mut handover_state = context.handover_state.lock();
+                    if let ManagerHandoverState::InProgress {
+                        last_activity,
+                        active_incr,
+                        generation,
+                        ..
+                    } = &mut *handover_state
+                    {
+                        let handover_active = incr_transfers
+                            .values()
+                            .filter(|t| t.for_handover && t.generation == *generation)
+                            .count();
+                        context.active_incr.store(handover_active, Ordering::Release);
+                        *last_activity = Instant::now();
+                        *active_incr = handover_active;
+                        if started_incr {
+                            drop(handover_state);
+                            context.handover_cv.notify_all();
+                        } else if event.target != context.atoms.TARGETS {
+                            log::trace!("The contents were written to the clipboard manager.");
+                            written = true;
+                            if notified && handover_active == 0 {
+                                handover_finished(&context, handover_state);
+                            } else {
+                                drop(handover_state);
+                                context.handover_cv.notify_all();
+                            }
                         } else {
                             drop(handover_state);
                             context.handover_cv.notify_all();
                         }
-                    } else {
-                        drop(handover_state);
-                        context.handover_cv.notify_all();
                     }
                 }
             }
@@ -1086,12 +1164,15 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     log::error!(
                         "Received a `SelectionNotify` from a selection other than the CLIPBOARD_MANAGER. This is unexpected in this thread."
                     );
+                    prune_expired(&mut incr_transfers, written, notified);
                     continue;
                 }
                 let mut handover_state = context.handover_state.lock();
                 if let ManagerHandoverState::InProgress {
                     last_activity,
                     active_incr,
+                    generation,
+                    ..
                 } = &mut *handover_state
                 {
                     // Note that some clipboard managers send a selection notify
@@ -1100,8 +1181,13 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     log::trace!(
                         "The clipboard manager indicated that it's done requesting the contents from us."
                     );
+                    let handover_active = incr_transfers
+                        .values()
+                        .filter(|t| t.for_handover && t.generation == *generation)
+                        .count();
+                    context.active_incr.store(handover_active, Ordering::Release);
                     *last_activity = Instant::now();
-                    *active_incr = incr_transfers.len();
+                    *active_incr = handover_active;
                     notified = true;
 
                     // One would think that we could also finish if the property
@@ -1110,7 +1196,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     // immediately get a SelectionNotify with property set to 0,
                     // but following that, we also get a valid SelectionRequest
                     // from the clipboard manager.
-                    if written && incr_transfers.is_empty() {
+                    if written && handover_active == 0 {
                         handover_finished(&context, handover_state);
                     } else {
                         drop(handover_state);
@@ -1120,6 +1206,25 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
             }
             Event::PropertyNotify(event) if event.state == Property::DELETE => {
                 let key = (event.window, event.atom);
+                let transfer_meta = incr_transfers
+                    .get(&key)
+                    .map(|t| (t.for_handover, t.generation));
+                // Publica a atividade no handover antes de enviar o bloco, evitando expirar na janela entre envio e lock.
+                if let Some((true, t_gen)) = transfer_meta {
+                    let mut handover_state = context.handover_state.lock();
+                    if let ManagerHandoverState::InProgress {
+                        last_activity,
+                        generation,
+                        ..
+                    } = &mut *handover_state
+                    {
+                        if t_gen == *generation {
+                            *last_activity = Instant::now();
+                            drop(handover_state);
+                            context.handover_cv.notify_all();
+                        }
+                    }
+                }
                 let mut completed_incr = false;
                 let mut progressed_incr = false;
                 let finished = if let Some(transfer) = incr_transfers.get_mut(&key) {
@@ -1146,7 +1251,8 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                             true
                         }
                     } else {
-                        completed_incr = context
+                        // Verifica o cookie do terminador vazio para detectar erro assíncrono (ex.: Alloc) do X11.
+                        let checked = context
                             .server
                             .conn
                             .change_property8(
@@ -1156,8 +1262,12 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                                 transfer.target,
                                 &[],
                             )
-                            .and_then(|_| context.server.conn.flush())
-                            .is_ok();
+                            .map_err(into_unknown)
+                            .and_then(|cookie| {
+                                context.server.conn.flush().map_err(into_unknown)?;
+                                cookie.check().map_err(into_unknown)
+                            });
+                        completed_incr = checked.is_ok();
                         true
                     }
                 } else {
@@ -1165,25 +1275,35 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                 };
                 if finished {
                     incr_transfers.remove(&key);
-                    context.active_incr.store(incr_transfers.len(), Ordering::Release);
                 }
-                if progressed_incr || finished {
-                    let mut handover_state = context.handover_state.lock();
-                    if let ManagerHandoverState::InProgress {
-                        last_activity,
-                        active_incr,
-                    } = &mut *handover_state
-                    {
-                        *last_activity = Instant::now();
-                        *active_incr = incr_transfers.len();
-                        if completed_incr {
-                            written = true;
-                        }
-                        if written && notified && incr_transfers.is_empty() {
-                            handover_finished(&context, handover_state);
-                        } else {
-                            drop(handover_state);
-                            context.handover_cv.notify_all();
+                if let Some((true, t_gen)) = transfer_meta {
+                    if progressed_incr || finished {
+                        let mut handover_state = context.handover_state.lock();
+                        if let ManagerHandoverState::InProgress {
+                            last_activity,
+                            active_incr,
+                            generation,
+                            ..
+                        } = &mut *handover_state
+                        {
+                            if t_gen == *generation {
+                                let handover_active = incr_transfers
+                                    .values()
+                                    .filter(|t| t.for_handover && t.generation == *generation)
+                                    .count();
+                                context.active_incr.store(handover_active, Ordering::Release);
+                                *last_activity = Instant::now();
+                                *active_incr = handover_active;
+                                if completed_incr {
+                                    written = true;
+                                }
+                                if written && notified && handover_active == 0 {
+                                    handover_finished(&context, handover_state);
+                                } else {
+                                    drop(handover_state);
+                                    context.handover_cv.notify_all();
+                                }
+                            }
                         }
                     }
                 }
@@ -1193,6 +1313,7 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                 //log::trace!("Received unwanted event: {:?}", event);
             }
         }
+        prune_expired(&mut incr_transfers, written, notified);
     }
 }
 

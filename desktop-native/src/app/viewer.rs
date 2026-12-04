@@ -567,19 +567,27 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Cópia do traço em andamento (descartando retângulo sem área), sem encerrar o arrasto ativo.
+    fn active_drawing(&self) -> Option<Mark> {
+        match self.drawing.as_ref()? {
+            Mark::Rect { from, to, .. } if (to.0 - from.0).abs() < 2. || (to.1 - from.1).abs() < 2. => None,
+            mark => Some(mark.clone()),
+        }
+    }
+
     /// Lê a original, grava os traços e entrega o PNG a `done`, na janela.
     fn burned(&mut self, window: &mut Window, cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Vec<u8>, String, &mut Window, &mut Context<Self>) + 'static) {
-        self.burn_when_measured(0, window, cx, done);
+        self.burn_when_measured(0, None, window, cx, done);
     }
 
     /// A caixa da nota é medida na tela depois de desenhada: espera alguns quadros até todas terem a medida do texto final.
-    fn burn_when_measured(&mut self, tries: u8, window: &mut Window, cx: &mut Context<Self>,
+    fn burn_when_measured(&mut self, tries: u8, extra: Option<Mark>, window: &mut Window, cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Vec<u8>, String, &mut Window, &mut Context<Self>) + 'static) {
         self.finish_note(cx);
         let unmeasured = self.marks.iter().any(|m| matches!(m, Mark::Note { size: None, .. }));
         if unmeasured && tries < 10 {
-            cx.on_next_frame(window, move |this, window, cx| this.burn_when_measured(tries + 1, window, cx, done));
+            cx.on_next_frame(window, move |this, window, cx| this.burn_when_measured(tries + 1, extra, window, cx, done));
             cx.notify();
             return;
         }
@@ -590,12 +598,14 @@ impl Viewer {
             return;
         }
         let Some(shown) = self.image_size() else { return };
-        if self.marks.is_empty() || self.burning { return; }
+        let mut marks = self.marks.clone();
+        if let Some(mark) = extra { marks.push(mark); }
+        if marks.is_empty() || self.burning { return; }
         self.burning = true;
         self.problem = None;
         let seq = self.seq;
-        let (api, name, source, uploads, marks) = (self.api.clone(), self.key.name.clone(), self.item().source.clone(),
-            self.uploads.clone(), self.marks.clone());
+        let (api, name, source, uploads) = (self.api.clone(), self.key.name.clone(), self.item().source.clone(),
+            self.uploads.clone());
         let file = burned_name(&self.item().name);
         let job = self.runtime.spawn(async move {
             let bytes = uploads.fetch(&api, &name, &source).await.map_err(|error| Hangar::fetch_failure(&error))?;
@@ -619,10 +629,10 @@ impl Viewer {
     /// Copia a imagem à vista para a área de transferência em PNG (com as marcações gravadas se houver traços).
     fn copy_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.shown, Shown::Image(_)) || self.burning || self.copying { return; }
-        self.commit_drawing();
+        let extra = self.active_drawing();
         self.finish_note(cx);
-        if !self.marks.is_empty() {
-            self.burned(window, cx, |this, bytes, _, _, cx| this.write_image_clipboard(bytes, cx));
+        if !self.marks.is_empty() || extra.is_some() {
+            self.burn_when_measured(0, extra, window, cx, |this, bytes, _, _, cx| this.write_image_clipboard(bytes, cx));
             return;
         }
         self.copying = true;

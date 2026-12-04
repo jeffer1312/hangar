@@ -35,7 +35,7 @@ pub(super) struct CapsuleSummary {
     pub first_ts: Option<f64>,
 }
 
-/// `ToolSearch` bem-sucedido fica fora do resumo e da lista; se falhar, aparece como ação com erro.
+/// `ToolSearch` confirmado com sucesso fica fora do resumo e da lista; pendente ou com falha permanece visível.
 pub(super) fn is_hidden_tool(
     events: &[ChatEvent],
     tool: Tool,
@@ -43,8 +43,7 @@ pub(super) fn is_hidden_tool(
 ) -> bool {
     let ev = &events[tool.call];
     if ev.tool_name.as_deref() != Some("ToolSearch") { return false; }
-    let is_err = tool.result.is_some_and(|r| events[r].is_error == Some(true)) || failed_call(tool.call);
-    !is_err
+    tool.result.is_some_and(|r| events[r].is_error != Some(true)) && !failed_call(tool.call)
 }
 
 /// Caminho bruto de leitura para deduplicar sem a normalização de espaços de `summarize_input`.
@@ -159,9 +158,49 @@ pub(super) fn split_thought_headline(raw: &str) -> (Option<String>, String) {
     (None, trimmed.to_owned())
 }
 
-/// Texto plano de prévia (para linha única truncada ou `line_clamp(4)`).
+/// Remove delimitadores Markdown crus de uma linha/trecho para a prévia textual recolhida.
+fn strip_markdown_inline(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for raw_line in input.lines() {
+        let mut line = raw_line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") { continue; }
+        line = line.trim_start_matches('#').trim_start();
+        line = line.trim_start_matches('>').trim_start();
+        for prefix in ["- ", "* ", "+ "] {
+            if let Some(rest) = line.strip_prefix(prefix) { line = rest; break; }
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            // Links Markdown `[rótulo](url)` viram apenas `rótulo`.
+            if chars[i] == '[' || (chars[i] == '!' && chars.get(i + 1) == Some(&'[')) {
+                let start = if chars[i] == '!' { i + 2 } else { i + 1 };
+                if let Some(close_br) = chars[start..].iter().position(|&c| c == ']').map(|p| start + p) {
+                    if chars.get(close_br + 1) == Some(&'(') {
+                        if let Some(close_par) = chars[close_br + 2..].iter().position(|&c| c == ')').map(|p| close_br + 2 + p) {
+                            for &c in &chars[start..close_br] {
+                                if !matches!(c, '`' | '*') { out.push(c); }
+                            }
+                            i = close_par + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            match chars[i] {
+                '`' | '*' | '~' => { i += 1; }
+                '_' if chars.get(i + 1) == Some(&'_') => { i += 2; }
+                c => { out.push(c); i += 1; }
+            }
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// Texto plano de prévia sem delimitadores Markdown (para linha única truncada ou prévia recolhida).
 fn flat_preview(text: &str) -> String {
-    text.split_whitespace().take(120).collect::<Vec<_>>().join(" ")
+    strip_markdown_inline(text).split_whitespace().take(120).collect::<Vec<_>>().join(" ")
 }
 
 /// Deslocamento relativo do passo na timeline ("00:04", "01:12"), a partir do primeiro timestamp do bloco.
@@ -793,17 +832,24 @@ mod tests {
             res("r3", false, 6.0),
             call("c4", "ToolSearch", json!({"query": "boom"}), 7.0),
             res("r4", true, 8.0),
+            call("c5", "ToolSearch", json!({"query": "pending"}), 9.0),
         ];
         let parts = vec![
             Tool { call: 0, result: Some(1) },
             Tool { call: 2, result: Some(3) },
             Tool { call: 4, result: Some(5) },
             Tool { call: 6, result: Some(7) },
+            Tool { call: 8, result: None },
         ];
         let s = summarize_capsule(&events, &parts, |_| false);
         assert_eq!(s.reads, 2, "caminhos com quantidade diferente de espaços são arquivos distintos");
-        assert_eq!((s.actions, s.failed), (3, 1), "ToolSearch com sucesso fica oculto, mas falha entra na conta");
+        assert_eq!((s.actions, s.failed), (4, 1), "ToolSearch com sucesso fica oculto; pendente e com falha entram");
         assert!(super::is_hidden_tool(&events, parts[2], |_| false));
         assert!(!super::is_hidden_tool(&events, parts[3], |_| false));
+        assert!(!super::is_hidden_tool(&events, parts[4], |_| false));
+        assert_eq!(
+            super::flat_preview("**Plano**\n\nConsultar `config.rs` e **validar** [o doc](https://x.dev)."),
+            "Plano Consultar config.rs e validar o doc."
+        );
     }
 }

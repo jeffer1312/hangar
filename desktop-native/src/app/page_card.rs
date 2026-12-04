@@ -80,13 +80,22 @@ fn result_value(result: &str) -> Option<Value> {
             .filter(|v| v.is_object() || v.is_array())
             .and_then(unwrap)
     };
+    let plausible_json_start = |s: &str| -> bool {
+        let mut chars = s.chars();
+        let Some(first) = chars.next() else { return false; };
+        let next = chars.find(|c| !c.is_whitespace());
+        match (first, next) {
+            ('{', Some('"' | '}')) => true,
+            ('[', Some('{' | '[' | '"' | '-' | '0'..='9' | 't' | 'f' | 'n' | ']')) => true,
+            _ => false,
+        }
+    };
     serde_json::from_str::<Value>(result).ok().and_then(unwrap)
         // Resultados com texto antes ou depois do JSON (como `[Resource offloaded …]` ou prefixo de status).
         .or_else(|| stream_value(result.trim_start()))
         .or_else(|| {
             result.char_indices()
-                .filter(|&(_, ch)| ch == '{' || ch == '[')
-                .take(16)
+                .filter(|&(idx, ch)| (ch == '{' || ch == '[') && plausible_json_start(&result[idx..]))
                 .find_map(|(idx, _)| stream_value(&result[idx..]))
         })
 }
@@ -1164,6 +1173,8 @@ mod tests {
         assert!(page_failure(name, prefixed_array).is_none(), "array MCP após prefixo é reconhecido");
         let bracketed_prefix = "[404] note\n{\"draft\":{\"id\":\"g\"}}";
         assert!(page_failure(name, bracketed_prefix).is_none(), "prefixo entre colchetes não impede reconhecer o JSON seguinte");
+        let many_images = format!("{}{{\"draft\":{{\"id\":\"h\"}}}}", "[Image: source: /tmp/shot.png]\n".repeat(20));
+        assert!(page_failure(name, &many_images).is_none(), "mais de 16 linhas [Image: ...] não ocultam o rascunho");
         assert!(page_failure("Read", "erro").is_none());
     }
 
