@@ -636,23 +636,18 @@ pub fn opencode(html: &str, now: f64) -> Vec<Value> {
 
 // ------------------------------------------------------------------------------------------- rede
 
-/// Cliente das fontes: proxy do ambiente, sem seguir redirecionamento (a chave nunca vai a outro
-/// endereço) e conexão com prazo curto, para recusa não ocupar o prazo inteiro.
+/// Cliente das fontes: proxy atual do sistema, sem seguir redirecionamento (a chave nunca vai a
+/// outro endereço) e conexão com prazo curto, para recusa não ocupar o prazo inteiro.
 pub fn client() -> Result<reqwest::Client, crate::accounts::catalog::AccountError> {
-    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, ()>> = std::sync::OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            crate::http_client()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(10))
-                .connect_timeout(std::time::Duration::from_secs(3))
-                .build()
-                .map_err(|error| {
-                    tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das fontes de cota não montou");
-                })
+    crate::http_client()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .connect_timeout(std::time::Duration::from_secs(3))
+        .build()
+        .map_err(|error| {
+            tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das fontes de cota não montou");
+            crate::accounts::catalog::AccountError::io()
         })
-        .clone()
-        .map_err(|()| crate::accounts::catalog::AccountError::io())
 }
 
 /// Teto do corpo lido: `base_url` é editável e uma resposta sem fim viraria memória.

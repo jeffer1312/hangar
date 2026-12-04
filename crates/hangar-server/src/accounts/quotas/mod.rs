@@ -502,8 +502,8 @@ impl AccountService {
         };
         // A rede roda sem o cache trancado: a leitura só do cache não espera as outras fontes.
         let mut readings = vec![];
-        // Clientes só quando há rede: a leitura só do cache roda a cada poll e o `OnceLock`
-        // só precisa ser inicializado quando há alguma fonte vencida para consultar.
+        // Clientes só quando há rede: a leitura só do cache roda a cada poll; montado a cada
+        // leitura de rede (barato com `shared_tls`), vê o proxy atual do sistema (registro no Windows).
         if !selected.is_empty() {
             let client = external_client(Duration::from_secs(8))?;
             let other_client = other::client()?;
@@ -819,27 +819,11 @@ impl AccountService {
     }
 }
 
-/// Prazo padrão das leituras externas de cota.
-const EXTERNAL_TIMEOUT: Duration = Duration::from_secs(8);
-
 /// Cliente para os serviços de fora (cotas, OAuth): respeita o proxy do ambiente, como o
 /// `urllib` do Python fazia; quem só sai por proxy não pode perder cota nem login.
+/// Montado por leitura de rede (com TLS compartilhado em `hangar_core::net`) para enxergar
+/// mudanças de proxy do sistema no Windows/macOS sem reiniciar o servidor.
 pub(crate) fn external_client(timeout: Duration) -> Result<reqwest::Client, AccountError> {
-    if timeout == EXTERNAL_TIMEOUT {
-        static SHARED: std::sync::OnceLock<Result<reqwest::Client, ()>> = std::sync::OnceLock::new();
-        return SHARED
-            .get_or_init(|| {
-                crate::http_client()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(EXTERNAL_TIMEOUT)
-                    .build()
-                    .map_err(|error| {
-                        tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das cotas não montou");
-                    })
-            })
-            .clone()
-            .map_err(|()| AccountError::io());
-    }
     crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)

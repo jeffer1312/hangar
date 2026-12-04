@@ -85,16 +85,13 @@ impl Fx {
 }
 
 fn fetch_online() -> Option<f64> {
-    // Sem conexões ociosas no pool: cada leitura roda num runtime `current_thread` descartável.
-    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-    let client = CLIENT
-        .get_or_init(|| crate::http_client().pool_max_idle_per_host(0).build().ok())
-        .clone()?;
-    // O runtime próprio fica fora de qualquer runtime que chamou a rota.
-    std::thread::Builder::new().name("usd-brl-http".into()).spawn(move || {
+    // O runtime próprio fica fora de qualquer runtime que chamou a rota; `http_client()` já
+    // compartilha o TLS e relê o proxy atual do sistema sem congelá-lo entre trocas de VPN.
+    std::thread::Builder::new().name("usd-brl-http".into()).spawn(|| {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
         runtime.block_on(async {
-            let response = client.get(RATE_URL).timeout(Duration::from_secs(3)).send().await.ok()?.error_for_status().ok()?;
+            let client = crate::http_client().timeout(Duration::from_secs(3)).build().ok()?;
+            let response = client.get(RATE_URL).send().await.ok()?.error_for_status().ok()?;
             let body = response.bytes().await.ok()?;
             let value: serde_json::Value = serde_json::from_slice(&body).ok()?;
             let bid = &value["USDBRL"]["bid"];

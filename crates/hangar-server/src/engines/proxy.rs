@@ -312,7 +312,14 @@ async fn name_accounts(accounts: &AccountService) -> Result<(), String> {
     let mut taken = credentials(&accounts.env)?.iter().filter_map(|(_,v)| v["prefix"].as_str().map(str::to_owned)).collect();
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
     let client = CLIENT
-        .get_or_init(|| crate::http_client().timeout(std::time::Duration::from_secs(10)).build().map_err(|e| e.to_string()))
+        .get_or_init(|| {
+            crate::http_client()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .map_err(|e| e.to_string())
+        })
         .as_ref()
         .map_err(Clone::clone)?;
     let mut errors = Vec::new(); let mut named = 0;

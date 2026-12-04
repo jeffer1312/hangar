@@ -256,18 +256,17 @@ impl Service {
             return false;
         };
         runtime.block_on(async {
-            // Sem conexões ociosas no pool: cada chamada roda num runtime `current_thread` descartável.
-            static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
-            let Some(client) = CLIENT.get_or_init(|| {
-                crate::http_client().pool_max_idle_per_host(0).build().ok()
-            }) else {
+            let Ok(client) = crate::http_client()
+                .no_proxy()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+            else {
                 return false;
             };
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
             while std::time::Instant::now() < deadline {
                 if client
                     .get(format!("http://127.0.0.1:{port}/"))
-                    .timeout(std::time::Duration::from_secs(3))
                     .send()
                     .await
                     .is_ok_and(|r| r.status().is_success())
@@ -320,8 +319,7 @@ impl Service {
         let token=self.value("CP_AUTH_TOKEN").map_err(|_|native_error("ValueError"))?;
         let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error|native_io_error(&error))?;
         let api=runtime.block_on(async {
-            static CLIENT:std::sync::OnceLock<Option<reqwest::Client>>=std::sync::OnceLock::new();
-            let client=CLIENT.get_or_init(||crate::http_client().connect_timeout(std::time::Duration::from_secs(3)).read_timeout(std::time::Duration::from_secs(3)).pool_max_idle_per_host(0).build().ok()).as_ref().ok_or_else(||native_error("ValueError"))?;
+            let client=crate::http_client().no_proxy().connect_timeout(std::time::Duration::from_secs(3)).read_timeout(std::time::Duration::from_secs(3)).build().map_err(|_|native_error("ValueError"))?;
             let response=client.get(format!("http://127.0.0.1:{port}/api/client-api")).bearer_auth(token).send().await.map_err(|error|native_error(if error.is_timeout(){"TimeoutError"}else if error.is_builder(){"ValueError"}else{"URLError"}))?;
             if response.status()==reqwest::StatusCode::NOT_FOUND{return Ok(Some("1".into()));}
             if !response.status().is_success(){return Err(native_error("HTTPError"));}

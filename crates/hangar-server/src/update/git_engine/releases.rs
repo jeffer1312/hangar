@@ -41,37 +41,17 @@ impl HttpSource {
                 message: e.to_string(),
             })?;
         runtime.block_on(async {
-            const RELEASE_SOCKET: Duration = Duration::from_secs(15);
-            // Sem conexões ociosas no pool: cada chamada roda num runtime `current_thread` descartável.
-            static PLAIN: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
-            static WITH_SOCKET: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
-            let client = match socket {
-                None => PLAIN
-                    .get_or_init(|| crate::http_client().pool_max_idle_per_host(0).build().map_err(|e| e.to_string()))
-                    .clone(),
-                Some(s) if s == RELEASE_SOCKET => WITH_SOCKET
-                    .get_or_init(|| {
-                        crate::http_client()
-                            .connect_timeout(RELEASE_SOCKET)
-                            .read_timeout(RELEASE_SOCKET)
-                            .pool_max_idle_per_host(0)
-                            .build()
-                            .map_err(|e| e.to_string())
-                    })
-                    .clone(),
-                Some(s) => crate::http_client()
-                    .connect_timeout(s)
-                    .read_timeout(s)
-                    .pool_max_idle_per_host(0)
-                    .build()
-                    .map_err(|e| e.to_string()),
+            // `http_client()` já compartilha o TLS e lê o proxy atual do sistema a cada download.
+            let mut builder = crate::http_client().timeout(timeout);
+            if let Some(socket) = socket {
+                builder = builder.connect_timeout(socket).read_timeout(socket);
             }
-            .map_err(|message| DownloadError {
+            let client = builder.build().map_err(|e| DownloadError {
                 kind: "ValueError",
                 status: None,
-                message,
+                message: e.to_string(),
             })?;
-            let response = client.get(url).timeout(timeout).send().await.map_err(|e| DownloadError { kind: if e.is_timeout() && !e.is_connect() {"TimeoutError"} else {"URLError"},
+            let response = client.get(url).send().await.map_err(|e| DownloadError { kind: if e.is_timeout() && !e.is_connect() {"TimeoutError"} else {"URLError"},
                 status: None,
                 message: e.to_string(),
             })?;
