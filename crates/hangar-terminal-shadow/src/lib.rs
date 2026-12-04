@@ -211,17 +211,36 @@ impl ShadowScreen {
                     || (bytes[i] == 0x9b && i + 1 < bytes.len() && bytes[i + 1] == b'?');
                 if is_private_csi && i > start {
                     self.parser.advance(&mut self.term, &bytes[start..i]);
-                    if !budget_exceeded && exceeds_zerowidth_budget(&self.term) {
-                        budget_exceeded = true;
+                    if exceeds_zerowidth_budget(&self.term) {
+                        self.revision = self.revision.saturating_add(1);
+                        return FeedOutcome {
+                            changed: true,
+                            needs_resync: false,
+                            budget_exceeded: true,
+                        };
                     }
                     start = i;
                 }
+                let is_rep_end = bytes[i] == b'b'
+                    && (i == 0 || matches!(bytes[i - 1], b'0'..=b'9' | b';' | b'[' | 0x9b));
+                if is_rep_end {
+                    self.parser.advance(&mut self.term, &bytes[start..=i]);
+                    if exceeds_zerowidth_budget(&self.term) {
+                        self.revision = self.revision.saturating_add(1);
+                        return FeedOutcome {
+                            changed: true,
+                            needs_resync: false,
+                            budget_exceeded: true,
+                        };
+                    }
+                    start = i + 1;
+                }
                 i += 1;
             }
-            self.parser.advance(&mut self.term, &bytes[start..]);
-            if !budget_exceeded && exceeds_zerowidth_budget(&self.term) {
-                budget_exceeded = true;
+            if start < bytes.len() {
+                self.parser.advance(&mut self.term, &bytes[start..]);
             }
+            budget_exceeded = exceeds_zerowidth_budget(&self.term);
         } else {
             self.parser.advance(&mut self.term, bytes);
         }
@@ -740,13 +759,30 @@ mod tests {
         let rep_cmd = format!("\x1b[{}b", MAX_ZEROWIDTH_PER_CELL + 4);
         assert!(rep.feed(rep_cmd.as_bytes()).budget_exceeded);
 
+        // Vários `CSI Ps b` no mesmo delta interrompem no primeiro estouro sem processar o restante.
+        let mut multi_rep = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(multi_rep.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+        let mut storm = String::from("a\u{0301}");
+        for _ in 0..1_000 {
+            storm.push_str("\x1b[100b");
+        }
+        storm.push_str("TAIL_NEVER_REACHED");
+        assert!(multi_rep.feed(storm.as_bytes()).budget_exceeded);
+        assert!(!multi_rep.render(0, false, false).contains("TAIL_NEVER_REACHED"));
+
         // Excesso seguido de entrada na tela alternativa no mesmo delta e saída em delta ASCII separado.
         let mut alt_bomb = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
         assert!(alt_bomb.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
         let mut same_delta = bomb.clone();
         same_delta.push_str("\x1b[?1049hALT");
         assert!(alt_bomb.feed(same_delta.as_bytes()).budget_exceeded);
-        assert!(alt_bomb.feed(b"\x1b[?1049l").budget_exceeded);
+        // Após `feed()` interromper antes de `\x1b[?1049h`, um retorno em delta separado com excesso
+        // na grade principal também é verificado (ex.: caso a entrada tenha ocorrido antes do estouro).
+        let mut alt_return = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(alt_return.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+        assert!(alt_return.feed(bomb.as_bytes()).budget_exceeded);
+        alt_return.feed(b"\x1b[?1049hALT");
+        assert!(alt_return.feed(b"\x1b[?1049l").budget_exceeded);
     }
 
     #[test]
