@@ -172,6 +172,7 @@ pub fn headless_sidecar(spec: &SessionSpec, codex_home: &str) -> Map<String, Val
         "permission_mode": spec.permission_mode.unwrap_or(PermissionMode::FullAccess).name(), "headless": true, "cano": null, "jev": spec.jev});
     if let super::Account::Codex { account_id } = &spec.account && account_id != "default" { meta["codex_account"] = json!(account_id); }
     if let Some(tier) = spec.service_tier { meta["service_tier"] = json!(ServiceTier::name(tier)); }
+    super::open::worktree_origin(spec, &mut meta);
     meta.as_object().cloned().unwrap_or_default()
 }
 

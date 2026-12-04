@@ -491,8 +491,8 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
                 Err(error) => { if let Some(undo) = undo { undo.undo().await?; } return Err(error); }
             }
         }
-        spec.cwd = made.path.clone();
-        if let Some(w) = spec.worktree.as_mut() { w.path = Some(made.path); w.branch = made.branch; }
+        let origin = std::mem::replace(&mut spec.cwd, made.path.clone());
+        if let Some(w) = spec.worktree.as_mut() { w.path = Some(made.path); w.branch = made.branch; w.origin = Some(origin); }
         worktree_took = Some(worktree_started.elapsed());
         if read_only.is_some() {
             match read_only_prefix(host, &spec.cwd, read_only_home.as_deref()).await {
@@ -825,6 +825,12 @@ async fn sync_skills(host: &dyn OpenHost) {
     }
 }
 
+/// A pasta de onde a worktree da sessão saiu, que a subida usa se a worktree for apagada
+/// (`runtime::launch_cwd`).
+pub(crate) fn worktree_origin(spec: &SessionSpec, meta: &mut Value) {
+    if let Some(origin) = spec.worktree.as_ref().and_then(|w| w.origin.as_deref()) { meta["worktree_origin"] = json!(origin); }
+}
+
 /// O sidecar do Claude sem terminal com os campos que o Python grava (`sessions.save`): os dois lados
 /// ainda o leem, e um revert não pode reabrir a sessão em modo errado.
 pub(crate) fn headless_sidecar(spec: &SessionSpec, sid: &str, previous_non_plan: Option<PermissionMode>, settings: Option<&Value>,
@@ -840,6 +846,7 @@ pub(crate) fn headless_sidecar(spec: &SessionSpec, sid: &str, previous_non_plan:
         "previous_non_plan": previous_non_plan.map(PermissionMode::name), "subagent_model": spec.subagent_model, "code_mode": spec.code_mode, "jev": spec.jev,
     });
     if let Some(tier) = spec.service_tier { meta["service_tier"] = json!(tier.name()); }
+    worktree_origin(spec, &mut meta);
     if let Some(settings) = settings { meta["claude_settings"] = settings.clone(); }
     if let Account::Engine { binding: Some(binding), .. } = &spec.account { meta["engine_binding"] = json!(binding); }
     if let Some(route) = route {
@@ -1014,9 +1021,10 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
     }
     let account = agents::agy_account(&spec.account);
     let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-    let meta = json!({"name": spec.name, "provider": "antigravity", "headless": true, "key": spec.key, "cwd": spec.cwd,
+    let mut meta = json!({"name": spec.name, "provider": "antigravity", "headless": true, "key": spec.key, "cwd": spec.cwd,
         "gemini_home": account.gemini_home, "brain_dir": account.brain_dir(host.home()), "conversation_id": resume,
         "model": spec.model, "permission_mode": spec.permission_mode.unwrap_or(PermissionMode::Manual).name(), "jev": spec.jev, "created": created});
+    worktree_origin(spec, &mut meta);
     let meta = meta.as_object().cloned().unwrap_or_default();
     persist(host, spec, diary, "sidecar_gravado", &crate::runtime::antigravity_sidecar::dir(host.home()), &meta)?;
     let jsonl = resume.and_then(|id| account.transcript_path(host.home(), id)).map(|p| p.to_string_lossy().into_owned());

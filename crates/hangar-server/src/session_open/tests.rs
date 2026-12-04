@@ -2632,7 +2632,7 @@ fn confirm_refuses_a_reserve_when_the_open_has_a_worktree() {
     assert!(!adopting.was_adopted(), "tirada não é adotada");
     let meta = json!({"cwd": cwd, "key": world.key, "name": "proj", "session_id": world.session_id});
     let mut spec = record::claude_from_meta(&meta, "proj", 0.0).unwrap();
-    spec.worktree = Some(WorktreeSpec { branch: "feat".into(), new_branch: true, base: None, path: Some(cwd.clone()), fresh: false });
+    spec.worktree = Some(WorktreeSpec { branch: "feat".into(), new_branch: true, base: None, path: Some(cwd.clone()), fresh: false, origin: None });
     assert!(!runtime.block_on(adopting.confirm(&spec)));
     assert!(!adopting.was_adopted(), "a abertura que descartou a reserva não conta como pré-aquecida");
     assert_eq!(runtime.block_on(adopting.finish("proj", None))["resultado"], "descartada:pasta_diferente");
@@ -2735,6 +2735,20 @@ fn an_unwritten_record_fails_the_open_before_the_pane() {
     let repo = contract::place("<ROOT>/home/pessoal/repo", &root);
     let branches = std::process::Command::new("git").args(["-C", &repo, "branch", "--list"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&branches.stdout).trim(), "* main", "a branch criada sai junto");
+}
+
+/// A worktree criada guarda a pasta de onde saiu: a subida volta para ela se a worktree for apagada.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_new_worktree_records_where_it_came_from() {
+    let (raw, _dir, root) = run_contract_with("create_worktree_new_branch", |_| {}, |_| {});
+    assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
+    let spec = std::fs::read_dir(root.join("home/.hangar/session-specs")).unwrap()
+        .map(|entry| serde_json::from_slice::<Value>(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap())
+        .find(|spec| spec["name"] == "s1").expect("o registro da sessão");
+    let repo = contract::place("<ROOT>/home/pessoal/repo", &root);
+    assert_eq!(spec["worktree"]["origin"], json!(repo));
+    assert_ne!(spec["cwd"], json!(repo), "a sessão nasce na worktree, não na origem");
 }
 
 /// A conta do Hangar fica sob a guarda compartilhada desde a reconciliação até o pane: a exclusão da

@@ -169,7 +169,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_tts_sem_texto", "erro_tts_teto", "erro_ultrafast_conferencia", "erro_ultrafast_indisponivel",
     "erro_upload_inexistente", "erro_upload_interrompido", "erro_usuario_em_uso", "erro_workflow_inexistente",
     "erro_x", "other_terminal_starting",
-    "erro_retomada_convidado_mover",
+    "erro_retomada_convidado_mover", "launch_cwd_missing", "launch_cwd_not_dir", "session_cwd_unreadable",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.
@@ -259,7 +259,7 @@ pub const WARN_CODES: &[&str] = &[
     "keyring_no_runtime", "keyring_read_failed", "keyring_restart_failed", "keyring_state_unread",
     "keyring_unlock_busy", "keyring_unlock_out_of_time", "keyring_watch_ended", "keyring_watch_failed",
     "keyring_watch_ready", "kimi_approval_no_display", "kimi_persona_failed", "kimi_tool_result_sem_id",
-    "kimi_wire_cut", "kimi_wire_read", "launcher_source_missing", "leitura_custos", "lifecycle_event_lagged",
+    "kimi_wire_cut", "kimi_wire_read", "launch_cwd_moved", "launcher_source_missing", "leitura_custos", "lifecycle_event_lagged",
     "limit_spent_read_failed", "limit_spent_write_failed", "limit_switch_config_unreadable", "list_collision", "list_config_dirs_unreadable",
     "list_environ_unreadable", "list_external_pairs_unreadable", "list_facts_unknown", "list_plan_dir_unreadable",
     "list_plan_unreadable", "list_problems_truncated", "list_runtime_twice", "list_session_cost_failed", "list_state_file_unreadable",
