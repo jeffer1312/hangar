@@ -490,7 +490,6 @@ async fn agy_prompt_defers_instead_of_typing_blindly_when_not_ready() {
     assert!(io.keys().is_empty(), "não deve digitar sem caixa de texto pronta");
 }
 
-/// Pergunta do `agy` com banner numerado (`Question 1/2`) ou opção `Type your own answer` / `Outro` cai no formulário.
 #[test]
 fn agy_question_recognizes_numbered_banner_and_other_variants() {
     let numbered = "Question 1/2\n──────────────────────────────\nQual ambiente?\n> 1. Produção\n  2. Homologação\n\n  ↑/↓ Navigate · Enter Select\n";
@@ -505,7 +504,6 @@ fn agy_question_recognizes_numbered_banner_and_other_variants() {
     assert_eq!(q2.other_option, Some(2));
 }
 
-/// Prompt pronto no `agy` evita provas de vida redundantes entre etapas consecutivas.
 #[tokio::test(start_paused = true)]
 async fn agy_prompt_avoids_redundant_prove_calls() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -648,4 +646,35 @@ async fn agy_dismiss_feedback_sends_escape_only_when_fresh_frame_still_shows_sur
     let stuck = crate::drive::dismiss_agy_feedback(&agy, &io_stuck).await.unwrap();
     assert!(stuck.is_none());
     assert_eq!(io_stuck.keys(), ["Escape"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_prompt_life_change_before_write_returns_deferred_identity() {
+    struct FailWrite { code: &'static str }
+    impl OtherIo for FailWrite {
+        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            Box::pin(async { Ok(OtherFrame::from_styled(screen("idle.txt"))) })
+        }
+        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            let code = self.code;
+            Box::pin(async move { Err(RuntimeError::new(code, "vida trocada")) })
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
+    }
+    let idle = OtherFrame::from_styled(screen("draft.txt").replace("> arrumar o teste do login", "> "));
+    let agy = target();
+    let deferred = crate::drive::prompt(&agy, &FailWrite { code: "other_terminal_life_changed" }, "oi", Some(&idle)).await;
+    assert_eq!(deferred.disposition, hangar_core::terminal_delivery::Disposition::Deferred);
+    assert_eq!(deferred.stage, hangar_core::terminal_delivery::DeliveryStage::Identity);
+    assert_eq!(deferred.code, "other_terminal_life_changed");
+
+    let unknown = crate::drive::prompt(&agy, &FailWrite { code: "other_terminal_delivery_unconfirmed" }, "oi", Some(&idle)).await;
+    assert_eq!(unknown.disposition, hangar_core::terminal_delivery::Disposition::Unknown);
+    assert_eq!(unknown.code, "other_terminal_delivery_unconfirmed");
 }

@@ -664,28 +664,29 @@ enum Message {
 }
 const AGY_FEEDBACK_DISMISS_LIMIT: u8 = 2;
 
-async fn maybe_dismiss_agy_feedback(
+async fn try_dismiss_agy_feedback(
     target: &OtherTarget,
     io: &Arc<dyn OtherIo>,
-    frames: &tokio::sync::watch::Sender<Option<Arc<OtherFrame>>>,
-    frame: &mut Option<Arc<OtherFrame>>,
+    frame: Option<&OtherFrame>,
+    held: bool,
     attempts: &mut u8,
-) {
-    if target.provider != hangar_transcript::Provider::Antigravity
-        || *attempts >= AGY_FEEDBACK_DISMISS_LIMIT
-        || !frame
-            .as_deref()
-            .is_some_and(|current| hangar_core::terminal_state::agy_feedback_survey(&current.text))
-    {
-        return;
+) -> Option<OtherFrame> {
+    if target.provider != hangar_transcript::Provider::Antigravity {
+        return None;
+    }
+    let current = frame?;
+    if !hangar_core::terminal_state::agy_feedback_survey(&current.text) {
+        *attempts = 0;
+        return None;
+    }
+    if held || *attempts >= AGY_FEEDBACK_DISMISS_LIMIT {
+        return None;
     }
     *attempts = attempts.saturating_add(1);
     match drive::dismiss_agy_feedback(target, &**io).await {
         Ok(Some(after)) => {
             *attempts = 0;
-            let after = Arc::new(after);
-            frames.send_replace(Some(after.clone()));
-            *frame = Some(after);
+            Some(after)
         }
         Ok(None) => {
             tracing::warn!(
@@ -693,6 +694,7 @@ async fn maybe_dismiss_agy_feedback(
                 attempts = *attempts,
                 "pesquisa de feedback do Antigravity permaneceu aberta após Escape"
             );
+            None
         }
         Err(error) => {
             tracing::warn!(
@@ -701,7 +703,22 @@ async fn maybe_dismiss_agy_feedback(
                 attempts = *attempts,
                 "falha ao dispensar pesquisa de feedback do Antigravity"
             );
+            None
         }
+    }
+}
+
+async fn dismiss_agy_feedback_for_input(
+    target: &OtherTarget,
+    io: &Arc<dyn OtherIo>,
+    frames: &tokio::sync::watch::Sender<Option<Arc<OtherFrame>>>,
+    frame: &mut Option<Arc<OtherFrame>>,
+    attempts: &mut u8,
+) {
+    if let Some(after) = try_dismiss_agy_feedback(target, io, frame.as_deref(), false, attempts).await {
+        let after = Arc::new(after);
+        frames.send_replace(Some(after.clone()));
+        *frame = Some(after);
     }
 }
 
@@ -758,41 +775,18 @@ impl OtherHandle {
                                 .is_some_and(|registry| registry.queue_held(&target.name))
                         };
                         let mut observed = observer.read(&target, &io, interested).await;
-                        if let Ok((_, ref read_frame)) = observed {
-                            if target.provider == hangar_transcript::Provider::Antigravity
-                                && hangar_core::terminal_state::agy_feedback_survey(&read_frame.text)
-                            {
-                                if !queue_held() && feedback_dismiss_attempts < AGY_FEEDBACK_DISMISS_LIMIT {
-                                    feedback_dismiss_attempts = feedback_dismiss_attempts.saturating_add(1);
-                                    match drive::dismiss_agy_feedback(&target, &*io).await {
-                                        Ok(Some(_)) => {
-                                            observed = observer.read(&target, &io, interested).await;
-                                            if observed.as_ref().is_ok_and(|(_, refreshed)| {
-                                                !hangar_core::terminal_state::agy_feedback_survey(&refreshed.text)
-                                            }) {
-                                                feedback_dismiss_attempts = 0;
-                                            }
-                                        }
-                                        Ok(None) => {
-                                            tracing::warn!(
-                                                session = %target.name,
-                                                attempts = feedback_dismiss_attempts,
-                                                "pesquisa de feedback do Antigravity permaneceu aberta após Escape"
-                                            );
-                                        }
-                                        Err(error) => {
-                                            tracing::warn!(
-                                                session = %target.name,
-                                                code = %error.code,
-                                                attempts = feedback_dismiss_attempts,
-                                                "falha ao dispensar pesquisa de feedback do Antigravity"
-                                            );
-                                        }
-                                    }
-                                }
-                            } else {
-                                feedback_dismiss_attempts = 0;
-                            }
+                        if let Ok((_, ref read_frame)) = observed
+                            && try_dismiss_agy_feedback(
+                                &target,
+                                &io,
+                                Some(read_frame),
+                                queue_held(),
+                                &mut feedback_dismiss_attempts,
+                            )
+                            .await
+                            .is_some()
+                        {
+                            observed = observer.read(&target, &io, interested).await;
                         }
                         let round_ok = match observer.publish(&target,&options,&live,&snapshots,&frames,interested,observed).await {
                             Ok(()) => {
@@ -866,7 +860,7 @@ impl OtherHandle {
                                         });
                                     }
                                     let mut frame = frames.borrow().clone();
-                                    maybe_dismiss_agy_feedback(&target, &io, &frames, &mut frame, &mut feedback_dismiss_attempts).await;
+                                    dismiss_agy_feedback_for_input(&target, &io, &frames, &mut frame, &mut feedback_dismiss_attempts).await;
                                     let sent_at = crate::provider_hooks::timestamp();
                                     let reply = dispatch::direct_prompt(&target, &options, &io, &id, text, frame.as_deref(), &mut deferred_episode).await?;
                                     if target.provider == hangar_transcript::Provider::Antigravity
@@ -938,7 +932,7 @@ impl OtherHandle {
                                                 });
                                             }
                                             let mut frame = frames.borrow().clone();
-                                            maybe_dismiss_agy_feedback(&target, &io, &frames, &mut frame, &mut feedback_dismiss_attempts).await;
+                                            dismiss_agy_feedback_for_input(&target, &io, &frames, &mut frame, &mut feedback_dismiss_attempts).await;
                                             match dispatch::drain(
                                                 &target,
                                                 &queue,

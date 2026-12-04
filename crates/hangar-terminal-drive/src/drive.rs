@@ -463,6 +463,17 @@ async fn prompt_inner(
         written => written,
     };
     if let Err(error) = written {
+        // `GuardedIo::command` e `line_by_line` só devolvem `other_terminal_life_changed`
+        // quando a prova falha antes de qualquer tecla; após algum efeito, o código vira
+        // `other_terminal_delivery_unconfirmed`.
+        if error.code == "other_terminal_life_changed" {
+            return result(
+                Disposition::Deferred,
+                DeliveryStage::Identity,
+                Cleanup::NotNeeded,
+                &error.code,
+            );
+        }
         return before_submit_failure(
             target,
             io,
