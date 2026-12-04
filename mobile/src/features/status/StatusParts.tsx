@@ -258,11 +258,13 @@ export function ActionButton({ label, icon, onPress }: { label: string; icon: Ic
   </Pressable>;
 }
 
-/** Cores das três faixas, as mesmas no ícone, no painel e na tela. */
+/** Agentes: o laranja do `costs::chart(2)` do nativo, para não se confundir com o verde de "tudo certo". */
+const AGENTS_BAND = { dark: '#d95926', light: '#eb6834' } as const;
+
+/** Cores das três faixas, as mesmas no ícone, no painel, na tela e no nativo (`pulse_view::band_colors`). */
 export function useBandColors(): { hangar: string; agents: string; rest: string } {
   const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  return { hangar: c.accent, agents: theme.tokens.status.success, rest: withAlpha(c.text, 0.28) };
+  return { hangar: c.accent, agents: c.dark ? AGENTS_BAND.dark : AGENTS_BAND.light, rest: withAlpha(c.text, 0.28) };
 }
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);

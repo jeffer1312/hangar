@@ -20,12 +20,80 @@ use crate::tour::anchors::HEALTH_ICON;
 const PULSE_STEP: Duration = Duration::from_millis(50);
 const SHOCK: Duration = Duration::from_millis(1600);
 const MACHINE_PULSE: Duration = Duration::from_millis(2000);
+/// Uma volta do traço de batimento do servidor fora (mock `.flat`, 2,2 s).
+const FLATLINE: Duration = Duration::from_millis(2200);
+/// O realce do ícone sob o ponteiro: o tamanho e a mola que leva até ele.
+const HOVER_SCALE: f32 = 1.08;
+const HOVER_GROW: Duration = Duration::from_millis(240);
 
 thread_local! {
     // ponytail: uma janela só, como as âncoras do `popup`; com várias, a chave levaria a janela.
     static TWEENS: RefCell<HashMap<&'static str, Tween>> = RefCell::default();
     /// Um pedido de quadro adiado por vez: [área, raiz].
     static PENDING: [Cell<bool>; 2] = const { [Cell::new(false), Cell::new(false)] };
+    static GROW: Cell<Option<Grow>> = const { Cell::new(None) };
+}
+
+/// Mola curta: passa um pouco do alvo e volta (ease-out-back).
+fn spring(t: f32) -> f32 {
+    let (c1, x) = (1.2, t.clamp(0., 1.) - 1.);
+    1. + (c1 + 1.) * x.powi(3) + c1 * x.powi(2)
+}
+
+#[derive(Clone, Copy)]
+struct Grow { from: f32, to: f32, start: Instant }
+
+impl Grow {
+    fn raw(self, now: Instant) -> f32 { (now.saturating_duration_since(self.start).as_secs_f32() / HOVER_GROW.as_secs_f32()).min(1.) }
+    fn at(self, now: Instant) -> f32 { self.from + (self.to - self.from) * spring(self.raw(now)) }
+}
+
+/// O ponteiro entrou ou saiu do ícone: a mola parte de onde o desenho estava.
+fn hover_icon(on: bool) {
+    let now = Instant::now();
+    GROW.with(|grow| {
+        let from = grow.get().map_or(1., |g| g.at(now));
+        grow.set(Some(Grow { from, to: if on { HOVER_SCALE } else { 1. }, start: now }));
+    });
+}
+
+/// A escala de agora e se ainda anda; com movimento reduzido, direto no alvo.
+fn icon_scale(still: bool) -> (f32, bool) {
+    let now = Instant::now();
+    GROW.with(|grow| grow.get().map_or((1., false), |g| if still { (g.to, false) } else { (g.at(now), g.raw(now) < 1.) }))
+}
+
+/// O traço do mock (`viewBox 0 0 320 46`) e o `stroke-dasharray: 420` dele: a fração `t` da volta já desenhada,
+/// da esquerda para a direita, nos pontos do `viewBox`.
+fn flatline_points(t: f32) -> Vec<(f32, f32)> {
+    const PATH: [(f32, f32); 6] = [(0., 23.), (110., 23.), (120., 8.), (130., 38.), (140., 23.), (320., 23.)];
+    let mut left = t.clamp(0., 1.) * 420.;
+    let mut out = vec![PATH[0]];
+    for pair in PATH.windows(2) {
+        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+        let len = (x1 - x0).hypot(y1 - y0);
+        if left >= len { out.push(pair[1]); left -= len; continue; }
+        if left > 0. { out.push((x0 + (x1 - x0) * left / len, y0 + (y1 - y0) * left / len)); }
+        break;
+    }
+    out
+}
+
+/// A linha de batimento do servidor fora; `t` é a fração da volta (1 = inteira, parada).
+fn flatline(t: f32) -> AnyElement {
+    let bad = theme::danger();
+    let points = flatline_points(t);
+    div().h(px(46.)).w_full().flex_shrink_0().rounded(px(12.)).overflow_hidden().bg(bad.opacity(0.08))
+        .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
+            if points.len() < 2 { return; }
+            let (w, h) = (f32::from(bounds.size.width) / 320., f32::from(bounds.size.height) / 46.);
+            let at = |(x, y): (f32, f32)| bounds.origin + point(px(x * w), px(y * h));
+            let mut path = PathBuilder::stroke(px(2.));
+            path.move_to(at(points[0]));
+            for &p in &points[1..] { path.line_to(at(p)); }
+            if let Ok(path) = path.build() { window.paint_path(path, bad); }
+        }).size_full())
+        .into_any_element()
 }
 
 struct Tween { from: Vec<f32>, to: Vec<f32>, start: Instant }
@@ -206,6 +274,9 @@ impl Hangar {
     pub(in crate::app) fn render_health_icon(&self, side: f32, anchored: bool, cx: &mut Context<Self>) -> AnyElement {
         let model = pulse::icon(self.status_snapshot(), self.server_down());
         let still = cx.reduce_motion();
+        let (scale, growing) = icon_scale(still);
+        // O ícone cresce por dentro e a margem negativa segura o lugar dele na barra.
+        let (slot, side) = (side, side * scale);
         let target: Vec<f32> = model.memory.iter().chain(&model.cpu).copied().collect();
         let (rings, moving, _) = eased("health-rings", &target, still);
         let code = match model.badge { Badge::None => 0., Badge::Down => -1., Badge::Count(n) => n as f32 };
@@ -226,7 +297,7 @@ impl Hangar {
         let open = self.health_open;
         let inset = side * 0.1;
         let tip = label.clone();
-        let icon = div().id("hangar-health-icon").relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
+        let icon = div().id("hangar-health-icon").relative().size(px(side)).m(px((slot - side) / 2.)).flex_shrink_0().flex().items_center().justify_center()
             .rounded_full().cursor_pointer().hover(|el| el.bg(theme::hover())).when(open, |el| el.bg(theme::selected_row()))
             .role(Role::Button).aria_label(label)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -248,12 +319,13 @@ impl Hangar {
             .children(badge.map(|text| div().absolute().top(px(-4. - 3. * (1. - pop))).right(px(-6.)).min_w(px(18.)).h(px(18.)).px(px(5.))
                 .rounded(px(9.)).bg(theme::danger()).border_2().border_color(theme::background()).opacity(pop)
                 .flex().items_center().justify_center().text_size(px(10.5)).font_weight(FontWeight::BOLD).text_color(on_danger()).child(text)))
-            .when(moving || popping, |el| el.child(next_frame()))
+            .when(moving || popping || growing, |el| el.child(next_frame()))
             // O único pulso com o popover fechado: mostra uma falha real.
             .when(shock.is_some() && !still && chrome::window_active(), |el| el.child(pulse_frame(false)))
             // O popover mora na raiz, que não redesenha com a barra: o retrato novo chega a ele por aqui.
             .when(open, |el| el.child(canvas(|_, window, _| window.on_next_frame(|_, cx| { motion::tick_root(cx); }), |_, _, _, _| {})
                 .absolute().size_0()))
+            .on_hover(cx.listener(|_, hovered: &bool, _, cx| { hover_icon(*hovered); cx.notify(); }))
             .on_click(cx.listener(|this, _, _, cx| {
                 let open = !this.health_open;
                 this.close_popups();
@@ -356,7 +428,9 @@ impl Hangar {
         if local { self.agent_detect(cx); }
         let silent = self.list_down_since.map_or_else(|| tr("status_down_silent"), |since| silent_for(since.elapsed()));
         let bang = div().child("!").into_any_element();
-        let mut out = vec![head(score(1., theme::danger(), bang), tr("status_pulse_down_title"), silent),
+        // Anda junto do pulso das pílulas: só com o popover aberto e sem movimento reduzido.
+        let line = if wave.is_some() { phase(FLATLINE) } else { 1. };
+        let mut out = vec![head(score(1., theme::danger(), bang), tr("status_pulse_down_title"), silent), flatline(line),
             alert(tr("status_pulse_down_note"), None)];
         let machines = self.status_snapshot().map(|s| pulse::panel(s).machines).unwrap_or_default();
         out.extend(pills(&machines, true, wave));
@@ -406,5 +480,34 @@ impl Hangar {
         if self.settings.is_some() { self.close_settings(window, cx); }
         self.open_target(&target, window, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn flatline_draws_left_to_right_and_holds_whole() {
+        // Começo: só o primeiro ponto, nada a desenhar.
+        assert_eq!(flatline_points(0.), vec![(0., 23.)]);
+        // Metade da volta = 210 de 420: depois do pico (177,7 de traço), 32,3 adiante na reta final.
+        let half = flatline_points(0.5);
+        assert_eq!(half.len(), 6);
+        let (x, y) = half[5];
+        assert!((x - 172.32).abs() < 0.05 && y == 23., "{x} {y}");
+        // O traço tem 357,7; o fim da volta (e o desenho parado) é a linha inteira.
+        assert_eq!(flatline_points(1.).last(), Some(&(320., 23.)));
+        assert_eq!(flatline_points(0.86).len(), 6);
+    }
+
+    #[test]
+    fn hover_spring_overshoots_and_settles() {
+        assert!(spring(0.).abs() < 1e-6);
+        assert!((spring(1.) - 1.).abs() < 1e-6);
+        let peak = (0..=100).map(|i| spring(i as f32 / 100.)).fold(0., f32::max);
+        assert!(peak > 1. && peak < 1.15, "{peak}");
     }
 }
