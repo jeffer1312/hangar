@@ -44,11 +44,11 @@ impl Spent {
     }
 }
 
-/// Uma conta com a janela de 7 dias lida; `row` é a linha de cota de onde a leitura veio.
+/// Uma conta com a janela de 7 dias lida; `rows` são as linhas de cota dela (uma por pasta logada na conta).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub identity: String,
-    pub row: String,
+    pub rows: Vec<String>,
     pub label: String,
     pub provider: String,
     pub pct: f64,
@@ -103,10 +103,14 @@ pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> std::io::Res
         let Some(id) = identity(row_id)? else { continue };
         let read_ts = row["ts"].as_f64();
         let window = Window { label: row["label"].as_str().unwrap_or_default().to_owned(),
-            provider: row["provedor"].as_str().unwrap_or_default().to_owned(), pct, reset_ts, read_ts, identity: id, row: row_id.to_owned() };
+            provider: row["provedor"].as_str().unwrap_or_default().to_owned(), pct, reset_ts, read_ts, identity: id, rows: vec![row_id.to_owned()] };
         match out.iter_mut().find(|w| w.identity == window.identity) {
-            Some(seen) if seen.read_ts.unwrap_or(0.0) < window.read_ts.unwrap_or(0.0) => *seen = window,
-            Some(_) => {}
+            Some(seen) => {
+                let mut rows = std::mem::take(&mut seen.rows);
+                rows.push(row_id.to_owned());
+                if seen.read_ts.unwrap_or(0.0) < window.read_ts.unwrap_or(0.0) { *seen = window; }
+                seen.rows = rows;
+            }
             None => out.push(window),
         }
     }
@@ -160,5 +164,6 @@ mod tests {
         let got = windows(&quotas, 500.0, |id| Ok(Some(if id == "codex:/c" { "chatgpt:c".into() } else { "anthropic:x".into() }))).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].label.as_str(), got[0].pct, got[0].start()), ("B", 31.0, 1000.0 - WEEK_SECS));
+        assert_eq!(got[0].rows, ["claude:/a", "claude:/b"], "o gráfico junta as leituras das duas pastas");
     }
 }

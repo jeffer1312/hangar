@@ -40,6 +40,9 @@ describe('limite semanal', () => {
     expect(slow).toMatchObject({ full: null, final: Math.round(10 + 4 * 4.5) });
     expect(weekPace(account({ inicio_ts: now - 1800 }), now).rate).toBeNull();
     expect(weekPace(account({ pct: 0 }), now).rate).toBeNull();
+    // Leitura de 6 h atrás: a data sai da leitura, não de agora.
+    const stale = weekPace(account({ lido_ts: now - 0.25 * DAY, inicio_ts: now - 2.75 * DAY }), now);
+    expect(stale.full! - (now - 0.25 * DAY)).toBeCloseTo(30 / 28 * DAY);
   });
   it('curva começa em 0 no início da semana e termina no ponto atual', () => {
     const start = now - 2.5 * DAY;

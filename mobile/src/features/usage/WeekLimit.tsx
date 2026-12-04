@@ -80,6 +80,8 @@ function Expand({ title, children }: { title: string; children: ReactNode }) {
   </View>;
 }
 
+const TODAY_LABEL = 80;
+
 function WeekChart({ account, now, color, full, final }: { account: CostsWeekAccount; now: number; color: string; full: number | null; final: number | null }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
@@ -95,24 +97,29 @@ function WeekChart({ account, now, color, full, final }: { account: CostsWeekAcc
   const end = full !== null ? { x: x(full), y: y(100) } : final !== null ? { x: width, y: y(final) } : null;
   const today = { x: x(lastTs), y: y(lastPct) };
   const days = Array.from({ length: 7 }, (_, index) => account.inicio_ts + index * DAY);
+  const gradient = `weekArea-${account.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
   const label = [m.custos_limite_grafico_hoje({ pct: number(account.pct) }), full !== null ? m.custos_limite_grafico_sem_cota({ tempo: span(account.reset_ts - full) }) : null].filter(Boolean).join('. ');
   return <View style={{ gap: SPACE[1] }}>
     <View accessible accessibilityRole="image" accessibilityLabel={label} onLayout={(event) => setWidth(Math.max(1, event.nativeEvent.layout.width))} style={{ height }}>
       <Svg width={width} height={height}>
-        <Defs><LinearGradient id="weekArea" x1="0" x2="0" y1="0" y2="1"><Stop offset="0" stopColor={color} stopOpacity={0.35} /><Stop offset="1" stopColor={color} stopOpacity={0} /></LinearGradient></Defs>
+        <Defs><LinearGradient id={gradient} x1="0" x2="0" y1="0" y2="1"><Stop offset="0" stopColor={color} stopOpacity={0.35} /><Stop offset="1" stopColor={color} stopOpacity={0} /></LinearGradient></Defs>
         {full !== null && <Rect x={x(full)} y={0} width={Math.max(0, width - x(full))} height={height} fill={theme.tokens.status.error} opacity={0.08} />}
         <Line x1={0} x2={width} y1={y(100)} y2={y(100)} stroke={c.borderStrong} strokeDasharray="4 5" />
-        <Polygon points={`${x(points[0][0])},${height - pad} ${line} ${today.x},${height - pad}`} fill="url(#weekArea)" />
+        <Polygon points={`${x(points[0][0])},${height - pad} ${line} ${today.x},${height - pad}`} fill={`url(#${gradient})`} />
         <Polyline points={line} fill="none" stroke={color} strokeWidth={3} strokeLinejoin="round" />
         {end && <Line x1={today.x} y1={today.y} x2={end.x} y2={end.y} stroke={color} strokeWidth={3} strokeDasharray="6 5" />}
         {full !== null && <Circle cx={x(full)} cy={y(100)} r={5} fill={theme.tokens.status.error} />}
         <Circle cx={today.x} cy={today.y} r={6} fill={color} stroke={c.text} strokeOpacity={0.2} strokeWidth={3} />
       </Svg>
       <View pointerEvents="none" style={{ position: 'absolute', top: y(100) + SPACE[1], left: SPACE[1] }}><Small>100%</Small></View>
-      <View pointerEvents="none" style={{ position: 'absolute', top: Math.min(today.y + SPACE[2], height - 18), left: Math.max(0, Math.min(today.x - 30, width - 80)) }}>
+      {/* À direita e abaixo do ponto fica livre: a curva vem da esquerda e a projeção sobe. Sem espaço, vai para cima e à esquerda. */}
+      <View pointerEvents="none" style={today.x + SPACE[2] + TODAY_LABEL <= width
+        ? { position: 'absolute', top: Math.min(today.y + SPACE[1], height - 18), left: today.x + SPACE[2] }
+        : { position: 'absolute', top: Math.max(0, today.y - SPACE[2] - 16), left: Math.max(0, today.x - TODAY_LABEL - SPACE[1]) }}>
         <Text style={{ color: c.text, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.bold }}>{m.custos_limite_grafico_hoje({ pct: number(account.pct) })}</Text>
       </View>
-      {full !== null && <View pointerEvents="none" style={{ position: 'absolute', top: height / 2 - SPACE[2], left: x(full) + SPACE[2], right: SPACE[1] }}>
+      {/* Faixa estreita (acaba perto da renovação): o texto não cabe; o ponto e a faixa bastam, e a leitura de tela o diz. */}
+      {full !== null && width - x(full) >= 100 && <View pointerEvents="none" style={{ position: 'absolute', top: height / 2 - SPACE[2], left: x(full) + SPACE[2], right: SPACE[1] }}>
         <Small color={theme.tokens.status.error}>{m.custos_limite_grafico_sem_cota({ tempo: span(account.reset_ts - full) })}</Small>
       </View>}
     </View>
@@ -131,6 +138,8 @@ export function WeekSummary({ account, now, machines }: { account: CostsWeekAcco
   const pace = weekPace(account, now);
   const source = sourceName(account.provedor);
   const rate = pace.rate === null ? '' : number(pace.rate);
+  // Dia e hora saem do mesmo horário arredondado: 23h40 de sábado vira "dom, ~00h", nunca "sáb, ~00h".
+  const fullAt = pace.full === null ? 0 : Math.round(pace.full / 3600) * 3600;
   return <Panel title={m.custos_limite_conta({ conta: account.label || source })} icon="Gauge">
     <View style={{ alignSelf: 'flex-start', paddingHorizontal: SPACE[2], paddingVertical: SPACE[0.5], borderRadius: RADIUS.full, backgroundColor: c.hover }}>
       <Small>{`${source} · ${machines}`}</Small>
@@ -144,12 +153,19 @@ export function WeekSummary({ account, now, machines }: { account: CostsWeekAcco
           <Small>{m.custos_limite_livre_pe()}</Small>
         </View>
       </Tile>
-      {pace.full !== null ? <Tile tone={theme.tokens.status.error}>
+      {account.pct >= 100 ? <Tile tone={theme.tokens.status.error}>
+        <IconBox name="Hourglass" color={theme.tokens.status.error} />
+        <View style={{ flex: 1, gap: SPACE[0.5] }}>
+          <Small>{m.custos_limite_acabou_titulo()}</Small>
+          <Big color={theme.tokens.status.warning}>{m.custos_limite_acabou()}</Big>
+          <Small>{m.custos_limite_acabou_pe()}</Small>
+        </View>
+      </Tile> : pace.full !== null ? <Tile tone={theme.tokens.status.error}>
         <IconBox name="Hourglass" color={theme.tokens.status.error} />
         <View style={{ flex: 1, gap: SPACE[0.5] }}>
           <Small>{m.custos_limite_acaba()}</Small>
-          <Big color={theme.tokens.status.warning}>{m.custos_limite_quando({ dia: relativeDay(pace.full, now), hora: roughHour(pace.full) })}</Big>
-          <Small>{m.custos_limite_acaba_pe({ dia: dayMonth(pace.full), pct: rate })}</Small>
+          <Big color={theme.tokens.status.warning}>{m.custos_limite_quando({ dia: relativeDay(fullAt, now), hora: roughHour(fullAt) })}</Big>
+          <Small>{m.custos_limite_acaba_pe({ dia: dayMonth(fullAt), pct: rate })}</Small>
         </View>
       </Tile> : <Tile>
         <IconBox name="Hourglass" color={c.muted} />
@@ -214,7 +230,7 @@ export function WeekSpend({ account, cash }: { account: CostsWeekAccount; cash: 
             <GrowFill percent={Math.max(0.5, row.share * 100)} color={color(row.kind)} height={6} delay={index * 80} />
           </View>
         </View>
-        <View style={{ alignItems: 'flex-end', maxWidth: 110 }}>
+        <View style={{ alignItems: 'flex-end', width: 110 }}>
           <Text style={{ color: c.text, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] }}>{cash(row.cost)}</Text>
           <Small>{tokensText(row.tokens)}</Small>
         </View>
@@ -262,7 +278,7 @@ export function WeekWorth({ account, cash, now }: { account: CostsWeekAccount; c
   const cell = (text: string, first = false) => <Text style={{ flex: first ? 1.3 : 1, textAlign: first ? 'left' : 'right', color: first ? c.muted : c.text, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{text}</Text>;
   return <Panel title={m.custos_limite_vale_titulo()} icon="Wallet">
     <Small>{m.custos_limite_vale_pe()}</Small>
-    {pct < 5 ? <Copy muted>{m.custos_limite_pouco()}</Copy> : <>
+    {pct < 5 ? <Copy muted>{m.custos_limite_pouco()}</Copy> : total <= 0 ? <Copy muted>{m.custos_limite_sem_preco()}</Copy> : <>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[3] }}>
         {tile(m.custos_limite_vale_1(), cash(one), perPoint === null ? null : m.custos_limite_vale_1_pe({ tempo: perPoint < 3600 ? m.custos_limite_minutos({ m: Math.max(1, Math.round(perPoint / 60)) }) : span(perPoint) }))}
         {tile(m.custos_limite_vale_resta(), cash(one * free), m.custos_limite_vale_resta_pe({ pct: number(free), dia: dayMonth(account.reset_ts) }))}

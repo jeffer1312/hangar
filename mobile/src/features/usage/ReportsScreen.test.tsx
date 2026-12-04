@@ -2,7 +2,7 @@
 import React, { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { AppState, type AppStateStatus } from 'react-native';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { configureLocale, localeAtual, mergeReports, zeroUso, type ComboRow, type CostReport, type Server, type UsoFiltros } from '@hangar/core';
 const net = vi.hoisted(() => ({ costs: vi.fn(), usage: vi.fn(), week: vi.fn(), push: vi.fn(), back: vi.fn(), screen: vi.fn(), canGoBack: false, focused: true }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), fetchCostsForServer: net.costs, fetchUsoForServer: net.usage, fetchCostsWeekForServer: net.week }));
@@ -1387,6 +1387,7 @@ it('escolha de máquinas e período é compartilhada, sem consultas em tela sem 
 
 it('limite semanal mostra quanto sobra, quando acaba e para onde foi o uso', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
+  onTestFinished(() => { vi.useRealTimers(); });
   vi.setSystemTime(new Date('2026-12-04T22:00:00Z'));
   const now = new Date('2026-12-04T22:00:00Z').getTime() / 1000;
   useServers.setState({ servers: [a] });
@@ -1405,5 +1406,4 @@ it('limite semanal mostra quanto sobra, quando acaba e para onde foi o uso', asy
   expect(text()).not.toContain('176,7 milhões');
   await click(m.custos_limite_detalhe_tokens());
   expect(text()).toContain('176,7 milhões');
-  vi.useRealTimers();
 });

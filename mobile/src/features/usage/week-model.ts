@@ -57,13 +57,15 @@ export interface WeekPace {
   final: number | null;
 }
 
+/** A previsão parte da leitura, não de agora: a % é a daquele instante, e uma leitura velha deslocaria a data. */
 export function weekPace(account: CostsWeekAccount, now: number): WeekPace {
-  const elapsed = (account.lido_ts ?? now) - account.inicio_ts;
+  const read = account.lido_ts ?? now;
+  const elapsed = read - account.inicio_ts;
   if (elapsed < 3600 || account.pct <= 0) return { rate: null, full: null, final: null };
   const rate = account.pct / (elapsed / DAY);
-  const full = now + Math.max(0, 100 - account.pct) / rate * DAY;
+  const full = read + Math.max(0, 100 - account.pct) / rate * DAY;
   if (full < account.reset_ts) return { rate, full, final: null };
-  return { rate, full: null, final: Math.round(account.pct + rate * Math.max(0, account.reset_ts - now) / DAY) };
+  return { rate, full: null, final: Math.round(account.pct + rate * Math.max(0, account.reset_ts - read) / DAY) };
 }
 
 /** Pontos [ts, pct] da curva: o início da semana em 0, as leituras e o ponto atual. */

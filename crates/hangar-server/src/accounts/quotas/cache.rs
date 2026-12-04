@@ -225,8 +225,8 @@ impl QuotaCache {
         crate::runtime::queue::atomic_write(path, &serde_json::to_vec(&self.entries)?)?;
         self.dirty = false;
         // O histórico é só para o gráfico da semana: falhar nele não pode impedir o cache de cotas.
-        if hangar_quota_history::record(&hangar_quota_history::path(path), &self.week_readings(), super::now()).is_err() {
-            tracing::warn!(code = "quota_history_write_failed", "histórico da cota semanal não gravado");
+        if let Err(error) = hangar_quota_history::record(&hangar_quota_history::path(path), &self.week_readings(), super::now()) {
+            tracing::warn!(code = "quota_history_write_failed", %error, "histórico da cota semanal não gravado");
         }
         Ok(())
     }

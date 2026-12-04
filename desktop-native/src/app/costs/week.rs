@@ -55,12 +55,13 @@ struct Pace {
     at_reset: f64,
 }
 
-/// Sem ritmo com a % zerada ou com menos de 1 h de semana: a divisão daria qualquer coisa.
-fn pace(pct: f64, start: f64, read: f64, now: f64, reset: f64) -> Option<Pace> {
+/// Sem ritmo com a % zerada ou com menos de 1 h de semana: a divisão daria qualquer coisa. A previsão parte da leitura,
+/// não de agora: a % é a daquele instante, e uma leitura velha deslocaria a data.
+fn pace(pct: f64, start: f64, read: f64, reset: f64) -> Option<Pace> {
     if pct <= 0. || read - start < 3600. { return None; }
     let per_day = pct / ((read - start) / 86400.);
-    let full = now + (100. - pct).max(0.) / per_day * 86400.;
-    Some(Pace { per_day, full: (full < reset).then_some(full), at_reset: (pct + per_day * (reset - now).max(0.) / 86400.).round() })
+    let full = read + (100. - pct).max(0.) / per_day * 86400.;
+    Some(Pace { per_day, full: (full < reset).then_some(full), at_reset: (pct + per_day * (reset - read).max(0.) / 86400.).round() })
 }
 
 /// Uma conta já lida do JSON.
@@ -86,7 +87,7 @@ impl Week {
         let history = a["historico"].as_array().into_iter().flatten()
             .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect();
         let color = if pct >= 80. { theme::danger() } else if pct >= 50. { theme::warning() } else { theme::success() };
-        Week { key, pct, start, reset, read, now, history, pace: pace(pct, start, read, now, reset), color }
+        Week { key, pct, start, reset, read, now, history, pace: pace(pct, start, read, reset), color }
     }
 }
 
@@ -101,7 +102,7 @@ fn count(n: f64) -> (String, bool) {
     // Os cortes olham o valor já arredondado, como o `tok`: 999.960 é "1 milhão", não "1.000 mil".
     let big = |v: f64, one_key: &str, many_key: &str| (web_with(if (v * 10.).round() < 20. { one_key } else { many_key }, &[("n", one(v))]), true);
     if n >= 999.95e6 { big(n / 1e9, "custos_limite_num_bilhao", "custos_limite_num_bilhoes") }
-    else if n >= 999.95e3 { big(n / 1e6, "custos_limite_num_milhao", "custos_limite_num_milhoes") }
+    else if n >= 999.5e3 { big(n / 1e6, "custos_limite_num_milhao", "custos_limite_num_milhoes") }
     else if n >= 999.5 { (web_with("custos_limite_num_mil", &[("n", dec(n / 1e3, 0))]), false) }
     else { (dec(n, 0), false) }
 }
@@ -222,6 +223,9 @@ fn overview(w: &Week, a: &Value, machines: usize, motion: Option<u64>) -> Div {
     let free = tile().min_w(px(250.)).child(ring)
         .child(tile_text(web("custos_limite_livre"), percent((100. - pct).max(0.)), Some(web("custos_limite_livre_pe")), None));
     let ahead = match w.pace {
+        _ if w.pct >= 100. => tile().bg(theme::danger().alpha(0.10)).border_1().border_color(theme::danger().alpha(0.35))
+            .child(icon_box(IconName::Hourglass, theme::danger()))
+            .child(tile_text(web("custos_limite_acabou_titulo"), web("custos_limite_acabou"), Some(web("custos_limite_acabou_pe")), Some(theme::danger()))),
         None => tile().child(icon_box(IconName::Hourglass, theme::muted()))
             .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(web("custos_limite_ritmo_cedo"))),
         Some(Pace { per_day, full: Some(full), .. }) => tile().bg(theme::danger().alpha(0.10)).border_1().border_color(theme::danger().alpha(0.35))
@@ -301,7 +305,8 @@ fn chart(w: &Week, motion: Option<u64>) -> Div {
     let today = div().absolute().left(relative(x_now)).map(|el| if x_now < 0.85 { el.ml(px(10.)) } else { el.ml(px(-80.)) })
         .top(px(if pct >= 20. { y_now + 4. } else { y_now - 24. })).text_size(px(12.)).font_weight(FontWeight::BOLD).whitespace_nowrap()
         .child(web_with("custos_limite_grafico_hoje", &[("pct", dec(pct, 0))]));
-    let no_quota = band.map(|full| div().absolute().left(relative(fx(full))).right_0().top(px(H * 0.4)).flex().justify_center()
+    // Faixa estreita (acaba perto da renovação): o texto não cabe; o ponto e a faixa bastam.
+    let no_quota = band.filter(|full| fx(*full) <= 0.8).map(|full| div().absolute().left(relative(fx(full))).right_0().top(px(H * 0.4)).flex().justify_center()
         .text_size(px(12.)).text_color(theme::danger()).whitespace_normal().text_center()
         .child(web_with("custos_limite_grafico_sem_cota", &[("tempo", span(reset - full))])));
     let canvas_box = div().relative().h(px(H)).w_full()
@@ -399,7 +404,10 @@ fn worth(w: &Week, u: &Value, rate: Option<f64>, details: Option<(&HashSet<Strin
         .when(open, |el| el.child(hint_text(web_with("custos_limite_como", &[("pct", dec(w.pct, 0))])))));
     if w.pct < 5. { return Some(card.child(hint_text(web("custos_limite_pouco"))).children(how)); }
     let (pct, free) = (w.pct, (100. - w.pct).max(0.));
-    let one = list.iter().map(|p| p.cost).sum::<f64>() / pct;
+    let total = list.iter().map(|p| p.cost).sum::<f64>();
+    // Tudo de modelo sem preço: "≈ R$ 0" por 1% seria falso.
+    if total <= 0. { return Some(card.child(hint_text(web("custos_limite_sem_preco"))).children(how)); }
+    let one = total / pct;
     let value = |label: &str, money: f64, foot: Option<String>| div().flex_1().min_w(px(180.)).p(px(14.)).rounded(px(12.)).bg(theme::inset())
         .child(tile_text(web(label), format!("≈ {}", cash(money, rate)), foot, None));
     let tiles = div().flex().flex_wrap().gap(px(12.))
@@ -432,6 +440,7 @@ mod tests {
         assert_eq!(count(123.7e6), ("123,7 milhões".to_owned(), true));
         assert_eq!(count(3.1e9).0, "3,1 bilhões");
         assert_eq!(count(999_960.).0, "1 milhão");
+        assert_eq!(count(999_600.).0, "1 milhão");
         assert_eq!(tokens(30_000.), "30 mil tokens");
         assert_eq!(tokens(123.7e6), "123,7 milhões de tokens");
     }
@@ -440,13 +449,13 @@ mod tests {
     fn the_pace_says_when_it_runs_out_or_where_it_ends() {
         let day = 86400.;
         // 70% em 2,6 dias: ~27%/dia chega a 100% ~1,1 dia depois, antes da renovação.
-        let p = pace(70., 0., 2.6 * day, 2.6 * day, 7. * day).unwrap();
+        let p = pace(70., 0., 2.6 * day, 7. * day).unwrap();
         assert!((p.per_day - 26.9).abs() < 0.1);
         assert!(p.full.is_some_and(|t| (t / day - 3.71).abs() < 0.01));
         // 20% em 3 dias não chega a 100%: termina perto de 47%.
-        let p = pace(20., 0., 3. * day, 3. * day, 7. * day).unwrap();
+        let p = pace(20., 0., 3. * day, 7. * day).unwrap();
         assert_eq!((p.full, p.at_reset), (None, 47.));
-        assert_eq!(pace(0., 0., 3. * day, 3. * day, 7. * day), None);
-        assert_eq!(pace(10., 0., 1800., 1800., 7. * day), None);
+        assert_eq!(pace(0., 0., 3. * day, 7. * day), None);
+        assert_eq!(pace(10., 0., 1800., 7. * day), None);
     }
 }
