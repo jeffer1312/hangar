@@ -93,13 +93,14 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 29] = [
+pub const TIPS: [Tip; 31] = [
     sighted(step("resource-catalog", anchors::RESOURCE_CATALOG, "tour_tip_catalog_title", "tour_tip_catalog_body")),
     sighted(step("limit-switch", anchors::LIMIT_SWITCH, "tour_tip_limit_switch_title", "tour_tip_limit_switch_body")),
     sighted(step("queue-direct", anchors::QUEUE_PANEL, "tour_tip_queue_title", "tour_tip_queue_body")),
     sighted(step("cite", anchors::CITE, "tour_tip_cite_title", "tour_tip_cite_body")),
     called(step("history", anchors::COMPOSER, "tour_tip_history_title", "tour_tip_history_body")),
     called(step("tab-preview", anchors::SESSION_ROW, "tour_tip_tab_preview_title", "tour_tip_tab_preview_body")),
+    called(step("reorder", anchors::SESSION_ROW, "tour_tip_reorder_title", "tour_tip_reorder_body")),
     sighted(step("kids", anchors::TAB_KIDS, "tour_tip_kids_title", "tour_tip_kids_body")),
     sighted(step("rename", anchors::RENAME_APPLY, "tour_tip_rename_title", "tour_tip_rename_body")),
     sighted(step("rail", anchors::RAIL, "tour_tip_rail_title", "tour_tip_rail_body")),
@@ -122,6 +123,7 @@ pub const TIPS: [Tip; 29] = [
     sighted(step("browser-tabs", anchors::BROWSER_TABS, "tour_tip_tabs_title", "tour_tip_tabs_body")),
     sighted(step("browser-downloads", anchors::BROWSER_DOWNLOADS, "tour_tip_downloads_title", "tour_tip_downloads_body")),
     sighted(step("codex-hooks", anchors::CODEX_HOOKS, "tour_tip_codex_hooks_title", "tour_tip_codex_hooks_body")),
+    sighted(step("agy-account", anchors::CREATE_AGY_ACCOUNT, "tour_tip_agy_account_title", "tour_tip_agy_account_body")),
     sighted(step("costs-week", anchors::COSTS_WEEK, "tour_tip_costs_week_title", "tour_tip_costs_week_body")),
 ];
 

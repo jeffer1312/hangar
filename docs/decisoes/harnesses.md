@@ -61,10 +61,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`), achado pelo bilhete do hook desta vida do pane e,
   sem ele, pelo `--conversation <id>` do argv do `agy` (a reabertura numa conversa conhecida não espera o primeiro
   pedido para mostrar o chat); a tela diz permissão e ocupado
-  (`agy_analyze`), e o rodapé (`agy_footer`) diz modo e modelo. Com terminal só existe a conta
-  padrão: o `agy` ignora o `GEMINI_HOME`, e conta adicional é 409 `erro_conta_antigravity_adicional`
-  na abertura, no criar conta e no login. O código de conta por pasta (`hangar-antigravity`) fica para
-  o modo sem terminal, que precisa medir se o `agy acp` respeita a pasta. Login por `agy acp --login`,
+  (`agy_analyze`), e o rodapé (`agy_footer`) diz modo e modelo. Conta adicional
+  (`~/.antigravity-<nome>`) só abre sem terminal: o `agy` interativo só lê `~/.gemini`, e só o `agy acp` aceita
+  `--gemini-dir`, que a sessão, o login e o logout da conta levam. Escolher a conta sem dizer a superfície abre sem
+  terminal; pedir terminal é 409 `erro_conta_antigravity_adicional`, e os Termos (tela do `agy` com terminal)
+  ficam só na padrão. `agy models` e `/usage`, que não aceitam a pasta, rodam com o HOME de
+  `Account::cli_home` (`~/.hangar/antigravity-home/<nome>`, com `.gemini` apontando para a conta, fora dela
+  para nada que a percorra entrar em laço). O login da conta adicional vai para arquivo pelo `SSH_CONNECTION`
+  falso de `env::process_env`
+  ([medição](#conta-adicional-do-antigravity-sem-terminal-04122026)). Login por `agy acp --login`,
   com o link aberto e o código colado pela pessoa. O Hangar nunca lê o token, nunca chama endpoint
   do Google, nunca troca de conta sozinho e nunca aceita os Termos pela pessoa; a atualização
   automática do `agy` fica desligada. Abrir em "manual" com terminal é 409
@@ -294,17 +299,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   aceita sem prova tem o mesmo prazo e só desiste sem a trava: o Kimi fora de `working`; o
   Antigravity `idle` e com a caixa vazia. Texto ainda na caixa fica com o Descartar.
 
-- **Observação terminal tem uma captura canônica por rodada, sem grade auxiliar.** O controle
-  tmux confere sessão/pane a cada leitura; a análise acompanha esse quadro. Em Claude com
-  terminal e o Rust de pé, o estado temporal é do `Monitor` do crate `hangar-terminal-monitor`,
-  integrado pelo `Sources` do servidor, que pega o quadro do pool em processo; Pi, omp e Kimi
-  usam o quadro compartilhado do ator em `runtime/other_terminal/`,
-  sem observador Python ou HTTP para os fatos. O `hangar-other-terminal-policy` interpreta o quadro
-  e a caixa de digitação. O ator confere a identidade, escreve e confirma a entrega. O cliente da
-  ponte do observador usa somente HTTP sem proxy/redirect
-  e não carrega certificados por pedido (a ponte ficou sem consumidor desde a parte 4; vale se
-  voltar a ser usada). Medição:
-  [custo da observação terminal](#custo-da-observação-terminal).
+- **Observação terminal mantém tela-sombra VT100 em memória por streaming `%output`, sem `capture-pane` em regime permanente.** O observador `-C` (`TerminalPool`, `hangar-terminal-shadow` — crate folha puro sem dependência de `hangar-core`, seguindo `hangar-psmux` e `hangar-cano` por encapsular apenas o modelo VT100) liga com `ignore-size,pause-after=5`, semeia a tela-sombra (`alacritty_terminal` sem resposta a queries ANSI, histórico fixo de 200 linhas, modos `DECOM`/`DECSTBM`/`IRM`/`DECAWM`, quebra pendente do cursor e teto de caracteres combinantes por célula/viewport) no primeiro quadro ou após redimensionamento/pausa/troca de layout/troca de janela e aplica os deltas de `%output`/`%extended-output` em RAM. `TerminalPool::capture` mantém a barreira FIFO de identidade/geometria (`info`, sem `capture-pane`); `capture_shadow` e `peek_shadow` (prévia ao vivo, laços de prova de entrada e `TerminalDriver`) leem direto da RAM com zero comandos tmux; um canal `watch<u64>` acorda `Monitor` (coalescido), `other_terminal` e `TerminalDriver` na chegada de saída. Windows/psmux segue no fallback por processo. Em Claude com terminal e o Rust de pé, o estado temporal é do `Monitor` do crate `hangar-terminal-monitor`; Pi, omp, Kimi e Antigravity usam o ator em `runtime/other_terminal/` com `hangar-other-terminal-policy` e `hangar-terminal-drive`. Histórico anterior: [custo da observação terminal](#custo-da-observação-terminal).
 
 - **Deltas Claude/Codex acumulam antes de publicar.** Prévia, pensamento e input em voo têm
   buffer por sessão/geração: primeiro imediato, intermediários em 150 ms e último por timer/flush.
@@ -6573,3 +6568,17 @@ sessão.
 - `desktop-native`, `packages/core`, `mobile` e `frontend`: testes de estado/parsing da tela de Troca
   automática, transferência no seletor, âncoras/dicas do tour, animações de novidade, escala de fonte
   (`fontScaleGuard.test.ts`) e paridade de traduções (`i18nGuard.test.ts`).
+
+## Conta adicional do Antigravity sem terminal (04/12/2026)
+
+- **Medido no `agy` 1.5.24 (Linux), sem login:** `GEMINI_HOME` continua ignorado (`agy models` gravou o log em
+  `~/.gemini/antigravity-cli/log`). `agy acp --gemini-dir <pasta>` criou `config/` e `antigravity-cli/` dentro da
+  pasta e nada novo em `~/.gemini`; o `initialize` respondeu e o `session/new` pediu login ("Authentication
+  required"). O CLI principal recusa a opção (`flags provided but not defined: -gemini-dir`). Com `HOME` trocado e
+  `$HOME/.gemini` sendo um atalho para a pasta da conta, `agy models` gravou só na pasta da conta.
+- **Referência:** o T3 Code roda cada conta Google como instância própria com
+  `agy acp --gemini-dir <perfil> --app-data-dir antigravity-acp`, `GEMINI_HOME`, `SSH_CONNECTION` falso e
+  `AGY_ACP_FORCE_FILE_STORAGE=1`, e o `agy usage` com `HOME` próprio. O token fica em
+  `<app-data-dir>/antigravity-oauth-token`; o Hangar usa o `app-data-dir` padrão (`antigravity-cli`), o mesmo que o
+  `HOME` próprio enxerga.
+- **`AGY_ACCOUNT`** do binário escolhe a conta de plugin (`gh` etc.), não a conta Google.

@@ -31,7 +31,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 pub(super) struct Failure {
     pub message: String,
@@ -284,9 +284,10 @@ async fn run(
                 }
             }
             send(&output, json!({"t": "url", "url": current})).await?;
+            let activity = Arc::new(Notify::new());
             tokio::select! {
-                result = frames::run(cdp, &output, &view) => result,
-                result = read(&st, &name, life.as_deref(), cdp, &mut reader, &output, &view, &mut owner) => result,
+                result = frames::run(cdp, &output, &view, &activity) => result,
+                result = read(&st, &name, life.as_deref(), cdp, &mut reader, &output, &view, &mut owner, &activity) => result,
                 _ = Watcher::ended(watcher.as_ref()) => {
                     let _ = output.lock().await.send(Message::Close(Some(CloseFrame {
                         code: 4410,
@@ -346,6 +347,7 @@ async fn read(
     output: &Output,
     view: &Arc<Mutex<View>>,
     owner: &mut Option<u64>,
+    activity: &Arc<Notify>,
 ) -> Result<(), Failure> {
     while let Some(message) = reader.next().await {
         let raw = match message {
@@ -380,6 +382,7 @@ async fn read(
                         view.lock().await.size = (json!(dimensions.0), json!(dimensions.1));
                     }
                     send(output, change.event).await?;
+                    activity.notify_one();
                 }
                 Ok(None) => {}
                 Err(error) if error.repr.starts_with("OverflowError(") => return Err(error),
@@ -388,6 +391,9 @@ async fn read(
         } else {
             let size = view.lock().await.size.clone();
             input::apply(cdp, &message, &size.0, &size.1)?;
+            if matches!(message["t"].as_str(), Some("m" | "w" | "txt" | "k")) {
+                activity.notify_one();
+            }
         }
     }
     Ok(())

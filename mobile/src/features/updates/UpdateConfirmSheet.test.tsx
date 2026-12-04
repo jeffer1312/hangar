@@ -20,11 +20,13 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 // As animações das novidades usam linhas, bolhas e cartões reais, que puxam módulos nativos; aqui não importam.
 vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
+vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
 vi.mock('./RowLayoutAnimation', () => ({ RowLayoutAnimation: () => null }));
 vi.mock('./GroupTagsAnimation', () => ({ GroupTagsAnimation: () => null }));
 vi.mock('./ConnectEmailAnimation', () => ({ ConnectEmailAnimation: () => null }));
 vi.mock('./SessionDescriptionAnimation', () => ({ SessionDescriptionAnimation: () => null }));
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
+vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));

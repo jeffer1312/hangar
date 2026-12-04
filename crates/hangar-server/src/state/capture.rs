@@ -154,6 +154,20 @@ impl PaneCapture {
         }
     }
 
+    pub async fn capture_shadow(&self) -> Result<Frame, CaptureFailed> {
+        match self {
+            Self::Pool(pool) => pool.capture_shadow().await,
+            Self::Process { .. } => self.capture().await,
+        }
+    }
+
+    pub async fn subscribe(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        match self {
+            Self::Pool(pool) => pool.subscribe().await,
+            Self::Process { .. } => None,
+        }
+    }
+
     pub async fn release(&self) {
         if let Self::Pool(pool) = self { pool.release().await }
     }

@@ -641,6 +641,8 @@ impl Hangar {
             |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.navigation = NAVIGATION[index]; this.apply_appearance(next, true, cx); this.recents_sessions_changed(false, cx); }, cx);
         let conversations_nav = a.navigation == Navigation::Conversations;
         let tabs_nav = a.navigation.tabs();
+        // Com a ordem manual, as abas não se reordenam sozinhas.
+        let auto_tabs = tabs_nav && !a.manual_order;
         let height = segmented("sidebar-height", &[tr("settings_sidebar_full"), tr("settings_sidebar_content")],
             if a.sidebar_height == SidebarHeight::Content { 1 } else { 0 }, floating,
             |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.sidebar_height = if index == 1 { SidebarHeight::Content } else { SidebarHeight::Full }; this.apply_appearance(next, true, cx); }, cx);
@@ -663,12 +665,16 @@ impl Hangar {
                 segmented("tab-preview", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tab_preview as usize, tabs_nav,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tab_preview = index == 1; this.apply_appearance(next, true, cx); }, cx),
                 true))
-            .child(self.line("settings_tabs_working_first", Some(tr("settings_tabs_working_first_hint")), tabs_nav,
-                segmented("tabs-working-first", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tabs_working_first as usize, tabs_nav,
+            .child(self.line("settings_session_order", Some(tr("settings_session_order_hint")), !conversations_nav,
+                segmented("session-order", &[tr("settings_session_order_auto"), tr("settings_session_order_manual")], a.manual_order as usize, !conversations_nav,
+                    |this: &mut Hangar, index, _: &mut Window, cx| this.set_manual_order(index == 1, cx), cx),
+                true))
+            .child(self.line("settings_tabs_working_first", Some(tr("settings_tabs_working_first_hint")), auto_tabs,
+                segmented("tabs-working-first", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tabs_working_first as usize, auto_tabs,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_working_first = index == 1; this.apply_appearance(next, true, cx); }, cx),
                 true))
-            .child(self.line("settings_tabs_recent_first", Some(tr("settings_tabs_recent_first_hint")), tabs_nav,
-                segmented("tabs-recent-first", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tabs_recent_first as usize, tabs_nav,
+            .child(self.line("settings_tabs_recent_first", Some(tr("settings_tabs_recent_first_hint")), auto_tabs,
+                segmented("tabs-recent-first", &[tr("settings_tab_preview_off"), tr("settings_tab_preview_on")], a.tabs_recent_first as usize, auto_tabs,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_recent_first = index == 1; this.apply_appearance(next, true, cx); }, cx),
                 true))
             .child(self.line("settings_sidebar_height", Some(tr("settings_only_floating")), floating, height, false))

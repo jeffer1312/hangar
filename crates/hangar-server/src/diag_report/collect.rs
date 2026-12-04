@@ -33,8 +33,8 @@ const RESTARTS: [&str; 9] = ["backend.inicio", "backend.encerrando", "hangar_ser
     "hangar_server.saida", "hangar_server.partida", "hangar_server.reserva", "lancador.falhou", "lancador.queda"];
 /// Campos do `hangar-server.log` que podem sair: os que dizem o que caiu e onde. Valores passam pelo
 /// `scrub`, caminho vira o último segmento e cada um é cortado em `VALUE_MAX`.
-const LOG_FIELDS: [&str; 21] = ["code", "session", "account", "reason", "stage", "step", "kind", "io_kind", "os_error", "error",
-    "detail", "panic", "path", "route", "method", "window", "outcome", "status", "attempt", "wait_s", "pid"];
+const LOG_FIELDS: [&str; 22] = ["code", "session", "account", "reason", "stage", "step", "kind", "io_kind", "os_error", "error",
+    "detail", "panic", "path", "route", "method", "window", "outcome", "status", "attempt", "wait_s", "pid", "runtime_dir_livre_mb"];
 /// Campos cujo valor é texto livre (erro formatado, saída de processo, texto do agente): só saem com
 /// cara de código; o resto vira o tamanho.
 const FREE_TEXT_FIELDS: [&str; 4] = ["detail", "error", "reason", "panic"];

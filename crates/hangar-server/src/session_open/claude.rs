@@ -100,7 +100,7 @@ pub fn jev_pairs(on: bool, runtime: &Value) -> Vec<(String, String)> {
     }
     let aux = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"];
     let vars = ["JEV_AUX_BASE_URL", "JEV_AUX_API_KEY", "JEV_AUX_MODELO", "JEV_AUX_ESFORCO"];
-    let by_session = crate::jev_aux::session_helps(&runtime["jev_aux_mode"]);
+    let by_session = crate::jev_aux::session_helps(|key| runtime[key].clone());
     if by_session { out.push(("JEV_AUX_MODE".into(), "session".into())); }
     let values: Vec<Option<String>> = if by_session {
         vec![None; 4]

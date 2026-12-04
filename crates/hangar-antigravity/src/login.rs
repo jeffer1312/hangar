@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use crate::env::ProcessEnv;
+use crate::Account;
 
 const LINK_PREFIX: &str = "https://accounts.google.com/o/oauth2/auth?";
 const CALLBACK: &str = "https://antigravity.google/oauth-callback";
@@ -15,8 +16,10 @@ const CALLBACK_ENCODED: &str = "redirect_uri=https%3A%2F%2Fantigravity.google%2F
 const TAIL_LINES: usize = 8;
 
 /// Argumentos e ambiente do processo de login: sem tela, nada abre navegador na máquina.
-pub fn command(env: ProcessEnv) -> (Vec<String>, ProcessEnv) {
-    (vec!["acp".to_owned(), "--login".to_owned()], env.without_browser())
+pub fn command(account: &Account, env: ProcessEnv) -> (Vec<String>, ProcessEnv) {
+    let mut args = vec!["acp".to_owned(), "--login".to_owned()];
+    args.extend(account.acp_args());
+    (args, env.without_browser())
 }
 
 /// O link de login numa linha da saída, se for o do Google com volta para a página do Antigravity.
@@ -61,8 +64,8 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    pub fn start(program: &Path, cwd: &Path, env: ProcessEnv) -> std::io::Result<Self> {
-        let (args, env) = command(env);
+    pub fn start(program: &Path, cwd: &Path, account: &Account, env: ProcessEnv) -> std::io::Result<Self> {
+        let (args, env) = command(account, env);
         let mut cmd = Command::new(program);
         cmd.args(&args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         for key in &env.unset { cmd.env_remove(key); }
@@ -154,8 +157,10 @@ mod tests {
 
     #[test]
     fn the_login_never_opens_a_browser_on_the_machine() {
-        let (args, env) = command(ProcessEnv { set: vec![("BROWSER".into(), "firefox".into())], unset: vec![] });
+        let (args, env) = command(&Account::default(), ProcessEnv { set: vec![("BROWSER".into(), "firefox".into())], unset: vec![] });
         assert_eq!(args, ["acp", "--login"]);
+        let (extra, _) = command(&Account::extra("/h/.antigravity-x".into()), ProcessEnv::default());
+        assert_eq!(extra, ["acp", "--login", "--gemini-dir", "/h/.antigravity-x"]);
         assert_eq!(env.set.iter().filter(|(k, _)| k == "BROWSER").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["true"]);
         assert!(env.unset.contains(&"DISPLAY".to_owned()) && env.unset.contains(&"WAYLAND_DISPLAY".to_owned()));
     }

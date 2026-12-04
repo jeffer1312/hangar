@@ -57,6 +57,10 @@ interface Props {
   onWorkReview?: (s: AggSession) => void;
   onExcluir?: (s: AggSession) => void;
   onRenomear?: (s: AggSession) => void;
+  // Mover para cima (-1) ou para baixo (1) na ordem manual; `canMove*` desabilita na ponta da seção.
+  onMove?: (s: AggSession, step: -1 | 1) => void;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
   onResume?: (s: AggSession) => void;
   // Só na linha que o sistema derrubou (`isFallenSession`). `continue`: o "Reabrir e continuar".
   onReopen?: (s: AggSession, opts?: { continue?: boolean }) => void;
@@ -94,7 +98,7 @@ const isDisabled = (a: { id: string; attributes?: { disabled?: boolean; destruct
 const vibrarAoAbrir =
   Platform.OS === 'android' ? () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {}) : undefined;
 
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onMove, canMoveUp = true, canMoveDown = true, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
   const { theme } = useUnistyles();
   const chosen = useRowView('list');
   const view = layout ?? chosen;
@@ -131,6 +135,10 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const acoesMenu = useMemo(
     () => fora ? (onPair ? [{ id: 'leave', title: m.pair_leave_outside({ dono: fora.owner }), attributes: { destructive: true } }] : []) : [
       ...(orq || !onRenomear ? [] : [{ id: 'rename', title: m.sessao_renomear(), image: Platform.select({ ios: 'pencil', android: 'ic_menu_edit' }) }]),
+      ...(onMove ? [
+        { id: 'move-up', title: m.mobile_session_move_up(), image: Platform.select({ ios: 'arrow.up' }), ...(canMoveUp ? {} : { attributes: { disabled: true } }) },
+        { id: 'move-down', title: m.mobile_session_move_down(), image: Platform.select({ ios: 'arrow.down' }), ...(canMoveDown ? {} : { attributes: { disabled: true } }) },
+      ] : []),
       ...(onGit && s.cwd && !s.serverInvite ? [{ id: 'git', title: m.sessao_git(), image: Platform.select({ ios: 'arrow.triangle.branch' }) }] : []),
       ...(wtAcao ? [{ id: 'worktree', title: m.sessao_worktree_abrir(), image: Platform.select({ ios: 'folder' }) }] : []),
       ...(parAtivo ? [
@@ -159,10 +167,12 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         attributes: { destructive: true },
       }]),
     ],
-    [s.cwd, s.serverInvite, s.hidden_from_list, waiting, orq, fora, parAtivo, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden],
+    [s.cwd, s.serverInvite, s.hidden_from_list, waiting, orq, fora, parAtivo, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown],
   );
   const acao = (nome: string) => {
     if (nome === 'rename') onRenomear?.(s);
+    else if (nome === 'move-up' && canMoveUp) onMove?.(s, -1);
+    else if (nome === 'move-down' && canMoveDown) onMove?.(s, 1);
     else if (nome === 'hide' && !waiting) onHidden?.(s, true);
     else if (nome === 'show') onHidden?.(s, false);
     else if (nome === 'git') onGit?.(s);

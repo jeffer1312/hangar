@@ -31,6 +31,21 @@ impl Account {
 
     pub fn data_dir(&self, home: &Path) -> PathBuf { self.gemini_dir(home).join(DATA_DIR) }
 
+    /// A pasta da conta adicional para o `agy acp`, que é o único que aceita outra pasta além do `~/.gemini`.
+    pub fn acp_args(&self) -> Vec<String> {
+        match &self.gemini_home {
+            Some(dir) => vec!["--gemini-dir".to_owned(), dir.to_string_lossy().into_owned()],
+            None => Vec::new(),
+        }
+    }
+
+    /// O HOME do `agy` sem `acp` (`models`, `/usage`) numa conta adicional: esses comandos só leem `$HOME/.gemini`.
+    /// Fica fora da pasta da conta para quem a percorre não seguir o atalho `.gemini` de volta para ela.
+    pub fn cli_home(&self, home: &Path) -> Option<PathBuf> {
+        let name = self.gemini_home.as_ref()?.file_name()?.to_str()?.strip_prefix(ACCOUNT_PREFIX)?;
+        Some(home.join(".hangar").join("antigravity-home").join(name))
+    }
+
     /// `None` para id que não é UUID: o id vem de hook e de spec, e vira parte de caminho.
     pub fn transcript_path(&self, home: &Path, conversation: &str) -> Option<PathBuf> {
         transcript_in(&self.brain_dir(home), conversation)

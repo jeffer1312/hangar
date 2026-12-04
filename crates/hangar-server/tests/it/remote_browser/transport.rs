@@ -247,7 +247,10 @@ async fn desktop_cdp(
         let mut acknowledged=false;
         loop {
             tokio::select! {
-                Some(event)=receive.recv()=>if ws.send(Message::Text(event.to_string().into())).await.is_err(){break},
+                event=receive.recv()=>match event {
+                    Some(event)=>if ws.send(Message::Text(event.to_string().into())).await.is_err(){break},
+                    None=>break,
+                },
                 message=ws.next()=>{
                     let Some(Ok(Message::Text(raw)))=message else { break; };
                     let message:Value=serde_json::from_str(&raw).unwrap();
@@ -519,13 +522,10 @@ async fn frozen_case(name: &str) {
         let (mut client, _) = result.unwrap();
         let mut events = vec![];
         if inputs.get("capture_errors").is_some() {
-            let count = if inputs["capture_errors"] == 0 { 2 } else { 1 };
-            for _ in 0..count {
-                until(&mut client, &mut events, |v| {
-                    v["t"] == "q" && v["lento"] == true
-                })
-                .await;
-            }
+            until(&mut client, &mut events, |v| {
+                v["t"] == "q" && v["lento"] == true
+            })
+            .await;
         } else {
             until(&mut client, &mut events, |v| {
                 v["url"] == "http://contract.test/ready"
@@ -1454,9 +1454,9 @@ async fn live_browser_repeats_frozen_auth_sequences_at_the_handshake() {
 }
 
 #[tokio::test]
-async fn six_fallback_screenshots_pay_the_screencast_wait_only_once() {
+async fn static_page_stops_polling_screenshots_until_activity_or_navigation() {
     if support::isolated(
-        "remote_browser::transport::six_fallback_screenshots_pay_the_screencast_wait_only_once",
+        "remote_browser::transport::static_page_stops_polling_screenshots_until_activity_or_navigation",
         |root| assert!(!root.join("git.calls").exists()),
     ).await {
         return;
@@ -1466,19 +1466,68 @@ async fn six_fallback_screenshots_pay_the_screencast_wait_only_once() {
     let desktop = Desktop::new(&json!({"capture_errors": 0})).await;
     desktop.publish(&scene, KEY);
     let reference = support::contract("transport-supplement");
-    let expected = &reference["observed"]["screenshot_cadence"];
+    let expected_frame = &reference["observed"]["screenshot_cadence"]["first_event"];
     let (mut client, _) = connect(&scene, "").await.unwrap();
     let mut events = Vec::new();
+    // 1) Página parada sem screencast: 1 screenshot de cobertura após 1,5 s.
     until(&mut client, &mut events, |value| value["t"] == "q").await;
-    assert_eq!(events.last().unwrap(), &expected["first_event"]);
-    let began = std::time::Instant::now();
-    for _ in 1..expected["frames"].as_u64().unwrap() {
-        until(&mut client, &mut events, |value| value["t"] == "q").await;
-        assert_eq!(events.last().unwrap(), &expected["first_event"]);
-    }
-    let limits = &reference["comparison"]["five_screenshot_intervals_seconds"];
-    assert!((limits[0].as_f64().unwrap()..=limits[1].as_f64().unwrap()).contains(&began.elapsed().as_secs_f64()), "captura repetiu a espera pelo screencast ou perdeu a cadência");
-    client.close(None).await.unwrap();
+    assert_eq!(events.last().unwrap(), expected_frame);
+    let captures = || {
+        desktop.state.lock().unwrap().commands.iter()
+            .filter(|c| c["message"]["method"] == "Page.captureScreenshot")
+            .count()
+    };
+    assert_eq!(captures(), 1);
+    // 2) Sem atividade por >1 s: nenhum polling contínuo a cada 410 ms.
+    let quiet = tokio::time::timeout(Duration::from_millis(1200), client.next()).await;
+    assert!(quiet.is_err(), "página parada não deve receber screenshots em laço: {quiet:?}");
+    assert_eq!(captures(), 1, "não deve disparar novo Page.captureScreenshot com a página estática");
+
+    // 3) Interação do espectador rearma o fallback e entrega novo quadro atualizado, depois volta a parar.
+    client
+        .send(ClientMessage::Text(json!({"t": "m", "acao": "press", "x": 0.5, "y": 0.5}).to_string().into()))
+        .await
+        .unwrap();
+    until(&mut client, &mut events, |value| value["t"] == "q").await;
+    assert_eq!(events.last().unwrap(), expected_frame);
+    assert_eq!(captures(), 2);
+    let quiet_after_input = tokio::time::timeout(Duration::from_millis(900), client.next()).await;
+    assert!(quiet_after_input.is_err(), "após o quadro da interação deve voltar a parar: {quiet_after_input:?}");
+    assert_eq!(captures(), 2);
+
+    // 4) Navegação do quadro principal também rearma o fallback e entrega novo quadro.
+    desktop.state.lock().unwrap().peers[0]
+        .send(json!({"method": "Page.frameNavigated", "params": {"frame": {"url": "http://contract.test/next"}}}))
+        .unwrap();
+    until(&mut client, &mut events, |value| value["t"] == "url" && value["url"] == "http://contract.test/next").await;
+    until(&mut client, &mut events, |value| value["t"] == "q").await;
+    assert_eq!(events.last().unwrap(), expected_frame);
+    assert_eq!(captures(), 3);
+
+    // 5) Interação que chega com fallback já armado (press + release) dispara captura de cauda e depois para.
+    client
+        .send(ClientMessage::Text(json!({"t": "m", "acao": "press", "x": 0.5, "y": 0.5}).to_string().into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    client
+        .send(ClientMessage::Text(json!({"t": "m", "acao": "release", "x": 0.5, "y": 0.5}).to_string().into()))
+        .await
+        .unwrap();
+    until(&mut client, &mut events, |value| value["t"] == "q").await;
+    until(&mut client, &mut events, |value| value["t"] == "q").await;
+    assert_eq!(captures(), 5);
+    let quiet_after_trailing = tokio::time::timeout(Duration::from_millis(900), client.next()).await;
+    assert!(quiet_after_trailing.is_err(), "após a captura de cauda deve voltar a parar: {quiet_after_trailing:?}");
+    assert_eq!(captures(), 5);
+
+    // 6) Queda do CDP sem `Inspector.detached` com a página estática (`fallback_at == None`) fecha a tela remota na hora.
+    desktop.state.lock().unwrap().peers.clear();
+    until(&mut client, &mut events, |value| value["t"] == "erro").await;
+    assert_eq!(
+        events.last().unwrap(),
+        &json!({"t": "erro", "m": "o navegador desta sessão fechou"})
+    );
     while client.next().await.is_some() {}
     scene.upstream.assert_no_browser_or_discovery_calls();
     desktop.server.close().await;

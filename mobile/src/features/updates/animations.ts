@@ -11,6 +11,7 @@ import { ProxyUpdateAnimation } from './ProxyUpdateAnimation';
 import { AdoptProxyAnimation } from './AdoptProxyAnimation';
 import { AntigravityAnimation } from './AntigravityAnimation';
 import { AntigravityTermsAnimation } from './AntigravityTermsAnimation';
+import { AntigravityExtraAccountAnimation } from './AntigravityExtraAccountAnimation';
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
@@ -52,6 +53,7 @@ import { GroupTagsAnimation } from './GroupTagsAnimation';
 import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
 import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
+import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
@@ -61,6 +63,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
   'termos-antigravity': AntigravityTermsAnimation,
+  'antigravity-outra-conta': AntigravityExtraAccountAnimation,
   'provedores-do-claude': ClaudeProvidersAnimation,
   'revisoes-mobile': ReviewsAnimation,
   'scheduled-tasks': ScheduledTasksAnimation,
@@ -110,6 +113,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'descricao-da-sessao': SessionDescriptionAnimation,
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
+  'ordem-manual': SessionOrderAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

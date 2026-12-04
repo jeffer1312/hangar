@@ -678,3 +678,158 @@ async fn agy_prompt_life_change_before_write_returns_deferred_identity() {
     assert_eq!(unknown.disposition, hangar_core::terminal_delivery::Disposition::Unknown);
     assert_eq!(unknown.code, "other_terminal_delivery_unconfirmed");
 }
+
+#[tokio::test(start_paused = true)]
+async fn agy_prompt_uses_shadow_capture_and_wakes_immediately_on_change() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct ShadowIo {
+        frames: std::sync::Mutex<std::collections::VecDeque<String>>,
+        shadow_reads: AtomicUsize,
+        full_reads: AtomicUsize,
+        waits: AtomicUsize,
+    }
+    impl OtherIo for ShadowIo {
+        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            self.full_reads.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(OtherFrame::from_styled(screen("idle.txt"))) })
+        }
+        fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            self.shadow_reads.fetch_add(1, Ordering::SeqCst);
+            let next = self.frames.lock().unwrap().pop_front().unwrap_or_else(|| screen("idle.txt"));
+            Box::pin(async move { Ok(OtherFrame::from_styled(next)) })
+        }
+        fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
+            self.waits.fetch_add(1, Ordering::SeqCst);
+            // Simula evento de `%output` chegando imediatamente, sem dormir o teto.
+            Box::pin(async {})
+        }
+        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
+    }
+    let idle_text = screen("draft.txt").replace("> arrumar o teste do login", "> ");
+    let typed_text = screen("draft.txt").replace("> arrumar o teste do login", "> oi");
+    let initial = OtherFrame::from_styled(idle_text.clone());
+    let io = ShadowIo {
+        frames: std::sync::Mutex::new([typed_text, idle_text].into()),
+        shadow_reads: AtomicUsize::new(0),
+        full_reads: AtomicUsize::new(0),
+        waits: AtomicUsize::new(0),
+    };
+    let start = tokio::time::Instant::now();
+    let res = crate::drive::prompt(&target(), &io, "oi", Some(&initial)).await;
+    assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Accepted);
+    assert_eq!(res.code, "submit_proved");
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO, "acordou pelo evento da sombra sem esperar timeout fixo");
+    assert_eq!(io.full_reads.load(Ordering::SeqCst), 0, "laços de prova usam capture_shadow");
+    assert!(io.shadow_reads.load(Ordering::SeqCst) >= 2);
+    assert!(io.waits.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn prompt_defers_without_writing_when_fifo_capture_fails_after_fast_ready() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct FailingBarrierIo {
+        writes: AtomicUsize,
+        full_reads: AtomicUsize,
+    }
+    impl OtherIo for FailingBarrierIo {
+        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            self.full_reads.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(crate::terminal::failed("capture_failed")) })
+        }
+        fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            let idle = screen("draft.txt").replace("> arrumar o teste do login", "> ");
+            Box::pin(async move { Ok(OtherFrame::from_styled(idle)) })
+        }
+        fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
+    }
+    // Quadro inicial ainda carregando força o laço de prontidão com `capture_fast`.
+    let booting = OtherFrame::from_styled("Iniciando...".into());
+    let io = FailingBarrierIo {
+        writes: AtomicUsize::new(0),
+        full_reads: AtomicUsize::new(0),
+    };
+    let mut kimi_target = target();
+    kimi_target.provider = hangar_transcript::Provider::Kimi;
+    let res = crate::drive::prompt(&kimi_target, &io, "oi", Some(&booting)).await;
+    assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Deferred);
+    assert_eq!(res.code, "input_unavailable");
+    assert_eq!(io.full_reads.load(Ordering::SeqCst), 1, "exige uma captura FIFO antes da escrita");
+    assert_eq!(io.writes.load(Ordering::SeqCst), 0, "falha na captura FIFO não pode escrever às cegas");
+}
+
+#[tokio::test]
+async fn prompt_resumes_waiting_when_fifo_capture_shows_not_ready_yet() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct RetryBarrierIo {
+        full_frames: Mutex<VecDeque<String>>,
+        shadow_frames: Mutex<VecDeque<String>>,
+        full_reads: AtomicUsize,
+        writes: AtomicUsize,
+    }
+    impl OtherIo for RetryBarrierIo {
+        fn prove<'a>(&'a self, _: &'a OtherTarget) -> BoxFuture<'a, Result<bool, RuntimeError>> {
+            Box::pin(async { Ok(true) })
+        }
+        fn capture<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            self.full_reads.fetch_add(1, Ordering::SeqCst);
+            let next = self.full_frames.lock().unwrap().pop_front().unwrap_or_default();
+            Box::pin(async move { Ok(OtherFrame::from_styled(next)) })
+        }
+        fn capture_shadow<'a>(&'a self) -> BoxFuture<'a, Result<OtherFrame, RuntimeError>> {
+            let next = self.shadow_frames.lock().unwrap().pop_front().unwrap_or_default();
+            Box::pin(async move { Ok(OtherFrame::from_styled(next)) })
+        }
+        fn wait_change<'a>(&'a self, _: std::time::Duration) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn write<'a>(&'a self, _: &'a OtherTarget, _: &'a str, _: bool, _: Option<&'a OtherWriteGuard>) -> BoxFuture<'a, Result<(), RuntimeError>> {
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+        fn kimi_permission(&self) -> BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn release<'a>(&'a self) -> BoxFuture<'a, ()> { Box::pin(async {}) }
+    }
+    let not_ready = "Iniciando Kimi...".to_string();
+    let ready_idle = screen("draft.txt").replace("> arrumar o teste do login", "> ");
+    let typed = screen("draft.txt").replace("> arrumar o teste do login", "> oi");
+    let io = RetryBarrierIo {
+        // 1.ª captura FIFO ainda não está pronta -> deve retomar a espera e só escrever após a 2.ª FIFO pronta.
+        full_frames: Mutex::new([not_ready.clone(), ready_idle.clone()].into()),
+        shadow_frames: Mutex::new([ready_idle.clone(), ready_idle.clone(), typed, ready_idle.clone()].into()),
+        full_reads: AtomicUsize::new(0),
+        writes: AtomicUsize::new(0),
+    };
+    let mut kimi_target = target();
+    kimi_target.provider = hangar_transcript::Provider::Kimi;
+    let initial = OtherFrame::from_styled(not_ready);
+    let res = crate::drive::prompt(&kimi_target, &io, "oi", Some(&initial)).await;
+    assert_eq!(res.disposition, hangar_core::terminal_delivery::Disposition::Accepted);
+    assert_eq!(io.full_reads.load(Ordering::SeqCst), 2, "retoma espera quando a 1.ª barreira FIFO não está pronta");
+    assert!(io.writes.load(Ordering::SeqCst) >= 1);
+}

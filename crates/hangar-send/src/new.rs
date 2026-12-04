@@ -226,9 +226,16 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
             }
         }
     }
-    // O `agy` com terminal ignora o `GEMINI_HOME`: `--conta` não escolhe nada, e nunca prepara conta Claude no lugar.
+    // No Antigravity a conta é a pasta Google `~/.antigravity-<nome>` desta máquina (nunca uma conta Claude), e o
+    // servidor a abre sem terminal.
     if options.provider == "antigravity" && !options.account.is_empty() {
-        return fail(err, "erro: --conta não vale para o Antigravity: ele só usa a conta padrão (a do ~/.gemini)", 2);
+        if !remote.is_empty() || !options.machine.is_empty() {
+            return fail(err, "erro: --conta do Antigravity só vale para sessão nesta máquina", 2);
+        }
+        if options.account != "default" {
+            options.config_dir = cx.inv.home.join(format!(".antigravity-{}", options.account)).to_string_lossy().into_owned();
+        }
+        options.account.clear();
     }
     if options.provider == "codex" && !options.account.is_empty() {
         if options.account == "auto" {

@@ -22,8 +22,8 @@ const AGENT_LINGER: std::time::Duration = std::time::Duration::from_secs(2);
 /// Quem pediu a navegação: só a pessoa leva o foco à página e troca o endereço que ela está digitando.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum By { User, Agent }
-/// Tempo estacionada e parada até a WebView do Windows deixar de compor.
-#[cfg(target_os = "windows")]
+/// Tempo escondida e parada até a página deixar de compor (Windows) ou congelar JS/timers (Linux).
+#[cfg(not(target_os = "macos"))]
 const SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 /// Tempo para a WebView acordada voltar a compor antes do verbo.
 #[cfg(target_os = "windows")]
@@ -410,7 +410,7 @@ struct PageTab {
     #[cfg(target_os = "linux")]
     scale: Rc<Cell<f32>>,
     /// Fica na entrada da faixa (não troca): conta os pedidos de dormir da aba escondida.
-    #[cfg(target_os = "windows")]
+    #[cfg(not(target_os = "macos"))]
     idle: u64,
 }
 
@@ -424,7 +424,7 @@ impl PageTab {
             #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] emulated: None,
             #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow,
             #[cfg(target_os = "linux")] last_fill: None, #[cfg(target_os = "linux")] scale: Rc::default(),
-            #[cfg(target_os = "windows")] idle: 0 }
+            #[cfg(not(target_os = "macos"))] idle: 0 }
     }
 
     /// A página principal da aba (não o popup dela).
@@ -637,8 +637,11 @@ pub(super) struct BrowserPanel {
     agent_finished_at: Option<std::time::Instant>,
     #[cfg(not(target_os = "macos"))]
     _activity: Option<Task<()>>,
-    /// Conta os pedidos de dormir: só o último, sem uso desde então, esconde a WebView.
-    #[cfg(target_os = "windows")]
+    /// Clientes CDP externos conectados em `/cdp/browser`: enquanto houver algum, a aba oculta não dorme.
+    #[cfg(target_os = "linux")]
+    cdp_clients: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Conta os pedidos de dormir: só o último, sem uso desde então, descansa a página escondida.
+    #[cfg(not(target_os = "macos"))]
     idle: Cell<u64>,
     /// Último estado do sidecar a gravar: chave, `(aba, endereço, título)` de cada aba e a ativa.
     #[cfg(not(target_os = "macos"))]
@@ -688,7 +691,7 @@ impl BrowserPanel {
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
             #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
-            #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(target_os = "windows")] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
+            #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(target_os = "linux")] cdp_clients: Default::default(), #[cfg(not(target_os = "macos"))] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
     }
 
     /// A aba na tela; 0 só depois de a última fechar.
@@ -803,7 +806,7 @@ impl BrowserPanel {
         { self.cursor_probe = (false, None); }
         (self.local_notice, self.invalid) = (None, None);
         if let Some(slot) = self.tabs.get(id).cloned() { self.swap(&mut slot.borrow_mut()); }
-        #[cfg(target_os = "windows")]
+        #[cfg(not(target_os = "macos"))]
         self.schedule_tab_sleep(id, cx);
         #[cfg(target_os = "macos")]
         let _ = cx;
@@ -825,7 +828,11 @@ impl BrowserPanel {
             cx.spawn(async move |_, _| ctl.set_hidden(hidden).await).detach();
         }
         #[cfg(target_os = "linux")]
-        self.front_active();
+        {
+            if let Some(engine) = self.engine() { drop(engine.wake()); }
+            self.front_active();
+            self.schedule_sleep(cx);
+        }
         #[cfg(target_os = "windows")]
         if let Some(engine) = self.engine() {
             engine.wake();
@@ -1271,9 +1278,11 @@ impl BrowserPanel {
             cx.spawn(async move |_, _| ctl.set_hidden(hidden).await).detach();
         }
         if let Some(origin) = self.engine() {
+            if active && self.shown { drop(origin.wake()); }
             let page = origin.page();
             if active { self.apply(crate::browser::Event::State(page), window, cx); } else { self.page = page; }
         }
+        if active && !self.shown { self.schedule_sleep(cx); }
         cx.notify();
     }
 
@@ -1468,6 +1477,8 @@ impl BrowserPanel {
         if !self.engine_in(by) { self.drop_engine_in(active); }
         if self.engine.is_some() {
             self.navigate(url, by, active, window, cx);
+            #[cfg(target_os = "linux")]
+            if !active { self.schedule_tab_sleep(tab, cx); } else if !self.shown { self.schedule_sleep(cx); }
         } else if self.starting.replace((url, by)).is_none() {
             // Enter repetido enquanto o motor nasce só troca o endereço pendente.
             self.start(tab, window, cx);
@@ -1588,7 +1599,12 @@ impl BrowserPanel {
         }
         // Com a tela remota aberta, a página que acabou de nascer na aba da tela passa a ser a dela.
         #[cfg(target_os = "linux")]
-        if active && self.viewer.borrow().is_some() && self.relay.borrow().is_none() { self.move_viewer(tab, cx); }
+        {
+            if active && self.viewer.borrow().is_some() && self.relay.borrow().is_none() { self.move_viewer(tab, cx); }
+            if self.engine().is_some() {
+                if !active { self.schedule_tab_sleep(tab, cx); } else if !self.shown { self.schedule_sleep(cx); }
+            }
+        }
         // No Windows o `attach` já pôs o CDP novo no repasse; falta repetir nele o screencast que o celular pediu.
         #[cfg(target_os = "windows")]
         if active && self.viewer.borrow().is_some() { self.move_viewer(tab, cx); }
@@ -2676,6 +2692,8 @@ impl BrowserPanel {
         } else if !shown && let Some(engine) = self.engine() { engine.hide(); }
         #[cfg(not(target_os = "windows"))]
         let _ = covered;
+        #[cfg(target_os = "linux")]
+        if shown && let Some(engine) = self.engine() { drop(engine.wake()); }
         #[cfg(not(target_os = "windows"))]
         if !shown && let Some(engine) = self.engine() { engine.hide(); }
         #[cfg(target_os = "windows")]
@@ -2684,7 +2702,7 @@ impl BrowserPanel {
         let capturing = false;
         #[cfg(not(target_os = "macos"))]
         if !capturing && let Some(ctl) = self.controller.clone() { cx.spawn(async move |_, _| ctl.set_hidden(!shown).await).detach(); }
-        #[cfg(target_os = "windows")]
+        #[cfg(not(target_os = "macos"))]
         if !shown { self.schedule_sleep(cx); }
         #[cfg(target_os = "macos")]
         let _ = cx;
@@ -2743,7 +2761,7 @@ impl BrowserPanel {
         }).detach();
     }
 
-    /// Alguém vai usar a página (verbo do agente, espectador): acorda a WebView estacionada e recomeça a contagem.
+    /// Alguém vai usar a página (verbo do agente, espectador): acorda a página estacionada e recomeça a contagem.
     /// Devolve se ela estava dormindo.
     #[cfg(target_os = "windows")]
     pub(super) fn touch(&self, cx: &mut Context<Self>) -> bool {
@@ -2752,8 +2770,17 @@ impl BrowserPanel {
         woke
     }
 
-    /// Escondida, sem verbo do agente e sem espectador por `SLEEP_AFTER`, a WebView para de compor.
-    #[cfg(target_os = "windows")]
+    /// Alguém vai usar a página no Linux (verbo do agente, espectador, CDP): acorda se congelada e devolve a espera
+    /// até o Chromium confirmar o retorno a `active`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn touch(&self, cx: &mut Context<Self>) -> crate::browser::Wake {
+        let wake = self.engine().map_or_else(crate::browser::Wake::ready, |engine| engine.wake());
+        self.schedule_sleep(cx);
+        wake
+    }
+
+    /// Escondida, sem verbo do agente, sem carga em voo e sem espectador por `SLEEP_AFTER`, descansa a página.
+    #[cfg(not(target_os = "macos"))]
     fn schedule_sleep(&self, cx: &mut Context<Self>) {
         if self.shown { return; }
         let turn = self.idle.get() + 1;
@@ -2763,8 +2790,12 @@ impl BrowserPanel {
             timer.await;
             let _ = this.update(cx, |panel, cx| {
                 if panel.idle.get() != turn || panel.shown { return; }
-                // Um `wait` longo segura a vez do controlador: a página está em uso, tenta de novo depois.
-                if panel.controller.as_ref().is_some_and(|c| c.busy()) || panel.viewer.borrow().is_some() { return panel.schedule_sleep(cx); }
+                // Um `wait` longo segura a vez do controlador; carga, popup, cliente CDP ou espectador impedem congelar.
+                let busy = panel.controller.as_ref().is_some_and(|c| c.busy()) || panel.viewer.borrow().is_some();
+                #[cfg(target_os = "linux")]
+                let busy = busy || panel.agent_running > 0 || panel.cdp_clients.load(std::sync::atomic::Ordering::Acquire) > 0
+                    || panel.page.loading || panel.page.dialog.is_some() || panel.importing || panel.popup.is_some();
+                if busy { return panel.schedule_sleep(cx); }
                 if let Some(engine) = panel.engine() { engine.sleep(); }
             });
         }).detach();
@@ -3489,6 +3520,8 @@ impl Hangar {
                     Some(b) => b.update(cx, |panel, cx| {
                         #[cfg(target_os = "windows")]
                         panel.touch(cx);
+                        #[cfg(target_os = "linux")]
+                        drop(panel.touch(cx));
                         panel.watch(viewer, reply, cx)
                     }),
                     None => { let _ = reply.send(Err(missing(&key))); }
@@ -3496,13 +3529,36 @@ impl Hangar {
                 return;
             }
             Request::Unwatch { key, id } => {
-                if let Some(b) = self.side.browsers.get(&key) { b.read(cx).unwatch(id); }
+                if let Some(b) = self.side.browsers.get(&key).cloned() {
+                    b.update(cx, |panel, cx| {
+                        panel.unwatch(id);
+                        #[cfg(target_os = "linux")]
+                        if !panel.shown && panel.viewer.borrow().is_none() { panel.schedule_sleep(cx); }
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = cx;
+                    });
+                }
                 return;
             }
             #[cfg(target_os = "linux")]
             Request::Pipe { key, reply } => {
-                let found = self.side.browsers.get(&key).and_then(|b| b.read(cx).engine().filter(|e| e.alive()).map(|e| e.port()));
-                let _ = reply.send(found.ok_or_else(|| missing(&key)));
+                let Some(browser) = self.side.browsers.get(&key).cloned() else {
+                    let _ = reply.send(Err(missing(&key)));
+                    return;
+                };
+                let (wake, lease) = browser.update(cx, |panel, cx| {
+                    let lease = crate::browser::server::PipeLease::new(panel.cdp_clients.clone());
+                    let wake = panel.touch(cx);
+                    (wake, lease)
+                });
+                let browser = browser.downgrade();
+                cx.spawn(async move |_, cx| {
+                    wake.await;
+                    let found = browser.read_with(cx, |panel, _| {
+                        panel.engine().filter(|e| e.alive()).map(|e| e.port())
+                    }).ok().flatten();
+                    let _ = reply.send(found.map(|(port, target)| (port, target, lease)).ok_or_else(|| missing(&key)));
+                }).detach();
                 return;
             }
             #[cfg(target_os = "linux")]
@@ -3563,6 +3619,8 @@ impl Hangar {
         };
         #[cfg(target_os = "windows")]
         let woke = browser.update(cx, |panel, cx| match hidden { None => panel.touch(cx), Some(id) => panel.touch_tab(id, cx) });
+        #[cfg(target_os = "linux")]
+        let wake = browser.update(cx, |panel, cx| match hidden { None => panel.touch(cx), Some(id) => panel.touch_tab(id, cx) });
         let ctl = match browser.read(cx).verb_controller(hidden) { Ok(ctl) => ctl, Err(refusal) => return refuse(reply, refusal) };
         let which = tab_suffix(&verb, count, hidden.or(active));
         // Os caminhos viram arquivos desta máquina antes do verbo, fora da vez da página: quem confere é o servidor da sessão.
@@ -3584,6 +3642,8 @@ impl Hangar {
         cx.spawn(async move |_, cx| {
             #[cfg(target_os = "windows")]
             if let Some(settle) = settle { settle.await; }
+            #[cfg(target_os = "linux")]
+            wake.await;
             let resolved = match files {
                 None => Ok(args),
                 Some((target, files)) => match files.await {
@@ -3612,7 +3672,12 @@ impl Hangar {
                 // O `shot` com `aba` trouxe a escondida para a frente da janela dela no Chromium: a ativa volta.
                 #[cfg(target_os = "linux")]
                 if hidden.is_some() && verb == "shot" { panel.front_active(); }
-                panel.agent_finished(cx)
+                panel.agent_finished(cx);
+                #[cfg(target_os = "linux")]
+                match hidden {
+                    Some(id) => panel.schedule_tab_sleep(id, cx),
+                    None => panel.schedule_sleep(cx),
+                }
             });
         }).detach();
     }
@@ -3731,7 +3796,7 @@ impl BrowserPanel {
         }
     }
 
-    /// Alguém vai usar a aba escondida `id` (verbo com `aba`): acorda a WebView dela e recomeça a contagem.
+    /// Alguém vai usar a aba escondida `id` (verbo com `aba`): acorda a página dela e recomeça a contagem.
     #[cfg(target_os = "windows")]
     pub(super) fn touch_tab(&mut self, id: TabId, cx: &mut Context<Self>) -> bool {
         let woke = self.tab_engine(id).is_some_and(|engine| engine.wake());
@@ -3739,8 +3804,17 @@ impl BrowserPanel {
         woke
     }
 
-    /// Aba escondida, sem verbo do agente por `SLEEP_AFTER`: a WebView dela para de compor, como a do painel escondido.
-    #[cfg(target_os = "windows")]
+    /// Alguém vai usar a aba escondida `id` no Linux (verbo com `aba`): acorda se congelada e devolve a espera até
+    /// confirmar `active`.
+    #[cfg(target_os = "linux")]
+    pub(super) fn touch_tab(&mut self, id: TabId, cx: &mut Context<Self>) -> crate::browser::Wake {
+        let wake = self.tab_engine(id).map_or_else(crate::browser::Wake::ready, |engine| engine.wake());
+        self.schedule_tab_sleep(id, cx);
+        wake
+    }
+
+    /// Aba escondida, sem verbo do agente e sem carga em voo por `SLEEP_AFTER`: descansa como a do painel escondido.
+    #[cfg(not(target_os = "macos"))]
     fn schedule_tab_sleep(&self, id: TabId, cx: &mut Context<Self>) {
         let Some(slot) = self.tabs.get(id).cloned() else { return };
         let turn = { let mut t = slot.borrow_mut(); t.idle += 1; t.idle };
@@ -3750,8 +3824,15 @@ impl BrowserPanel {
             let _ = this.update(cx, |panel, cx| {
                 let Some(slot) = slot.upgrade() else { return };
                 if panel.tabs.active() == Some(id) || slot.borrow().idle != turn { return; }
-                if slot.borrow().controller.as_ref().is_some_and(|c| c.busy()) { return panel.schedule_tab_sleep(id, cx); }
-                if let Some(engine) = slot.borrow().engine() { engine.sleep(); }
+                let (busy, engine) = {
+                    let t = slot.borrow();
+                    let busy = t.controller.as_ref().is_some_and(|c| c.busy());
+                    #[cfg(target_os = "linux")]
+                    let busy = busy || panel.agent_running > 0 || t.page.loading || t.page.dialog.is_some() || t.popup.is_some();
+                    (busy, (!busy).then(|| t.engine()).flatten())
+                };
+                if busy { return panel.schedule_tab_sleep(id, cx); }
+                if let Some(engine) = engine { engine.sleep(); }
             });
         }).detach();
     }

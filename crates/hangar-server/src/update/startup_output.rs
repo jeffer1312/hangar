@@ -105,7 +105,7 @@ impl Mark {
 
 /// Do `offset` ao fim, no máximo `READ_MAX` do fim. O backend segue escrevendo: o Windows abre com
 /// compartilhamento de leitura e escrita por padrão.
-fn tail_from(path: &Path, offset: u64) -> String {
+pub(super) fn tail_from(path: &Path, offset: u64) -> String {
     let Ok(mut file) = std::fs::File::open(path) else { return String::new() };
     let len = file.metadata().map_or(0, |m| m.len());
     let start = if len < offset { 0 } else { offset.max(len.saturating_sub(READ_MAX)) };
