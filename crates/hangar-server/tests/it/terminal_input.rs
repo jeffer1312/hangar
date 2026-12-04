@@ -555,6 +555,28 @@ async fn terminal_input_plugin_user_rechecks_facts_after_wait_plugin_ready_and_o
  assert!(*services.changed.lock().unwrap());
  assert!(matches!(outcome, NoKeysOutcome::Fallback { allow_plugin: false, allow_native: true }));
  assert!(services.inner.published.lock().unwrap().is_empty());
+
+ // 3) Sessão começa com `idle=false` em `prompt_inner` e passa a `idle=true` antes de `deliver`:
+ // `publish_user` aceita com `consumed=true` e `prompt_inner` preserva esse valor.
+ struct BecomesIdleBeforeDeliver { inner: Services, calls: Mutex<usize> }
+ impl TerminalServices for BecomesIdleBeforeDeliver {
+  fn facts<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> {
+   let mut n = self.calls.lock().unwrap();
+   *n += 1;
+   let mut f = self.inner.facts.lock().unwrap().clone();
+   f.idle = *n >= 2;
+   Box::pin(async move { Ok(f) })
+  }
+  fn publish<'a>(&'a self, b: &'a TerminalBinding, r: PluginRequest) -> ServiceFuture<'a, PluginReply> { self.inner.publish(b, r) }
+  fn permission_guard<'a>(&'a self, b: &'a TerminalBinding) -> ServiceFuture<'a, ()> { self.inner.permission_guard(b) }
+ }
+ let io=Arc::new(FakeIo::new(vec![screen("")]));
+ let services=Arc::new(BecomesIdleBeforeDeliver { inner: Services::new(), calls: Mutex::new(0) });
+ services.inner.facts.lock().unwrap().plugin_live=true;
+ services.inner.facts.lock().unwrap().plugin_user=true;
+ *services.inner.reply.lock().unwrap()=PluginReply::Accepted;
+ let r=driver(io, services.clone()).prompt("ficou ociosa", "op-idle-transition").await;
+ assert_eq!((r.disposition, r.code.as_str(), r.consumed), (Disposition::Accepted, "plugin_accepted", true));
 }
 #[test]
 fn terminal_input_review_matches_per_question_not_cross_question_substrings() {

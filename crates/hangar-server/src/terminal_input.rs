@@ -1169,7 +1169,7 @@ impl TerminalDriver {
         let draft = match draft { Ok(d) => d, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Composer)) };
         if draft.is_empty() {
             let mut result = self.deliver(text, id, draft, None, None, allow_plugin).await;
-            result.consumed = idle && result.disposition == Disposition::Accepted;
+            result.consumed = (result.consumed || idle) && result.disposition == Disposition::Accepted;
             return NoKeysOutcome::Done(result);
         }
         // O guardado tem uma vaga só: ocupado, o Ctrl+S jogaria fora o que já estava nele.
@@ -1178,7 +1178,7 @@ impl TerminalDriver {
             Ok(before) => self.deliver(text, id, before, Some(&draft), None, allow_plugin).await,
             Err(e) => Self::failed(e, DeliveryStage::Composer),
         };
-        result.consumed = idle && result.disposition == Disposition::Accepted;
+        result.consumed = (result.consumed || idle) && result.disposition == Disposition::Accepted;
         result.draft = Some(self.settle_draft(&draft, result.disposition).await);
         NoKeysOutcome::Done(result)
     }
