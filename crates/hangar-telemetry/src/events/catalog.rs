@@ -370,7 +370,7 @@ pub const WARN_MODULES: &[&str] = &[
     "permission_control", "placement", "plans", "plugin", "plugin_listener", "plugin_state", "plugins",
     "port_preview", "port_stop", "port_tunnel", "presence", "preview", "prewarm", "problem_gate", "projects", "projects_routes",
     "provider_accounts", "provider_discovery", "provider_hooks", "provider_info", "provider_models", "proxy",
-    "psmux", "push", "push_expo", "queue_feed", "queue_panel", "registration", "remote_browser", "resource_catalog",
+    "psmux", "push", "push_expo", "queue_confirm", "queue_feed", "queue_panel", "registration", "remote_browser", "resource_catalog",
     "restart_intent", "reviews", "routes", "runtime", "runtime_queue", "scheduled_tasks", "search", "search_context",
     "search_hits", "send", "send_cli", "server", "session_defaults", "session_media", "session_open",
     "session_description", "session_open_fields", "session_open_policy", "session_ports", "session_rename", "session_sleep",
