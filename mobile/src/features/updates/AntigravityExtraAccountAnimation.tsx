@@ -95,8 +95,8 @@ const styles = StyleSheet.create((theme) => ({
   surface: { transformOrigin: 'top left', gap: theme.base.space[2], padding: theme.base.space[3] },
   hidden: { opacity: 0 },
   menu: {
-    position: 'absolute', top: theme.base.space[3] + 44, right: theme.base.space[4], width: 220, padding: 4,
-    borderRadius: 12, borderCurve: 'continuous', borderWidth: 1, borderColor: theme.tokens.border.default,
+    position: 'absolute', top: theme.base.space[3] + 44, right: theme.base.space[4], width: 220, padding: theme.base.space[1],
+    borderRadius: theme.base.radius.md, borderCurve: 'continuous', borderWidth: 1, borderColor: theme.tokens.border.default,
     backgroundColor: theme.tokens.bg.elevated, shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 14,
     shadowOffset: { width: 0, height: 6 }, elevation: 10,
   },
