@@ -121,8 +121,7 @@ impl OtherIo for ProcessOtherIo {
     fn capture_shadow<'a>(&'a self)->BoxFuture<'a,Result<OtherFrame,RuntimeError>> {Box::pin(async move {
         if self.target.binding.windows {return self.capture().await;}
         let captured=self.pool.capture_shadow(self.request.clone()).await;
-        // `capture_shadow` lê da sombra sem consultar o multiplexador: limpa `captured` para nunca
-        // passar identidade em cache ao `prove_observed`.
+        // Limpa a identidade em cache: a sombra não consulta o multiplexador.
         *self.captured.lock().unwrap_or_else(|e|e.into_inner())=None;
         let capture=captured.map_err(|_|failed("other_terminal_capture_unavailable"))?;
         self.last_shadow_rev.store(capture.shadow_revision,Ordering::Release);

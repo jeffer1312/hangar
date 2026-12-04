@@ -6,17 +6,19 @@
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;
-
-mod handler;
+use std::time::Duration;
 
 use alacritty_terminal::{
     event::VoidListener,
     grid::Dimensions,
     index::{Column, Line, Point},
     term::{Config, Term, TermMode, cell::{Cell, Flags}},
-    vte::ansi::{Color, NamedColor, Processor},
+    vte::ansi::{Color, NamedColor, Processor, Timeout},
 };
-use handler::ShadowHandler;
+
+use crate::handler::ShadowHandler;
+
+mod handler;
 
 /// Histórico padrão mantido acima do viewport, alinhado a `capture-pane -S -200`.
 pub const DEFAULT_SCROLLBACK: usize = 200;
@@ -77,7 +79,7 @@ pub struct FeedOutcome {
 /// Grade VT100 em RAM alimentada por seed inicial e deltas de bytes do PTY.
 pub struct ShadowScreen {
     term: Term<VoidListener>,
-    parser: Processor,
+    parser: Processor<NoSync>,
     cols: usize,
     rows: usize,
     scrollback: usize,
@@ -106,7 +108,7 @@ impl ShadowScreen {
         };
         Self {
             term: Term::new(config, &size, VoidListener),
-            parser: Processor::new(),
+            parser: Processor::<NoSync>::new(),
             cols,
             rows,
             scrollback,
@@ -143,7 +145,7 @@ impl ShadowScreen {
             ..Config::default()
         };
         self.term = Term::new(config, &size, VoidListener);
-        self.parser = Processor::new();
+        self.parser = Processor::<NoSync>::new();
         self.cols = cols;
         self.rows = rows;
         self.seeded_in_alternate = alternate;
@@ -373,6 +375,17 @@ impl ShadowScreen {
             emit_style_diff(&mut out, &mut style, ActiveStyle::default());
         }
         out
+    }
+}
+
+#[derive(Default)]
+struct NoSync;
+
+impl Timeout for NoSync {
+    fn set_timeout(&mut self, _: Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
     }
 }
 
@@ -772,8 +785,7 @@ mod tests {
         let rep_cmd = format!("\x1b[{}b", MAX_ZEROWIDTH_PER_CELL + 4);
         assert!(rep.feed(rep_cmd.as_bytes()).budget_exceeded);
 
-        // Vários `CSI Ps b` (inclusive com subparâmetro `:` ou NUL embutido) interrompem após a primeira fatia
-        // sem deixar o parser processar o restante do delta (não executa os ~65M de chamadas de 1.000× `CSI 65535 b`).
+        // Interrompe após a primeira fatia sem executar o restante das repetições do delta.
         for seq in ["\x1b[100b", "\x1b[100:b", "\x1b[65535\x00b"] {
             let mut multi_rep = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
             assert!(multi_rep.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
@@ -786,10 +798,25 @@ mod tests {
             assert!(!multi_rep.render(0, false, false).contains("TAIL_NEVER_REACHED"), "seq={seq:?}");
             assert!(
                 multi_rep.last_input_calls < 500_000,
-                "parser deve interromper na primeira fatia em vez de executar 65M de REP ({seq:?}: {} chamadas)",
+                "parser deve interromper na primeira fatia ({seq:?}: {} chamadas)",
                 multi_rep.last_input_calls
             );
         }
+
+        // Atualização sincronizada (`?2026h`..`?2026l`) não retém buffer fora das fatias de 64 bytes.
+        let mut sync_rep = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(sync_rep.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+        let mut sync_storm = String::from("\x1b[?2026ha\u{0301}");
+        for _ in 0..1_000 {
+            sync_storm.push_str("\x1b[65535b");
+        }
+        sync_storm.push_str("\x1b[?2026l");
+        assert!(sync_rep.feed(sync_storm.as_bytes()).budget_exceeded);
+        assert!(
+            sync_rep.last_input_calls < 500_000,
+            "atualização sincronizada deve respeitar o corte por fatia ({} chamadas)",
+            sync_rep.last_input_calls
+        );
 
         // Excesso seguido de entrada na tela alternativa no mesmo delta e saída em delta ASCII separado.
         let mut alt_bomb = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);

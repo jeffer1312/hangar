@@ -399,34 +399,37 @@ async fn prompt_inner(
         );
     }
     let deadline = Instant::now() + if codex(target) { CODEX_READY_WAIT } else { Duration::from_secs(8) };
-    let mut used_fast = false;
-    while !ready(target, &frame) && Instant::now() < deadline {
-        io.wait_change(READY_POLL).await;
-        if life(target, io).await.is_err() {
-            return result(
-                Disposition::Deferred,
-                DeliveryStage::Identity,
-                Cleanup::NotNeeded,
-                "other_terminal_life_changed",
-            );
+    loop {
+        let mut used_fast = false;
+        while !ready(target, &frame) && Instant::now() < deadline {
+            io.wait_change(READY_POLL).await;
+            if life(target, io).await.is_err() {
+                return result(
+                    Disposition::Deferred,
+                    DeliveryStage::Identity,
+                    Cleanup::NotNeeded,
+                    "other_terminal_life_changed",
+                );
+            }
+            used_fast = true;
+            frame = capture_fast(target, io).await.unwrap_or(OtherFrame {
+                text: String::new(),
+                typed: None,
+                styled: None,
+                editor: None,
+            });
+            if blocked(target, &frame) {
+                return result(
+                    Disposition::Deferred,
+                    DeliveryStage::Ready,
+                    Cleanup::NotNeeded,
+                    "input_unavailable",
+                );
+            }
         }
-        used_fast = true;
-        frame = capture_fast(target, io).await.unwrap_or(OtherFrame {
-            text: String::new(),
-            typed: None,
-            styled: None,
-            editor: None,
-        });
-        if blocked(target, &frame) {
-            return result(
-                Disposition::Deferred,
-                DeliveryStage::Ready,
-                Cleanup::NotNeeded,
-                "input_unavailable",
-            );
+        if !used_fast {
+            break;
         }
-    }
-    if used_fast {
         // Confirma o composer e a prontidão com barreira FIFO no tmux antes da primeira escrita,
         // para não digitar sobre um rascunho ainda na fila de saída do servidor.
         if life(target, io).await.is_err() {
@@ -457,6 +460,9 @@ async fn prompt_inner(
                 Cleanup::NotNeeded,
                 "input_unavailable",
             );
+        }
+        if ready(target, &frame) || Instant::now() >= deadline {
+            break;
         }
     }
     if !ready(target, &frame)

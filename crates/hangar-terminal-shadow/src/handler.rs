@@ -66,35 +66,6 @@ impl<'a> ShadowHandler<'a> {
     }
 }
 
-fn zerowidth_target(grid: &Grid<Cell>) -> (Line, Column) {
-    let line = grid.cursor.point.line;
-    let mut column = grid.cursor.point.column;
-    if !grid.cursor.input_needs_wrap {
-        column.0 = column.0.saturating_sub(1);
-    }
-    if grid[line][column].flags.contains(Flags::WIDE_CHAR_SPACER) {
-        column.0 = column.0.saturating_sub(1);
-    }
-    (line, column)
-}
-
-pub(crate) fn count_grid_zerowidth(term: &Term<VoidListener>) -> usize {
-    let grid = term.grid();
-    let cols = grid.columns();
-    let history = grid.history_size() as i32;
-    let screen_lines = grid.screen_lines() as i32;
-    let mut total = 0usize;
-    for row_idx in -history..screen_lines {
-        let row = &grid[Line(row_idx)];
-        for col in 0..cols {
-            if let Some(extra) = row[Column(col)].zerowidth() {
-                total = total.saturating_add(extra.len());
-            }
-        }
-    }
-    total
-}
-
 macro_rules! delegate {
     ($(fn $name:ident(&mut self $(, $arg:ident : $ty:ty)*);)*) => {
         $(
@@ -233,4 +204,33 @@ impl Handler for ShadowHandler<'_> {
         fn report_modify_other_keys(&mut self);
         fn set_scp(&mut self, char_path: ScpCharPath, update_mode: ScpUpdateMode);
     }
+}
+
+pub(crate) fn count_grid_zerowidth(term: &Term<VoidListener>) -> usize {
+    let grid = term.grid();
+    let cols = grid.columns();
+    let history = grid.history_size() as i32;
+    let screen_lines = grid.screen_lines() as i32;
+    let mut total = 0usize;
+    for row_idx in -history..screen_lines {
+        let row = &grid[Line(row_idx)];
+        for col in 0..cols {
+            if let Some(extra) = row[Column(col)].zerowidth() {
+                total = total.saturating_add(extra.len());
+            }
+        }
+    }
+    total
+}
+
+fn zerowidth_target(grid: &Grid<Cell>) -> (Line, Column) {
+    let line = grid.cursor.point.line;
+    let mut column = grid.cursor.point.column;
+    if !grid.cursor.input_needs_wrap {
+        column.0 = column.0.saturating_sub(1);
+    }
+    if grid[line][column].flags.contains(Flags::WIDE_CHAR_SPACER) {
+        column.0 = column.0.saturating_sub(1);
+    }
+    (line, column)
 }

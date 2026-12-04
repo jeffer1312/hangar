@@ -535,9 +535,7 @@ impl Observer {
     async fn spawn(program: PathBuf, socket: Option<PathBuf>, key: &Key, limits: Limits, changes: watch::Sender<u64>) -> Result<Self> {
         let mut command = Command::new(program);
         if let Some(socket) = socket { command.arg("-S").arg(socket); }
-        // Sem read-only: o tmux atribui o send-keys de fora a este cliente e recusa a digitação do
-        // Python ("client is read-only"). `pause-after=5` habilita streaming `%output`/`%extended-output`
-        // com contrapressão segura no servidor tmux.
+        // Sem read-only (senão o tmux recusa `send-keys` externo); `pause-after=5` habilita `%output` com contrapressão.
         command.args(["-u", "-C", "-N", "attach-session", "-E", "-f", "ignore-size,pause-after=5", "-t"]).arg(format!("={}", key.name))
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = command.spawn().map_err(|e| io_failure("cannot start terminal observer", e))?;

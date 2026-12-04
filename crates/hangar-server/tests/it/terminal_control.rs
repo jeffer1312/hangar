@@ -642,10 +642,9 @@ async fn respawn_pane_clear_history_and_alt_screen_scrollback_match_tmux() {
     assert!(!after_clear.contains("hist-0"), "histórico apagado não pode reaparecer: {after_clear}");
     assert_eq!(after_clear, server.run(&["capture-pane", "-p", "-t", "=fixture:", "-S", "-200"]));
 
-    // `respawn-pane` mantém o ID e a geometria mas troca o PID; `capture()` invalida a sombra pelo PID.
-    // Semear primeiro com `lines: 0` (só viewport) numa tela alternativa com histórico e linha quebrada
-    // deve usar `#{history_size}` para manter fallback quando `capture_shadow` pedir `lines: 200` depois.
-    server.run(&["respawn-pane", "-k", "-t", "=fixture:", "python3 -u -c 'import sys,time; [print(f\"alt-hist-{i}\") for i in range(40)]; sys.stdout.write(\"\\x1b[?1049h\" + \"A\"*150 + \"ALT_BODY\"); sys.stdout.flush(); time.sleep(30)'"]);
+    // `respawn-pane` troca o PID; 31 linhas num pane de 30 linhas criam 1 linha de histórico, mas a
+    // linha quebrada unida por `-J` mantém `snapshot.lines().count() <= 30`, provando uso de `#{history_size}`.
+    server.run(&["respawn-pane", "-k", "-t", "=fixture:", "python3 -u -c 'import sys,time; [print(f\"alt-hist-{i}\") for i in range(31)]; sys.stdout.write(\"\\x1b[?1049h\" + \"A\"*250 + \"ALT_BODY\"); sys.stdout.flush(); time.sleep(30)'"]);
     let mut viewport_only = r.clone();
     viewport_only.lines = 0;
     server.await_text(&pool, &viewport_only, "ALT_BODY").await;
