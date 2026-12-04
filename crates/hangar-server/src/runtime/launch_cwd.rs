@@ -14,12 +14,19 @@ pub(crate) fn resolve(meta: &Value) -> Result<PathBuf, RuntimeError> {
     match std::fs::metadata(cwd) {
         Ok(found) if found.is_dir() => return Ok(cwd.into()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        _ => return Err(RuntimeError::new("launch_cwd_unreadable", &format!("a pasta da sessão não pôde ser aberta: {cwd}"))),
+        Ok(_) => return Err(RuntimeError::new("launch_cwd_unreadable", &format!("o caminho da sessão não é uma pasta: {cwd}"))),
+        Err(error) => return Err(RuntimeError::new("launch_cwd_unreadable",
+            &format!("a pasta da sessão não pôde ser aberta ({:?}): {cwd}", error.kind()))),
     }
-    let Some(origin) = meta["worktree_origin"].as_str().filter(|origin| Path::new(origin).is_dir()) else {
-        return Err(RuntimeError::new("launch_cwd_missing", &format!("a pasta da sessão foi apagada: {cwd}")));
+    let origin = meta["worktree_origin"].as_str().filter(|origin| !origin.is_empty());
+    let Some(origin) = origin.filter(|origin| Path::new(origin).is_dir()) else {
+        let detail = match origin {
+            Some(origin) => format!("a pasta da sessão foi apagada: {cwd}; a de origem também não existe: {origin}"),
+            None => format!("a pasta da sessão foi apagada: {cwd}"),
+        };
+        return Err(RuntimeError::new("launch_cwd_missing", &detail));
     };
-    tracing::warn!(session = meta["name"].as_str().unwrap_or_default(), code = "launch_cwd_moved",
+    tracing::warn!(session = meta["name"].as_str().unwrap_or_default(), code = "launch_cwd_moved", gone = cwd, origin,
         "a worktree da sessão foi apagada; o processo sobe na pasta de onde ela saiu");
     Ok(origin.into())
 }
