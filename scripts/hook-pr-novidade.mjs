@@ -52,27 +52,42 @@ if (/(?:^|\s)(?:-h|--help|--dry-run)\b/.test(comando)) process.exit(0);
 
 const opcao = (curta, longa) => comando.match(new RegExp(`(?:^|\\s)(?:${curta}|${longa})[ =]+(\\S+)`))?.[1];
 
-// A descrição pode vir inline (`--body`, heredoc) ou de arquivo (`--body-file`); `-` (stdin) só é visto se o texto
-// estiver na própria linha de comando.
-let corpo = dados?.tool_input?.command ?? '';
-const arquivoCorpo = opcao('-F', '--body-file');
-if (arquivoCorpo && arquivoCorpo !== '-') {
-  try { corpo += '\n' + readFileSync(resolve(pasta, arquivoCorpo), 'utf8'); } catch {}
-}
-if (!/^\s*##\s+Revisão local\b/m.test(corpo)) {
-  console.log(JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
-      permissionDecision: 'deny',
-      permissionDecisionReason:
-        '[revisão] PR recusado: a descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
-        'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
-        'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
-        'que achar. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
-        'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo.',
-    },
-  }));
-  process.exit(0);
+// A descrição pode vir inline (`--body`, heredoc) ou de arquivo (`--body-file`). Arquivo que o hook não consegue
+// ler (stdin, variável de shell) não é recusado: sem ver o texto, a trava fica com quem revisa o PR.
+const repoAlvo = opcao('-R', '--repo');
+let raizHangar = false;
+try {
+  const topo = execFileSync('git', ['-C', pasta, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  raizHangar = existsSync(join(topo, 'scripts', 'hook-pr-novidade.mjs'));
+} catch {}
+if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
+  let corpo = dados?.tool_input?.command ?? '';
+  let corpoVisto = true;
+  const arquivo = achado[2].match(/(?:^|\s)(?:-F|--body-file)(?:\s+|=)(?:'([^']*)'|"([^"]*)"|(\S+))/);
+  if (arquivo) {
+    const caminho = (arquivo[1] ?? arquivo[2] ?? arquivo[3]).replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
+    try {
+      corpo += '\n' + readFileSync(resolve(pasta, caminho), 'utf8');
+    } catch {
+      corpoVisto = false;
+    }
+  }
+  if (corpoVisto && !/(?:^|["']|\\n)[ \t]*##[ \t]+Revisão local\b/m.test(corpo)) {
+    console.log(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason:
+          '[revisão] PR recusado: a descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
+          'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
+          'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
+          'que achar. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
+          'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo. ' +
+          '--fill e --web não levam essa seção.',
+      },
+    }));
+    process.exit(0);
+  }
 }
 
 function avisar(novidade) {
