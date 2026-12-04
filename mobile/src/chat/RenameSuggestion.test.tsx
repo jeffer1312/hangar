@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
   row: { serverId: 'srv', name: 'sessao', cwd: '/home/u/x', rename_suggestion: 'tela-login' as string | null,
     description: null as string | null, description_suggestion: 'tela de login do app' as string | null },
   router: { replace: vi.fn() },
-  rename: vi.fn(), describe: vi.fn(), toast: { ok: vi.fn(), erro: vi.fn() },
+  rename: vi.fn(), describe: vi.fn(), toast: { ok: vi.fn(), erro: vi.fn() }, renameInOrder: vi.fn(),
 }));
 vi.mock('expo-router', () => ({ useRouter: () => h.router }));
 vi.mock('react-native-keyboard-controller', () => ({ useKeyboardState: (pick: (s: { isVisible: boolean }) => unknown) => pick({ isVisible: false }) }));
@@ -20,6 +20,7 @@ vi.mock('../stores/sessions', () => {
   return { useSessions: Object.assign((pick: (s: ReturnType<typeof state>) => unknown) => pick(state()), { getState: state }) };
 });
 vi.mock('../ui/Toast', () => ({ toast: h.toast }));
+vi.mock('../stores/aparencia', () => ({ useAparencia: { getState: () => ({ renameInOrder: h.renameInOrder }) } }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   requestRenameSuggestionOnce: () => null,
@@ -57,6 +58,7 @@ it('mostra a descrição sugerida e, ao renomear, grava a descrição no nome no
   expect(h.describe).toHaveBeenCalledExactlyOnceWith(h.server, 'tela-login', 'tela de login do app');
   expect(h.toast.ok).toHaveBeenCalledWith('tela-login');
   expect(h.router.replace).toHaveBeenCalledWith('/s/srv/tela-login');
+  expect(h.renameInOrder).toHaveBeenCalledWith('srv::sessao', 'srv::tela-login');
 });
 
 it('sessão que já tem descrição não mostra nem grava a sugerida', async () => {
