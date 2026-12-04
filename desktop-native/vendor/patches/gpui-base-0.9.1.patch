@@ -152,7 +152,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/block_column.rs gpui-base-0.9.1/src/text/block_column.rs
 --- gpui-base-0.9.1/src/text/block_column.rs
 +++ gpui-base-0.9.1/src/text/block_column.rs
-@@ -0,0 +1,525 @@
+@@ -0,0 +1,536 @@
 +use std::{cell::RefCell, rc::Rc, sync::Arc};
 +
 +use gpui::{
@@ -176,9 +176,20 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +/// `whole.width` comes from post-layout pixel-snapped bounds, while Taffy's
 +/// measure closure receives the unsnapped width; for a fixed layout they can
 +/// differ by strictly less than 1 device pixel (`round(x + w) - round(x)` vs `w`).
++/// Evaluated in `f64` with ULP margin so an exact ±1 dp resize on fractional scales
++/// (e.g. 1.25x, 1.5x, 1.75x, 3.0x) is never swallowed by `f32` rounding, and scales
++/// below 1.0x keep their true device-pixel step.
 +fn same_snapped_width(measured: Pixels, whole: Pixels, scale_factor: f32) -> bool {
-+    let dp = 1.0 / scale_factor.max(1.0);
-+    (measured - whole).abs() < px(dp)
++    if scale_factor <= 0.0 {
++        return measured == whole;
++    }
++    let diff_dp = (f64::from(f32::from(measured)) - f64::from(f32::from(whole))).abs()
++        * f64::from(scale_factor);
++    let whole_dp = (f64::from(f32::from(whole)) * f64::from(scale_factor))
++        .abs()
++        .max(1.0);
++    let tol = whole_dp * f64::from(f32::EPSILON) * 2.0;
++    diff_dp < 1.0 - tol
 +}
 +
 +/// Keeps an already device-pixel-snapped length from bumping by +1 dp when
@@ -617,17 +628,17 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +
 +    #[test]
 +    fn same_snapped_width_and_exact_for_ceil_cover_fractional_scales() {
-+        for scale in [1.0_f32, 1.1, 1.2, 1.25, 1.5, 1.75, 2.0] {
-+            let dp = 1.0 / scale;
-+            assert!(same_snapped_width(px(657.6 + dp * 0.49), px(657.6), scale));
-+            assert!(same_snapped_width(px(657.6 - dp * 0.49), px(657.6), scale));
-+            assert!(!same_snapped_width(px(657.6 + dp * 1.01), px(657.6), scale));
-+            assert!(!same_snapped_width(px(657.6 - dp * 1.01), px(657.6), scale));
-+
++        for scale in [0.75_f32, 1.0, 1.1, 1.2, 1.25, 1.5, 1.75, 2.0, 3.0] {
 +            for n in 1..4000 {
-+                let logical = px(n as f32 / scale);
-+                let adjusted = exact_for_ceil(logical, scale);
++                let whole = px(n as f32 / scale);
++                let adjusted = exact_for_ceil(whole, scale);
 +                assert_eq!((f32::from(adjusted) * scale).ceil(), n as f32, "scale={scale} n={n}");
++                assert!(same_snapped_width(px((n as f32 + 0.95) / scale), whole, scale), "scale={scale} n={n}");
++                assert!(same_snapped_width(px((n as f32 - 0.95) / scale), whole, scale), "scale={scale} n={n}");
++                assert!(!same_snapped_width(px((n + 1) as f32 / scale), whole, scale), "scale={scale} n={n}");
++                if n > 1 {
++                    assert!(!same_snapped_width(px((n - 1) as f32 / scale), whole, scale), "scale={scale} n={n}");
++                }
 +            }
 +        }
 +    }
