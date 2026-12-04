@@ -317,6 +317,24 @@ fn codex_fork_metadata_context_and_counter_survive_snapshot() {
 }
 
 #[test]
+fn codex_subagent_skips_parent_turns_copied_with_the_copy_timestamp() {
+    let child = "019f9636-89b9-7193-93dc-a739de714b48";
+    let mut fold = codex::new_fold(Path::new("rollout-child.jsonl"));
+    fold.line(&codex_record("session_meta", 0, json!({"id":child,"model_provider":"openai","source":"subagent"})));
+    fold.line(&codex_record("session_meta", 0, json!({"id":"019f9576-f2d5-77d1-a5c5-b40743f068aa","source":"cli"})));
+    fold.line(&codex_record("turn_context", 0, json!({"turn_id":"019f957d-8de5-7cb1-b81d-7b988115d184","model":"gpt-5.6-sol"})));
+    fold.line(&codex_record("event_msg", 0, json!({"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"output_tokens":50}}})));
+    fold.line(&codex_record("response_item", 0, json!({"type":"function_call","name":"Inherited"})));
+    fold.line(&codex_record("turn_context", 1, json!({"turn_id":"019f9636-89fa-7cb2-9b6d-a4281a47f628","model":"gpt-5.6-sol"})));
+    fold.line(&codex_record("event_msg", 2, json!({"type":"token_count","info":{"total_token_usage":{"input_tokens":5300,"output_tokens":57}}})));
+    fold.line(&codex_record("response_item", 3, json!({"type":"function_call","name":"Own"})));
+    let out = fold.close();
+    assert_eq!(out.costs.iter().map(|r| r.input).sum::<i64>(), 300);
+    assert_eq!(out.costs.iter().map(|r| r.output).sum::<i64>(), 7);
+    assert_eq!(out.usage.iter().map(|r| r.nome.as_str()).collect::<Vec<_>>(), ["Own"]);
+}
+
+#[test]
 fn claude_index_matches_python() {
     let (_d, base) = fixtures_copy();
     let areas = AreaMap::load(Path::new("/nao/existe.json"));
@@ -424,6 +442,18 @@ fn claude_snapshot_fragment_and_repeated_close_preserve_state() {
     let got = dump(&ix, &d.path().join("costs"), "claude/");
     assert_eq!(got["claude/projects/fragment.jsonl"]["custo"][0][6], 70);
     assert_eq!(got["claude/projects/fragment.jsonl"]["uso"][0][8], 3);
+}
+
+#[test]
+fn claude_fork_subagent_skips_the_parent_response_copied_at_its_head() {
+    let mut fold = claude::ClaudeFold::new(String::new(), true, true);
+    fold.line(br#"{"type":"fork-context-ref","parentSessionId":"parent","parentLastUuid":"u1"}"#);
+    fold.line(&response("parent", 500));
+    fold.line(br#"{"type":"user","message":{"role":"user","content":"tarefa do fork"}}"#);
+    fold.line(&response("child", 7));
+    let out = fold.close();
+    assert_eq!(out.costs.iter().map(|r| r.input).sum::<i64>(), 7);
+    assert_eq!(out.usage.iter().filter(|r| r.nome == "Read").map(|r| r.chamadas).sum::<i64>(), 1);
 }
 
 #[test]

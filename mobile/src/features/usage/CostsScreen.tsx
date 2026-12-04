@@ -8,7 +8,10 @@ import { Action, axisNumber, Bar, Card, Choice, Columns, compactNumber, Composit
 import { comparison, compactMoney, costView, dimensionBuckets, dimensions, filterCombos, groupCombos, monthForecast, outlierDays, rawTokens, setCostFilter, sumCombos, type CostFilter, type Dimension } from './costs-model';
 import { ForecastLine, KpiTile, Panel, RiseNumber, Ring, Segmented, SourceChips, SourceMark } from './CostsVisuals';
 import { useReports } from './useReports';
+import { WeekLimit } from './WeekLimit';
+import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
+import { DEMO_BASE_URL } from '../../net/demo';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import * as m from '../../paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
@@ -69,6 +72,10 @@ export function CostsScreen() {
   const [compareKeys, setCompareKeys] = useState<string[]>([]);
   const [compareMetric, setCompareMetric] = useState<'tokens' | 'cost'>('tokens');
   const load = useReports('costs', selected, period, {}, focused);
+  const activeId = useServers((s) => s.activeId);
+  // A demonstração não tem leitura de cota: o limite vem de um servidor de verdade.
+  const real = own.filter((server) => server.baseUrl !== DEMO_BASE_URL);
+  const weekServer = real.find((server) => server.id === activeId) ?? real[0];
   const report = mergeReports(load.parts, period).report;
   const areaServers = selected.filter((server) => !filter.servidor?.length || filter.servidor.includes(server.id));
   const areaLoad = useReports('usage', areaServers, period, { projeto: filter.project ?? [], modelo: filter.model ?? [] }, focused);
@@ -96,11 +103,14 @@ export function CostsScreen() {
   const total = view.total;
   const raw = rawTokens(total);
   const newTokens = total.input + total.output + total.cache_write;
+  const inputTokens = total.input + total.cache_write;
   const noCache = view.cross ? custoSemCacheDe(view.rows, rates) : activeFilter ? null : report.custo_sem_cache;
   const equivalent = view.cross ? equivalenteDe(view.rows, rates) : activeFilter ? null : report.equivalente_cobrado;
   const periodDays = ({ '1d': 1, '7d': 7, '30d': 30, '90d': 90 } as Record<string, number>)[period] ?? Math.max(1, report.by_day.length);
   const periodLabel = ({ '1d': m.custos_periodo_1d(), '7d': m.custos_periodo_7d(), '30d': m.custos_periodo_30d(), '90d': m.custos_periodo_90d(), all: m.custos_periodo_tudo() } as Record<string, string>)[period];
   const savingsKnown = noCache !== null && (noCache > 0 || freeOnly) && !unknownCost(total);
+  // Servidor antigo não manda o custo por tipo da sessão: fica só o volume.
+  const withCost = (text: string, value: number | undefined) => value === undefined ? text : `${text} · ${money(value)}`;
   const sessionsText = (bucket: DimBucket, rows = view.rows) => {
     const word = (value: number, one: string, many: string) => `${number(value)} ${value === 1 ? one : many}`;
     if (!view.cross) return word(bucket.sessions, m.custos_sessao_ou_subagente(), m.custos_sessoes_e_subagentes());
@@ -240,7 +250,7 @@ export function CostsScreen() {
     const sessions = report.sessoes.filter((session) => dimensions.every((dim) => !filter[dim]?.length || filter[dim]!.includes(session[dim]))).sort((a, b) => b.cost - a.cost);
     return <Panel title={m.custos_sessoes_caras()} icon="Flame"><Copy muted>{m.custos_sessoes_hint()}</Copy>
       {!report.sessoes.length && <Copy muted>{load.parts.some((p) => p.report && !Array.isArray(p.report.sessoes)) ? m.custos_sessoes_atualize() : m.custos_sessoes_vazio()}</Copy>}
-      {sessions.slice(0, sessionsExpanded ? 30 : 10).map((session) => <Card flat key={`${session.servidor}:${session.session_id}`}><View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: SPACE[2] }}><View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], flexShrink: 1 }}><SourceMark source={session.source} size={16} color={sc.muted} /><Copy title>{session.project || session.session_id}</Copy></View><Copy>{cost(session, session.model)}</Copy></View><Copy>{`${session.source} · ${labelOf('provider', session.provider)} · ${session.model} · ${labelOf('servidor', session.servidor)}`}</Copy><Copy>{`${m.custos_sessao_tokens_novos({ tokens: number(session.input + session.output + session.cache_write) })} · ${m.custos_subagentes()}: ${number(session.subagentes)}`}</Copy>{session.custo_regravado > 0 && <Copy>{m.custos_sessao_cache_perdido({ valor: money(session.custo_regravado) })}</Copy>}<Copy muted>{`${session.session_id} · ${session.inicio} — ${session.fim}`}</Copy></Card>)}
+      {sessions.slice(0, sessionsExpanded ? 30 : 10).map((session) => <Card flat key={`${session.servidor}:${session.session_id}`}><View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: SPACE[2] }}><View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], flexShrink: 1 }}><SourceMark source={session.source} size={16} color={sc.muted} /><Copy title>{session.project || session.session_id}</Copy></View><Copy>{cost(session, session.model)}</Copy></View><Copy>{`${session.source} · ${labelOf('provider', session.provider)} · ${session.model} · ${labelOf('servidor', session.servidor)}`}</Copy><Copy>{`${withCost(m.custos_sessao_entrada({ tokens: compactNumber(session.input + session.cache_write) }), session.cost_input === undefined || session.cost_cache_write === undefined ? undefined : session.cost_input + session.cost_cache_write)} · ${withCost(m.custos_sessao_saida({ tokens: compactNumber(session.output) }), session.cost_output)} · ${m.custos_subagentes()}: ${number(session.subagentes)}`}</Copy>{session.custo_regravado > 0 && <Copy>{m.custos_sessao_cache_perdido({ valor: money(session.custo_regravado) })}</Copy>}<Copy muted>{`${session.session_id} · ${session.inicio} — ${session.fim}`}</Copy></Card>)}
       {sessions.length > 10 && <Action label={sessionsExpanded ? m.custos_mostrar_menos() : m.custos_ver_sessoes({ n: Math.min(30, sessions.length) })} onPress={() => setSessionsExpanded(!sessionsExpanded)} />}
     </Panel>;
   }
@@ -301,11 +311,11 @@ export function CostsScreen() {
     {load.accepted && <>
       {missingPrices.length > 0 && <Copy muted>{`${m.custos_estimativa_incompleta({ n: missingPrices.length })} ${missingPrices.join(', ')}`}</Copy>}
       {!view.cross && <Copy muted>{m.custos_recorte_parcial()}</Copy>}
-      <SourceChips items={[{ key: '\u0000all', all: true, label: m.custos_todas_fontes(), detail: (() => { const b = costView(report, view.cross ? { ...filter, source: [] } : {}).total; return compactNumber(b.input + b.output + b.cache_write); })(), selected: !filter.source?.length, onPress: () => setFilter(setCostFilter(filter, 'source', [], view.cross)) },
+      <SourceChips items={[{ key: '\u0000all', all: true, label: m.custos_todas_fontes(), detail: (() => { const b = costView(report, view.cross ? { ...filter, source: [] } : {}).total; return `${compactNumber(b.input + b.cache_write)} / ${compactNumber(b.output)}`; })(), selected: !filter.source?.length, onPress: () => setFilter(setCostFilter(filter, 'source', [], view.cross)) },
         ...optionBuckets('source').map((source) => {
           // Sem combos, o toque troca o filtro inteiro pela fonte: o chip mostra o que o toque vai mostrar.
           const bucket = costView(report, view.cross ? { ...filter, source: [source.key] } : { source: [source.key] }).total;
-          return { key: source.key, label: source.label, detail: compactNumber(bucket.input + bucket.output + bucket.cache_write), selected: !!filter.source?.includes(source.key), onPress: () => toggleFilter('source', source.key) };
+          return { key: source.key, label: source.label, detail: `${compactNumber(bucket.input + bucket.cache_write)} / ${compactNumber(bucket.output)}`, selected: !!filter.source?.includes(source.key), onPress: () => toggleFilter('source', source.key) };
         })]} />
       <View style={{ padding: SPACE[4], gap: SPACE[2], backgroundColor: sc.inset, borderRadius: theme.base.radius.lg }}>
         <View style={{ position: 'absolute', top: SPACE[4], right: SPACE[4], width: 32, height: 32, borderRadius: theme.base.radius.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: sc.accentDim }}><Icon name="Wallet" size={16} color={sc.accent} /></View>
@@ -332,13 +342,14 @@ export function CostsScreen() {
         <ForecastLine cumulative={forecast.cumulative} daysInMonth={forecast.daysInMonth} projected={forecast.projected} lastMonth={forecast.lastMonth} label={`${m.custos_previsao_mes()}: ${money(forecast.projected)}`} />
       </Panel>}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[2] }}>
-        <KpiTile index={0} icon="Zap" color={sc.accent} label={m.custos_tokens_novos()} value={emptySelection ? '—' : compactNumber(newTokens)} caption={m.custos_tokens_novos_pe()} exact={!emptySelection && <Copy>{number(newTokens)}</Copy>} />
+        <KpiTile index={0} icon="Zap" color={sc.accent} label={m.custos_entrada_saida()} value={emptySelection ? '—' : `${compactNumber(inputTokens)} / ${compactNumber(total.output)}`} caption={unknownCost(total) ? '—' : `${money(total.cost_input + total.cost_cache_write)} / ${money(total.cost_output)}`} exact={!emptySelection && <Copy>{`${m.custos_entrada_saida_pe()}: ${number(inputTokens)} / ${number(total.output)}`}</Copy>} />
         <KpiTile index={1} icon="Layers" color={theme.tokens.status.warning} label={m.custos_tokens_processados()} value={emptySelection ? '—' : compactNumber(raw)} caption={m.custos_tokens_processados_pe({ relidos: compactNumber(total.cache_read), pct: percent(total.cache_read, raw) })} exact={!emptySelection && <Copy>{number(raw)}</Copy>} />
         <KpiTile index={2} icon="Recycle" color={theme.tokens.status.success} label={m.custos_cache_na_entrada()} value={emptySelection ? '—' : percent(total.cache_read, total.input + total.cache_write + total.cache_read)} caption={total.cache_write > 0 ? m.custos_cada_gravado_lido({ x: number(total.cache_read / total.cache_write, 1) }) : ''} exact={<Copy>{`${number(total.cache_read)} / ${number(total.input + total.cache_write + total.cache_read)}`}</Copy>} />
         <KpiTile index={3} icon="PiggyBank" color={theme.tokens.status.success} label={m.custos_economia_cache()} value={savingsKnown ? money(Math.max(0, noCache! - total.cost)) : '—'} caption={!view.cross && activeFilter ? m.custos_so_total_periodo() : savingsKnown ? m.custos_abaixo_preco_cheio({ n: number(noCache! > 0 ? Math.max(0, 100 - total.cost / noCache! * 100) : 0) }) : m.custos_mesmos_tokens()} exact={savingsKnown && <Copy>{`${m.custos_se_nada_cache()}: ${money(noCache!)}`}</Copy>} />
         <KpiTile index={4} icon="Gauge" color={theme.tokens.status.warning} label={m.custos_custo_por_milhao()} value={raw && !unknownCost(total) ? money(total.cost / raw * 1e6) : '—'} caption={m.custos_por_milhao_novos({ valor: newTokens && !unknownCost(total) ? money(total.cost / newTokens * 1e6) : '—' })} />
         <KpiTile index={5} icon="Hourglass" color={theme.tokens.status.error} label={m.custos_cache_perdido()} value={report.cache_detalhado && !unknownCost(total) ? money(total.custo_regravado ?? 0) : '—'} caption={report.cache_detalhado ? m.custos_cache_perdido_pe({ tokens: compactNumber(total.regravado ?? 0) }) : m.custos_cache_sem_dado()} exact={<Copy muted>{m.custos_cache_perdido_ajuda()}</Copy>} />
       </View>
+      <WeekLimit server={weekServer} money={money} focused={focused} />
       {raw === 0 && <Copy>{activeFilter ? m.custos_sem_dados_recorte() : m.custos_sem_dados_periodo()}</Copy>}
       {renderDaily()}
       <Panel title={m.custos_para_onde_dolar()} icon="CircleDollarSign"><Copy muted>{m.custos_tipo_token_conta()}</Copy><Composition label={m.custos_para_onde_dolar()} items={costParts(total)} />{renderTypes(total)}{!!labelPrice(total) && <Copy muted>{labelPrice(total)}</Copy>}</Panel>

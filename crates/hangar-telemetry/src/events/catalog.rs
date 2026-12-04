@@ -402,7 +402,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/connect/account-devices/self", "connect.account_devices.self"),
     ("/api/connect/devices", "connect.devices"), ("/api/connect/devices/self", "connect.devices.self"),
     ("/api/connect/preview", "connect.preview"), ("/api/connect/redeem", "connect.redeem"),
-    ("/api/connect/redeem/status", "connect.redeem.status"), ("/api/costs", "costs"), ("/api/cotacao", "cotacao"),
+    ("/api/connect/redeem/status", "connect.redeem.status"), ("/api/costs", "costs"), ("/api/costs/week", "costs.week"), ("/api/cotacao", "cotacao"),
     ("/api/cotas", "cotas"), ("/api/cotas/sugestao", "cotas.sugestao"), ("/api/credenciais", "credenciais"),
     ("/api/diag", "diag"), ("/api/diag/arquivo", "diag.arquivo"),
     ("/api/dictation/transcribe", "dictation.transcribe"), ("/api/ditado/relimpar", "ditado.relimpar"),

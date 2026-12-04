@@ -92,6 +92,10 @@ pub struct SessaoCusto {
     pub cache_write: i64,
     pub cache_read: i64,
     pub cost: f64,
+    pub cost_input: f64,
+    pub cost_output: f64,
+    pub cost_cache_write: f64,
+    pub cost_cache_read: f64,
     pub custo_regravado: f64,
 }
 
@@ -255,6 +259,7 @@ struct Session {
     subagents: IndexSet<String>,
     models: IndexMap<String, f64>,
     tokens: [i64; 4],
+    costs: [f64; 4],
     cost: f64,
     rewrite_cost: f64,
 }
@@ -267,12 +272,13 @@ fn top_sessions(rows: &[UsageRow], costs: &[Option<[f64; 4]>], pricing: &Pricing
             .or_insert_with(|| Session {
                 project: row.project.clone(), start: row.ts, end: row.ts,
                 subagents: IndexSet::new(), models: IndexMap::new(), tokens: [0; 4],
-                cost: 0.0, rewrite_cost: 0.0,
+                costs: [0.0; 4], cost: 0.0, rewrite_cost: 0.0,
             });
         if row.subagente { session.subagents.insert(row.session_id.clone()); }
         else { session.project = row.project.clone(); }
         session.start = session.start.min(row.ts);
         session.end = session.end.max(row.ts);
+        if let Some(parts) = cost { for (total, part) in session.costs.iter_mut().zip(parts) { *total += part; } }
         let cost = cost.map_or(0.0, cost_sum);
         *session.models.entry(pricing.canonizar(&row.model)).or_default() += cost;
         for (total, tokens) in session.tokens.iter_mut().zip(tokens(row)) { *total += tokens; }
@@ -292,7 +298,8 @@ fn top_sessions(rows: &[UsageRow], costs: &[Option<[f64; 4]>], pricing: &Pricing
             model: winner.map(|(model, _)| model.clone()).unwrap_or_default(),
             inicio: session.start.day(), fim: session.end.day(), subagentes: session.subagents.len() as i64,
             input: session.tokens[0], output: session.tokens[1], cache_write: session.tokens[2],
-            cache_read: session.tokens[3], cost: session.cost, custo_regravado: session.rewrite_cost,
+            cache_read: session.tokens[3], cost: session.cost, cost_input: session.costs[0], cost_output: session.costs[1],
+            cost_cache_write: session.costs[2], cost_cache_read: session.costs[3], custo_regravado: session.rewrite_cost,
         }
     }).collect()
 }

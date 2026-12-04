@@ -44,6 +44,7 @@ import type {
   WorkflowAgentDetail,
   AnswerItem,
   CostReport,
+  CostsWeek,
   OrqConductor,
   OrqPanel,
   OrqExecucao,
@@ -674,6 +675,14 @@ export async function fetchCostsForServer(s: Server, period: string, fresco = fa
   if (res.status === 202) throw await Aquecendo.de(res);
   if (!res.ok) throw await falhaDeCustos(res);
   return res.json() as Promise<Partial<CostReport>>;
+}
+
+// Limite semanal: o servidor soma as outras máquinas do peers.json dele, cada uma com até 16 s.
+export async function fetchCostsWeekForServer(s: Server): Promise<CostsWeek> {
+  const res = await apiFetchRes('/api/costs/week', { signal: AbortSignal.timeout(40000) }, s);
+  if (res.status === 202) throw await Aquecendo.de(res);
+  if (!res.ok) throw await falhaDeCustos(res);
+  return res.json() as Promise<CostsWeek>;
 }
 
 export interface SessionCostEstimate {

@@ -64,6 +64,7 @@ mod tickets;
 mod work_review;
 mod whatsapp_readonly;
 mod whatsapp_draft;
+mod week_limit;
 
 use std::{cell::Cell, time::{Duration, Instant}};
 use gpui_kit::*;
@@ -94,6 +95,7 @@ pub type NewsAnimation = fn(started: Instant, width: Pixels, window: &mut Window
 pub fn animation(name: &str) -> Option<NewsAnimation> {
     match name {
         "kimi-permissions" => Some(kimi_permissions::render),
+        "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
         "codex-atividade" => Some(codex_activity::render),
         "etiquetas-maquina-conta" => Some(account_tags::render),

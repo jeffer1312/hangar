@@ -54,11 +54,13 @@ pub const FILTER_CHIPS: &str = "filter-chips";
 pub const SESSION_DESCRIPTION: &str = "session-description";
 /// A lista dos hooks do Claude no Codex, em Configurações > Harnesses.
 pub const CODEX_HOOKS: &str = "codex-hooks";
+/// O cartão "Limite semanal" da página Custos: quanto uso vale 1% e 100% do limite de cada conta.
+pub const COSTS_WEEK: &str = "costs-week-limit";
 
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
-    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, CODEX_HOOKS];
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, CODEX_HOOKS, COSTS_WEEK];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

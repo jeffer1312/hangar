@@ -54,3 +54,4 @@ impl ReportCache {
 }
 
 pub mod scopes;
+pub mod week;

@@ -14,9 +14,19 @@ use serde_json::{Map, Value};
 use std::path::Path;
 use std::sync::OnceLock;
 
-pub const VERSION: &str = "codex:1:3";
+pub const VERSION: &str = "codex:1:4";
 const TOKEN_FIELDS: [&str; 4] = ["input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens"];
 type Turn = Value;
+
+/// O subagente copia os turnos do pai com o carimbo da cópia, então o tempo não separa a história herdada.
+/// Com ids UUIDv7 separa o instante embutido no id: os turnos do pai nasceram antes da thread filha.
+fn own_turn(session_id: &str, turn: Option<&Value>, start: Option<LocalTs>, when: Option<LocalTs>) -> bool {
+    let instant = |id: &str| (id.len() == 36 && id.as_bytes()[14] == b'7').then(|| id[..13].to_ascii_lowercase());
+    match turn.and_then(Value::as_str).and_then(instant).zip(instant(session_id)) {
+        Some((turn, session)) => turn >= session,
+        None => start.zip(when).is_some_and(|(start, ts)| ts >= start),
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Responses {
@@ -61,7 +71,7 @@ impl Responses {
             }
         }
         if kind == Some("turn_context") {
-            if self.inherited && self.start.zip(timestamp(d)).is_some_and(|(start, ts)| ts >= start) { self.inherited = false; }
+            if self.inherited && own_turn(&self.session_id, p.get("turn_id"), self.start, timestamp(d)) { self.inherited = false; }
             if let Some(turn) = nonempty(p, "turn_id") { self.turn = turn.clone(); }
             if let Some(model) = text(p, "model") { self.model = model.into(); }
         }
@@ -180,7 +190,7 @@ impl Usage {
             return;
         }
         if kind == Some("turn_context") {
-            if self.inherited && self.start.zip(when).is_some_and(|(start, ts)| ts >= start) { self.inherited = false; }
+            if self.inherited && own_turn(&self.session_id, p.get("turn_id"), self.start, when) { self.inherited = false; }
             if let Some(turn) = nonempty(p, "turn_id") { self.turn = turn.clone(); }
             self.accumulator.cwd = string_or(p, "cwd", &self.accumulator.cwd);
             if let Some(model) = text(p, "model") { self.accumulator.model = model.into(); }
