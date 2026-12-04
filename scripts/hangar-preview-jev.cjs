@@ -344,7 +344,7 @@ const envTexto = (env, k) => String((k in DO_AUX && !(k in env) ? env[DO_AUX[k]]
 
 // Crédito acabado ou chave recusada: a API não vai responder, e a ajuda cai para a sessão (o texto, para o comando local).
 // O 400 só conta com o corpo falando de crédito ou chave: contexto grande ou modelo errado é falha daquele pedido.
-const contaRecusou = (err) => [401, 402, 403].includes(err?.status)
+const accountRefused = (err) => [401, 402, 403].includes(err?.status)
   || (err?.status === 400 && /credit|balance|billing|quota|api[ _-]?key|unauthori[sz]ed|permission/i.test(err.message));
 
 /** Um pedido ao endpoint compatível com a OpenAI; falha vira exceção com a chave mascarada e o `status` da resposta. */
@@ -390,14 +390,14 @@ function chatCompletions({ base, chave, modelo, esforco, quem, maxTokens = 600, 
 
 function escritorDeTexto(env = process.env, avisar = () => {}) {
   const cmd = (envTexto(env, 'JEV_TEXTO_CMD') || TEXTO_CMD_PADRAO).split(/\s+/);
-  const local = async (pedido) => {
+  const localWriter = async (pedido) => {
     try {
       return execFileSync(cmd[0], [...cmd.slice(1), pedido], { encoding: 'utf8', timeout: 60_000 });
     } catch (err) {
       erro(`o modelo de texto falhou (${cmd[0]}): ${String(err.message).slice(0, 200)}`);
     }
   };
-  if (!(envTexto(env, 'JEV_TEXTO_BASE_URL') && envTexto(env, 'JEV_TEXTO_API_KEY'))) return local;
+  if (!(envTexto(env, 'JEV_TEXTO_BASE_URL') && envTexto(env, 'JEV_TEXTO_API_KEY'))) return localWriter;
   const pedir = chatCompletions({
     base: envTexto(env, 'JEV_TEXTO_BASE_URL').replace(/\/$/, ''),
     chave: envTexto(env, 'JEV_TEXTO_API_KEY'),
@@ -405,18 +405,19 @@ function escritorDeTexto(env = process.env, avisar = () => {}) {
     esforco: envTexto(env, 'JEV_AUX_ESFORCO'),
     quem: 'o modelo de texto',
   });
-  let recusou = false;
+  let refused = false;
   return async (pedido) => {
-    if (recusou) return local(pedido);
+    if (refused) return localWriter(pedido);
     try {
       return await pedir(pedido);
     } catch (err) {
-      if (!contaRecusou(err) || !executavel(cmd[0])) erro(err.message);
-      recusou = true;
-      const texto = `${err.message}; o texto sai do comando local (${cmd[0]})`;
+      if (!accountRefused(err) || !executavel(cmd[0])) erro(err.message);
+      refused = true;
+      // Só o código: o corpo do provedor pode repetir parte da chave e fica fora do stderr e do trajeto.
+      const texto = `o modelo de texto recusou a conta (HTTP ${err.status}); o texto sai do comando local (${cmd[0]})`;
       console.error(`hangar-preview: aviso: ${texto}`);
       avisar(texto);
-      return local(pedido);
+      return localWriter(pedido);
     }
   };
 }
@@ -481,21 +482,22 @@ function auxiliarDoObjetivo(env = process.env, avisar = () => {}) {
   if (problemaDoEscritor(env)) return {};
   // Com raciocínio ligado, 600 tokens acabavam antes da resposta e o JSON vinha vazio.
   const pedir = chatCompletions({ base, chave, modelo, esforco: envTexto(env, 'JEV_AUX_ESFORCO'), quem: 'o modelo auxiliar', maxTokens: 4000, esquema: jev.ESQUEMA_DO_AUXILIAR, avisar });
-  let recusa = null;
+  let refusal = null;
   const ajudar = async (pedido) => {
-    if (recusa) throw recusa;
+    if (refusal) throw refusal;
     try {
       return await pedir(pedido);
     } catch (err) {
-      if (!contaRecusou(err)) throw err;
-      recusa = err;
-      const texto = `${err.message}; a dúvida volta para a sessão`;
+      if (!accountRefused(err)) throw err;
+      // Só o código: o corpo do provedor pode repetir parte da chave e fica fora do stderr e do trajeto.
+      refusal = Object.assign(new Error(`o modelo auxiliar recusou a conta (HTTP ${err.status})`), { status: err.status });
+      const texto = `${refusal.message}; a dúvida volta para a sessão`;
       console.error(`hangar-preview: aviso: ${texto}`);
       avisar(texto);
-      throw err;
+      throw refusal;
     }
   };
-  return { ajudar, sessionHelps: () => recusa !== null };
+  return { ajudar, sessionHelps: () => refusal !== null };
 }
 
 const MAX_TRAJETOS = 50;

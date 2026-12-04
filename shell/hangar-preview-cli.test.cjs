@@ -215,7 +215,7 @@ test('objetivo com o print recusado: o passo 1 fraco registra a falha, o passo 2
 });
 
 // Auxiliar por API sem crédito: a Anthropic responde 400 com esta frase, e o pedido não tem como dar certo.
-async function auxSemCredito() {
+async function auxWithoutCredit() {
   const pedidos = [];
   const server = http.createServer((req, res) => {
     let bruto = '';
@@ -232,7 +232,7 @@ async function auxSemCredito() {
 }
 
 // Jev falso que responde `respostas(n)` na n-ésima pergunta do laço.
-async function jevQueResponde(respostas) {
+async function jevAnswering(respostas) {
   let n = 0;
   const server = http.createServer((req, res) => {
     req.resume();
@@ -247,15 +247,15 @@ async function jevQueResponde(respostas) {
   return { env, fechar: () => server.close() };
 }
 
-const eventosDoTrajeto = (stdout) => {
+const routeEvents = (stdout) => {
   const arquivo = stdout.match(/^trajeto: (.+)$/m)?.[1];
   assert.ok(arquivo, stdout);
   return fs.readFileSync(arquivo, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 };
 
 test('objetivo com o auxiliar sem credito: a duvida volta para a sessao e o motivo fica no trajeto', async () => {
-  const aux = await auxSemCredito();
-  const jevFalso = await jevQueResponde(() => ({ operacao: { choice: 'CLICK', confidence: 0.95 }, click_target: { choice: '_nenhum', confidence: 0.9 },
+  const aux = await auxWithoutCredit();
+  const jevFalso = await jevAnswering(() => ({ operacao: { choice: 'CLICK', confidence: 0.95 }, click_target: { choice: '_nenhum', confidence: 0.9 },
     concluido: { noul: 0.05 }, arriscado: { noul: 0.01 } }));
   const ctl = { ...ctlWithScreenshot(), texto: async () => 'Lista', avaliar: async () => 'ok', esperar: async () => 'ok' };
   const srv = await subirServidor({ controladorDe: () => ctl, escrever: () => {} });
@@ -270,15 +270,15 @@ test('objetivo com o auxiliar sem credito: a duvida volta para a sessao e o moti
   assert.equal(r.status, 1, r.stderr + r.stdout);
   assert.ok(aux.pedidos.length >= 1, 'o auxiliar foi chamado');
   assert.match(r.stdout, /a decisão volta para esta sessão/);
-  const avisos = eventosDoTrajeto(r.stdout).filter((e) => e.tipo === 'aviso');
-  assert.ok(avisos.some((e) => /credit balance is too low/.test(e.texto)), JSON.stringify(avisos));
-  assert.doesNotMatch(r.stdout + r.stderr, /chave-aux/);
+  const avisos = routeEvents(r.stdout).filter((e) => e.tipo === 'aviso');
+  assert.ok(avisos.some((e) => /recusou a conta \(HTTP 400\)/.test(e.texto)), JSON.stringify(avisos));
+  assert.doesNotMatch(JSON.stringify(avisos) + r.stdout + r.stderr, /credit balance|chave-aux/, 'o corpo do provedor fica fora do registro');
 });
 
 test('objetivo com o modelo de texto sem credito: o valor do campo sai do comando local', async () => {
-  const aux = await auxSemCredito();
+  const aux = await auxWithoutCredit();
   let preenchido = null;
-  const jevFalso = await jevQueResponde(() => (preenchido === null
+  const jevFalso = await jevAnswering(() => (preenchido === null
     ? { operacao: { choice: 'TYPE_TEXT', confidence: 0.95 }, type_text_target: { choice: 'e1', confidence: 0.95 },
       concluido: { noul: 0.05 }, arriscado: { noul: 0.01 } }
     : { operacao: { choice: 'DONE', confidence: 0.95 }, concluido: { noul: 0.95 }, arriscado: { noul: 0.01 } }));
@@ -305,9 +305,10 @@ test('objetivo com o modelo de texto sem credito: o valor do campo sai do comand
 
   assert.equal(preenchido, 'Bia', r.stderr + r.stdout);
   assert.ok(aux.pedidos.length >= 1, 'o modelo de texto foi chamado antes');
-  assert.match(r.stderr, /credit balance is too low/);
-  const avisos = eventosDoTrajeto(r.stdout).filter((e) => e.tipo === 'aviso');
-  assert.ok(avisos.some((e) => /credit balance is too low/.test(e.texto)), JSON.stringify(avisos));
+  assert.match(r.stderr, /recusou a conta \(HTTP 400\)/);
+  const avisos = routeEvents(r.stdout).filter((e) => e.tipo === 'aviso');
+  assert.ok(avisos.some((e) => /recusou a conta \(HTTP 400\)/.test(e.texto)), JSON.stringify(avisos));
+  assert.doesNotMatch(JSON.stringify(avisos) + r.stderr, /credit balance/, 'o corpo do provedor fica fora do registro');
 });
 
 // Sem app nesta máquina (sem `_srv.json`), o servidor daqui repassa cada verbo ao app de outra máquina. O falso grava o
