@@ -230,7 +230,7 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
     const on = target === value;
     return (
       <Pressable accessibilityRole="radio" accessibilityState={{ checked: on, disabled: !!busy }} accessibilityLabel={`${label}. ${description}`}
-        disabled={!!busy} onPress={() => { if (!on) { haptic.selection(); setTarget(value); } }}
+        disabled={!!busy} onPress={() => { if (!on) { haptic.selection(); setTarget(value); setError(''); } }}
         style={({ pressed }) => [styles.option, { borderTopColor: c.border }, pressed && { opacity: 0.6 }]}>
         <View style={styles.optionTexts}>
           <Text style={[styles.optionTitle, { color: c.text }]}>{label}</Text>

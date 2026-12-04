@@ -1095,7 +1095,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     };
   })();
   // A dica do tour aponta a escolha da conta do Google quando ela já pode ser tocada.
-  const agyAnchor = provider === 'antigravity' && accountChoice && !accountChoice.disabled ? 'create-agy-account' : null;
+  const agyAnchor = provider === 'antigravity' && agyAccounts.length > 1 && accountChoice && !accountChoice.disabled ? 'create-agy-account' : null;
   const accountPill = !accountChoice ? null : provider === 'antigravity'
     ? <TourAnchor id={agyAnchor} style={styles.pillAnchor}><QuietPill {...accountChoice} /></TourAnchor>
     : <QuietPill {...accountChoice} />;

@@ -470,7 +470,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
           onComplete={(accountId) => {
             if (accountId === 'default') termsAfterLogin.current = true;
             void load(server);
-          }} onClose={() => setAgyLogin(null)} />
+          }} onClose={() => { setAgyLogin(null); void load(server); }} />
       ) : null}
       {server && agyTerms ? (
         <AntigravityTermos key={JSON.stringify([server.id, server.baseUrl, server.token])} server={server}

@@ -89,9 +89,14 @@ fn link_gemini(link: &std::path::Path, dir: &std::path::Path) -> std::io::Result
         _ => {}
     }
     #[cfg(unix)]
-    { std::os::unix::fs::symlink(dir, link) }
+    let made = std::os::unix::fs::symlink(dir, link);
     #[cfg(windows)]
-    { std::os::windows::fs::symlink_dir(dir, link) }
+    let made = std::os::windows::fs::symlink_dir(dir, link);
+    // Lista, catálogo e cota leem a mesma conta ao mesmo tempo: o atalho que outra chamada criou já serve.
+    match made {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && std::fs::read_link(link).is_ok_and(|target| target == dir) => Ok(()),
+        other => other,
+    }
 }
 
 #[cfg(test)]

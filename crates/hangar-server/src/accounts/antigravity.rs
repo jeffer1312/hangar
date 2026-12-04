@@ -292,6 +292,8 @@ fn create(home: &Path, body: &Value) -> Response {
 fn delete(id: &str, home: &Path, dir: Option<PathBuf>) -> Response {
     let Some(dir) = dir else { return fail(409, "erro_conta_padrao", "a conta padrão do agy não se apaga pelo Hangar") };
     if in_use(&Account::extra(dir.clone())) { return fail(409, "erro_conta_em_uso", "há uma sessão do agy aberta nesta conta"); }
+    // Uma conta nova com o mesmo nome não herda o login lido da apagada.
+    forget_signed(&Account::extra(dir.clone()), home);
     if let Some((_, _, mut attempt)) = attempts().remove(id) { attempt.cancel(); }
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => {
