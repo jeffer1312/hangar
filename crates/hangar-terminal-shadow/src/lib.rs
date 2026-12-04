@@ -7,6 +7,8 @@
 
 use std::fmt::Write as _;
 
+mod handler;
+
 use alacritty_terminal::{
     event::VoidListener,
     grid::Dimensions,
@@ -14,14 +16,15 @@ use alacritty_terminal::{
     term::{Config, Term, TermMode, cell::{Cell, Flags}},
     vte::ansi::{Color, NamedColor, Processor},
 };
+use handler::ShadowHandler;
 
 /// Histórico padrão mantido acima do viewport, alinhado a `capture-pane -S -200`.
 pub const DEFAULT_SCROLLBACK: usize = 200;
 
 /// Limite de marcas combinantes por célula e em toda a grade retida (scrollback + viewport)
 /// para impedir crescimento ilimitado de `zerowidth` em memória.
-const MAX_ZEROWIDTH_PER_CELL: usize = 32;
-const MAX_GRID_ZEROWIDTH: usize = 16_384;
+pub(crate) const MAX_ZEROWIDTH_PER_CELL: usize = 32;
+pub(crate) const MAX_GRID_ZEROWIDTH: usize = 16_384;
 
 const ATTR_BOLD: u8 = 1 << 0;
 const ATTR_DIM: u8 = 1 << 1;
@@ -81,10 +84,10 @@ pub struct ShadowScreen {
     /// Tela alternativa ativa enquanto o tmux ainda mantém linhas no scrollback da tela principal
     /// (a grade alternativa do Alacritty não guarda esse histórico).
     alt_screen_has_history: bool,
-    /// Verdadeiro quando algum byte `>= 0x80` já entrou na grade desde a última semeadura.
-    has_non_ascii: bool,
-    /// Verdadeiro quando o delta anterior terminou dentro de um introdutor/parâmetro CSI incompleto.
-    trailing_csi: bool,
+    /// Estimativa acumulada de marcas combinantes inseridas para recontar a grade só quando o teto se aproxima.
+    zerowidth_hint: usize,
+    /// Trava ligada após estouro do orçamento de combinantes até uma nova semeadura limpa.
+    budget_exceeded: bool,
 }
 
 impl ShadowScreen {
@@ -105,8 +108,8 @@ impl ShadowScreen {
             revision: 0,
             seeded_in_alternate: false,
             alt_screen_has_history: false,
-            has_non_ascii: false,
-            trailing_csi: false,
+            zerowidth_hint: 0,
+            budget_exceeded: false,
         }
     }
 
@@ -137,19 +140,29 @@ impl ShadowScreen {
         self.cols = cols;
         self.rows = rows;
         self.seeded_in_alternate = alternate;
-        self.has_non_ascii = history_styled.bytes().any(|b| b >= 0x80);
-        self.trailing_csi = false;
+        self.zerowidth_hint = 0;
 
         if alternate {
             self.parser.advance(&mut self.term, b"\x1b[?1049h");
         }
         let body = history_styled.strip_suffix('\n').unwrap_or(history_styled);
         self.alt_screen_has_history = alternate && !body.is_empty() && body.split('\n').count() > rows;
+        let mut budget_exceeded = false;
         if !body.is_empty() {
             let mut lines = body.split('\n').peekable();
             while let Some(line) = lines.next() {
                 if !line.is_empty() {
-                    self.parser.advance(&mut self.term, line.as_bytes());
+                    let mut handler = ShadowHandler::new(
+                        &mut self.term,
+                        &mut self.seeded_in_alternate,
+                        &mut self.alt_screen_has_history,
+                        &mut self.zerowidth_hint,
+                    );
+                    self.parser.advance(&mut handler, line.as_bytes());
+                    if handler.budget_exceeded {
+                        budget_exceeded = true;
+                        break;
+                    }
                 }
                 if lines.peek().is_some() {
                     // Preserva SGR carregado entre linhas de `capture-pane -p -e -J` (ex.: DIM multi-linha),
@@ -192,7 +205,8 @@ impl ShadowScreen {
         );
         grid.cursor.input_needs_wrap = modes.wrap && cursor_x >= cols;
         self.revision = self.revision.saturating_add(1);
-        !exceeds_zerowidth_budget(&self.term)
+        self.budget_exceeded = budget_exceeded || exceeds_zerowidth_budget(&self.term);
+        !self.budget_exceeded
     }
 
     /// Aplica bytes crus do PTY à grade VT100.
@@ -201,82 +215,28 @@ impl ShadowScreen {
             return FeedOutcome {
                 changed: false,
                 needs_resync: false,
-                budget_exceeded: false,
+                budget_exceeded: self.budget_exceeded,
             };
         }
-        let was_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        let mut last_primary_history = if was_alt { 0 } else { self.term.grid().history_size() };
-        if bytes.iter().any(|&b| b >= 0x80) {
-            self.has_non_ascii = true;
+        if self.budget_exceeded {
+            self.revision = self.revision.saturating_add(1);
+            return FeedOutcome {
+                changed: true,
+                needs_resync: false,
+                budget_exceeded: true,
+            };
         }
-        let trailing_csi = self.trailing_csi;
-        self.trailing_csi = ends_with_open_csi(bytes, trailing_csi);
-        let mut dirty_zw = false;
-        let mut start = 0;
-        let mut i = 0;
-        while i < bytes.len() {
-            if is_alt_screen_csi(bytes, i) {
-                if i > start {
-                    let slice = &bytes[start..i];
-                    if slice.iter().any(|&b| b >= 0x80) {
-                        dirty_zw = true;
-                    }
-                    self.parser.advance(&mut self.term, slice);
-                    if !self.term.mode().contains(TermMode::ALT_SCREEN) {
-                        last_primary_history = self.term.grid().history_size();
-                    }
-                    if dirty_zw {
-                        if exceeds_zerowidth_budget(&self.term) {
-                            self.revision = self.revision.saturating_add(1);
-                            return FeedOutcome {
-                                changed: true,
-                                needs_resync: false,
-                                budget_exceeded: true,
-                            };
-                        }
-                        dirty_zw = false;
-                    }
-                    start = i;
-                }
-            } else if self.has_non_ascii && is_csi_rep_end(bytes, i, trailing_csi) {
-                self.parser.advance(&mut self.term, &bytes[start..=i]);
-                if !self.term.mode().contains(TermMode::ALT_SCREEN) {
-                    last_primary_history = self.term.grid().history_size();
-                }
-                if exceeds_zerowidth_budget(&self.term) {
-                    self.revision = self.revision.saturating_add(1);
-                    return FeedOutcome {
-                        changed: true,
-                        needs_resync: false,
-                        budget_exceeded: true,
-                    };
-                }
-                dirty_zw = false;
-                start = i + 1;
-            }
-            i += 1;
-        }
-        if start < bytes.len() {
-            let tail = &bytes[start..];
-            if tail.iter().any(|&b| b >= 0x80) {
-                dirty_zw = true;
-            }
-            self.parser.advance(&mut self.term, tail);
-        }
-        let now_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-        let budget_exceeded = (dirty_zw || (self.has_non_ascii && was_alt && !now_alt))
-            && exceeds_zerowidth_budget(&self.term);
-        if !was_alt && now_alt {
-            self.alt_screen_has_history = last_primary_history > 0;
-        } else if was_alt && !now_alt {
-            self.alt_screen_has_history = false;
-        }
-        let needs_resync = if self.seeded_in_alternate && was_alt && !now_alt {
-            self.seeded_in_alternate = false;
-            true
-        } else {
-            false
+        let (needs_resync, budget_exceeded) = {
+            let mut handler = ShadowHandler::new(
+                &mut self.term,
+                &mut self.seeded_in_alternate,
+                &mut self.alt_screen_has_history,
+                &mut self.zerowidth_hint,
+            );
+            self.parser.advance(&mut handler, bytes);
+            (handler.needs_resync, handler.budget_exceeded)
         };
+        self.budget_exceeded = budget_exceeded;
         self.revision = self.revision.saturating_add(1);
         FeedOutcome {
             changed: true,
@@ -458,59 +418,6 @@ pub fn unescape_tmux_output(raw: &[u8]) -> Vec<u8> {
         i += 1;
     }
     out
-}
-
-fn is_alt_screen_csi(bytes: &[u8], i: usize) -> bool {
-    let p = if bytes[i] == 0x1b && i + 2 < bytes.len() && bytes[i + 1] == b'[' && bytes[i + 2] == b'?' {
-        i + 3
-    } else if bytes[i] == 0x9b && i + 1 < bytes.len() && bytes[i + 1] == b'?' {
-        i + 2
-    } else {
-        return false;
-    };
-    let mut end = p;
-    while end < bytes.len() && matches!(bytes[end], b'0'..=b'9' | b';' | b':') {
-        end += 1;
-    }
-    if end == bytes.len() {
-        return true;
-    }
-    if !matches!(bytes[end], b'h' | b'l') {
-        return false;
-    }
-    bytes[p..end].split(|&b| b == b';').any(|param| {
-        let primary = param.split(|&b| b == b':').next().unwrap_or(param);
-        matches!(primary, b"47" | b"1047" | b"1049")
-    })
-}
-
-fn is_csi_rep_end(bytes: &[u8], i: usize, trailing_csi: bool) -> bool {
-    if bytes[i] != b'b' {
-        return false;
-    }
-    let mut j = i;
-    while j > 0 && matches!(bytes[j - 1], b'0'..=b'9' | b';' | b':') {
-        j -= 1;
-    }
-    (j >= 2 && bytes[j - 2] == 0x1b && bytes[j - 1] == b'[')
-        || (j >= 1 && bytes[j - 1] == 0x9b)
-        || (j == 0 && trailing_csi)
-}
-
-fn ends_with_open_csi(bytes: &[u8], prev_trailing_csi: bool) -> bool {
-    if bytes.is_empty() {
-        return prev_trailing_csi;
-    }
-    if bytes.ends_with(&[0x1b]) {
-        return true;
-    }
-    let mut j = bytes.len();
-    while j > 0 && matches!(bytes[j - 1], b'0'..=b'9' | b';' | b':' | b'?') {
-        j -= 1;
-    }
-    (j >= 2 && bytes[j - 2] == 0x1b && bytes[j - 1] == b'[')
-        || (j >= 1 && bytes[j - 1] == 0x9b)
-        || (j == 0 && prev_trailing_csi)
 }
 
 fn exceeds_zerowidth_budget(term: &Term<VoidListener>) -> bool {
@@ -826,8 +733,8 @@ mod tests {
         let rep_cmd = format!("\x1b[{}b", MAX_ZEROWIDTH_PER_CELL + 4);
         assert!(rep.feed(rep_cmd.as_bytes()).budget_exceeded);
 
-        // Vários `CSI Ps b` (inclusive com subparâmetro `:`) interrompem no primeiro estouro.
-        for seq in ["\x1b[100b", "\x1b[100:b"] {
+        // Vários `CSI Ps b` (inclusive com subparâmetro `:` ou NUL embutido) interrompem no próprio `Handler::input`.
+        for seq in ["\x1b[100b", "\x1b[100:b", "\x1b[65535\x00b"] {
             let mut multi_rep = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
             assert!(multi_rep.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
             let mut storm = String::from("a\u{0301}");
@@ -891,5 +798,13 @@ mod tests {
         assert!(csi_before_alt.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
         csi_before_alt.feed(b"\x1b[?2004ll1\r\nl2\r\nl3\r\nl4\x1b[?1049hALT");
         assert!(csi_before_alt.missing_alt_history(200));
+
+        // Saída e reentrada na tela alternativa no mesmo delta criando histórico na principal no meio.
+        let mut bounce_alt = ShadowScreen::new(4, 2, DEFAULT_SCROLLBACK);
+        assert!(bounce_alt.seed(4, 2, 0, 0, false, SeedModes::default(), "\n"));
+        bounce_alt.feed(b"\x1b[?1049h");
+        assert!(!bounce_alt.missing_alt_history(200));
+        bounce_alt.feed(b"\x1b[?1049labcdefghijklmnopq\x1b[?1049hALT");
+        assert!(bounce_alt.missing_alt_history(200));
     }
 }
