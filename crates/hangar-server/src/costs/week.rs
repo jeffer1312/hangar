@@ -21,6 +21,9 @@ pub struct Spent {
     pub cost_output: f64,
     pub cost_cache_write: f64,
     pub cost_cache_read: f64,
+    /// Tokens de modelos sem preço na tabela: o custo deles não entra, e o cliente avisa.
+    #[serde(default)]
+    pub unpriced: i64,
 }
 
 impl Spent {
@@ -33,6 +36,7 @@ impl Spent {
         self.cost_output += other.cost_output;
         self.cost_cache_write += other.cost_cache_write;
         self.cost_cache_read += other.cost_cache_read;
+        self.unpriced += other.unpriced;
     }
 
     pub fn finite(&self) -> bool {
@@ -107,9 +111,10 @@ pub fn spent(rows: &[UsageRow], keys: &[String], start: f64, pricing: &Pricing) 
     let from = (start * 1e6) as i64;
     let mut total = Spent::default();
     for row in rows.iter().filter(|r| r.ts.0 >= from && keys.contains(&r.provider)) {
-        let cost = row_cost(row, pricing).unwrap_or_default();
+        let tokens = row.input + row.output + row.cache_write + row.cache_read;
+        let (cost, unpriced) = match row_cost(row, pricing) { Some(cost) => (cost, 0), None => (Default::default(), tokens) };
         total.add(&Spent { input: row.input, output: row.output, cache_write: row.cache_write, cache_read: row.cache_read,
-            cost_input: cost[0], cost_output: cost[1], cost_cache_write: cost[2], cost_cache_read: cost[3] });
+            cost_input: cost[0], cost_output: cost[1], cost_cache_write: cost[2], cost_cache_read: cost[3], unpriced });
     }
     total
 }
@@ -132,6 +137,7 @@ mod tests {
         let rows = [row("anthropic:a", 99, 100), row("anthropic:a", 100, 10), row("anthropic:b", 200, 1000), row("openrouter", 300, 1000)];
         let got = spent(&rows, &keys, 100.0, &Pricing::load(Path::new("/nonexistent-pricing-dir")));
         assert_eq!((got.input, got.output, got.cache_write, got.cache_read), (10, 2, 3, 4));
+        assert_eq!((got.unpriced, got.cost_input), (19, 0.0), "sem tabela de preço, os tokens vão para unpriced");
     }
 
     #[test]

@@ -276,10 +276,10 @@ fn week_asks(query: Option<&str>) -> Vec<(String, f64)> {
         .collect()
 }
 
-fn codex_keys(state: &AppState) -> Vec<(String, std::path::PathBuf)> {
-    state.accounts.snapshot(crate::accounts::Provider::Codex).unwrap_or_default().into_iter()
+fn codex_keys(state: &AppState) -> Result<Vec<(String, std::path::PathBuf)>, FailureReason> {
+    Ok(state.accounts.snapshot(crate::accounts::Provider::Codex).map_err(|_| FailureReason::Accounts)?.into_iter()
         .map(|account| { let home = crate::accounts::catalog::resolved(&account.home); (format!("codex:{}", home.display()), home) })
-        .collect()
+        .collect())
 }
 
 enum WeekLocal { Warming(usize, usize), Ready(Vec<(String, week::Spent)>) }
@@ -293,7 +293,7 @@ fn week_local(state: &AppState, asks: &[(String, f64)]) -> Result<WeekLocal, Fai
     // Um dia antes: o `dia` do índice é o do fuso da máquina, e o filtro fino é pelo instante.
     let since = LocalTs(((first - 86400.0) * 1e6) as i64).day();
     let rows = state.costs.read_costs(Some(&since)).map_err(|error| error_reason(&error))?;
-    let codex = codex_keys(state);
+    let codex = codex_keys(state)?;
     let pricing = state.costs.pricing();
     let spent: Vec<_> = asks.iter().map(|(id, start)| (id.clone(), week::spent(&rows, &week::local_keys(id, &codex), *start, &pricing))).collect();
     if spent.iter().any(|(_, s)| !s.finite()) { return Err(FailureReason::NonFinite); }
@@ -333,14 +333,17 @@ pub async fn week(
     if request.method() != Method::GET { return pass(&state, request, &forward).await; }
     if !owner { return refuse_without_python(&state, peer, request, None).await; }
     let (quotas, _) = state.accounts.quotas_within(None, false, crate::accounts::quotas::CLIENT_DEADLINE, None).await;
-    let quotas = quotas.unwrap_or_else(|err| {
-        state.diag.report("rust.costs_week_partial", "costs_week", err.code, "cotas indisponíveis; limite semanal sem contas");
-        serde_json::json!([])
-    });
+    let quotas = match quotas {
+        Ok(quotas) => quotas,
+        Err(err) => {
+            state.diag.report("rust.costs_week_failed", "costs_week", err.code, "cotas indisponíveis");
+            return finish(&state, request, "costs_week", Err(FailureReason::Quotas)).await;
+        }
+    };
     let worker = state.clone();
     let local = tokio::task::spawn_blocking(move || {
         let home = worker.accounts.env.home.clone();
-        let codex = codex_keys(&worker);
+        let codex = codex_keys(&worker)?;
         let now = chrono::Utc::now().timestamp() as f64;
         let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home), |id| week::local_keys(id, &codex));
         let asks: Vec<_> = windows.iter().map(|w| (w.identity.clone(), w.start())).collect();
@@ -363,12 +366,14 @@ pub async fn week(
         let status = match answer {
             Ok((202, _)) => "aquecendo",
             Ok((_, Some(body))) => {
-                for (identity, total) in spent.iter_mut() {
-                    if let Some(theirs) = body["contas"].get(identity.as_str()).and_then(|v| serde_json::from_value::<week::Spent>(v.clone()).ok()).filter(week::Spent::finite) {
-                        total.add(&theirs);
-                    }
+                // Uma conta que não veio ou não decodifica derruba a máquina inteira: somar só parte dela esconderia uso.
+                let theirs: Option<Vec<week::Spent>> = spent.iter()
+                    .map(|(identity, _)| body["contas"].get(identity.as_str()).and_then(|v| serde_json::from_value::<week::Spent>(v.clone()).ok()).filter(week::Spent::finite))
+                    .collect();
+                match theirs {
+                    Some(theirs) => { spent.iter_mut().zip(&theirs).for_each(|((_, total), t)| total.add(t)); "ok" }
+                    None => "falhou",
                 }
-                "ok"
             }
             Ok((_, None)) => "falhou",
             Err(error) if error.missing_route() => "sem_versao",

@@ -5239,6 +5239,7 @@
   "custos_limite_cache_lido": "cache read",
   "custos_limite_total": "total",
   "custos_limite_sem_uso": "No usage of this account recorded on your machines since the reset: what used the limit came from outside Hangar or from an engine bound to the account.",
+  "custos_limite_sem_preco": "Part of the usage is from models with no price in the table: the cost shown is below the real one.",
   "custos_limite_pouco": "Too little usage to estimate (under 5% of the limit).",
   "custos_limite_ritmo_estoura": "At the current pace (≈ {pct}% a day), it reaches 100% in ≈ {tempo}, before the reset.",
   "custos_limite_ritmo_fim": "At the current pace (≈ {pct}% a day), the week ends at ≈ {final}%.",

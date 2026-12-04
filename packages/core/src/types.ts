@@ -693,6 +693,8 @@ export interface CostsWeekSpent {
   cost_output: number;
   cost_cache_write: number;
   cost_cache_read: number;
+  // Tokens de modelos sem preço na tabela; ausente em servidor antigo.
+  unpriced?: number;
 }
 
 export interface CostsWeekAccount {

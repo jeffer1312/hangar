@@ -11,6 +11,8 @@ pub enum FailureReason {
     InfoUnavailable,
     Io,
     NonFinite,
+    Quotas,
+    Accounts,
 }
 
 impl FailureReason {
@@ -25,6 +27,8 @@ impl FailureReason {
             Self::InfoUnavailable => "internal_info",
             Self::Io => "costs_io",
             Self::NonFinite => "costs_non_finite",
+            Self::Quotas => "costs_quotas",
+            Self::Accounts => "costs_accounts",
         }
     }
 
@@ -39,6 +43,8 @@ impl FailureReason {
             Self::InfoUnavailable => "o backend não devolveu os dados da sessão",
             Self::Io => "falha na leitura dos dados de custos",
             Self::NonFinite => "valor de custos ou uso inválido",
+            Self::Quotas => "leitura das cotas indisponível",
+            Self::Accounts => "catálogo de contas indisponível",
         }
     }
 }

@@ -5239,6 +5239,7 @@
   "custos_limite_cache_lido": "cache lido",
   "custos_limite_total": "total",
   "custos_limite_sem_uso": "Nenhum uso desta conta registrado nas suas máquinas desde a renovação: o que gastou o limite veio de fora do Hangar ou de um motor ligado à conta.",
+  "custos_limite_sem_preco": "Parte do uso é de modelos sem preço na tabela: o custo mostrado fica abaixo do real.",
   "custos_limite_pouco": "Uso pequeno demais para estimar (menos de 5% do limite).",
   "custos_limite_ritmo_estoura": "No ritmo atual (≈ {pct}% por dia), chega a 100% em ≈ {tempo}, antes da renovação.",
   "custos_limite_ritmo_fim": "No ritmo atual (≈ {pct}% por dia), termina a semana em ≈ {final}%.",

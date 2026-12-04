@@ -21,7 +21,7 @@ type Turn = Value;
 /// O subagente copia os turnos do pai com o carimbo da cópia, então o tempo não separa a história herdada.
 /// Com ids UUIDv7 separa o instante embutido no id: os turnos do pai nasceram antes da thread filha.
 fn own_turn(session_id: &str, turn: Option<&Value>, start: Option<LocalTs>, when: Option<LocalTs>) -> bool {
-    let instant = |id: &str| (id.len() == 36 && id.as_bytes()[14] == b'7').then(|| id[..13].to_ascii_lowercase());
+    let instant = |id: &str| (id.len() == 36 && id.as_bytes()[14] == b'7').then(|| id.get(..13)).flatten().map(str::to_ascii_lowercase);
     match turn.and_then(Value::as_str).and_then(instant).zip(instant(session_id)) {
         Some((turn, session)) => turn >= session,
         None => start.zip(when).is_some_and(|(start, ts)| ts >= start),

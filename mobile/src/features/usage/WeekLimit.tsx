@@ -65,6 +65,7 @@ export function WeekAccount({ account, money, now }: { account: CostsWeekAccount
         <View style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: row.color }} /><Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{row.label}</Text>
       </View>, row.tokens, row.cost))}
       {line('total', <Text style={{ color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{m.custos_limite_total()}</Text>, null, total)}
+      {(u.unpriced ?? 0) > 0 && <Copy muted>{m.custos_limite_sem_preco()}</Copy>}
       {perDay !== null && <Copy>{pct + perDay * left >= 100
         ? m.custos_limite_ritmo_estoura({ pct: number(perDay), tempo: span((100 - pct) / perDay * DAY) })
         : m.custos_limite_ritmo_fim({ pct: number(perDay), final: number(pct + perDay * left) })}</Copy>}

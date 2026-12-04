@@ -2369,7 +2369,8 @@ pub(crate) fn week_account(a: &Value, now: f64, rate: Option<f64>) -> Div {
         if pct + per_day * left >= 100. { web_with("custos_limite_ritmo_estoura", &[("pct", rate), ("tempo", week_span((100. - pct) / per_day * 86400.))]) }
         else { web_with("custos_limite_ritmo_fim", &[("pct", rate), ("final", dec(pct + per_day * left, 0))]) }
     });
-    block.child(table).children(pace.map(|text| div().text_size(px(13.)).child(text)))
+    let unpriced = (f(&u["unpriced"]) > 0.).then(|| hint_text(web("custos_limite_sem_preco")));
+    block.child(table).children(unpriced).children(pace.map(|text| div().text_size(px(13.)).child(text)))
 }
 
 pub(super) fn swatch(color: Hsla) -> Div { div().size(px(9.)).flex_shrink_0().rounded(px(2.)).bg(color) }
