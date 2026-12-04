@@ -219,6 +219,6 @@ async fn a_refusal_is_an_error_with_the_stderr_tail() {
 #[test]
 fn free_space_is_read_from_an_existing_dir_and_absent_for_a_missing_one() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(free_mib(dir.path()).is_some_and(|mb| mb > 0), "{:?}", free_mib(dir.path()));
-    assert_eq!(free_mib(&dir.path().join("ausente")), None);
+    assert!(crate::scope::free_mib(dir.path()).is_some_and(|mb| mb > 0), "{:?}", crate::scope::free_mib(dir.path()));
+    assert_eq!(crate::scope::free_mib(&dir.path().join("ausente")), None);
 }

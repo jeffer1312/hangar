@@ -951,13 +951,13 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         return failed_before(&state, &timeline, health, UpdateError::Io(why)).await;
     }
     let before = installed(job.layout);
-    if let Err(error)=state.try_write(json!({"fase": "rodando", "ok": null, "erro": null, "resgate": null, "voltou": null, "no_ar": null,
-        "commit_de": before.as_ref().map_or("", |m| m.commit.as_str()), "commit_para": null,
-        "versao_de": before.as_ref().map(|m| m.version.clone()), "versao_para": null,
+    if let Err(error)=state.try_write(executor::round_start(executor::TASK_UPDATE, json!({"fase": "rodando", "ok": null, "erro": null,
+        "resgate": null, "voltou": null, "no_ar": null,
+        "commit_de": before.as_ref().map_or("", |m| m.commit.as_str()), "versao_de": before.as_ref().map(|m| m.version.clone()),
         "pid": std::process::id(), "backend_pid": null, "reiniciar_manual": false, "shell_mudou": false,
         "waiting_for_server_build": false, "request_id": null, "log": [], "avisos": [], "passos_invalidos": [],
         "origem": job.origin.map(executor::Origin::as_str), "canal": job.release.channel, "codigo": null, "duracoes": null,
-        "passo_falhou": null, "passo_saida": null, "tarefa": "atualizacao"})) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
+        "passo_falhou": null, "passo_saida": null}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
     for note in &job.notes { state.warn(note); }
 
     timeline.step(&state, "baixar");

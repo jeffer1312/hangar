@@ -144,11 +144,12 @@ fn unsent_failure(home: &Path, state_dir: &Path) -> Option<(String, crate::updat
 
 /// O texto do relatório da falha: a tarefa da rodada (`Task::state_name`) e, na atualização, o alvo.
 fn report_text(estado: &Map<String, Value>) -> String {
+    use crate::update::executor::{TASK_DEV_MODE_OFF, TASK_DEV_MODE_ON, TASK_MIGRATE, TASK_RESTART};
     let what = match text(estado, "tarefa") {
-        "reinicio" => "o reinício".to_owned(),
-        "modo_desenvolvedor" => "a troca para o modo desenvolvedor".to_owned(),
-        "modo_pacote" => "a saída do modo desenvolvedor".to_owned(),
-        "migracao" => "a migração para o pacote".to_owned(),
+        TASK_RESTART => "o reinício".to_owned(),
+        TASK_DEV_MODE_ON => "a troca para o modo desenvolvedor".to_owned(),
+        TASK_DEV_MODE_OFF => "a saída do modo desenvolvedor".to_owned(),
+        TASK_MIGRATE => "a migração para o pacote".to_owned(),
         // Sem `tarefa`: executor antigo. O motor `git` não tem versão, só o commit.
         _ => {
             let commit = text(estado, "commit_para");
