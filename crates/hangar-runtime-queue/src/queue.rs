@@ -178,8 +178,10 @@ fn wire_attempt_order(wire_id: &str) -> (u64, &str) {
 
 /// Mantém `op.wire_attempts` limitado quando não há tentativa em voo, preservando os predicados
 /// lidos pela recuperação (`!is_empty()`, `terminal:<gen>:`, `terminal:` e tentativa != `not_written`).
+/// Só tentativas do terminal: as de fase e de RPC são lidas uma a uma (`maybe_written`, `LateRpcResolution`).
 fn prune_wire_attempts(op: &mut Operation, generation: u64) -> bool {
-    if matches!(op.status, Status::Dispatching | Status::Unknown) || op.wire_attempts.len() <= MAX_WIRE_ATTEMPTS {
+    if matches!(op.status, Status::Dispatching | Status::Unknown) || op.wire_attempts.len() <= MAX_WIRE_ATTEMPTS
+        || !op.wire_attempts.keys().all(|key| key.starts_with("terminal:")) {
         return false;
     }
     let current_prefix = format!("terminal:{generation}:");
@@ -2307,6 +2309,26 @@ mod panel_tests {
                 assert!(receipt.result["wire_attempts"].as_object().is_none_or(serde_json::Map::is_empty), "recibo {key} ainda guarda wire_attempts");
             }
         }
+    }
+
+    #[test]
+    fn attempts_outside_the_terminal_are_never_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        append(&mut store, "a");
+        let intent = json!({"kind":"input","payload":{"text":"texto a","_terminal_generation":1}});
+        for step in 1..=12u64 {
+            exec(&mut store, &format!("p:{step}"), Action::Prepare { id: "other-send:a".into(), payload: intent.clone(), entry_id: Some("a".into()) });
+            let wire = format!("phase:a:{step}");
+            exec(&mut store, &format!("b:{step}"), Action::BeginDispatch { id: "other-send:a".into(), wire_id: wire.clone(), staged: true });
+            exec(&mut store, &format!("w:{step}"), Action::MarkWriting { id: "other-send:a".into(), wire_id: wire });
+            exec(&mut store, &format!("f:{step}"), Action::Finish {
+                id: "other-send:a".into(),
+                status: Status::Deferred,
+                result: json!({"operation_id":"other-send:a","disposition":"deferred","payload":{"code":"busy","cleanup":"not_needed"}}),
+            });
+        }
+        assert_eq!(store.state().operations["other-send:a"].wire_attempts.len(), 12);
     }
 
     #[test]

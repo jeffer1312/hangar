@@ -145,6 +145,12 @@ struct Session {
     reported: Option<String>,
 }
 
+/// O `session.end` vale contra o `/pull` que já tinha começado; um iniciado depois dele revive a conversa,
+/// o mesmo critério da prova (`proof`) e do `pull_status`.
+fn session_ended(s: &Session) -> bool {
+    s.ended.is_some_and(|ended| s.owner.as_ref().is_none_or(|owner| ended >= owner.pulled))
+}
+
 /// Ciclo de vida de um subagente, como o Claude Code o sinaliza ao plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -471,9 +477,9 @@ impl Store {
                 let stopping = memory.stopping;
                 let s = session(&mut memory, binding)?;
                 if s.publication.is_some() { return Ok(true); }
-                if stopping || s.ended.is_some() || s.reported.is_some() { return Ok(false); }
+                if stopping || session_ended(s) || s.reported.is_some() { return Ok(false); }
                 if s.waiter.as_ref().is_some_and(|w| w.sender.is_some()) { return Ok(true); }
-                let can_rearm = s.ended.is_none()
+                let can_rearm = !session_ended(s)
                     && s.reported.is_none()
                     && s.owner.as_ref().is_some_and(|o| {
                         o.seen.elapsed() < REARM_GRACE
@@ -515,11 +521,11 @@ impl Store {
                     if p.receipt.publication_id == request.id { break (p.result.subscribe(), p.deadline); }
                     else { return Ok(PluginReply::Unknown); }
                 }
-                if stopping || s.ended.is_some() || s.reported.is_some() { return Ok(PluginReply::Unavailable); }
+                if stopping || session_ended(s) || s.reported.is_some() { return Ok(PluginReply::Unavailable); }
                 if s.waiter.as_ref().is_none_or(|w| w.sender.is_none()) {
                     // O plugin fecha e reabre o `/pull` logo em seguida; dentro de `REARM_GRACE`, espera a
                     // reconexão em vez de cair no teclado (inclusive quando `send_agent`/`stop_task` consumiu o canal).
-                    let can_rearm = s.ended.is_none()
+                    let can_rearm = !session_ended(s)
                         && s.reported.is_none()
                         && s.owner.as_ref().is_some_and(|o| {
                             o.seen.elapsed() < REARM_GRACE
@@ -830,7 +836,7 @@ impl Store {
         }) } else { None };
         let waiter_open = s.waiter.as_ref().is_some_and(|w| w.sender.is_some());
         let waiter_recent = !waiter_open
-            && s.ended.is_none()
+            && !session_ended(s)
             && s.reported.is_none()
             && s.owner.as_ref().is_some_and(|o| now.saturating_duration_since(o.seen) < REARM_GRACE);
         Ok(json!({"plugin_state":s.state.as_ref().map(|(at,state,reason)| json!({"state":state,"reason":reason,"age_ms":age(*at)})),
@@ -1594,6 +1600,21 @@ mod tests {
         let (store, binding) = setup();
         assert_eq!(store.record_agent(&binding, "a1", AgentState::Finished, Some(i64::MAX)).unwrap_err().0, "plugin_body_invalid");
         assert!(store.agent_lives(&binding).unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pull_started_after_the_end_receives_the_publication() {
+        let (store, binding) = setup();
+        let start = Instant::now();
+        drop(store.begin_pull(&binding, pull("i"), start).unwrap());
+        store.record_state(&binding, "fim".into(), None, start + Duration::from_millis(1)).unwrap();
+        let revived = store.begin_pull(&binding, pull("i"), start + Duration::from_millis(2)).unwrap();
+        assert_eq!(store.facts(&binding, start + Duration::from_millis(2)).unwrap()["waiter_open"], true);
+        let mut publish = Box::pin(store.publish(&binding, request(PluginMode::User)));
+        assert!(publish.as_mut().now_or_never().is_none(), "o `/pull` iniciado depois do fim recebe a publicação");
+        assert_eq!(revived.wait().await["publication_id"], "publication-1");
+        store.acknowledge(&binding, Some(&receipt()), PluginMode::User, true).unwrap();
+        assert_eq!(publish.await.unwrap(), PluginReply::Accepted);
     }
 
     #[tokio::test(start_paused = true)]
