@@ -22,6 +22,8 @@ pub(crate) struct Listener {
     inner: tokio::net::UnixListener,
     path: std::path::PathBuf,
     info: ListenAddress,
+    /// Mantém a posse exclusiva (`flock`) do endpoint até após a remoção do socket em `Drop`.
+    _lock_file: std::fs::File,
 }
 
 #[cfg(unix)]
@@ -31,13 +33,35 @@ impl Listener {
     }
 
     pub(crate) fn bind_at(path: std::path::PathBuf) -> io::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
             let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
         }
-        // Remove socket órfão de execução anterior antes do bind.
+        let mut lock_os = path.as_os_str().to_os_string();
+        lock_os.push(".lock");
+        let lock_path = std::path::PathBuf::from(lock_os);
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)?;
+        // SAFETY: `lock_file` é um descritor válido e `LOCK_EX | LOCK_NB` não bloqueia nem dereferencia ponteiros.
+        let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::WouldBlock {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "outro listener IPC já está ativo neste endereço",
+                ));
+            }
+            return Err(err);
+        }
+        // Só remove o socket depois de deter o flock exclusivo (comprovadamente órfão).
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -50,6 +74,7 @@ impl Listener {
             inner,
             path,
             info: ListenAddress { transport: "unix".to_owned(), address },
+            _lock_file: lock_file,
         })
     }
 
@@ -87,6 +112,24 @@ impl Drop for Listener {
 #[cfg(unix)]
 pub async fn connect_unix(path: &Path) -> io::Result<tokio::net::UnixStream> {
     tokio::net::UnixStream::connect(path).await
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn second_bind_does_not_unlink_active_listener_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Listener::bind(dir.path()).unwrap();
+        let sock = std::path::PathBuf::from(&first.address().address);
+        let err = Listener::bind(dir.path()).err().expect("segundo bind deve falhar");
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+        assert!(sock.exists(), "socket do listener ativo não pode ser removido");
+        let _cli = connect_unix(&sock).await.expect("primeiro listener continua acessível");
+        drop(first);
+        assert!(!sock.exists(), "drop do dono remove o socket");
+    }
 }
 
 #[cfg(windows)]

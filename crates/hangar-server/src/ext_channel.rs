@@ -2,7 +2,8 @@
 //! (`Mods` e `ListHub`). Contrato 100% genérico: sem acoplamento a nenhum serviço consumidor.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hangar_api::session::SessionRow;
@@ -46,11 +47,16 @@ impl Running {
     pub fn start(deps: ExtDeps) -> Result<Self, hangar_ext_channel::ChannelError> {
         let home = deps.home.clone();
         let token = deps.auth_token.clone();
-        let sink = Arc::new(ServerSink { hub: deps.hub.clone(), mods: deps.mods.clone() });
+        let cache = Arc::new(SnapshotCache::default());
+        let sink = Arc::new(ServerSink {
+            hub: deps.hub.clone(),
+            mods: deps.mods.clone(),
+            cache: cache.clone(),
+        });
         let handle = ExtChannelHandle::start(home, token, sink)?;
         let hub = handle.hub().clone();
         let (stop_tx, stop_rx) = watch::channel(false);
-        let bridge_task = tokio::spawn(run_event_bridge(deps, hub, stop_rx));
+        let bridge_task = tokio::spawn(run_event_bridge(deps, hub, cache, stop_rx));
         Ok(Self { handle, stop_tx, bridge_task })
     }
 
@@ -62,16 +68,36 @@ impl Running {
     }
 }
 
+#[derive(Default)]
+struct SnapshotCache {
+    /// Último snapshot válido observado pelo bridge ou pelo sink; evita tratar erro do `ListHub` como lista vazia.
+    last_valid: Mutex<Option<(Vec<SessionSummary>, Vec<GroupSummary>)>>,
+    /// `true` enquanto o bridge mantém assinatura interna ativa no `ListHub`.
+    bridge_active: AtomicBool,
+}
+
 struct ServerSink {
     hub: Arc<ListHub>,
     mods: Mods,
+    cache: Arc<SnapshotCache>,
 }
 
 impl ExtSink for ServerSink {
-    fn snapshot(&self) -> (Vec<SessionSummary>, Vec<GroupSummary>) {
-        let rows = self.hub.observe().rows();
-        let rows = rows.as_deref().map(Vec::as_slice).unwrap_or(&[]);
-        build_snapshot(rows, &self.mods)
+    fn snapshot(&self) -> Option<(Vec<SessionSummary>, Vec<GroupSummary>)> {
+        if let Some(rows) = self.hub.observe().rows() {
+            let snap = build_snapshot(&rows, &self.mods);
+            *self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some(snap.clone());
+            return Some(snap);
+        }
+        if let Some(cached) = self.cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return Some(cached);
+        }
+        // Bridge já ativo mas ainda sem snapshot válido: `ListHub` está em erro, não vazio.
+        if self.cache.bridge_active.load(Ordering::Acquire) {
+            return None;
+        }
+        // Partida fria (bridge ocioso): `run_event_bridge` acordará agora e difundirá `session.opened` para todas.
+        Some((Vec::new(), Vec::new()))
     }
 
     fn publish_ui(
@@ -193,7 +219,12 @@ pub(crate) fn diff_snapshots(
     events
 }
 
-async fn run_event_bridge(deps: ExtDeps, hub: ChannelHub, mut stop_rx: watch::Receiver<bool>) {
+async fn run_event_bridge(
+    deps: ExtDeps,
+    hub: ChannelHub,
+    cache: Arc<SnapshotCache>,
+    mut stop_rx: watch::Receiver<bool>,
+) {
     let mut subs = hub.subscriber_count();
     let mut prev_sessions: BTreeMap<String, SessionSummary> = BTreeMap::new();
     let mut prev_groups: BTreeMap<String, GroupSummary> = BTreeMap::new();
@@ -202,6 +233,8 @@ async fn run_event_bridge(deps: ExtDeps, hub: ChannelHub, mut stop_rx: watch::Re
         // Sem assinante conectado: ocioso, sem manter o produtor da lista acordado.
         prev_sessions.clear();
         prev_groups.clear();
+        cache.bridge_active.store(false, Ordering::Release);
+        *cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = None;
         while *subs.borrow_and_update() == 0 {
             tokio::select! {
                 biased;
@@ -215,10 +248,12 @@ async fn run_event_bridge(deps: ExtDeps, hub: ChannelHub, mut stop_rx: watch::Re
         }
 
         // Enquanto houver pelo menos um assinante externo, acompanha o `ListHub` por assinatura interna.
+        cache.bridge_active.store(true, Ordering::Release);
         let _internal = deps.hub.subscribe_internal(&deps.list, &deps.devices, &deps.diag);
         let mut observer = deps.hub.observe();
         if let Some(rows) = observer.rows_and_update() {
             let (s, g) = build_snapshot(&rows, &deps.mods);
+            *cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some((s.clone(), g.clone()));
             let next_sessions: BTreeMap<String, SessionSummary> =
                 s.into_iter().map(|item| (item.name.clone(), item)).collect();
             let next_groups: BTreeMap<String, GroupSummary> =
@@ -250,6 +285,7 @@ async fn run_event_bridge(deps: ExtDeps, hub: ChannelHub, mut stop_rx: watch::Re
                     }
                     let Some(rows) = observer.rows_and_update() else { continue };
                     let (s, g) = build_snapshot(&rows, &deps.mods);
+                    *cache.last_valid.lock().unwrap_or_else(PoisonError::into_inner) = Some((s.clone(), g.clone()));
                     let next_sessions: BTreeMap<String, SessionSummary> =
                         s.into_iter().map(|item| (item.name.clone(), item)).collect();
                     let next_groups: BTreeMap<String, GroupSummary> =

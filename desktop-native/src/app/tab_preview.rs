@@ -92,6 +92,7 @@ conversation_slot! {
     plugin_source: Option<crate::plugin_ui::UiSource>,
     plugin_caps: Vec<String>,
     plugin_local_tab: Option<String>,
+    plugin_external_tab: Option<String>,
     plugin_question_seen: Option<(Option<SessionKey>, String)>,
     plugin_tabs_seen: Option<String>,
     plugin_tabs_waits: u8,
@@ -114,7 +115,7 @@ impl ConversationSlot {
             plan_scroll: Default::default(), plan_view: None, plan_review: Default::default(), suggest_pick: 0, slash_open: false,
             suggest_dismissed: None, mention: Default::default(), command_panel: false, context_card: false, confirm: None,
             confirm_no_ask: false, terminal_suggestion: String::new(), recent: None, plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, tasks_in_footer: true, plugin_panes: Vec::new(),
-            plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None,
+            plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None,
             plugin_question_seen: None, plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(),
             plugin_fields: HashMap::new(),
         }

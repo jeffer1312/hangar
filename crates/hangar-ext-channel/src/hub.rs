@@ -20,6 +20,8 @@ use crate::protocol::{
 use crate::transport::{ChannelStream, ListenAddress, Listener};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const INITIAL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const SNAPSHOT_RESYNC_RETRIES: usize = 3;
 const EVENT_HISTORY_LIMIT: usize = 256;
 const CLIENT_QUEUE_CAPACITY: usize = 128;
 const MAX_ID_CHARS: usize = 64;
@@ -27,7 +29,8 @@ const MAX_ID_CHARS: usize = 64;
 /// Ponte entre o canal IPC e o estado do servidor (`Mods`, sessões e grupos).
 pub trait ExtSink: Send + Sync + 'static {
     /// Snapshot atual de sessões e grupos vivos (sem texto de conversa).
-    fn snapshot(&self) -> (Vec<SessionSummary>, Vec<GroupSummary>);
+    /// `None` indica que a lista está temporariamente indisponível (não deve ser tratada como vazia).
+    fn snapshot(&self) -> Option<(Vec<SessionSummary>, Vec<GroupSummary>)>;
 
     /// Publica faixa, cartão de contexto e painéis de um plugin externo para `session`.
     #[allow(clippy::too_many_arguments)]
@@ -94,9 +97,9 @@ impl ChannelHub {
         }
     }
 
-    /// Sinaliza encerramento para todas as conexões ativas do hub.
+    /// Sinaliza encerramento para todas as conexões ativas (e futuras) do hub.
     pub fn close_all(&self) {
-        let _ = self.shutdown.send(true);
+        self.shutdown.send_replace(true);
     }
 
     /// Canal `watch` com a quantidade atual de assinantes registrados (0 quando ocioso).
@@ -137,6 +140,10 @@ impl ChannelHub {
 
     /// Atende uma única conexão bidirecional do início (handshake `register`) até o EOF.
     pub async fn serve_stream<S: ChannelStream>(&self, stream: S) {
+        let mut shutdown_rx = self.shutdown.subscribe();
+        if *shutdown_rx.borrow() {
+            return;
+        }
         let (mut reader, mut writer) = tokio::io::split(stream);
         let Some(registration) = self.perform_handshake(&mut reader, &mut writer).await else {
             return;
@@ -145,9 +152,18 @@ impl ChannelHub {
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let (tx, mut rx) = mpsc::channel::<ServerMessage>(CLIENT_QUEUE_CAPACITY);
         let cancel = Arc::new(Notify::new());
-        let (registered_msg, missed) = self.register_subscriber(conn_id, &registration, tx.clone(), cancel.clone());
+        let (registered_msg, missed) = match self.register_subscriber(conn_id, &registration, tx.clone(), cancel.clone()) {
+            Ok(pair) => pair,
+            Err((code, message)) => {
+                let _ = tokio::time::timeout(
+                    INITIAL_WRITE_TIMEOUT,
+                    write_frame(&mut writer, &ServerMessage::Error { code: code.into(), message }),
+                ).await;
+                return;
+            }
+        };
 
-        if !self.send_initial_frames(&mut writer, &registered_msg, &missed).await {
+        if !self.send_initial_frames(&mut writer, &registered_msg, &missed, &cancel, &mut shutdown_rx).await {
             self.unregister_subscriber(conn_id, &registration.plugin_id);
             return;
         }
@@ -160,7 +176,6 @@ impl ChannelHub {
             }
         });
 
-        let mut shutdown_rx = self.shutdown.subscribe();
         loop {
             if *shutdown_rx.borrow() {
                 break;
@@ -222,16 +237,32 @@ impl ChannelHub {
         writer: &mut W,
         registered_msg: &ServerMessage,
         missed: &[ServerMessage],
+        cancel: &Notify,
+        shutdown_rx: &mut watch::Receiver<bool>,
     ) -> bool {
-        if write_frame(writer, registered_msg).await.is_err() {
+        if *shutdown_rx.borrow() {
             return false;
         }
-        for event in missed {
-            if write_frame(writer, event).await.is_err() {
+        let send_all = async {
+            if write_frame(writer, registered_msg).await.is_err() {
                 return false;
             }
+            for event in missed {
+                if write_frame(writer, event).await.is_err() {
+                    return false;
+                }
+            }
+            true
+        };
+        let deadline = tokio::time::sleep(INITIAL_WRITE_TIMEOUT);
+        tokio::pin!(deadline);
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => false,
+            _ = cancel.notified() => false,
+            _ = &mut deadline => false,
+            ok = send_all => ok,
         }
-        true
     }
 
     fn handle_client_message(&self, registration: &Registration, tx: &mpsc::Sender<ServerMessage>, msg: ClientMessage) {
@@ -304,34 +335,39 @@ impl ChannelHub {
         reg: &Registration,
         tx: mpsc::Sender<ServerMessage>,
         cancel: Arc<Notify>,
-    ) -> (ServerMessage, Vec<ServerMessage>) {
-        let seq_before = self.inner.lock().unwrap_or_else(PoisonError::into_inner).seq;
-        let (sessions, groups) = self.sink.snapshot();
-        let (current_seq, resync, missed) = {
+    ) -> Result<(ServerMessage, Vec<ServerMessage>), (&'static str, String)> {
+        let collect_since = |history: &VecDeque<(u64, String, Value)>, after: u64| -> Vec<ServerMessage> {
+            history
+                .iter()
+                .filter(|(seq, ev, _)| *seq > after && (reg.subscribe.is_empty() || reg.subscribe.contains(ev)))
+                .map(|(seq, ev, payload)| ServerMessage::Event {
+                    seq: *seq,
+                    event: ev.clone(),
+                    payload: payload.clone(),
+                })
+                .collect()
+        };
+        for _ in 0..SNAPSHOT_RESYNC_RETRIES {
+            let seq_before = self.inner.lock().unwrap_or_else(PoisonError::into_inner).seq;
+            let Some((sessions, groups)) = self.sink.snapshot() else {
+                return Err(("snapshot_unavailable", "lista de sessões temporariamente indisponível".into()));
+            };
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let current_seq = inner.seq;
-            let collect_since = |history: &VecDeque<(u64, String, Value)>, after: u64| -> Vec<ServerMessage> {
-                history
-                    .iter()
-                    .filter(|(seq, ev, _)| *seq > after && (reg.subscribe.is_empty() || reg.subscribe.contains(ev)))
-                    .map(|(seq, ev, payload)| ServerMessage::Event {
-                        seq: *seq,
-                        event: ev.clone(),
-                        payload: payload.clone(),
-                    })
-                    .collect()
-            };
-            let (resync, missed) = match reg.last_seq {
-                Some(last) if last < current_seq => {
-                    let oldest = inner.history.front().map(|(s, _, _)| *s);
-                    if oldest.is_some_and(|first| last + 1 >= first) {
-                        (false, collect_since(&inner.history, last))
-                    } else {
-                        (true, collect_since(&inner.history, seq_before))
-                    }
+            let oldest = inner.history.front().map(|(s, _, _)| *s);
+            let covers_seq_before = current_seq == seq_before || oldest.is_some_and(|first| seq_before + 1 >= first);
+            let incremental = match reg.last_seq {
+                Some(last) if last == current_seq => Some((false, Vec::new())),
+                Some(last) if last < current_seq && oldest.is_some_and(|first| last + 1 >= first) => {
+                    Some((false, collect_since(&inner.history, last)))
                 }
-                Some(last) if last == current_seq => (false, Vec::new()),
-                _ => (true, collect_since(&inner.history, seq_before)),
+                _ => None,
+            };
+            let (resync, missed) = match incremental {
+                Some(pair) => pair,
+                None if covers_seq_before => (true, collect_since(&inner.history, seq_before)),
+                // Mais de 256 eventos giraram o histórico durante o snapshot: refaz para não omitir sessões.
+                None => continue,
             };
             inner.subscribers.insert(
                 conn_id,
@@ -342,25 +378,26 @@ impl ChannelHub {
                     cancel,
                 },
             );
-            let _ = self.active_count.send(inner.subscribers.len());
-            (current_seq, resync, missed)
-        };
-        let registered = ServerMessage::Registered {
-            protocol: PROTOCOL_VERSION,
-            server_capabilities: SERVER_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
-            seq: current_seq,
-            resync,
-            sessions,
-            groups,
-        };
-        (registered, missed)
+            self.active_count.send_replace(inner.subscribers.len());
+            drop(inner);
+            let registered = ServerMessage::Registered {
+                protocol: PROTOCOL_VERSION,
+                server_capabilities: SERVER_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
+                seq: current_seq,
+                resync,
+                sessions,
+                groups,
+            };
+            return Ok((registered, missed));
+        }
+        Err(("resync_busy", "rajada de eventos durante snapshot inicial; tente reconectar".into()))
     }
 
     fn unregister_subscriber(&self, conn_id: u64, plugin_id: &str) {
         let still_active = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             inner.subscribers.remove(&conn_id);
-            let _ = self.active_count.send(inner.subscribers.len());
+            self.active_count.send_replace(inner.subscribers.len());
             inner.subscribers.values().any(|sub| sub.plugin_id == plugin_id)
         };
         // Só limpa a UI do plugin se não houver outra conexão ativa do mesmo `plugin_id` (reconexão sem piscar).
@@ -506,8 +543,8 @@ mod tests {
     }
 
     impl ExtSink for FakeSink {
-        fn snapshot(&self) -> (Vec<SessionSummary>, Vec<GroupSummary>) {
-            (self.sessions.lock().unwrap().clone(), Vec::new())
+        fn snapshot(&self) -> Option<(Vec<SessionSummary>, Vec<GroupSummary>)> {
+            Some((self.sessions.lock().unwrap().clone(), Vec::new()))
         }
 
         fn publish_ui(
