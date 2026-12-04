@@ -920,14 +920,20 @@ pub fn progress_ring(id: impl Into<ElementId>, share: Option<f32>, side: f32, st
     }
 }
 
-/// O trilho e o arco `(início em voltas, fração, cor)`.
-fn ring_canvas(side: f32, diameter: f32, stroke: f32, arc: Option<(f32, f32, Hsla)>) -> Div {
+/// O trilho e os arcos `(início em voltas, fração, cor)`, na ordem: cada um cobre a ponta do anterior.
+pub(crate) fn ring_canvas(side: f32, diameter: f32, stroke: f32, arcs: impl IntoIterator<Item = (f32, f32, Hsla)>) -> Div {
+    let arcs: Vec<_> = arcs.into_iter().collect();
+    div().size(px(side)).flex_shrink_0()
+        .child(canvas(|_, _, _| (), move |bounds, _, window, _| paint_ring(bounds, diameter, stroke, &arcs, window)).size_full())
+}
+
+/// O anel do `ring_canvas` no centro de `bounds`, para quem pinta vários anéis no mesmo canvas.
+pub(crate) fn paint_ring(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, arcs: &[(f32, f32, Hsla)], window: &mut Window) {
     let track = theme::text().opacity(0.16);
-    div().size(px(side)).flex_shrink_0().child(canvas(|_, _, _| (), move |bounds, _, window, _| {
-        let ring = Bounds::centered_at(bounds.center(), size(px(diameter), px(diameter)));
-        window.paint_quad(outline(ring, track, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
-        let Some((start, share, color)) = arc.filter(|(_, share, _)| *share > 0.) else { return };
-        let (center, radius) = (bounds.center(), (diameter - stroke) / 2.);
+    let ring = Bounds::centered_at(bounds.center(), size(px(diameter), px(diameter)));
+    window.paint_quad(outline(ring, track, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
+    let (center, radius) = (bounds.center(), (diameter - stroke) / 2.);
+    for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {
         // Um ponto a cada meio pixel de arco, do topo em sentido horário.
         let steps = (std::f32::consts::TAU * radius * share / 0.5).ceil().max(1.) as usize;
         for step in 0..=steps {
@@ -935,7 +941,7 @@ fn ring_canvas(side: f32, diameter: f32, stroke: f32, arc: Option<(f32, f32, Hsl
             let at = point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
             window.paint_quad(fill(Bounds::centered_at(at, size(px(stroke), px(stroke))), color).corner_radii(px(stroke / 2.)));
         }
-    }).size_full())
+    }
 }
 
 fn meter_color(pct: f64) -> Hsla {

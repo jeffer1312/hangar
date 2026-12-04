@@ -433,7 +433,7 @@ impl Hangar {
         })
     }
 
-    fn local_start(&mut self, cx: &mut Context<Self>) { self.local_action(Action::Start, cx); }
+    pub(super) fn local_start(&mut self, cx: &mut Context<Self>) { self.local_action(Action::Start, cx); }
 
     fn local_action(&mut self, action: Action, cx: &mut Context<Self>) {
         if self.local_mut().is_none_or(|local| local.busy) { return; }

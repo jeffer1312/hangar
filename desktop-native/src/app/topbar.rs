@@ -197,7 +197,7 @@ impl Hangar {
             })
             // Com abas não há barra lateral para levar a marca: ela fica no canto da barra de cima, como no topo da lateral.
             .when(appearance::get().navigation.tabs(), |el| el.child(div().flex_shrink_0().pl(px(4.)).flex().items_center().gap_2()
-                .child(chrome::hangar_mark(20., theme::accent()))
+                .child(self.render_health_icon(30., true, cx))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("brand")))))
             .map(|el| {
                 let controls = div().flex().justify_end().gap(px(6.))

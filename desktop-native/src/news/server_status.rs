@@ -72,12 +72,17 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     };
     let blocks = snapshot(phase != Phase::Calm).map(|s| parts::view_model(&s)).unwrap_or_default();
     let flash = phase == Phase::Jump;
-    let cards = blocks.iter().filter_map(|block| match block {
-        parts::Block::Health(h) => Some(parts::health_card(h, cx, |button, _| button.tab_stop(false)).into_any_element()),
-        parts::Block::Server(s) => Some(parts::status_server(s, false).into_any_element()),
-        parts::Block::Days(d) => Some(parts::status_days(d, flash).into_any_element()),
-        _ => None,
-    }).collect::<Vec<_>>();
+    // Saúde, o servidor pela peça do Hangar em si e os 7 dias, que na página moram dentro do bloco do PC.
+    let mut cards = Vec::new();
+    for block in &blocks {
+        if let parts::Block::Health(h) = block { cards.push(parts::health_card(h, cx, |button, _| button.tab_stop(false)).into_any_element()); }
+    }
+    for block in &blocks {
+        if let parts::Block::HangarParts(p) = block { cards.push(parts::status_hangar_parts(p, false).into_any_element()); }
+    }
+    for block in &blocks {
+        if let parts::Block::Pc(parts::Pc { days: Some(d), .. }) = block { cards.push(parts::status_days(d, flash).into_any_element()); }
+    }
     div().id("news-server-status").relative().w(width).min_h(px(STAGE_HEIGHT)).p(px(14.)).rounded(px(9.)).border_1()
         .border_color(theme::border().alpha(0.06)).overflow_hidden().text_color(theme::text())
         .bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)))

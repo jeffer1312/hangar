@@ -223,7 +223,7 @@ impl<T: Clone> Presence<T> {
 
 /// Painel do compositor e a cópia do que ele mostra.
 #[derive(Clone)]
-enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Voice, Machines, Artifacts, WorktreeCleanup }
+enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup }
 
 impl Hangar {
     fn floating(&self) -> Option<Floating> {
@@ -234,6 +234,8 @@ impl Hangar {
         if self.accounts.card && self.accounts.card_top { return Some(Floating::Usage); }
         // A lista do chip "N no Hangar" também vale em qualquer tela: o chip mora na barra de sessões.
         if self.hangar_open { return Some(Floating::Hangar); }
+        // O popover de saúde também: o ícone mora na barra de sessões ou, com abas, na barra do topo.
+        if self.health_open { return Some(Floating::Health); }
         if self.machines_tray.open && appearance::get().navigation.tabs() && !page && self.costs.view.is_none()
             && self.worktrees.view.is_none() && self.reviews.view.is_none() && !self.files_expanded() { return Some(Floating::Machines); }
         // O painel da voz também: a pílula mora na barra do topo. Sem a pílula, não há onde prendê-lo.
@@ -256,10 +258,11 @@ impl Hangar {
     pub(super) fn close_popups(&mut self) -> bool {
         let folders = self.new_chat_folders.replace(None).is_some();
         let open = folders || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
-            || self.hangar_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open;
+            || self.hangar_open || self.health_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open;
         self.worktrees.cleanup_open = false;
         self.close_controls();
         self.hangar_open = false;
+        self.health_open = false;
         self.machines_tray.open = false;
         self.artifacts.open = false;
         self.voice.open = false;
@@ -294,6 +297,7 @@ impl Hangar {
                 Some(self.render_usage_card(window, cx))),
             Floating::Context => ("composer-ctx".to_owned(), Align::End, true, Some(self.render_context_card())),
             Floating::Hangar => ("hangar-chip".to_owned(), Align::Start, true, Some(self.render_hangar_popover(window, cx))),
+            Floating::Health => (crate::tour::anchors::HEALTH_ICON.to_owned(), Align::Start, true, Some(self.render_health_popover(window, cx))),
             Floating::Artifacts => {
                 placement = Placement::Top;
                 ("artifacts-toggle".to_owned(), Align::Start, true, Some(self.render_artifacts_panel(window, cx)))

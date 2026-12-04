@@ -5,6 +5,8 @@ mod agent_fix;
 mod agent_view;
 mod down;
 mod model;
+mod pulse;
+mod pulse_view;
 mod view;
 
 /// As partes da página que a animação da novidade desenha com dados de amostra.
@@ -13,8 +15,8 @@ pub(crate) mod parts {
     pub(crate) use super::agent_view::{fix_bar, fix_button, fixed_head, fixed_sub, see_status_button, single_agent, stop_button,
         working_head, working_steps, working_sub};
     pub(crate) use super::down::{down_head, silent_for, start_button};
-    pub(crate) use super::model::{Block, view_model};
-    pub(crate) use super::view::{health_card, status_days, status_server};
+    pub(crate) use super::model::{Block, Pc, view_model};
+    pub(crate) use super::view::{health_card, status_days, status_hangar_parts};
 }
 
 use hangar_api::status::{AttentionTarget, StatusSnapshot};
@@ -118,12 +120,29 @@ fn feed_action(wanted: bool, open: Option<bool>, full: bool) -> FeedAction {
     }
 }
 
+/// Os anéis da página indo do valor anterior ao novo: `epoch` muda a cada retrato que os muda e recomeça a animação.
+#[derive(Default)]
+struct Rings { from: Vec<f32>, to: Vec<f32>, epoch: u64 }
+
+impl Rings {
+    fn aim(&mut self, values: Vec<f32>) {
+        if values == self.to { return; }
+        // A primeira vez enche do zero.
+        let from = if self.to.len() == values.len() { std::mem::take(&mut self.to) } else { vec![0.; values.len()] };
+        (self.from, self.to, self.epoch) = (from, values, self.epoch + 1);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct StatusPage {
     view: Remote<Vec<model::Block>>,
     /// O que "Copiar detalhe" leva quando a leitura falhou.
     detail: Option<String>,
-    by_process: bool,
+    /// Ordem e filtro da tabela de sessões, e o período do gráfico de CPU (1 h em vez de 5 min).
+    sort: model::Column,
+    filter: model::Filter,
+    cpu_hour: bool,
+    rings: Rings,
     /// Bloco que acabou de receber o pulo de um ponto de atenção.
     flash: Option<AttentionTarget>,
     flash_task: Option<Task<()>>,
@@ -195,7 +214,12 @@ impl Hangar {
         };
         let page = &mut self.device.status;
         match (&self.status_feed.snapshot, failure) {
-            (Some(snapshot), _) => { page.view.set(Ok(model::view_model(snapshot))); page.detail = None; }
+            (Some(snapshot), _) => {
+                let blocks = model::view_model(snapshot);
+                page.rings.aim(model::ring_values(&blocks));
+                page.view.set(Ok(blocks));
+                page.detail = None;
+            }
             (None, Some((text, detail))) => { page.view.set(Err(text)); page.detail = Some(detail); }
             (None, None) => { page.view.reset(); page.view.loading = true; page.detail = None; }
         }
@@ -413,6 +437,17 @@ mod tests {
         feed.accept(generation, Feed::Lost);
         assert!(feed.accept(generation, Feed::Ping));
         assert!(!feed.failed);
+    }
+
+    #[test]
+    fn rings_fill_from_zero_then_go_from_the_last_value() {
+        let mut rings = Rings::default();
+        rings.aim(vec![0.5, 0.25]);
+        assert_eq!((rings.from.as_slice(), rings.to.as_slice(), rings.epoch), (&[0., 0.][..], &[0.5, 0.25][..], 1));
+        rings.aim(vec![0.5, 0.25]);
+        assert_eq!(rings.epoch, 1, "o mesmo valor não anima de novo");
+        rings.aim(vec![0.75, 0.]);
+        assert_eq!((rings.from.as_slice(), rings.to.as_slice(), rings.epoch), (&[0.5, 0.25][..], &[0.75, 0.][..], 2));
     }
 
     #[test]

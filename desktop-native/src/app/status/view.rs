@@ -1,19 +1,41 @@
 //! Desenho da página Status sobre o modelo já montado: os blocos do mock aprovado
-//! (`docs/superpowers/specs/2026-11-17-tela-status-mock.html`). Gráficos de série com o `AreaChart` do kit,
-//! medidores com o `Progress`; barras divididas, colunas por hora, linha do tempo e cartões são `div`s.
+//! (`docs/superpowers/specs/2026-12-04-status-v3-mock.html`), em linhas de proporção fixa na coluna larga; abaixo de
+//! `NARROW` tudo empilha. Anéis e rosca são quads do `chrome::ring_canvas`; séries com o `AreaChart` do kit (o empilhado
+//! recebe as somas acumuladas); treemap, barras e tabela são `div`s.
+use std::time::Instant;
+
 use gpui_kit::component::{Icon, chart::AreaChart, progress::Progress, tooltip::Tooltip};
 
 use hangar_api::status::ExitKind;
 
 use super::*;
-use super::model::{Block, Chip, ChipIcon, Days, Health, Host, Machines, Outside, ServerCards, Sessions, Seg, Slow, Spark, TileIcon, Tone};
+use super::model::{
+    BANDS, Band, Block, CpuLive, Chip, ChipIcon, Days, HangarParts, Health, Host, Machines, Memory, Outside, PcNow, Pc, Seg,
+    SessionRow, SessionTable, SessionsKind, Slow, StateLook, TileIcon, Tone, band_name, fill, pct_text, table_rows,
+};
 use super::super::chrome::Skeleton;
 use super::super::settings::{PageHeader, SettingsPage};
+use crate::i18n::tr_shared;
 
 /// O losango da atualização, desenhado por SVG: `div` não gira. Só a forma importa, a cor vem do `text_color`.
 const DIAMOND: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 1 23 12 12 23 1 12Z" fill="black"/></svg>"#;
 
-const SPARK_HEIGHT: f32 = 46.;
+/// Coluna mais estreita que isto empilha os blocos.
+const NARROW: f32 = 900.;
+const RING_SIDE: f32 = 170.;
+const RING_STROKE: f32 = 14.;
+const DONUT: f32 = 86.;
+const DONUT_STROKE: f32 = 12.;
+const CPU_HEIGHT: f32 = 120.;
+const TREEMAP_HEIGHT: f32 = 180.;
+const COL_STATE: f32 = 130.;
+const COL_CPU: f32 = 150.;
+const COL_MEM: f32 = 84.;
+const COL_AGE: f32 = 84.;
+/// Batida do pulso: o bastante para o anel crescer liso sem redesenhar a cada quadro.
+const PULSE_BEAT: Duration = Duration::from_millis(66);
+
+fn shared(key: &str) -> String { tr_shared(key, &[]) }
 
 fn tone(t: Tone) -> Hsla {
     match t { Tone::Ok => theme::success(), Tone::Warn => theme::warning(), Tone::Bad => theme::danger(), Tone::Faint => theme::faint(), Tone::Accent => theme::accent() }
@@ -81,87 +103,201 @@ fn chip_row(chips: &[Chip]) -> Div {
     }))
 }
 
-/// O nome acessível da curva: cada ponto com o valor e há quanto tempo, o que o mouse lê no tooltip.
-fn spark_label(label: &str, spark: &Spark) -> String {
-    let points = spark.points.iter().map(|p| format!("{} {}", p.text, p.ago)).collect::<Vec<_>>().join("; ");
-    format!("{label}: {points}")
+
+/// Cor de cada faixa, a mesma do ícone e do mock.
+fn band_color(band: Band) -> Hsla {
+    match band { Band::Hangar => series(1), Band::Agents => series(2), Band::Rest => theme::text().opacity(0.28) }
 }
 
-/// A curva da última hora, com a média como linha neutra e uma bolinha no valor de agora; passar o mouse
-/// mostra o valor e há quanto tempo; pelo teclado, o foco na curva lê os mesmos pontos.
-fn spark_chart(id: &'static str, label: &str, spark: &Spark) -> Stateful<Div> {
-    #[derive(Clone)]
-    struct Row { key: SharedString, v: f64, avg: f64, text: SharedString, ago: SharedString }
-    let avg = spark.avg_value.unwrap_or(f64::NAN);
-    let rows: Vec<Row> = spark.points.iter().enumerate().map(|(i, p)| Row {
-        key: i.to_string().into(), v: p.v, avg, text: p.text.clone().into(), ago: p.ago.clone().into(),
+/// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
+fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
+
+fn pill(text: String) -> Div {
+    div().flex_shrink_0().px(px(7.)).py(px(2.)).rounded_full().bg(theme::text().opacity(0.07)).text_size(px(10.5)).text_color(theme::muted())
+        .whitespace_nowrap().child(text)
+}
+
+fn slice(values: &[f32], range: std::ops::Range<usize>) -> &[f32] { values.get(range).unwrap_or(&[]) }
+
+/// Os arcos das três faixas, um depois do outro a partir do topo.
+fn band_arcs(shares: &[f32]) -> Vec<(f32, f32, Hsla)> {
+    let mut start = 0.;
+    BANDS.iter().zip(shares).map(|(band, share)| { let arc = (start, *share, band_color(*band)); start += share; arc }).collect()
+}
+
+/// Memória por fora e CPU por dentro, no mesmo canvas; `values` são os de `model::ring_values`.
+fn pc_rings(values: &[f32]) -> Div {
+    let (memory, cpu) = (band_arcs(slice(values, 0..3)), band_arcs(slice(values, 3..6)));
+    div().size(px(RING_SIDE)).flex_shrink_0().child(canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let outer = RING_SIDE - 4.;
+        chrome::paint_ring(bounds, outer, RING_STROKE, &memory, window);
+        chrome::paint_ring(bounds, outer - 2. * (RING_STROKE + 4.), RING_STROKE, &cpu, window);
+    }).size_full())
+}
+
+fn kind_colors() -> [Hsla; 3] { [series(1), series(3), theme::muted()] }
+
+/// A rosca dos tipos de sessão, com um vão entre os pedaços que desconta a ponta redonda dos arcos.
+fn donut(shares: &[f32]) -> Div {
+    let gap = (DONUT_STROKE + 4.) / (std::f32::consts::TAU * (DONUT - 2. - DONUT_STROKE) / 2.);
+    let mut start = 0.;
+    let arcs: Vec<_> = shares.iter().zip(kind_colors()).map(|(share, color)| {
+        let arc = (start + gap / 2., (share - gap).max(0.), color);
+        start += share;
+        arc
     }).collect();
-    let values = rows.iter().map(|r| r.v).chain(spark.avg_value);
-    let (low, high) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
-    // Faixa justa à curva, como o mock; série reta ganha folga, senão o kit não desenha nada.
-    let (low, high) = if high - low < 1e-6 { (low - 1., high + 1.) } else { (low * 0.92, high * 1.05) };
-    let color = series(spark.slot);
-    let last = rows.last().map_or(low, |r| r.v);
-    // Sem folga no gráfico, a escala é linear de `high` (topo) a `low` (base): a bolinha usa a mesma conta.
-    let last_y = ((high - last) / (high - low)) as f32 * SPARK_HEIGHT;
-    let chart = AreaChart::new(rows).id(id).x(|r: &Row| r.key.clone()).x_axis(false).grid(false)
-        .y(|r: &Row| r.v).stroke(color).fill(color.opacity(0.12)).linear()
-        .y_domain(low, high).y_padding(0., 0.)
-        .tooltip_content(|r: &Row, _, _| div().flex().flex_col().gap(px(2.))
-            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(r.text.clone()))
-            .child(div().text_size(px(12.)).text_color(theme::muted()).child(r.ago.clone())));
-    let chart = if spark.avg_value.is_some() {
-        chart.y(|r: &Row| r.avg).stroke(theme::border_strong()).fill(transparent_black()).linear()
-    } else { chart };
-    // A ponta da curva fica na borda direita do gráfico; o anel na cor do cartão a destaca da área.
-    div().id(SharedString::from(format!("{id}-points"))).role(Role::Image).aria_label(spark_label(label, spark))
-        .focusable().tab_stop(true).focus_visible(|el| el.border_1().border_color(theme::accent_focus()))
-        .relative().w_full().h(px(SPARK_HEIGHT)).child(chart)
-        .child(div().absolute().right(px(-5.)).top(px(last_y - 5.)).size(px(10.)).rounded_full()
-            .border_2().border_color(theme::settings_card_ring()).bg(color))
+    chrome::ring_canvas(DONUT, DONUT - 2., DONUT_STROKE, arcs)
+}
+
+/// Os anéis indo do valor anterior ao novo (`RING_FILL`), uma vez a cada troca; com movimento reduzido, direto no novo.
+fn tweened(id: String, from: &[f32], to: &[f32], still: bool, draw: impl Fn(&[f32]) -> Div + 'static) -> AnyElement {
+    if still || from.len() != to.len() { return draw(to).into_any_element(); }
+    let (from, to) = (from.to_vec(), to.to_vec());
+    div().with_animation(SharedString::from(id), Animation::new(crate::motion::RING_FILL.duration()), move |el, t| {
+        let t = crate::motion::RING_FILL.ease(t);
+        let now: Vec<f32> = from.iter().zip(&to).map(|(a, b)| a + (b - a) * t).collect();
+        el.child(draw(&now))
+    }).into_any_element()
+}
+
+/// Curva pequena sem eixo: partes do Hangar e linhas da tabela. Menos de dois pontos (retrato leve) não desenha.
+fn mini_spark(id: String, values: &[f64], color: Hsla, width: Option<f32>, height: f32) -> Option<Div> {
+    if values.len() < 2 { return None; }
+    #[derive(Clone)]
+    struct Row { key: SharedString, v: f64 }
+    let rows: Vec<Row> = values.iter().enumerate().map(|(i, v)| Row { key: i.to_string().into(), v: *v }).collect();
+    let peak = values.iter().copied().fold(0., f64::max);
+    let chart = AreaChart::new(rows).id(SharedString::from(id)).x(|r: &Row| r.key.clone()).x_axis(false).grid(false)
+        .y(|r: &Row| r.v).stroke(color).fill(color.opacity(0.22)).linear().y_domain(0., peak.max(1.) * 1.2).y_padding(0., 0.);
+    Some(div().h(px(height)).map(|el| match width { Some(w) => el.w(px(w)).flex_shrink_0(), None => el.flex_1().min_w_0() }).child(chart))
+}
+
+/// Duas peças lado a lado na proporção dada; na coluna estreita, uma embaixo da outra. Faltando uma, a outra ocupa a linha.
+fn pair(narrow: bool, a: Option<Div>, wa: f32, b: Option<Div>, wb: f32) -> Option<Div> {
+    match (a, b) {
+        (Some(a), Some(b)) if narrow => Some(div().flex().flex_col().gap(px(12.)).child(a).child(b)),
+        (Some(a), Some(b)) => Some(div().flex().gap(px(12.))
+            .child(a.flex_basis(px(0.)).flex_grow(wa).min_w_0()).child(b.flex_basis(px(0.)).flex_grow(wb).min_w_0())),
+        (a, b) => a.or(b),
+    }
+}
+
+/// O pulso do mock (ao vivo, sessão trabalhando, máquina de pé): o ponto e um anel que cresce e some. Numa view própria,
+/// redesenhada em batidas, para a página não redesenhar a cada quadro; parado com movimento reduzido ou janela sem foco.
+#[derive(IntoElement)]
+struct PulseDot { key: ElementId, size: f32, color: Hsla }
+
+impl PulseDot {
+    fn new(key: impl Into<ElementId>, size: f32, color: Hsla) -> Self { Self { key: key.into(), size, color } }
+}
+
+struct PulseView { size: f32, color: Hsla, born: Instant }
+
+impl Render for PulseView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let moving = !cx.reduce_motion() && chrome::window_active();
+        let t = (self.born.elapsed().as_secs_f32() / crate::motion::PULSE.as_secs_f32()).fract();
+        let ring = self.size * (1. + 1.6 * t);
+        div().relative().size(px(self.size)).flex_shrink_0()
+            .when(moving, |el| el.child(div().absolute().left(px((self.size - ring) / 2.)).top(px((self.size - ring) / 2.)).size(px(ring))
+                .rounded_full().bg(self.color.opacity(0.7 * (1. - t)))))
+            .child(div().absolute().top_0().left_0().size(px(self.size)).rounded_full().bg(self.color))
+    }
+}
+
+impl RenderOnce for PulseDot {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (size, color) = (self.size, self.color);
+        // A view fica guardada pela chave enquanto o ponto for desenhado; quando ele some, a batida para sozinha.
+        let view = window.with_global_id(self.key, |id, window| window.with_element_state(id, |previous: Option<Entity<PulseView>>, _| {
+            let view = previous.unwrap_or_else(|| cx.new(|cx| {
+                cx.spawn(async move |view, cx| loop {
+                    cx.background_executor().timer(PULSE_BEAT).await;
+                    let Ok(moving) = view.update(cx, |_, cx| {
+                        let moving = !cx.reduce_motion() && chrome::window_active();
+                        if moving { cx.notify(); }
+                        moving
+                    }) else { break };
+                    if !moving { cx.background_executor().timer(Duration::from_secs(1)).await; }
+                }).detach();
+                PulseView { size, color, born: Instant::now() }
+            }));
+            (view.clone(), view)
+        }));
+        view.update(cx, |view, cx| if view.size != size || view.color != color { (view.size, view.color) = (size, color); cx.notify(); });
+        view.cached(StyleRefinement::default().size(px(size)).flex_shrink_0())
+    }
 }
 
 impl Hangar {
-    pub(in crate::app) fn render_status(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
+    pub(in crate::app) fn render_status(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         self.status_ensure();
         // Servidor fora do ar: o painel dele no lugar dos blocos (o retrato não chega de um servidor parado).
         let down = if self.api.is_some() && !self.active_invite() { self.status_down_body(cx) } else { None };
         // O conserto pelo agente fica no lugar do diagnóstico e, consertado, até a pessoa voltar ao Status.
         let agent = if self.api.is_some() && !self.active_invite() { self.render_agent(cx) } else { None };
+        let narrow = super::super::settings::wide_column_width(f32::from(window.viewport_size().width)) < NARROW;
+        let still = cx.reduce_motion();
         let page = &self.device.status;
         let note = |text: String| settings_box().px_4().py(px(18.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text);
         let ready = matches!(page.view.value, Some(Ok(_)));
+        // O "ao vivo" mora no bloco do PC; sem ele, no cabeçalho.
+        let pc_live = matches!(&page.view.value, Some(Ok(blocks)) if blocks.iter().any(|b| matches!(b, Block::Pc(Pc { now: Some(_), .. }))));
         let top = PageHeader::new(tr("status_title"))
-            .when(ready && self.status_live(), |el| el.badge(div().flex().items_center().gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::NORMAL)
+            .when(ready && !pc_live && self.status_live(), |el| el.badge(div().flex().items_center().gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::NORMAL)
                 .text_color(theme::faint()).child(div().size(px(6.)).rounded_full().bg(theme::success())).child(tr("status_live"))));
         let body: Vec<AnyElement> = match (&self.api, &page.view.value) {
             (None, _) => vec![note(tr("settings_offline")).into_any_element()],
             _ if self.active_invite() => vec![note(tr("status_owner_only")).into_any_element()],
             _ if agent.is_some() => agent.unwrap_or_default(),
             _ if down.is_some() => down.unwrap_or_default(),
-            (_, Some(Ok(blocks))) => blocks.iter().map(|block| self.status_block(block, cx)).collect(),
+            (_, Some(Ok(blocks))) => self.status_grid(blocks, narrow, still, cx),
             (_, Some(Err(text))) => vec![self.status_error(text.clone(), page.detail.clone(), cx)],
-            (_, None) => self.status_loading(),
+            (_, None) => status_loading(narrow),
         };
-        SettingsPage::new(top, div().flex().flex_col().gap(px(12.)).children(body))
+        SettingsPage::new(top, div().flex().flex_col().gap(px(12.)).font_features(tabular()).children(body))
     }
 
-    fn status_block(&self, block: &Block, cx: &mut Context<Self>) -> AnyElement {
+    /// Os blocos na grade do mock: saúde; PC ao lado de sessões por tipo e do Hangar em si; CPU ao lado das máquinas;
+    /// memória; tabela; e os de diagnóstico no fim.
+    fn status_grid(&self, blocks: &[Block], narrow: bool, still: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut slots: [Option<Div>; 11] = Default::default();
+        for block in blocks {
+            let slot = match block {
+                Block::Health(_) => 0, Block::Pc(_) => 1, Block::SessionsKind(_) => 2, Block::HangarParts(_) => 3, Block::CpuLive(_) => 4,
+                Block::Machines(_) => 5, Block::Memory(_) => 6, Block::SessionTable(_) => 7, Block::Slow(_) => 8, Block::Host(_) => 9,
+                Block::Outside(_) => 10,
+            };
+            slots[slot] = Some(self.status_block(block, narrow, still, cx));
+        }
+        let [health, pc, kind, parts, cpu, machines, memory, table, slow, host, outside] = slots;
+        // A pilha ao lado do PC: o último cartão estica até a altura dele.
+        let side = match (kind, parts) {
+            (Some(kind), Some(parts)) => Some(div().flex().flex_col().gap(px(12.)).child(kind).child(parts.flex_1())),
+            (kind, parts) => kind.or(parts),
+        };
+        [health, pair(narrow, pc, 3., side, 3.), pair(narrow, cpu, 4., machines, 2.), memory, table, slow, host, outside]
+            .into_iter().flatten().map(IntoElement::into_any_element).collect()
+    }
+
+    fn status_block(&self, block: &Block, narrow: bool, still: bool, cx: &mut Context<Self>) -> Div {
         let flash = block.target().is_some_and(|t| self.device.status.flash == Some(t));
         let el = match block {
             Block::Health(h) => self.status_health(h, cx),
-            Block::Server(s) => status_server(s, flash),
-            Block::Days(d) => status_days(d, flash),
+            Block::Pc(p) => self.status_pc(p, narrow, flash, still),
+            Block::SessionsKind(k) => self.status_kind(k, still),
+            Block::HangarParts(p) => status_hangar_parts(p, flash),
+            Block::CpuLive(c) => self.status_cpu_live(c, cx),
             Block::Machines(m) => status_machines(m, flash),
-            Block::Sessions(s) => self.status_sessions(s, flash, cx),
+            Block::Memory(m) => status_memory(m),
+            Block::SessionTable(t) => self.status_table(t, flash, cx),
             Block::Slow(s) => status_slow(s, flash),
             Block::Host(h) => status_host(h, flash),
             Block::Outside(o) => status_outside(o, flash),
         };
         let el = match block.target() { Some(target) => self.mark(el, super::target_key(target)), None => el };
-        // A busca acha a CPU pela mesma faixa da memória.
-        let el = if matches!(block, Block::Server(_)) { self.mark(el, "status_cpu") } else { el };
-        el.into_any_element()
+        // A busca acha a CPU do servidor pela mesma peça da memória.
+        if matches!(block, Block::HangarParts(_)) { self.mark(el, "status_cpu") } else { el }
     }
 
     fn status_health(&self, h: &Health, cx: &mut Context<Self>) -> Div {
@@ -171,6 +307,258 @@ impl Hangar {
             button.on_click(move |_, _, cx| { let _ = this.update(cx, |this, cx| this.status_jump(target, cx)); })
         })
     }
+
+    fn status_pc(&self, pc: &Pc, narrow: bool, flash: bool, still: bool) -> Div {
+        let rings = &self.device.status.rings;
+        let hero = pc.now.as_ref().map(|now| {
+            let head = div().flex().items_center().gap(px(8.)).mb(px(12.))
+                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(shared("status_pc_title")))
+                .when(self.status_live(), |el| el.child(div().ml_auto().flex().items_center().gap(px(6.)).text_size(px(11.5)).text_color(theme::muted())
+                    .child(PulseDot::new("status-pc-live", 7., theme::success())).child(shared("status_pc_live"))));
+            let label = now.rows.iter().map(|r| format!("{} {} · {}", r.name, r.memory, r.cpu)).collect::<Vec<_>>().join("; ");
+            let rings = div().id("status-pc-rings").role(Role::Image).aria_label(format!("{} · {label}", shared("status_pc_rings")))
+                .relative().size(px(RING_SIDE)).flex_shrink_0()
+                .child(tweened(format!("status-pc-rings-{}", rings.epoch), &rings.from, &rings.to, still, pc_rings))
+                .child(div().absolute().top_0().left_0().size_full().flex().flex_col().items_center().justify_center()
+                    .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).child(now.used.clone()))
+                    .child(div().text_size(px(10.5)).text_color(theme::muted()).child(shared("status_pc_memory"))));
+            div().child(head).child(div().flex().items_center().gap(px(18.)).when(narrow, |el| el.flex_col().items_start())
+                .child(rings).child(band_table(now)))
+        });
+        let has_hero = hero.is_some();
+        let days = pc.days.as_ref().map(|d| div().when(has_hero, |el| el.mt(px(16.)))
+            .child(card_head(tr("status_days_title"), d.hint.clone())).child(days_body(d)));
+        let chips = (!pc.chips.is_empty()).then(|| div().mt(px(12.)).flex().flex_wrap().gap(px(8.)).children(pc.chips.iter().cloned().map(pill)));
+        card(flash).children(hero).children(days).children(chips)
+    }
+
+    fn status_kind(&self, k: &SessionsKind, still: bool) -> Div {
+        let rings = &self.device.status.rings;
+        let items = [(shared("status_kind_terminal"), k.terminal), (shared("status_kind_headless"), k.headless), (shared("status_kind_asleep"), k.asleep)];
+        let label = format!("{} · {}", k.total, items.iter().map(|(name, n)| format!("{name} {n}")).collect::<Vec<_>>().join(", "));
+        let ring = div().id("status-kind-donut").role(Role::Image).aria_label(label).flex_shrink_0()
+            .child(tweened(format!("status-kind-{}", rings.epoch), slice(&rings.from, 6..9), slice(&rings.to, 6..9), still, donut));
+        card(false).child(card_head(shared("status_kind_title"), Some(shared("status_kind_hint"))))
+            .child(div().flex().items_center().gap(px(16.)).child(ring)
+                .child(div().flex().flex_col()
+                    .child(div().text_size(px(30.)).font_weight(FontWeight::BOLD).child(k.total.to_string()))
+                    .child(div().mt(px(2.)).flex().flex_col().gap(px(5.)).children(items.into_iter().zip(kind_colors()).map(|((name, n), color)|
+                        div().flex().items_center().gap(px(8.)).text_size(px(12.5)).child(swatch(color, false)).child(name)
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(n.to_string())))))))
+    }
+
+    fn status_cpu_live(&self, c: &CpuLive, cx: &mut Context<Self>) -> Div {
+        let hour = self.device.status.cpu_hour;
+        let tabs = super::super::settings::segments("status-cpu-range", &[shared("status_cpu_5min"), shared("status_cpu_1h")], usize::from(hour), 2, false,
+            String::new(), |this, n, _, cx| { this.device.status.cpu_hour = n == 1; cx.notify(); }, cx);
+        let points = c.window(hour);
+        // O retrato leve vem sem histórico; o completo, nas primeiras rodadas, com um ponto só.
+        let body = if points.len() < 2 {
+            div().h(px(CPU_HEIGHT)).flex().items_center().justify_center().text_size(px(12.)).text_color(theme::faint())
+                .child(shared("status_cpu_collecting")).into_any_element()
+        } else { stacked_chart(points, c.label.clone().unwrap_or_default()).into_any_element() };
+        card(false).child(card_head(shared("status_cpu_title"), None).child(div().ml_auto().flex_shrink_0().child(tabs)))
+            .child(body)
+            .child(legend().mt(px(8.)).children(BANDS.iter().map(|b| legend_item(band_color(*b), false, band_name(*b), None))))
+    }
+
+    fn status_table(&self, t: &SessionTable, flash: bool, cx: &mut Context<Self>) -> Div {
+        use super::model::{Column, Filter};
+        let page = &self.device.status;
+        let (sort, filter) = (page.sort, page.filter);
+        const FILTERS: [Filter; 3] = [Filter::All, Filter::Terminal, Filter::Headless];
+        let filters = super::super::settings::segments("status-table-filter",
+            &[shared("status_table_all"), shared("status_table_with_terminal"), shared("status_table_without_terminal")],
+            FILTERS.iter().position(|f| *f == filter).unwrap_or(0), 3, false, String::new(),
+            |this, n, _, cx| { this.device.status.filter = FILTERS[n.min(2)]; cx.notify(); }, cx);
+        let header = |column: Column, label: String, width: Option<f32>, cx: &mut Context<Self>| {
+            let on = sort == column;
+            let button = Button::new(SharedString::from(format!("status-sort-{column:?}")))
+                .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(if on { theme::text() } else { theme::muted() })
+                    .hover(theme::hover()).active(theme::hover()))
+                .h(px(26.)).px(px(6.)).rounded(px(6.)).accessibility_label(fill(tr("status_sort_by"), &[("column", &label)]))
+                .child(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).child(if on { format!("{label} ↓") } else { label }))
+                .on_click(cx.listener(move |this, _, _, cx| { this.device.status.sort = column; cx.notify(); }));
+            div().map(|el| match width { Some(w) => el.w(px(w)).flex_shrink_0(), None => el.flex_1().min_w_0() }).ml(px(-6.)).child(button)
+        };
+        let head_row = div().flex().items_center().gap(px(8.)).px(px(8.)).pb(px(4.)).border_b_1().border_color(theme::border())
+            .child(header(Column::Name, tr("status_col_session"), None, cx))
+            .child(header(Column::State, tr("status_col_state"), Some(COL_STATE), cx))
+            .child(header(Column::Cpu, tr("status_col_cpu"), Some(COL_CPU), cx))
+            .child(header(Column::Memory, tr("status_col_memory"), Some(COL_MEM), cx))
+            .child(header(Column::Age, shared("status_table_sort_age"), Some(COL_AGE), cx));
+        let rows = table_rows(&t.rows, sort, filter);
+        let body: Vec<AnyElement> = if rows.is_empty() {
+            vec![div().px(px(8.)).py(px(14.)).text_size(px(12.)).text_color(theme::faint()).child(shared("status_table_empty")).into_any_element()]
+        } else { rows.into_iter().map(|row| self.status_table_row(row, cx).into_any_element()).collect() };
+        card(flash).px(px(8.)).py(px(10.))
+            .child(div().px(px(8.)).child(card_head(tr("status_table_title"), Some(t.hint.clone())).child(div().ml_auto().flex_shrink_0().child(filters))))
+            .child(head_row)
+            .child(div().flex().flex_col().children(body))
+            .children((!t.chips.is_empty()).then(|| div().px(px(8.)).child(chip_row(&t.chips))))
+    }
+
+    fn status_table_row(&self, r: &SessionRow, cx: &mut Context<Self>) -> Button {
+        let color = match r.look { StateLook::Working => series(2), StateLook::Idle => theme::muted(), StateLook::Waiting => theme::warning(),
+            StateLook::Asleep => theme::border_strong() };
+        let dot = if r.look == StateLook::Working {
+            PulseDot::new(SharedString::from(format!("status-row-dot-{}", r.name)), 7., color).into_any_element()
+        } else { div().size(px(7.)).flex_shrink_0().rounded_full().bg(color).into_any_element() };
+        let spark = if r.cpu.is_some_and(|c| c > 50.) { theme::warning() } else { series(2) };
+        let label = tr_shared("status_table_row", &[("name", &r.name), ("kind", &r.kind), ("state", &r.state), ("cpu", &r.cpu_text),
+            ("memory", &r.memory_text), ("age", &r.age_text)]);
+        let name = r.name.clone();
+        Button::new(SharedString::from(format!("status-row-{}", r.name)))
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+            .w_full().px(px(8.)).rounded(px(8.)).accessibility_label(label)
+            .child(div().relative().w_full().min_w_0().h(px(40.)).flex().items_center().gap(px(8.)).text_size(px(12.5))
+                // Sessão que gasta muito: a faixa amarela na borda, como o mock.
+                .when(r.hot, |el| el.child(div().absolute().left(px(-8.)).top(px(6.)).bottom(px(6.)).w(px(3.)).rounded(px(2.)).bg(theme::warning())))
+                .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.))
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(r.name.clone()))
+                    .child(pill(r.kind.clone())))
+                .child(div().w(px(COL_STATE)).flex_shrink_0().flex().items_center().gap(px(6.)).text_size(px(12.)).child(dot)
+                    .child(div().min_w_0().truncate().child(r.state.clone())))
+                .child(div().w(px(COL_CPU)).flex_shrink_0().flex().items_center().gap(px(8.))
+                    .child(mini_spark(format!("status-row-spark-{}", r.name), &r.series, spark, Some(90.), 22.)
+                        .unwrap_or_else(|| div().w(px(90.)).flex_shrink_0()))
+                    .child(div().whitespace_nowrap().child(r.cpu_text.clone())))
+                .child(div().w(px(COL_MEM)).flex_shrink_0().whitespace_nowrap().font_family(theme::MONO).text_size(px(12.)).child(r.memory_text.clone()))
+                .child(div().w(px(COL_AGE)).flex_shrink_0().whitespace_nowrap().text_color(theme::muted()).child(r.age_text.clone())))
+            .on_click(cx.listener(move |this, _, window, cx| this.status_table_open(name.clone(), window, cx)))
+    }
+
+    /// Clique na linha: a página fecha e a conversa abre, na máquina deste Status.
+    fn status_table_open(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let target = super::super::sidebar::Target::new(&self.active_key(), &name);
+        self.close_settings(window, cx);
+        self.open_target(&target, window, cx);
+    }
+    fn status_error(&self, text: String, detail: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        let color = theme::warning();
+        settings_box().flex_row().items_start().gap(px(16.)).p(px(16.))
+            .child(div().size(px(52.)).flex_shrink_0().rounded_full().bg(color.opacity(0.18)).flex().items_center().justify_center()
+                .child(chrome::small_icon(IconName::TriangleAlert, 24., color)))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
+                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(tr("status_error_title")))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text))
+                .child(div().mt(px(9.)).flex().gap(px(8.))
+                    .child(Button::new("status-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.status_retry(cx))))
+                    .children(detail.map(|detail| Button::new("status-copy-detail").outline().small().icon(IconName::Copy).label(tr("status_copy_detail"))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(detail.clone())))))))
+            .into_any_element()
+    }
+}
+
+
+fn status_loading(narrow: bool) -> Vec<AnyElement> {
+    let block = |key: &'static str, height: f32| card(false)
+        .child(Skeleton::new(SharedString::from(format!("{key}-title"))).w(px(120.)).h(px(12.)).rounded(px(6.)))
+        .child(Skeleton::new(SharedString::from(format!("{key}-body"))).row(1).mt(px(12.)).h(px(height)).rounded(px(6.)));
+    let side = div().flex().flex_col().gap(px(12.)).child(block("status-sk-kind", 86.)).child(block("status-sk-parts", 110.).flex_1());
+    let health = settings_box().flex_row().items_center().gap(px(16.)).p(px(16.))
+        .child(Skeleton::new("status-sk-icon").size(px(52.)).flex_shrink_0().rounded_full())
+        .child(div().flex_1().flex().flex_col().gap(px(8.))
+            .child(Skeleton::new("status-sk-title").w(px(160.)).h(px(16.)).rounded(px(6.)))
+            .child(Skeleton::new("status-sk-sub").row(1).w(px(200.)).h(px(11.)).rounded(px(6.))));
+    [Some(health), pair(narrow, Some(block("status-sk-pc", RING_SIDE + 60.)), 3., Some(side), 3.),
+        pair(narrow, Some(block("status-sk-cpu", CPU_HEIGHT)), 4., Some(block("status-sk-machines", CPU_HEIGHT)), 2.),
+        Some(block("status-sk-memory", TREEMAP_HEIGHT))]
+        .into_iter().flatten().map(IntoElement::into_any_element).collect()
+}
+
+/// A tabela das faixas ao lado dos anéis: memória e CPU de cada uma e o que sobra livre.
+fn band_table(now: &PcNow) -> Div {
+    let line = |color: Option<Hsla>, name: String, memory: String, cpu: String| div().flex().items_center().gap(px(8.)).h(px(24.)).text_size(px(12.5))
+        .child(div().w(px(10.)).flex_shrink_0().children(color.map(|c| swatch(c, false))))
+        .child(div().flex_1().min_w_0().truncate().child(name))
+        .child(div().w(px(70.)).flex_shrink_0().text_right().whitespace_nowrap().child(memory))
+        .child(div().w(px(56.)).flex_shrink_0().text_right().whitespace_nowrap().child(cpu));
+    div().flex_1().min_w_0().w_full().flex().flex_col()
+        .child(div().flex().items_center().gap(px(8.)).text_size(px(11.)).text_color(theme::muted())
+            .child(div().w(px(10.)).flex_shrink_0()).child(div().flex_1().child(shared("status_pc_band")))
+            .child(div().w(px(70.)).flex_shrink_0().text_right().child(shared("status_pc_memory")))
+            .child(div().w(px(56.)).flex_shrink_0().text_right().child("CPU")))
+        .children(now.rows.iter().map(|r| line(Some(band_color(r.band)), r.name.clone(), r.memory.clone(), r.cpu.clone())))
+        .child(line(None, shared("status_host_free"), now.free_memory.clone(), now.free_cpu.clone()).text_color(theme::muted()))
+        .child(div().mt(px(4.)).text_size(px(11.)).text_color(theme::muted()).whitespace_normal().child(shared("status_pc_rings")))
+}
+
+fn part_icon(key: &str) -> IconName {
+    match key { "server" => IconName::Server, "app" => IconName::Monitor, "cano" => IconName::Workflow, "tmux" => IconName::SquareTerminal, _ => IconName::Puzzle }
+}
+
+/// "O Hangar em si": servidor, app, canos, tmux e auxiliares, cada um com a curva da CPU.
+pub(crate) fn status_hangar_parts(h: &HangarParts, flash: bool) -> Div {
+    card(flash).child(card_head(shared("status_parts_title"), h.hint.clone()))
+        .child(div().flex().flex_col().gap(px(8.)).children(h.parts.iter().map(|p| {
+            let color = series(p.slot);
+            div().flex().items_center().gap(px(12.)).min_w_0()
+                .child(div().size(px(30.)).flex_shrink_0().rounded(px(9.)).bg(color.opacity(0.25)).flex().items_center().justify_center()
+                    .child(chrome::small_icon(part_icon(&p.key), 15., color)))
+                .child(div().w(px(130.)).flex_shrink_0().min_w_0().flex().flex_col()
+                    .child(div().truncate().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(p.name.clone()))
+                    .child(div().truncate().text_size(px(11.)).text_color(theme::muted()).child(p.sub.clone())))
+                .child(mini_spark(format!("status-part-{}", p.key), &p.series, color, None, 28.).unwrap_or_else(|| div().flex_1()))
+                .child(div().flex_shrink_0().flex().flex_col().items_end().whitespace_nowrap()
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(p.memory.clone()))
+                    .child(div().text_size(px(11.)).text_color(theme::muted()).child(p.cpu.clone())))
+        })))
+}
+
+/// As três faixas empilhadas: cada série é a soma dela com as de baixo; a maior pinta primeiro e as de baixo por cima.
+fn stacked_chart(points: &[super::model::BandSample], label: String) -> Stateful<Div> {
+    #[derive(Clone)]
+    struct Row { key: SharedString, hangar: f64, agents: f64, all: f64, tip: SharedString, ago: SharedString }
+    let rows: Vec<Row> = points.iter().enumerate().map(|(i, p)| Row {
+        key: i.to_string().into(), hangar: p.hangar, agents: p.hangar + p.agents, all: p.hangar + p.agents + p.rest,
+        tip: BANDS.iter().zip([p.hangar, p.agents, p.rest]).map(|(b, v)| format!("{} {}", band_name(*b), pct_text(v))).collect::<Vec<_>>().join(" · ").into(),
+        ago: p.ago.clone().into(),
+    }).collect();
+    let peak = rows.iter().map(|r| r.all).fold(0., f64::max);
+    let high = (peak * 1.15).clamp(25., 100.);
+    let (hangar, agents, rest) = (band_color(Band::Hangar), band_color(Band::Agents), band_color(Band::Rest));
+    let chart = AreaChart::new(rows).id("status-cpu-chart").x(|r: &Row| r.key.clone()).x_axis(false).grid(false)
+        .y(|r: &Row| r.all).stroke(rest).fill(rest.opacity(0.6)).linear()
+        .y(|r: &Row| r.agents).stroke(agents).fill(agents.opacity(0.55)).linear()
+        .y(|r: &Row| r.hangar).stroke(hangar).fill(hangar.opacity(0.6)).linear()
+        .y_domain(0., high).y_padding(0., 0.)
+        .tooltip_content(|r: &Row, _, _| div().flex().flex_col().gap(px(2.))
+            .child(div().text_size(px(12.5)).child(r.tip.clone()))
+            .child(div().text_size(px(12.)).text_color(theme::muted()).child(r.ago.clone())));
+    div().id("status-cpu-live").role(Role::Image).aria_label(label).focusable().tab_stop(true)
+        .focus_visible(|el| el.border_1().border_color(theme::accent_focus())).relative().w_full().h(px(CPU_HEIGHT))
+        .children([0.25, 0.5, 0.75].map(|f| div().absolute().left_0().right_0().top(px(CPU_HEIGHT * f)).h(px(1.)).bg(theme::border().opacity(0.6))))
+        .child(chart)
+}
+
+fn shade(color: Hsla, k: f32) -> Hsla { Hsla { l: (color.l * k).clamp(0., 1.), ..color } }
+
+/// Onde está a memória do PC: uma coluna por faixa, larga pelo tamanho dela, e blocos que pesam pela memória.
+fn status_memory(m: &Memory) -> Div {
+    let groups = m.groups.iter().map(|g| {
+        let color = band_color(g.band);
+        let total: f32 = g.cells.iter().map(|c| c.weight).sum::<f32>().max(1.);
+        let rest = g.band == Band::Rest;
+        div().flex_basis(px(0.)).flex_grow(g.weight).min_w_0().flex().flex_col().gap(px(4.))
+            .child(div().flex().items_center().gap(px(5.)).min_w_0().text_size(px(11.)).text_color(theme::muted())
+                .child(swatch(color, false)).child(div().min_w_0().truncate().child(g.title.clone())))
+            .child(div().h(px(TREEMAP_HEIGHT)).flex().flex_col().gap(px(4.)).children(g.cells.iter().enumerate().map(|(i, c)| {
+                let step = i as f32 * 0.12;
+                // O resto do PC é neutro; as faixas do Hangar e dos agentes escurecem bloco a bloco, em degradê.
+                let bg: gpui_kit::Background = if rest { theme::text().opacity((0.22 - 0.04 * i as f32).max(0.06)).into() } else {
+                    linear_gradient(160., linear_color_stop(shade(color, 1. - step), 0.), linear_color_stop(shade(color, 0.78 - step), 1.))
+                };
+                let cell = div().id(SharedString::from(format!("status-mem-{:?}-{i}", g.band))).flex_basis(px(0.)).flex_grow(c.weight / total)
+                    .min_h(px(32.)).rounded(px(8.)).px(px(8.)).py(px(6.)).overflow_hidden().bg(bg)
+                    .text_color(if rest { theme::text() } else { theme::on_press() })
+                    .child(div().truncate().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(c.label.clone()))
+                    .child(div().truncate().text_size(px(10.)).opacity(0.85).child(c.size.clone()));
+                tip(cell, format!("{} · {}", c.label, c.size))
+            })))
+    });
+    card(false).child(card_head(shared("status_memory_title"), Some(m.hint.clone()))).child(div().flex().gap(px(6.)).children(groups))
 }
 
 /// O cartão do topo; `wire` liga cada ponto de atenção ao salto até o bloco dele.
@@ -207,78 +595,6 @@ pub(crate) fn health_card(h: &Health, cx: &App, wire: impl Fn(Button, AttentionT
         .children(attention)
 }
 
-impl Hangar {
-
-    fn status_sessions(&self, s: &Sessions, flash: bool, cx: &mut Context<Self>) -> Div {
-        let head = card_head(tr("status_sessions_title"), Some(s.hint.clone()));
-        if s.empty {
-            return card(flash).child(head).child(div().h(px(8.)).rounded(px(4.)).bg(theme::border()))
-                .child(div().mt(px(10.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("status_sessions_empty")))
-                .children((!s.chips.is_empty()).then(|| chip_row(&s.chips)));
-        }
-        let by_process = self.device.status.by_process;
-        let tabs = super::super::settings::segments("status-split", &[tr("status_by_provider"), tr("status_by_process")], usize::from(by_process), 2, false,
-            String::new(), |this, n, _, cx| { this.device.status.by_process = n == 1; cx.notify(); }, cx);
-        let segs = if by_process { &s.by_process } else { &s.by_provider };
-        card(flash).child(head.child(div().ml_auto().flex_shrink_0().child(tabs)))
-            .child(seg_bar("status-sessions", segs, true))
-            .child(legend().mt(px(8.)).children(segs.iter().map(|seg| legend_item(series(seg.slot), false, seg.label.clone(), seg.count.clone()))))
-            .children((!s.chips.is_empty()).then(|| chip_row(&s.chips)))
-    }
-
-    fn status_loading(&self) -> Vec<AnyElement> {
-        let block = |key: &'static str, height: f32| card(false)
-            .child(Skeleton::new(SharedString::from(format!("{key}-title"))).w(px(120.)).h(px(12.)).rounded(px(6.)))
-            .child(Skeleton::new(SharedString::from(format!("{key}-body"))).row(1).mt(px(12.)).h(px(height)).rounded(px(6.)));
-        vec![
-            settings_box().flex_row().items_center().gap(px(16.)).p(px(16.))
-                .child(Skeleton::new("status-sk-icon").size(px(52.)).flex_shrink_0().rounded_full())
-                .child(div().flex_1().flex().flex_col().gap(px(8.))
-                    .child(Skeleton::new("status-sk-title").w(px(160.)).h(px(16.)).rounded(px(6.)))
-                    .child(Skeleton::new("status-sk-sub").row(1).w(px(200.)).h(px(11.)).rounded(px(6.))))
-                .into_any_element(),
-            div().flex().gap(px(12.)).child(block("status-sk-mem", 60.).flex_1()).child(block("status-sk-cpu", 60.).flex_1()).into_any_element(),
-            block("status-sk-days", 58.).into_any_element(),
-            block("status-sk-machines", 110.).into_any_element(),
-        ]
-    }
-
-    fn status_error(&self, text: String, detail: Option<String>, cx: &mut Context<Self>) -> AnyElement {
-        let color = theme::warning();
-        settings_box().flex_row().items_start().gap(px(16.)).p(px(16.))
-            .child(div().size(px(52.)).flex_shrink_0().rounded_full().bg(color.opacity(0.18)).flex().items_center().justify_center()
-                .child(chrome::small_icon(IconName::TriangleAlert, 24., color)))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
-                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(tr("status_error_title")))
-                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text))
-                .child(div().mt(px(9.)).flex().gap(px(8.))
-                    .child(Button::new("status-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
-                        .on_click(cx.listener(|this, _, _, cx| this.status_retry(cx))))
-                    .children(detail.map(|detail| Button::new("status-copy-detail").outline().small().icon(IconName::Copy).label(tr("status_copy_detail"))
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(detail.clone())))))))
-            .into_any_element()
-    }
-}
-
-fn stat_card(id: &'static str, label: String, spark: &Spark, flash: bool) -> Div {
-    card(flash).flex_1().min_w_0()
-        .child(div().text_size(px(12.)).text_color(theme::muted()).child(label.clone()))
-        .child(div().mt(px(2.)).flex().items_baseline().gap(px(6.)).min_w_0()
-            .child(div().text_size(px(24.)).font_weight(FontWeight::SEMIBOLD).child(spark.value.clone()))
-            .children(spark.average.clone().map(|average| div().truncate().text_size(px(12.)).text_color(theme::muted()).child(average))))
-        // Uma amostra só não faz curva: a primeira aparece depois de um minuto de servidor.
-        .when(spark.points.len() > 1, |el| el
-            .child(spark_chart(id, &label, spark).mt(px(8.)))
-            .child(div().mt(px(3.)).flex().justify_between().text_size(px(10.5)).text_color(theme::faint())
-                .child(tr("status_hour_back")).child(tr("status_now"))))
-}
-
-pub(crate) fn status_server(s: &ServerCards, flash: bool) -> Div {
-    div().flex().gap(px(12.))
-        .child(stat_card("status-spark-memory", tr("status_memory"), &s.memory, flash))
-        .child(stat_card("status-spark-cpu", tr("status_cpu"), &s.cpu, flash))
-}
-
 fn event_mark(kind: ExitKind) -> Div {
     match kind {
         ExitKind::Crash => div().size(px(18.)).ml(px(-9.)).top(px(14.)).rounded_full().border_2().border_color(theme::settings_card_ring()).bg(theme::danger()),
@@ -290,7 +606,8 @@ fn event_mark(kind: ExitKind) -> Div {
     }
 }
 
-pub(crate) fn status_days(d: &Days, flash: bool) -> Div {
+/// A linha dos 7 dias e a da atualização, sem cartão: no bloco do PC e na animação da novidade.
+fn days_body(d: &Days) -> Div {
     let timeline = d.timeline.as_ref().map(|t| {
         let line = div().relative().w_full().h(px(58.)).mt(px(4.))
             .child(div().absolute().left(px(0.)).right(px(0.)).top(px(22.)).h(px(2.)).rounded(px(1.)).bg(theme::border()))
@@ -315,7 +632,11 @@ pub(crate) fn status_days(d: &Days, flash: bool) -> Div {
         .child(div().min_w_0().flex().flex_col()
             .child(u.title.clone())
             .child(div().text_size(px(11.5)).text_color(theme::faint()).whitespace_normal().child(u.meta.clone()))));
-    card(flash).child(card_head(tr("status_days_title"), d.hint.clone())).children(timeline).children(update)
+    div().children(timeline).children(update)
+}
+
+pub(crate) fn status_days(d: &Days, flash: bool) -> Div {
+    card(flash).child(card_head(tr("status_days_title"), d.hint.clone())).child(days_body(d))
 }
 
 fn signal(bars: u8) -> Div {
@@ -324,45 +645,37 @@ fn signal(bars: u8) -> Div {
             .bg(if (i as u8) < bars { theme::success() } else { theme::border_strong() })))
 }
 
-fn machine_line(icon: IconName, content: Div) -> Div {
-    div().mt(px(7.)).flex().items_center().gap(px(6.)).min_w_0().whitespace_nowrap().overflow_hidden().text_size(px(11.5)).text_color(theme::muted())
-        .child(chrome::small_icon(icon, 13., theme::faint())).child(content)
+fn machine_row(c: &super::model::MachineCard) -> Stateful<Div> {
+    let color = tone(c.tone);
+    let dot = if c.tone == Tone::Ok {
+        PulseDot::new(SharedString::from(format!("status-machine-dot-{}", c.id)), 7., color).into_any_element()
+    } else { div().size(px(7.)).flex_shrink_0().rounded_full().bg(color).into_any_element() };
+    let right = match (&c.latency, &c.state) {
+        (Some((ms, bars)), _) => div().ml_auto().flex_shrink_0().flex().items_center().text_size(px(11.)).text_color(theme::muted())
+            .child(ms.clone()).child(signal(*bars)),
+        (None, Some((text, t))) => div().ml_auto().flex_shrink_0().text_size(px(11.)).text_color(if *t == Tone::Bad { theme::danger() } else { theme::muted() })
+            .child(text.clone()),
+        (None, None) => div(),
+    };
+    let detail = div().pl(px(15.)).flex().items_center().gap(px(5.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(11.))
+        .text_color(theme::faint())
+        .child(div().font_family(theme::MONO).child(c.server.clone()))
+        .when(c.outdated, |el| el.child(div().px(px(5.)).rounded(px(4.)).bg(theme::warning().opacity(0.16)).text_size(px(10.5))
+            .text_color(theme::warning_text()).child(tr("status_machine_old"))))
+        .children(c.app.clone().map(|app| div().min_w_0().truncate().child(format!("· {}", fill(tr("status_machine_app_short"), &[("value", &app)])))));
+    div().id(SharedString::from(format!("status-machine-{}", c.id))).flex().flex_col().gap(px(2.)).min_w_0()
+        .child(div().flex().items_center().gap(px(8.)).min_w_0().text_size(px(12.))
+            .child(dot)
+            .child(div().min_w_0().truncate().child(c.name.clone()))
+            .children(c.tag.clone().map(|tag| div().flex_shrink_0().text_size(px(10.5)).text_color(theme::faint()).child(tag)))
+            .child(right))
+        .child(detail)
 }
 
 fn status_machines(m: &Machines, flash: bool) -> Div {
-    let card_of = |c: &super::model::MachineCard| {
-        let right = match (&c.latency, &c.state) {
-            (Some((ms, bars)), _) => div().ml_auto().flex_shrink_0().flex().items_center().text_size(px(11.)).text_color(theme::muted())
-                .child(ms.clone()).child(signal(*bars)),
-            (None, Some((text, t))) => div().ml_auto().flex_shrink_0().text_size(px(11.)).text_color(if *t == Tone::Bad { theme::danger() } else { theme::muted() })
-                .child(text.clone()),
-            (None, None) => div(),
-        };
-        let server = div().flex().items_center().gap(px(6.)).min_w_0()
-            .child(tr("status_machine_server"))
-            .child(div().font_family(theme::MONO).text_color(theme::text()).child(c.server.clone()))
-            .when(c.outdated, |el| el.child(div().px(px(5.)).rounded(px(4.)).bg(theme::warning().opacity(0.16)).text_size(px(10.5))
-                .text_color(theme::warning_text()).child(tr("status_machine_old"))));
-        let app = match &c.app {
-            Some(app) => div().flex().items_center().gap(px(6.)).min_w_0().child(tr("status_machine_app")).child(div().truncate().text_color(theme::text()).child(app.clone())),
-            None => div().text_color(theme::faint()).child(tr("status_machine_no_app")),
-        };
-        div().id(SharedString::from(format!("status-machine-{}", c.id))).flex_1().min_w_0().rounded(px(12.)).border_1().border_color(theme::border())
-            .bg(theme::inset().opacity(0.45)).px(px(12.)).py(px(10.))
-            .child(div().flex().items_center().gap(px(7.)).min_w_0().text_size(px(12.5)).font_weight(FontWeight::MEDIUM)
-                .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(tone(c.tone)))
-                .child(div().min_w_0().truncate().child(c.name.clone()))
-                .children(c.tag.clone().map(|tag| div().flex_shrink_0().text_size(px(10.5)).font_weight(FontWeight::NORMAL).text_color(theme::faint()).child(tag)))
-                .child(right))
-            .child(machine_line(IconName::Server, server))
-            .child(machine_line(IconName::Monitor, app))
-    };
-    // Duas por linha; a sobra da última fica vazia para as colunas não esticarem.
-    let rows = m.cards.chunks(2).map(|pair| div().flex().gap(px(12.)).children(pair.iter().map(|c| card_of(c).into_any_element()))
-        .when(pair.len() == 1, |el| el.child(div().flex_1())));
-    card(flash).child(card_head(tr("status_machines_title"), Some(tr("status_machines_hint"))))
-        .child(div().flex().flex_col().gap(px(12.)).children(rows))
-        .when(m.alone, |el| el.child(div().mt(px(8.)).text_size(px(12.)).text_color(theme::faint()).child(tr("status_machines_alone"))))
+    card(flash).child(card_head(tr("status_machines_title"), Some(m.summary.clone())))
+        .child(div().flex().flex_col().gap(px(10.)).children(m.cards.iter().map(machine_row)))
+        .when(m.alone, |el| el.child(div().mt(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("status_machines_alone"))))
 }
 
 fn status_slow(s: &Slow, flash: bool) -> Div {

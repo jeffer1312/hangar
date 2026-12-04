@@ -5,7 +5,7 @@ use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Timelike, Utc};
 
 use hangar_api::status::{
     Attention, AttentionTarget, ConnectState, DirSize, DiskUse, Exit, ExitKind, HostBlock, LeftoversBlock, Machine, MachineState,
-    OutsideBlock, Point, ServerBlock, SessionsBlock, Severity, SlowBlock, StatusSnapshot, UpdateBlock, Usage, WatchdogKind,
+    OutsideBlock, Part, PcBlock, ServerBlock, SessionUse, SessionsBlock, Severity, SlowBlock, StatusSnapshot, UpdateBlock, WatchdogKind,
 };
 
 use crate::i18n::{tr, tr_shared, tr_web};
@@ -22,10 +22,13 @@ pub(crate) enum Tone { Ok, Warn, Bad, Faint, Accent }
 
 pub(crate) enum Block {
     Health(Health),
-    Server(ServerCards),
-    Days(Days),
+    Pc(Pc),
+    SessionsKind(SessionsKind),
+    HangarParts(HangarParts),
+    CpuLive(CpuLive),
     Machines(Machines),
-    Sessions(Sessions),
+    Memory(Memory),
+    SessionTable(SessionTable),
     Slow(Slow),
     Host(Host),
     Outside(Outside),
@@ -41,17 +44,50 @@ pub(crate) struct Health {
     pub items: Vec<AttentionItem>,
 }
 
-pub(crate) struct SparkPoint { pub v: f64, pub text: String, pub ago: String }
+/// As três faixas de consumo, na ordem em que enchem os anéis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Band { Hangar, Agents, Rest }
 
-pub(crate) struct Spark {
-    pub value: String,
-    pub average: Option<String>,
-    pub avg_value: Option<f64>,
-    pub points: Vec<SparkPoint>,
-    pub slot: usize,
+pub(crate) const BANDS: [Band; 3] = [Band::Hangar, Band::Agents, Band::Rest];
+
+pub(crate) struct BandRow { pub band: Band, pub name: String, pub memory: String, pub cpu: String }
+
+/// O PC agora: frações dos anéis (memória do total, CPU da máquina) e a tabela das faixas.
+pub(crate) struct PcNow {
+    pub mem: [f32; 3],
+    pub cpu: [f32; 3],
+    /// Memória usada da máquina, "24 %".
+    pub used: String,
+    pub rows: Vec<BandRow>,
+    pub free_memory: String,
+    pub free_cpu: String,
 }
 
-pub(crate) struct ServerCards { pub memory: Spark, pub cpu: Spark }
+/// "Este PC agora": anéis e faixas (com `pc` e `host`), os 7 dias e a atualização (com `exits` ou `update`).
+pub(crate) struct Pc { pub now: Option<PcNow>, pub days: Option<Days>, pub chips: Vec<String> }
+
+pub(crate) struct SessionsKind { pub total: u32, pub terminal: u32, pub headless: u32, pub asleep: u32 }
+
+pub(crate) struct PartRow {
+    pub key: String,
+    pub name: String,
+    pub sub: String,
+    pub slot: usize,
+    pub memory: String,
+    /// "3,1 % de 1 núcleo".
+    pub cpu: String,
+    /// Porcentagem de um núcleo, mais antigo primeiro; vazia no retrato leve.
+    pub series: Vec<f64>,
+}
+
+pub(crate) struct HangarParts { pub hint: Option<String>, pub parts: Vec<PartRow> }
+
+pub(crate) struct BandSample { pub hangar: f64, pub agents: f64, pub rest: f64, pub ago: String }
+
+pub(crate) struct CpuLive { pub points: Vec<BandSample>, pub label: Option<String> }
+
+/// Pontos de 15 s em 5 min.
+pub(crate) const FIVE_MIN_POINTS: usize = 20;
 
 pub(crate) struct Event { pub pos: f32, pub kind: ExitKind, pub title: String, pub detail: Option<String> }
 
@@ -75,7 +111,13 @@ pub(crate) struct MachineCard {
     pub app: Option<String>,
 }
 
-pub(crate) struct Machines { pub cards: Vec<MachineCard>, pub alone: bool }
+pub(crate) struct Machines { pub cards: Vec<MachineCard>, pub alone: bool, pub summary: String }
+
+pub(crate) struct Cell { pub label: String, pub size: String, pub weight: f32 }
+
+pub(crate) struct MemGroup { pub band: Band, pub title: String, pub weight: f32, pub cells: Vec<Cell> }
+
+pub(crate) struct Memory { pub hint: String, pub groups: Vec<MemGroup> }
 
 /// Pedaço de uma barra dividida; `slot` é a cor de série (0 = espaço livre).
 pub(crate) struct Seg { pub label: String, pub count: Option<String>, pub weight: f32, pub inside: Option<String>, pub tip: String, pub slot: usize }
@@ -85,7 +127,37 @@ pub(crate) enum ChipIcon { None, Clean, Check }
 
 pub(crate) struct Chip { pub icon: ChipIcon, pub bold: Option<String>, pub text: String, pub tone: Tone, pub tip: Option<String> }
 
-pub(crate) struct Sessions { pub hint: String, pub empty: bool, pub by_provider: Vec<Seg>, pub by_process: Vec<Seg>, pub chips: Vec<Chip> }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StateLook { Working, Idle, Waiting, Asleep }
+
+pub(crate) struct SessionRow {
+    pub name: String,
+    /// "Claude · terminal".
+    pub kind: String,
+    pub headless: bool,
+    pub state: String,
+    pub look: StateLook,
+    /// Porcentagem de um núcleo.
+    pub cpu: Option<f64>,
+    pub cpu_text: String,
+    pub series: Vec<f64>,
+    pub memory: Option<u64>,
+    pub memory_text: String,
+    /// Segundos desde a criação, contados do retrato.
+    pub age: Option<i64>,
+    pub age_text: String,
+    /// Gasta muito: a linha ganha a faixa amarela.
+    pub hot: bool,
+}
+
+/// Coluna da ordem da tabela; números do maior para o menor, textos em ordem alfabética.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Column { Name, State, #[default] Cpu, Memory, Age }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Filter { #[default] All, Terminal, Headless }
+
+pub(crate) struct SessionTable { pub hint: String, pub rows: Vec<SessionRow>, pub chips: Vec<Chip> }
 
 pub(crate) struct Hour { pub slow: u32, pub errors: u32, pub label: Option<String>, pub tip: String, pub when: String }
 
@@ -105,14 +177,14 @@ pub(crate) struct Tile { pub icon: TileIcon, pub tone: Tone, pub title: String, 
 pub(crate) struct Outside { pub tiles: Vec<Tile>, pub chips: Vec<Chip> }
 
 impl Block {
-    /// O bloco para onde um ponto de atenção leva.
+    /// O bloco para onde um ponto de atenção leva: um alvo, um bloco.
     pub(crate) fn target(&self) -> Option<AttentionTarget> {
         Some(match self {
-            Block::Health(_) => return None,
-            Block::Server(_) => AttentionTarget::Server,
-            Block::Days(_) => AttentionTarget::Exits,
+            Block::Health(_) | Block::SessionsKind(_) | Block::CpuLive(_) | Block::Memory(_) => return None,
+            Block::HangarParts(_) => AttentionTarget::Server,
+            Block::Pc(_) => AttentionTarget::Exits,
             Block::Machines(_) => AttentionTarget::Machines,
-            Block::Sessions(_) => AttentionTarget::Sessions,
+            Block::SessionTable(_) => AttentionTarget::Sessions,
             Block::Slow(_) => AttentionTarget::Slow,
             Block::Host(_) => AttentionTarget::Host,
             Block::Outside(_) => AttentionTarget::Outside,
@@ -120,18 +192,41 @@ impl Block {
     }
 }
 
+impl SessionsKind {
+    /// Fração de cada tipo: com terminal, sem terminal e dormindo.
+    pub(crate) fn shares(&self) -> [f32; 3] {
+        if self.total == 0 { return [0.; 3]; }
+        [self.terminal, self.headless, self.asleep].map(|n| n as f32 / self.total as f32)
+    }
+}
+
+/// Os valores dos anéis da página, para a animação da troca: memória e CPU por faixa, e os tipos de sessão.
+pub(crate) fn ring_values(blocks: &[Block]) -> Vec<f32> {
+    let mut values = vec![0.; 9];
+    for block in blocks {
+        match block {
+            Block::Pc(Pc { now: Some(now), .. }) => { values[..3].copy_from_slice(&now.mem); values[3..6].copy_from_slice(&now.cpu); }
+            Block::SessionsKind(kind) => values[6..].copy_from_slice(&kind.shares()),
+            _ => {}
+        }
+    }
+    values
+}
+
 /// Os blocos da tela, na ordem do mock, no fuso deste computador.
 pub(crate) fn view_model(snapshot: &StatusSnapshot) -> Vec<Block> { view_model_in(snapshot, &chrono::Local) }
 
 pub(crate) fn view_model_in<Tz: TimeZone>(snapshot: &StatusSnapshot, tz: &Tz) -> Vec<Block> {
     let now = parse(&snapshot.generated_at).unwrap_or_else(Utc::now);
+    let items = snapshot.sessions.as_ref().and_then(|s| s.items.as_deref());
     let mut blocks = vec![Block::Health(health(snapshot, now))];
-    if let Some(server) = &snapshot.server { blocks.push(Block::Server(server_cards(server, now))); }
-    if snapshot.exits.is_some() || snapshot.update.is_some() {
-        blocks.push(Block::Days(days(snapshot.exits.as_ref().map(|e| e.items.as_slice()), snapshot.update.as_ref(), now, tz)));
-    }
+    if let Some(pc) = pc_block(snapshot, now, tz) { blocks.push(Block::Pc(pc)); }
+    if let Some(items) = items { blocks.push(Block::SessionsKind(sessions_kind(items))); }
+    if let Some(parts) = hangar_parts(snapshot.pc.as_ref(), snapshot.server.as_ref()) { blocks.push(Block::HangarParts(parts)); }
+    if let Some(pc) = &snapshot.pc { blocks.push(Block::CpuLive(cpu_live(pc, now))); }
     if let Some(machines) = &snapshot.machines { blocks.push(Block::Machines(machine_cards(machines, now))); }
-    if let Some(sessions) = &snapshot.sessions { blocks.push(Block::Sessions(sessions_block(sessions))); }
+    if let (Some(pc), Some(host)) = (&snapshot.pc, &snapshot.host) { blocks.push(Block::Memory(memory(pc, host, items))); }
+    if let (Some(sessions), Some(items)) = (&snapshot.sessions, items) { blocks.push(Block::SessionTable(session_table(sessions, items, now))); }
     if let Some(slow) = &snapshot.slow { blocks.push(Block::Slow(slow_block(slow, tz))); }
     if let Some(host) = &snapshot.host { blocks.push(Block::Host(host_block(host))); }
     if let Some(outside) = outside_block(snapshot.outside.as_ref(), snapshot.leftovers.as_ref()) { blocks.push(Block::Outside(outside)); }
@@ -175,7 +270,7 @@ fn gb_number(bytes: u64) -> String {
     text.replace('.', &tr("decimal"))
 }
 
-fn pct_text(pct: f64) -> String { format!("{} %", dec(pct, 1)) }
+pub(crate) fn pct_text(pct: f64) -> String { format!("{} %", dec(pct, 1)) }
 
 fn local<Tz: TimeZone>(at: DateTime<Utc>, tz: &Tz) -> NaiveDateTime { at.with_timezone(tz).naive_local() }
 
@@ -196,7 +291,7 @@ fn cause_text(cause: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // Saúde
 
-fn attention_text(item: &Attention, now: DateTime<Utc>) -> String {
+pub(super) fn attention_text(item: &Attention, now: DateTime<Utc>) -> String {
     let names: &[&str] = match item.code.as_str() {
         "machine_down" => &["name", "since"],
         "exits_crash" | "server_errors" | "watchdog" => &["count"],
@@ -242,34 +337,148 @@ fn health(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Health {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Servidor
+// Este PC: as três faixas
 
-fn spark(series: &[Point], now: DateTime<Utc>, scale: f64, text: impl Fn(f64) -> String) -> Vec<SparkPoint> {
-    series.iter().map(|p| SparkPoint {
-        v: p.v / scale,
-        text: text(p.v),
-        ago: parse(&p.ts).map(|at| ago((now - at).num_seconds() as f64)).unwrap_or_default(),
-    }).collect()
+fn dash() -> String { "—".into() }
+
+pub(crate) fn band_name(band: Band) -> String {
+    tr_shared(match band { Band::Hangar => "status_band_hangar", Band::Agents => "status_band_agents", Band::Rest => "status_band_rest" }, &[])
 }
 
-fn server_cards(server: &ServerBlock, now: DateTime<Utc>) -> ServerCards {
-    let average = |text: String| fill(tr("status_average"), &[("value", &text)]);
-    ServerCards {
-        memory: Spark {
-            value: mb(server.rss_bytes as f64),
-            average: server.rss_avg_bytes.map(|b| average(mb(b as f64))),
-            avg_value: server.rss_avg_bytes.map(|b| b as f64 / MIB),
-            points: spark(&server.rss_series, now, MIB, mb),
-            slot: 1,
-        },
-        cpu: Spark {
-            value: server.cpu_pct.map(pct_text).unwrap_or_else(|| "—".into()),
-            average: server.cpu_avg_pct.map(|c| average(pct_text(c))),
-            avg_value: server.cpu_avg_pct,
-            points: spark(&server.cpu_series, now, 1., pct_text),
-            slot: 2,
-        },
+/// Frações que somam no máximo uma volta: o RSS somado conta memória compartilhada e pode passar do total.
+fn fit(parts: [f64; 3]) -> [f32; 3] {
+    let parts = parts.map(|p| p.max(0.));
+    let sum: f64 = parts.iter().sum();
+    let k = if sum > 1. { 1. / sum } else { 1. };
+    parts.map(|p| (p * k) as f32)
+}
+
+fn pc_now(pc: &PcBlock, host: &HostBlock) -> PcNow {
+    let total = host.mem_total.max(1) as f64;
+    let shares = [pc.hangar, pc.agents, pc.rest];
+    let used = host.mem_total.saturating_sub(host.mem_available);
+    let rows = BANDS.into_iter().zip(shares).map(|(band, s)| BandRow {
+        band, name: band_name(band), memory: mb(s.rss_bytes as f64), cpu: s.cpu_pct.map(pct_text).unwrap_or_else(dash),
+    }).collect();
+    let cpu_used = host.cpu_pct.or_else(|| shares.iter().map(|s| s.cpu_pct).sum::<Option<f64>>());
+    PcNow {
+        mem: fit(shares.map(|s| s.rss_bytes as f64 / total)),
+        cpu: fit(shares.map(|s| s.cpu_pct.unwrap_or(0.) / 100.)),
+        used: format!("{} %", (used as f64 * 100. / total).round()),
+        rows,
+        free_memory: mb(host.mem_available as f64),
+        free_cpu: cpu_used.map(|c| pct_text((100. - c).max(0.))).unwrap_or_else(dash),
     }
+}
+
+fn pc_block<Tz: TimeZone>(snapshot: &StatusSnapshot, now: DateTime<Utc>, tz: &Tz) -> Option<Pc> {
+    let live = match (&snapshot.pc, &snapshot.host) { (Some(pc), Some(host)) => Some(pc_now(pc, host)), _ => None };
+    let days = (snapshot.exits.is_some() || snapshot.update.is_some())
+        .then(|| days(snapshot.exits.as_ref().map(|e| e.items.as_slice()), snapshot.update.as_ref(), now, tz));
+    if live.is_none() && days.is_none() { return None; }
+    let mut chips = Vec::new();
+    // Os leves como o resumo do ícone conta: a queda já passada é aviso, não problema sério.
+    let soft = snapshot.attention.iter().filter(|a| a.severity == Severity::Warn || a.code == "exits_crash").count();
+    if soft == 1 { chips.push(tr_shared("status_pop_soft_one", &[])); }
+    if soft > 1 { chips.push(tr_shared("status_pop_soft", &[("count", &soft.to_string())])); }
+    if let Some(server) = &snapshot.server { chips.push(server.version.clone()); }
+    if let Some(host) = &snapshot.host {
+        chips.push(fill(tr("status_pc_disk"), &[("used", &gb_number(host.disk_home.used)), ("total", &gb_number(host.disk_home.total))]));
+    }
+    Some(Pc { now: live, days, chips })
+}
+
+fn sessions_kind(items: &[SessionUse]) -> SessionsKind {
+    let n = |pick: fn(&SessionUse) -> bool| items.iter().filter(|s| pick(s)).count() as u32;
+    SessionsKind { total: items.len() as u32, terminal: n(|s| !s.asleep && !s.headless), headless: n(|s| !s.asleep && s.headless), asleep: n(|s| s.asleep) }
+}
+
+/// CPU de uma parte ou sessão, que vem em porcentagem de um núcleo.
+fn core_text(pct: f64) -> String { tr_shared("status_part_cpu", &[("value", &pct_text(pct))]) }
+
+fn part_row(part: &Part) -> PartRow {
+    let shared = |key: &str| tr_shared(key, &[]);
+    let (name, sub, slot) = match part.key.as_str() {
+        "server" => (shared("status_part_server"), "hangar-server".to_owned(), 1),
+        "app" => (shared("status_part_app"), shared("status_part_app_sub"), 4),
+        "cano" => (shared("status_part_cano"), tr_shared("status_part_cano_sub", &[("count", &part.count.to_string())]), 3),
+        "tmux" => (shared("status_part_tmux"), shared("status_part_tmux_sub"), 5),
+        "helpers" => (shared("status_part_helpers"), shared("status_part_helpers_sub"), 5),
+        other => (other.to_owned(), String::new(), 5),
+    };
+    PartRow {
+        key: part.key.clone(), name, sub, slot,
+        memory: part.rss_bytes.map(|b| mb(b as f64)).unwrap_or_else(dash),
+        cpu: part.cpu_pct.map(core_text).unwrap_or_else(dash),
+        series: part.cpu_series.clone(),
+    }
+}
+
+fn hangar_parts(pc: Option<&PcBlock>, server: Option<&ServerBlock>) -> Option<HangarParts> {
+    if let Some(pc) = pc.filter(|pc| !pc.hangar_parts.is_empty()) {
+        let size = mb(pc.hangar.rss_bytes as f64);
+        let hint = Some(match pc.hangar.cpu_pct { Some(cpu) => format!("{size} · {}", pct_text(cpu)), None => size });
+        return Some(HangarParts { hint, parts: pc.hangar_parts.iter().map(part_row).collect() });
+    }
+    // Servidor sem as faixas (antigo, ou antes da primeira amostra): só o processo dele, com a curva da última hora.
+    let server = server?;
+    Some(HangarParts { hint: None, parts: vec![PartRow {
+        key: "server".into(), name: tr_shared("status_part_server", &[]), sub: "hangar-server".into(), slot: 1,
+        memory: mb(server.rss_bytes as f64), cpu: server.cpu_pct.map(core_text).unwrap_or_else(dash),
+        series: server.cpu_series.iter().map(|p| p.v).collect(),
+    }] })
+}
+
+fn cpu_live(pc: &PcBlock, now: DateTime<Utc>) -> CpuLive {
+    let points = pc.cpu_history.iter().map(|p| BandSample {
+        hangar: p.hangar, agents: p.agents, rest: p.rest,
+        ago: parse(&p.ts).map(|at| ago((now - at).num_seconds() as f64)).unwrap_or_default(),
+    }).collect();
+    let label = pc.cpu_history.last().map(|p| tr_shared("status_cpu_chart", &[("hangar", &pct_text(p.hangar)), ("agents", &pct_text(p.agents)),
+        ("rest", &pct_text(p.rest))]));
+    CpuLive { points, label }
+}
+
+impl CpuLive {
+    /// Os pontos do período escolhido: os últimos 5 min ou a hora inteira.
+    pub(crate) fn window(&self, hour: bool) -> &[BandSample] {
+        if hour { &self.points } else { &self.points[self.points.len().saturating_sub(FIVE_MIN_POINTS)..] }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Onde está a memória
+
+fn cell(label: String, bytes: u64) -> Cell { Cell { label, size: mb(bytes as f64), weight: bytes as f32 } }
+
+/// As três sessões que mais gastam e o resto somado numa célula.
+fn agent_cells(items: Option<&[SessionUse]>) -> Vec<Cell> {
+    let mut with: Vec<&SessionUse> = items.unwrap_or_default().iter().filter(|s| s.rss_bytes.is_some_and(|b| b > 0)).collect();
+    with.sort_by_key(|s| std::cmp::Reverse(s.rss_bytes));
+    let mut cells: Vec<Cell> = with.iter().take(3).map(|s| cell(format!("{} · {}", s.name, provider_name(&s.provider)), s.rss_bytes.unwrap_or(0))).collect();
+    let more = &with[with.len().min(3)..];
+    if !more.is_empty() {
+        cells.push(cell(tr_shared("status_memory_more", &[("count", &more.len().to_string())]), more.iter().filter_map(|s| s.rss_bytes).sum()));
+    }
+    cells
+}
+
+fn memory(pc: &PcBlock, host: &HostBlock, items: Option<&[SessionUse]>) -> Memory {
+    let mut hangar: Vec<Cell> = pc.hangar_parts.iter().filter_map(|p| Some(cell(part_row(p).name, p.rss_bytes.filter(|b| *b > 0)?))).collect();
+    hangar.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    let mut rest: Vec<Cell> = pc.rest_top.iter().map(|n| cell(n.name.clone(), n.rss_bytes)).collect();
+    let named: u64 = pc.rest_top.iter().map(|n| n.rss_bytes).sum();
+    if pc.rest.rss_bytes > named { rest.push(cell(tr_shared("status_memory_others", &[]), pc.rest.rss_bytes - named)); }
+    let total = (pc.hangar.rss_bytes + pc.agents.rss_bytes + pc.rest.rss_bytes).max(1) as f32;
+    let groups = [(Band::Hangar, pc.hangar.rss_bytes, hangar), (Band::Agents, pc.agents.rss_bytes, agent_cells(items)), (Band::Rest, pc.rest.rss_bytes, rest)]
+        .into_iter().filter(|(_, bytes, _)| *bytes > 0).map(|(band, bytes, mut cells)| {
+            // Faixa sem detalhe vira uma célula só, com o total dela.
+            if cells.is_empty() { cells.push(cell(band_name(band), bytes)); }
+            // Um piso de largura: a faixa pequena ainda mostra o nome.
+            MemGroup { band, title: format!("{} · {}", band_name(band), mb(bytes as f64)), weight: (bytes as f32 / total).max(0.2), cells }
+        }).collect();
+    let used = host.mem_total.saturating_sub(host.mem_available);
+    Memory { hint: tr_shared("status_memory_hint", &[("used", &mb(used as f64)), ("total", &format!("{} GB", gb_number(host.mem_total)))]), groups }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -378,44 +587,48 @@ fn machine_cards(machines: &[Machine], now: DateTime<Utc>) -> Machines {
             app: m.app.as_ref().map(|a| format!("{} · {}", mb(a.rss_bytes as f64), pct_text(a.cpu_pct))),
         }
     }).collect::<Vec<_>>();
-    Machines { alone: machines.iter().all(|m| m.this_machine), cards }
+    let up = machines.iter().filter(|m| m.state == MachineState::Ok).count();
+    let summary = fill(tr("status_machines_up"), &[("up", &up.to_string()), ("total", &machines.len().to_string())]);
+    Machines { alone: machines.iter().all(|m| m.this_machine), cards, summary }
 }
 
 // ---------------------------------------------------------------------------------------------
 // Sessões
 
-fn provider_name(key: &str) -> (String, usize) {
+fn provider_name(key: &str) -> String {
     match key {
-        "claude" => ("Claude".into(), 1), "codex" => ("Codex".into(), 2), "pi" => ("Pi".into(), 3), "kimi" => ("Kimi".into(), 4),
-        "omp" => ("oh-my-pi".into(), 5), "antigravity" => ("Antigravity".into(), 5), other => (other.to_owned(), 5),
+        "claude" => "Claude".into(), "codex" => "Codex".into(), "pi" => "Pi".into(), "kimi" => "Kimi".into(),
+        "omp" => "oh-my-pi".into(), "antigravity" => "Antigravity".into(), other => other.to_owned(),
     }
 }
 
-fn process_name(key: &str) -> (String, usize) {
-    match key {
-        "claude" => ("claude".into(), 1), "codex_app_server" => (tr("status_process_codex"), 2), "pi_omp_kimi" => (tr("status_process_pi"), 3),
-        "cano" => ("cano".into(), 4), "tmux" => ("tmux".into(), 5), other => (other.to_owned(), 5),
+/// Acima disto (CPU em porcentagem de um núcleo, memória em bytes) a linha ganha a faixa amarela.
+const HOT_CPU: f64 = 50.;
+const HOT_RSS: u64 = 1 << 30;
+
+fn session_row(s: &SessionUse, now: DateTime<Utc>) -> SessionRow {
+    let shared = |key: &str| tr_shared(key, &[]);
+    let kind = format!("{} · {}", provider_name(&s.provider), if s.headless { shared("status_kind_headless") } else { shared("status_table_terminal") });
+    let (state, look) = if s.asleep { (shared("status_state_asleep"), StateLook::Asleep) } else {
+        match s.state.as_str() {
+            "working" => (shared("status_state_working"), StateLook::Working),
+            "idle" => (shared("status_state_idle"), StateLook::Idle),
+            "awaiting_input" => (shared("status_state_awaiting"), StateLook::Waiting),
+            // Estado que esta versão não conhece aparece cru, nunca some.
+            other => (other.to_owned(), StateLook::Idle),
+        }
+    };
+    let age = s.created_at.as_deref().and_then(parse).map(|at| (now - at).num_seconds());
+    SessionRow {
+        name: s.name.clone(), kind, headless: s.headless, state, look,
+        cpu: s.cpu_pct, cpu_text: s.cpu_pct.map(pct_text).unwrap_or_else(dash), series: s.cpu_series.clone(),
+        memory: s.rss_bytes, memory_text: s.rss_bytes.map(|b| mb(b as f64)).unwrap_or_else(dash),
+        age, age_text: age.map(span).unwrap_or_else(dash),
+        hot: s.cpu_pct.is_some_and(|c| c > HOT_CPU) || s.rss_bytes.is_some_and(|b| b > HOT_RSS),
     }
 }
 
-/// A barra pesa pela memória quando todos a têm; senão, pela contagem.
-fn usage_segs(items: &[Usage], name: fn(&str) -> (String, usize), one: String, many: String) -> Vec<Seg> {
-    let by_memory = !items.is_empty() && items.iter().all(|u| u.rss_bytes.is_some());
-    let weight = |u: &Usage| if by_memory { u.rss_bytes.unwrap_or(0) as f64 } else { f64::from(u.count) };
-    let total: f64 = items.iter().map(weight).sum();
-    items.iter().map(|u| {
-        let (label, slot) = name(&u.key);
-        let share = if total > 0. { weight(u) / total } else { 0. };
-        let size = u.rss_bytes.map(|b| mb(b as f64));
-        let inside = (share > 0.12).then(|| if by_memory { size.clone().unwrap_or_default() } else { format!("{} %", (share * 100.).round()) });
-        let mut tip = vec![label.clone(), count(u64::from(u.count), one.clone(), many.clone())];
-        if let Some(size) = size { tip.insert(0, size); }
-        if let Some(cpu) = u.cpu_pct { tip.push(fill(tr("status_cpu_share"), &[("value", &pct_text(cpu))])); }
-        Seg { label, count: Some(u.count.to_string()), weight: weight(u) as f32, inside, tip: tip.join(" · "), slot }
-    }).collect()
-}
-
-fn sessions_block(s: &SessionsBlock) -> Sessions {
+fn session_table(s: &SessionsBlock, items: &[SessionUse], now: DateTime<Utc>) -> SessionTable {
     // Só soma quando todos os provedores trazem a memória: um faltando daria um total menor que o real.
     let memory: Option<u64> = if s.by_provider.is_empty() { None } else { s.by_provider.iter().map(|u| u.rss_bytes).sum() };
     let hint = if s.open == 0 { tr("status_sessions_none") } else {
@@ -428,20 +641,33 @@ fn sessions_block(s: &SessionsBlock) -> Sessions {
         let text = if s.dead.len() == 1 { tr("status_chip_dead_one") } else { tr("status_chip_dead_many") };
         chips.push(Chip { icon: ChipIcon::None, bold: Some(s.dead.len().to_string()), text: fill(text, &[("names", &names)]), tone: Tone::Bad, tip: None });
     }
-    if s.asleep > 0 {
-        let text = if s.asleep == 1 { tr("status_chip_asleep_one") } else { tr("status_chip_asleep_many") };
-        chips.push(Chip { icon: ChipIcon::None, bold: Some(s.asleep.to_string()), text, tone: Tone::Faint, tip: None });
-    }
     if s.queued > 0 {
         let text = match s.oldest_queued_secs { Some(secs) => fill(tr("status_chip_queued_for"), &[("span", &span(secs as i64))]), None => tr("status_chip_queued") };
         let stuck = s.oldest_queued_secs.is_some_and(|secs| secs >= 600);
         chips.push(Chip { icon: ChipIcon::None, bold: Some(s.queued.to_string()), text, tone: if stuck { Tone::Warn } else { Tone::Faint }, tip: None });
     }
-    Sessions {
-        hint, empty: s.open == 0, chips,
-        by_provider: usage_segs(&s.by_provider, provider_name, tr("status_sessions_one"), tr("status_sessions_many")),
-        by_process: usage_segs(&s.by_process, process_name, tr("status_processes_one"), tr("status_processes_many")),
-    }
+    SessionTable { hint, rows: items.iter().map(|item| session_row(item, now)).collect(), chips }
+}
+
+/// Maior primeiro; sem leitura vai para o fim.
+fn descending(a: Option<f64>, b: Option<f64>) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    match (a, b) { (Some(a), Some(b)) => b.total_cmp(&a), (Some(_), None) => Less, (None, Some(_)) => Greater, (None, None) => Equal }
+}
+
+/// As linhas à vista: o filtro e a ordem escolhidos na página. Empate fica na ordem da lista.
+pub(crate) fn table_rows(rows: &[SessionRow], sort: Column, filter: Filter) -> Vec<&SessionRow> {
+    let mut out: Vec<&SessionRow> = rows.iter().filter(|r| match filter {
+        Filter::All => true, Filter::Terminal => !r.headless, Filter::Headless => r.headless,
+    }).collect();
+    out.sort_by(|a, b| match sort {
+        Column::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        Column::State => a.state.cmp(&b.state),
+        Column::Cpu => descending(a.cpu, b.cpu),
+        Column::Memory => descending(a.memory.map(|m| m as f64), b.memory.map(|m| m as f64)),
+        Column::Age => descending(a.age.map(|s| s as f64), b.age.map(|s| s as f64)),
+    });
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -597,8 +823,9 @@ mod tests {
 
     fn kinds(blocks: &[Block]) -> Vec<&'static str> {
         blocks.iter().map(|b| match b {
-            Block::Health(_) => "health", Block::Server(_) => "server", Block::Days(_) => "days", Block::Machines(_) => "machines",
-            Block::Sessions(_) => "sessions", Block::Slow(_) => "slow", Block::Host(_) => "host", Block::Outside(_) => "outside",
+            Block::Health(_) => "health", Block::Pc(_) => "pc", Block::SessionsKind(_) => "kind", Block::HangarParts(_) => "parts",
+            Block::CpuLive(_) => "cpu", Block::Machines(_) => "machines", Block::Memory(_) => "memory", Block::SessionTable(_) => "table",
+            Block::Slow(_) => "slow", Block::Host(_) => "host", Block::Outside(_) => "outside",
         }).collect()
     }
 
@@ -606,7 +833,7 @@ mod tests {
     fn every_block_of_the_fixture_shows_in_the_mock_order() {
         crate::i18n::english_in_this_thread(false);
         let blocks = view_model_in(&fixture(), &brt());
-        assert_eq!(kinds(&blocks), ["health", "server", "days", "machines", "sessions", "slow", "host", "outside"]);
+        assert_eq!(kinds(&blocks), ["health", "pc", "kind", "parts", "cpu", "machines", "memory", "table", "slow", "host", "outside"]);
     }
 
     #[test]
@@ -615,7 +842,7 @@ mod tests {
         let mut snapshot = fixture();
         (snapshot.machines, snapshot.sessions, snapshot.outside, snapshot.leftovers) = (None, None, None, None);
         let blocks = view_model_in(&snapshot, &brt());
-        assert_eq!(kinds(&blocks), ["health", "server", "days", "slow", "host"]);
+        assert_eq!(kinds(&blocks), ["health", "pc", "parts", "cpu", "memory", "slow", "host"]);
         let bare = StatusSnapshot { generated_at: snapshot.generated_at.clone(), server: None, exits: None, update: None, machines: None,
             sessions: None, slow: None, host: None, outside: None, leftovers: None, pc: None, attention: Vec::new() };
         let blocks = view_model_in(&bare, &brt());
@@ -653,7 +880,7 @@ mod tests {
     fn timeline_places_events_in_the_local_week() {
         crate::i18n::english_in_this_thread(false);
         let blocks = view_model_in(&fixture(), &brt());
-        let Some(Block::Days(days)) = blocks.iter().find(|b| matches!(b, Block::Days(_))) else { panic!("sem o bloco dos 7 dias") };
+        let Some(Block::Pc(Pc { days: Some(days), .. })) = blocks.iter().find(|b| matches!(b, Block::Pc(_))) else { panic!("sem o bloco dos 7 dias") };
         let timeline = days.timeline.as_ref().expect("linha do tempo");
         assert_eq!(timeline.days.first().map(String::as_str), Some("qua 11"));
         assert_eq!(timeline.days.last().map(String::as_str), Some("ter 17"));
@@ -700,7 +927,7 @@ mod tests {
         crate::i18n::english_in_this_thread(false);
         let hint_of = |snapshot: &StatusSnapshot| {
             let blocks = view_model_in(snapshot, &brt());
-            let Some(Block::Days(days)) = blocks.iter().find(|b| matches!(b, Block::Days(_))) else { panic!("sem o bloco dos 7 dias") };
+            let Some(Block::Pc(Pc { days: Some(days), .. })) = blocks.iter().find(|b| matches!(b, Block::Pc(_))) else { panic!("sem o bloco dos 7 dias") };
             days.hint.clone()
         };
         let mut snapshot = fixture();
@@ -728,12 +955,18 @@ mod tests {
         assert!(casa.outdated);
         assert_eq!(casa.tag.as_deref(), Some("Linux"));
 
-        let Some(Block::Sessions(sessions)) = blocks.iter().find(|b| matches!(b, Block::Sessions(_))) else { panic!() };
-        assert_eq!(sessions.by_provider.len(), 4);
-        assert_eq!(sessions.by_process.len(), 5);
-        assert_eq!(sessions.by_provider[0].inside.as_deref(), Some("2,1 GB"));
-        assert_eq!(sessions.chips.len(), 3, "caída, adormecidas e fila");
-        assert_eq!(sessions.chips[0].tone, Tone::Bad);
+        assert_eq!(machines.summary, fill(tr("status_machines_up"), &[("up", "3"), ("total", "4")]));
+
+        let Some(Block::SessionTable(table)) = blocks.iter().find(|b| matches!(b, Block::SessionTable(_))) else { panic!() };
+        assert_eq!(table.rows.len(), 4);
+        assert_eq!(table.chips.len(), 2, "caída e fila; as adormecidas estão na rosca");
+        assert_eq!(table.chips[0].tone, Tone::Bad);
+        let first = &table.rows[0];
+        assert_eq!((first.cpu_text.as_str(), first.memory_text.as_str(), first.age_text.as_str()), ("3,2 %", "584 MB", "5 h"));
+        assert_eq!(first.look, StateLook::Working);
+        let asleep = table.rows.iter().find(|r| r.name == "antiga").expect("a adormecida");
+        assert_eq!((asleep.look, asleep.cpu_text.as_str(), asleep.memory_text.as_str()), (StateLook::Asleep, "—", "—"));
+        assert_eq!(table.rows.iter().find(|r| r.name == "cx-revisao").map(|r| r.age_text.as_str()), Some("—"), "sem spec, sem idade");
 
         let Some(Block::Host(host)) = blocks.iter().find(|b| matches!(b, Block::Host(_))) else { panic!() };
         assert_eq!(host.meters.len(), 4);
@@ -748,12 +981,129 @@ mod tests {
         assert!(slow.watchdog.is_some());
     }
 
+    fn names(rows: &[&SessionRow]) -> Vec<String> { rows.iter().map(|r| r.name.clone()).collect() }
+
+    fn table() -> SessionTable {
+        let blocks = view_model_in(&fixture(), &brt());
+        blocks.into_iter().find_map(|b| match b { Block::SessionTable(t) => Some(t), _ => None }).expect("a tabela")
+    }
+
     #[test]
-    fn spark_point_ago_counts_from_the_snapshot() {
-        let now = parse("2026-11-17T14:00:00Z").unwrap();
-        let point = |ts: &str| Point { ts: ts.to_owned(), v: 1. };
-        let points = spark(&[point("2026-11-17T13:57:00Z"), point("2026-11-17T14:00:00Z")], now, 1., |v| v.to_string());
-        assert_eq!(points[0].ago, tr("ago_min").replace("{n}", "3"));
-        assert_eq!(points[1].ago, tr("ago_now"));
+    fn bands_fill_the_rings_by_share_of_the_machine() {
+        crate::i18n::english_in_this_thread(false);
+        let blocks = view_model_in(&fixture(), &brt());
+        let Some(Block::Pc(Pc { now: Some(now), chips, .. })) = blocks.iter().find(|b| matches!(b, Block::Pc(_))) else { panic!("sem o PC") };
+        // 1 GB, 3,4 GB e 18,3 GB de 33,3 GB; CPU já em porcentagem da máquina.
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.001);
+        assert!(close(now.mem, [0.0304, 0.1024, 0.5511]), "{:?}", now.mem);
+        assert!(close(now.cpu, [0.009, 0.008, 0.217]), "{:?}", now.cpu);
+        assert_eq!(now.used, "68 %");
+        let memory: Vec<&str> = now.rows.iter().map(|r| r.memory.as_str()).collect();
+        assert_eq!(memory, ["966 MB", "3,2 GB", "17,1 GB"]);
+        assert_eq!(now.rows[2].cpu, "21,7 %");
+        assert_eq!((now.free_memory.as_str(), now.free_cpu.as_str()), ("9,8 GB", "76,6 %"));
+        assert_eq!(chips[0], tr_shared("status_pop_soft", &[("count", "3")]), "dois avisos e a queda já passada");
+        assert_eq!(chips[1], "0.1.0.10824");
+    }
+
+    #[test]
+    fn rss_past_the_total_is_scaled_into_one_turn() {
+        let shares = fit([0.6, 0.6, 0.3]);
+        assert!((shares.iter().sum::<f32>() - 1.).abs() < 1e-5);
+        assert!((shares[0] - 0.4).abs() < 1e-5 && (shares[2] - 0.2).abs() < 1e-5);
+        assert_eq!(fit([0.1, -0.2, 0.3]), [0.1, 0., 0.3]);
+    }
+
+    #[test]
+    fn sessions_by_kind_and_the_ring_values() {
+        let blocks = view_model_in(&fixture(), &brt());
+        let Some(Block::SessionsKind(kind)) = blocks.iter().find(|b| matches!(b, Block::SessionsKind(_))) else { panic!() };
+        assert_eq!((kind.total, kind.terminal, kind.headless, kind.asleep), (4, 2, 1, 1));
+        let values = ring_values(&blocks);
+        assert_eq!(values.len(), 9);
+        assert_eq!(&values[6..], &[0.5, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn table_sorts_by_the_chosen_column_and_filters_by_kind() {
+        crate::i18n::english_in_this_thread(false);
+        let table = table();
+        let rows = &table.rows;
+        assert_eq!(names(&table_rows(rows, Column::default(), Filter::default())), ["hangar-status", "cx-revisao", "pi-notas", "antiga"],
+            "CPU do maior para o menor, empate na ordem da lista, sem leitura no fim");
+        assert_eq!(names(&table_rows(rows, Column::Memory, Filter::All)), ["hangar-status", "cx-revisao", "pi-notas", "antiga"]);
+        assert_eq!(names(&table_rows(rows, Column::Age, Filter::All)), ["antiga", "pi-notas", "hangar-status", "cx-revisao"]);
+        assert_eq!(names(&table_rows(rows, Column::Name, Filter::All)), ["antiga", "cx-revisao", "hangar-status", "pi-notas"]);
+        assert_eq!(names(&table_rows(rows, Column::Cpu, Filter::Headless)), ["cx-revisao", "antiga"]);
+        assert_eq!(names(&table_rows(rows, Column::Cpu, Filter::Terminal)), ["hangar-status", "pi-notas"]);
+    }
+
+    #[test]
+    fn a_heavy_session_is_hot() {
+        let now = parse("2026-11-17T14:23:05Z").unwrap();
+        let session = |cpu: f64, rss: u64| SessionUse { name: "s".into(), provider: "claude".into(), headless: false, asleep: false,
+            state: "working".into(), rss_bytes: Some(rss), cpu_pct: Some(cpu), created_at: None, cpu_series: vec![] };
+        assert!(!session_row(&session(50., 1 << 30), now).hot, "no limite ainda não");
+        assert!(session_row(&session(50.1, 1 << 20), now).hot);
+        assert!(session_row(&session(1., (1 << 30) + 1), now).hot);
+    }
+
+    #[test]
+    fn hangar_parts_come_from_the_bands_or_from_the_old_server_block() {
+        crate::i18n::english_in_this_thread(false);
+        let blocks = view_model_in(&fixture(), &brt());
+        let Some(Block::HangarParts(parts)) = blocks.iter().find(|b| matches!(b, Block::HangarParts(_))) else { panic!() };
+        let keys: Vec<&str> = parts.parts.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["server", "app", "cano", "tmux", "helpers"]);
+        assert_eq!(parts.parts[0].cpu, tr_shared("status_part_cpu", &[("value", "3,1 %")]));
+        assert_eq!(parts.hint.as_deref(), Some("966 MB · 0,9 %"));
+        // Servidor antigo: sem `pc`, só o processo do servidor com a curva dele.
+        let mut old = fixture();
+        old.pc = None;
+        old.sessions.as_mut().expect("sessões").items = None;
+        let blocks = view_model_in(&old, &brt());
+        assert_eq!(kinds(&blocks), ["health", "pc", "parts", "machines", "slow", "host", "outside"]);
+        let Some(Block::HangarParts(parts)) = blocks.iter().find(|b| matches!(b, Block::HangarParts(_))) else { panic!() };
+        assert_eq!(parts.parts.len(), 1);
+        assert_eq!(parts.parts[0].series.len(), 60);
+        let Some(Block::Pc(pc)) = blocks.iter().find(|b| matches!(b, Block::Pc(_))) else { panic!() };
+        assert!(pc.now.is_none() && pc.days.is_some(), "os 7 dias continuam sem as faixas");
+    }
+
+    #[test]
+    fn memory_groups_split_each_band() {
+        crate::i18n::english_in_this_thread(false);
+        let blocks = view_model_in(&fixture(), &brt());
+        let Some(Block::Memory(memory)) = blocks.iter().find(|b| matches!(b, Block::Memory(_))) else { panic!() };
+        let bands: Vec<Band> = memory.groups.iter().map(|g| g.band).collect();
+        assert_eq!(bands, BANDS);
+        assert_eq!(memory.groups[0].weight, 0.2, "a faixa pequena tem largura mínima");
+        let labels = |i: usize| memory.groups[i].cells.iter().map(|c| c.label.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(1), ["hangar-status · Claude", "cx-revisao · Codex", "pi-notas · Pi"]);
+        assert_eq!(labels(2), ["chrome".to_owned(), "code".into(), "slack".into(), tr_shared("status_memory_others", &[])]);
+        assert_eq!(memory.groups[2].cells[3].weight, (18_342_530_253u64 - 9_395_240_960) as f32);
+        assert_eq!(memory.groups[0].cells[0].label, tr_shared("status_part_server", &[]), "a maior parte primeiro");
+    }
+
+    #[test]
+    fn light_snapshot_has_no_history_to_draw() {
+        let mut snapshot = fixture();
+        let pc = snapshot.pc.as_mut().expect("faixas");
+        pc.cpu_history.clear();
+        for part in &mut pc.hangar_parts { part.cpu_series.clear(); }
+        let blocks = view_model_in(&snapshot, &brt());
+        let Some(Block::CpuLive(cpu)) = blocks.iter().find(|b| matches!(b, Block::CpuLive(_))) else { panic!() };
+        assert!(cpu.window(true).is_empty() && cpu.label.is_none());
+        let Some(Block::HangarParts(parts)) = blocks.iter().find(|b| matches!(b, Block::HangarParts(_))) else { panic!() };
+        assert!(parts.parts.iter().all(|p| p.series.is_empty()));
+    }
+
+    #[test]
+    fn five_minutes_are_the_last_twenty_points() {
+        let points = (0..30).map(|i| BandSample { hangar: f64::from(i), agents: 0., rest: 0., ago: String::new() }).collect();
+        let cpu = CpuLive { points, label: None };
+        assert_eq!(cpu.window(false).len(), FIVE_MIN_POINTS);
+        assert_eq!(cpu.window(false)[0].hangar, 10.);
+        assert_eq!(cpu.window(true).len(), 30);
     }
 }

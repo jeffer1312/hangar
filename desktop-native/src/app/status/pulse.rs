@@ -1,0 +1,260 @@
+//! O ícone vivo da marca do Hangar e o popover de saúde, a partir do último retrato do Status: as três faixas (Hangar,
+//! Agentes e o resto do PC) nos dois anéis, o brilho e o número de problemas sérios. Montado no desenho, que só acontece
+//! com dado novo; o desenho fica em `pulse_view.rs`.
+use hangar_api::status::{Attention, HostBlock, MachineState, PcBlock, Severity, StatusSnapshot};
+
+use crate::i18n::tr;
+use super::model::fill;
+use super::super::costs::dec;
+
+/// Memória usada ou CPU da máquina a partir daqui acendem o brilho amarelo (`HEALTH_WARN_PCT` do core).
+pub(crate) const WARN_PCT: f64 = 85.;
+
+const GIB: f64 = (1u64 << 30) as f64;
+const MIB: f64 = (1u64 << 20) as f64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Glow { Ok, Warn, Bad }
+
+/// A mesma regra do `healthOf` do core, presa aos mesmos casos (`statusHealth.fixtures.json`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Health { pub bad: usize, pub warn: usize, pub glow: Glow }
+
+/// Problema sério que acontece agora. A queda do servidor que já passou (`exits_crash`) é aviso, nunca o número.
+pub(crate) fn is_current(item: &Attention) -> bool { item.severity == Severity::Bad && item.code != "exits_crash" }
+
+fn memory_pct(host: &HostBlock) -> Option<f64> {
+    (host.mem_total > 0).then(|| host.mem_total.saturating_sub(host.mem_available) as f64 * 100. / host.mem_total as f64)
+}
+
+pub(crate) fn health(snapshot: &StatusSnapshot) -> Health {
+    let bad = snapshot.attention.iter().filter(|item| is_current(item)).count();
+    let warn = snapshot.attention.len() - bad;
+    let host = snapshot.host.as_ref();
+    let hot = host.and_then(memory_pct).is_some_and(|pct| pct >= WARN_PCT) || host.and_then(|h| h.cpu_pct).is_some_and(|pct| pct >= WARN_PCT);
+    Health { bad, warn, glow: if bad > 0 { Glow::Bad } else if hot { Glow::Warn } else { Glow::Ok } }
+}
+
+/// Fração de cada faixa (Hangar, Agentes, Resto) no anel, de 0 a 1, na ordem em que enchem.
+pub(crate) type Bands = [f32; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Badge { None, Count(usize), Down }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Icon { pub memory: Bands, pub cpu: Bands, pub glow: Glow, pub badge: Badge }
+
+/// O RSS somado conta memória compartilhada: a soma das faixas passaria do anel, então cada uma ocupa no máximo o que sobra.
+fn clamp_bands(raw: [f64; 3]) -> Bands {
+    let mut left = 1.;
+    raw.map(|value| {
+        let share = if value.is_finite() { value.clamp(0., left) } else { 0. };
+        left -= share;
+        share as f32
+    })
+}
+
+fn memory_bands(pc: &PcBlock, host: &HostBlock) -> Bands {
+    let total = host.mem_total.max(1) as f64;
+    clamp_bands([pc.hangar, pc.agents, pc.rest].map(|share| share.rss_bytes as f64 / total))
+}
+
+/// CPU das faixas já vem em porcentagem da máquina.
+fn cpu_bands(pc: &PcBlock) -> Bands { clamp_bands([pc.hangar, pc.agents, pc.rest].map(|share| share.cpu_pct.unwrap_or(0.) / 100.)) }
+
+/// O ícone. Servidor fora do ar: anéis vazios e o "!", com o brilho vermelho; sem retrato, só a marca.
+pub(crate) fn icon(snapshot: Option<&StatusSnapshot>, down: bool) -> Icon {
+    const EMPTY: Bands = [0.; 3];
+    if down { return Icon { memory: EMPTY, cpu: EMPTY, glow: Glow::Bad, badge: Badge::Down }; }
+    let Some(snapshot) = snapshot else { return Icon { memory: EMPTY, cpu: EMPTY, glow: Glow::Ok, badge: Badge::None } };
+    let health = health(snapshot);
+    let (memory, cpu) = match (&snapshot.pc, &snapshot.host) {
+        (Some(pc), Some(host)) => (memory_bands(pc, host), cpu_bands(pc)),
+        (Some(pc), None) => (EMPTY, cpu_bands(pc)),
+        _ => (EMPTY, EMPTY),
+    };
+    Icon { memory, cpu, glow: health.glow, badge: if health.bad > 0 { Badge::Count(health.bad) } else { Badge::None } }
+}
+
+/// Bloco "Memória do PC" ou "CPU do PC" do popover: valor grande, nota, total à direita, barra e legenda das faixas.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Tile { pub value: String, pub note: String, pub total: String, pub bands: Bands, pub legend: [String; 3] }
+
+/// Uma das sessões que mais gastam; CPU em porcentagem de um núcleo.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Top { pub name: String, pub provider: String, pub cpu: f64, pub text: String, pub series: Vec<f64> }
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Pill { pub label: String, pub this: bool, pub state: MachineState, pub latency: Option<String> }
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Panel { pub health: Health, pub sessions: Option<u32>, pub memory: Option<Tile>, pub cpu: Option<Tile>, pub top: Vec<Top>,
+    pub machines: Vec<Pill> }
+
+pub(crate) fn size(bytes: f64) -> String {
+    if bytes >= GIB { format!("{} GB", dec(bytes / GIB, 1)) } else { format!("{} MB", dec(bytes / MIB, 0)) }
+}
+
+pub(crate) fn pct(value: f64) -> String { format!("{} %", dec(value, if value < 10. { 1 } else { 0 })) }
+
+pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
+    let (pc, host) = (snapshot.pc.as_ref(), snapshot.host.as_ref());
+    let memory = pc.zip(host).map(|(pc, host)| {
+        let used = host.mem_total.saturating_sub(host.mem_available) as f64;
+        Tile {
+            value: size(used),
+            note: fill(tr("status_pulse_memory_used"), &[("pct", &dec(memory_pct(host).unwrap_or(0.), 0))]),
+            total: fill(tr("status_pulse_of"), &[("size", &size(host.mem_total as f64))]),
+            bands: memory_bands(pc, host),
+            legend: [pc.hangar, pc.agents, pc.rest].map(|share| size(share.rss_bytes as f64)),
+        }
+    });
+    let cpu = pc.map(|pc| {
+        let shares = [pc.hangar, pc.agents, pc.rest];
+        let used = host.and_then(|h| h.cpu_pct).or_else(|| shares.iter().map(|s| s.cpu_pct).sum::<Option<f64>>());
+        Tile {
+            value: used.map_or_else(|| "—".to_owned(), pct),
+            note: tr("status_pulse_cpu_now"),
+            total: host.map(|h| fill(tr("status_pulse_cores"), &[("n", &h.cpus.to_string())])).unwrap_or_default(),
+            bands: cpu_bands(pc),
+            legend: shares.map(|share| share.cpu_pct.map_or_else(|| "—".to_owned(), pct)),
+        }
+    });
+    Panel {
+        health: health(snapshot),
+        sessions: snapshot.sessions.as_ref().map(|s| s.open),
+        memory,
+        cpu,
+        top: top_sessions(snapshot),
+        machines: snapshot.machines.iter().flatten().map(|m| Pill {
+            label: m.label.clone(),
+            this: m.this_machine,
+            state: m.state,
+            latency: m.latency_ms.filter(|_| m.state == MachineState::Ok).map(|ms| format!("{ms} ms")),
+        }).collect(),
+    }
+}
+
+/// As três que mais gastam CPU agora; dormindo e sem leitura ficam fora.
+fn top_sessions(snapshot: &StatusSnapshot) -> Vec<Top> {
+    let mut items: Vec<_> = snapshot.sessions.iter().flat_map(|s| s.items.iter().flatten())
+        .filter(|item| !item.asleep).filter_map(|item| item.cpu_pct.map(|cpu| (item, cpu))).collect();
+    items.sort_by(|a, b| b.1.total_cmp(&a.1));
+    items.into_iter().take(3).map(|(item, cpu)| Top {
+        name: item.name.clone(), provider: item.provider.clone(), cpu, text: pct(cpu), series: item.cpu_series.clone(),
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use hangar_api::status::{AttentionTarget, Machine, SessionUse, SessionsBlock, Share};
+
+    use super::*;
+
+    fn base() -> StatusSnapshot {
+        serde_json::from_str(include_str!("../../../../crates/hangar-api/tests/fixtures/status.json")).expect("fixture")
+    }
+
+    #[test]
+    fn health_follows_the_shared_cases_of_the_core() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../../packages/core/src/statusHealth.fixtures.json")).expect("casos");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().unwrap_or_default().to_owned();
+            let snapshot: StatusSnapshot = serde_json::from_value(case["snapshot"].clone()).expect(&name);
+            let glow = match case["expected"]["glow"].as_str() { Some("bad") => Glow::Bad, Some("warn") => Glow::Warn, _ => Glow::Ok };
+            let expected = Health {
+                bad: case["expected"]["bad"].as_u64().unwrap_or(99) as usize,
+                warn: case["expected"]["warn"].as_u64().unwrap_or(99) as usize,
+                glow,
+            };
+            assert_eq!(health(&snapshot), expected, "{name}");
+        }
+    }
+
+    fn close(a: Bands, b: Bands) -> bool { a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6) }
+
+    fn with_pc(mem_total: u64, rss: [u64; 3], cpu: [Option<f64>; 3]) -> StatusSnapshot {
+        let mut snapshot = base();
+        let host = snapshot.host.as_mut().expect("host na fixture");
+        (host.mem_total, host.mem_available, host.cpu_pct) = (mem_total, mem_total / 2, Some(30.));
+        let share = |n: usize| Share { rss_bytes: rss[n], cpu_pct: cpu[n] };
+        snapshot.pc = Some(PcBlock { hangar: share(0), agents: share(1), rest: share(2), hangar_parts: Vec::new(), rest_top: Vec::new(),
+            cpu_history: Vec::new() });
+        snapshot.attention.clear();
+        snapshot
+    }
+
+    #[test]
+    fn rings_fill_by_band_over_the_machine() {
+        let icon = icon(Some(&with_pc(1000, [100, 250, 150], [Some(2.), Some(20.), Some(8.)])), false);
+        assert!(close(icon.memory, [0.1, 0.25, 0.15]), "{:?}", icon.memory);
+        assert!(close(icon.cpu, [0.02, 0.2, 0.08]), "{:?}", icon.cpu);
+        assert_eq!((icon.glow, icon.badge), (Glow::Ok, Badge::None));
+    }
+
+    #[test]
+    fn bands_never_pass_the_full_ring_and_missing_cpu_is_empty() {
+        let icon = icon(Some(&with_pc(1000, [600, 600, 600], [None, Some(90.), Some(50.)])), false);
+        assert!(close(icon.memory, [0.6, 0.4, 0.]), "{:?}", icon.memory);
+        assert!(close(icon.cpu, [0., 0.9, 0.1]), "{:?}", icon.cpu);
+    }
+
+    #[test]
+    fn server_down_empties_the_rings_and_shows_the_mark() {
+        let snapshot = with_pc(1000, [100, 250, 150], [Some(2.), Some(20.), Some(8.)]);
+        let icon = icon(Some(&snapshot), true);
+        assert_eq!((icon.memory, icon.cpu, icon.glow, icon.badge), ([0.; 3], [0.; 3], Glow::Bad, Badge::Down));
+        assert_eq!(super::icon(None, false).badge, Badge::None);
+    }
+
+    #[test]
+    fn the_badge_counts_only_serious_problems_happening_now() {
+        let mut snapshot = with_pc(1000, [0; 3], [None; 3]);
+        let item = |severity, code: &str| Attention { severity, code: code.to_owned(), target: AttentionTarget::Host, args: Vec::new() };
+        snapshot.attention = vec![item(Severity::Bad, "exits_crash"), item(Severity::Warn, "disk_full")];
+        assert_eq!(icon(Some(&snapshot), false).badge, Badge::None, "queda passada e aviso leve não acendem o número");
+        snapshot.attention.push(item(Severity::Bad, "host_memory_full"));
+        snapshot.attention.push(item(Severity::Bad, "machine_down"));
+        let icon = icon(Some(&snapshot), false);
+        assert_eq!((icon.badge, icon.glow), (Badge::Count(2), Glow::Bad));
+    }
+
+    fn session(name: &str, cpu: Option<f64>, asleep: bool) -> SessionUse {
+        SessionUse { name: name.to_owned(), provider: "claude".to_owned(), headless: false, asleep, state: "idle".to_owned(),
+            rss_bytes: None, cpu_pct: cpu, created_at: None, cpu_series: vec![1., 2.] }
+    }
+
+    #[test]
+    fn top_sessions_are_the_three_that_spend_more_cpu() {
+        let mut snapshot = base();
+        snapshot.sessions = Some(SessionsBlock { open: 5, by_provider: Vec::new(), by_process: Vec::new(), dead: Vec::new(), asleep: 1,
+            queued: 0, oldest_queued_secs: None, items: Some(vec![session("a", Some(1.), false), session("b", Some(62.), false),
+            session("c", None, false), session("d", Some(9.), false), session("e", Some(18.), false), session("z", Some(99.), true)]) });
+        let top: Vec<_> = panel(&snapshot).top.into_iter().map(|t| t.name).collect();
+        assert_eq!(top, ["b", "e", "d"]);
+        // Servidor antigo, sem `items`: a lista some.
+        snapshot.sessions.as_mut().unwrap().items = None;
+        assert!(panel(&snapshot).top.is_empty());
+    }
+
+    #[test]
+    fn tiles_need_the_bands_and_machines_keep_their_order() {
+        let mut snapshot = base();
+        snapshot.pc = None;
+        let panel_old = panel(&snapshot);
+        assert!(panel_old.memory.is_none() && panel_old.cpu.is_none(), "servidor antigo: sem blocos das faixas");
+        let mut snapshot = with_pc(1000, [100, 250, 150], [Some(2.), Some(20.), Some(8.)]);
+        let machine = |id: &str, state, latency| Machine { id: id.to_owned(), label: id.to_owned(), this_machine: false, state, down_since: None,
+            latency_ms: latency, server_version: None, outdated: false, lan: false, app: None };
+        snapshot.machines = Some(vec![machine("pc", MachineState::Ok, Some(0)), machine("mac", MachineState::Down, Some(40))]);
+        let panel = panel(&snapshot);
+        assert!(panel.memory.as_ref().is_some_and(|t| close(t.bands, [0.1, 0.25, 0.15])));
+        assert!(panel.cpu.as_ref().is_some_and(|t| close(t.bands, [0.02, 0.2, 0.08])));
+        let pills: Vec<_> = panel.machines.iter().map(|p| (p.label.as_str(), p.state, p.latency.as_deref())).collect();
+        assert_eq!(pills, [("pc", MachineState::Ok, Some("0 ms")), ("mac", MachineState::Down, None)], "fora do ar não mostra latência");
+    }
+}
