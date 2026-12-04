@@ -22,7 +22,7 @@ fn sample(days: f64, pct: f64, now: f64) -> Value {
     let k = pct / 70.;
     let history: Vec<[f64; 2]> = (1..).map(|i| i as f64 * 0.25).take_while(|d| *d < days).map(|d| [start + d * 86400., pct * d / days]).collect();
     json!({"id": "news", "label": "", "provedor": "claude", "pct": pct, "inicio_ts": start, "reset_ts": start + 7. * 86400., "lido_ts": now,
-        "historico": history,
+        "history": history,
         "uso": {"input": 30e3 * k, "output": 12.9e6 * k, "cache_write": 123.7e6 * k, "cache_read": 3.1e9 * k,
             "cost_input": 1. / RATE * k, "cost_output": 1398. / RATE * k, "cost_cache_write": 4883. / RATE * k, "cost_cache_read": 3473. / RATE * k}})
 }

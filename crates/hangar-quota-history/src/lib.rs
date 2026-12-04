@@ -16,7 +16,7 @@ const SAME_WINDOW_SECS: f64 = 3600.0;
 type Doc = BTreeMap<String, Vec<[f64; 3]>>;
 
 pub fn path(quota_cache: &Path) -> PathBuf {
-    quota_cache.with_file_name("cotas-historico.json")
+    quota_cache.with_file_name("quota-history.json")
 }
 
 /// A janela de 7 dias da conta inteira numa linha de cota: `(pct, reset_ts)`. A janela por modelo fica de fora.
@@ -62,7 +62,7 @@ pub fn record(path: &Path, readings: &[(String, f64, f64, f64)], now: f64) -> io
     let (mut doc, broken) = match load(path) {
         Ok(doc) => (doc, None),
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            std::fs::rename(path, path.with_extension("json.bad"))?;
+            hangar_core::fs::replace(path, &path.with_extension("json.bad"))?;
             (Doc::new(), Some(error))
         }
         Err(error) => return Err(error),
@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn keeps_each_reading_once_and_drops_renewed_windows() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("cotas-historico.json");
+        let file = dir.path().join("quota-history.json");
         record(&file, &[("claude:/a".into(), 100.0, 10.0, 1000.0), ("claude:/b".into(), 100.0, 5.0, 150.0)], 120.0).unwrap();
         record(&file, &[("claude:/a".into(), 100.0, 10.0, 1000.0), ("claude:/a".into(), 200.0, 12.0, 1000.5)], 160.0).unwrap();
         let history = History::load(&file).unwrap();
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn two_folders_of_the_same_account_make_one_curve() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("cotas-historico.json");
+        let file = dir.path().join("quota-history.json");
         record(&file, &[("claude:/a".into(), 300.0, 30.0, 1000.0), ("claude:/b".into(), 100.0, 10.0, 1000.0), ("claude:/b".into(), 300.0, 30.0, 1000.0)], 0.0).unwrap();
         let ids = ["claude:/a".to_owned(), "claude:/b".to_owned()];
         assert_eq!(History::load(&file).unwrap().series(&ids, 1000.0), vec![(100.0, 10.0), (300.0, 30.0)]);
@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn an_unreadable_file_is_set_aside_and_the_history_starts_over() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("cotas-historico.json");
+        let file = dir.path().join("quota-history.json");
         std::fs::write(&file, b"{").unwrap();
         assert!(History::load(&file).is_err());
         assert!(record(&file, &[("x".into(), 1.0, 1.0, 9.0)], 0.0).is_err(), "o erro ainda vai para o log");

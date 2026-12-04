@@ -48,7 +48,7 @@ describe('limite semanal', () => {
   });
   it('curva começa em 0 no início da semana e termina no ponto atual', () => {
     const start = now - 2.5 * DAY;
-    expect(weekSeries(account({ historico: [[start + DAY, 30]] }), now)).toEqual({ sparse: true, points: [[start, 0], [now, 70]] });
-    expect(weekSeries(account({ historico: [[start + 2 * DAY, 50], [start + DAY, 30], [now + 10, 99]] }), now).points).toEqual([[start, 0], [start + DAY, 30], [start + 2 * DAY, 50], [now, 70]]);
+    expect(weekSeries(account({ history: [[start + DAY, 30]] }), now)).toEqual({ sparse: true, points: [[start, 0], [now, 70]] });
+    expect(weekSeries(account({ history: [[start + DAY, 30], [start + 2 * DAY, 50], [now + 10, 99]] }), now).points).toEqual([[start, 0], [start + DAY, 30], [start + 2 * DAY, 50], [now, 70]]);
   });
 });

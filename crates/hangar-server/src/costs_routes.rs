@@ -349,13 +349,14 @@ pub async fn week(
         let now = chrono::Utc::now().timestamp() as f64;
         let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home)).map_err(|_| FailureReason::Accounts)?;
         let asks: Vec<_> = windows.iter().map(|w| (w.identity.clone(), w.start())).collect();
+        let local = week_local(&worker, &asks)?;
+        if !matches!(local, WeekLocal::Ready(_)) { return Ok((windows, Vec::new(), local)); }
         // Sem histórico legível o gráfico fica só com a leitura atual; o resto do cartão continua certo.
-        let history = hangar_quota_history::History::load(&hangar_quota_history::path(&worker.accounts.quota_path()));
-        if history.is_err() {
-            worker.diag.report("rust.costs_week_history_unread", "costs_week", "quota_history_unread", "histórico da cota semanal ilegível");
-        }
-        let series: Vec<_> = windows.iter().map(|w| history.as_ref().map(|h| h.series(&w.rows, w.reset_ts)).unwrap_or_default()).collect();
-        week_local(&worker, &asks).map(|local| (windows, series, local))
+        let history = hangar_quota_history::History::load(&hangar_quota_history::path(&worker.accounts.quota_path()))
+            .inspect_err(|_| worker.diag.report("rust.costs_week_history_unread", "costs_week", "quota_history_unread", "histórico da cota semanal ilegível"))
+            .ok();
+        let series = windows.iter().map(|w| history.as_ref().map(|h| h.series(&w.rows, w.reset_ts)).unwrap_or_default()).collect();
+        Ok((windows, series, local))
     }).await.map_err(|_| FailureReason::WorkerJoin).and_then(|r| r);
     let (windows, series, mut spent) = match local {
         Ok((_, _, WeekLocal::Warming(read, total))) => return finish(&state, request, "costs_week", Ok(Prepared::Warming(read, total))).await,
@@ -390,10 +391,10 @@ pub async fn week(
         };
         machines.push(serde_json::json!({"id": id, "estado": status}));
     }
-    let contas: Vec<_> = windows.iter().zip(&spent).zip(series).map(|((w, (_, s)), historico)| {
+    let contas: Vec<_> = windows.iter().zip(&spent).zip(series).map(|((w, (_, s)), history)| {
         serde_json::json!({
             "id": w.identity, "label": w.label, "provedor": w.provider, "pct": w.pct, "reset_ts": w.reset_ts,
-            "inicio_ts": w.start(), "lido_ts": w.read_ts, "uso": s, "historico": historico,
+            "inicio_ts": w.start(), "lido_ts": w.read_ts, "uso": s, "history": history,
         })
     }).collect();
     let body = serde_json::json!({"contas": contas, "maquinas": machines, "usd_brl": state.fx.usd_brl()});

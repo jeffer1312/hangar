@@ -2332,11 +2332,13 @@ fn section_label(icon: IconName, text: String) -> Div {
 }
 
 /// O `card` com ícone ao lado do título.
-pub(crate) fn icon_card(icon: IconName, title: String, hint: Option<String>) -> Div {
-    card_plain().child(div().flex().flex_col().gap(px(3.))
+pub(crate) fn icon_card(icon: IconName, title: String, hint: Option<String>) -> Div { card_plain().child(card_head(icon, title, hint)) }
+
+fn card_head(icon: IconName, title: String, hint: Option<String>) -> Div {
+    div().flex().flex_col().gap(px(3.))
         .child(div().flex().items_center().gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
             .child(chrome::small_icon(icon, 16., theme::accent())).child(title))
-        .children(hint.map(|h| div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(h))))
+        .children(hint.map(|h| div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(h)))
 }
 
 /// Barra de 100% com uma fatia por valor positivo.

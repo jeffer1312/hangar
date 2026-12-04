@@ -72,9 +72,10 @@ export function weekPace(account: CostsWeekAccount, now: number): WeekPace {
 /** Pontos [ts, pct] da curva: o início da semana em 0, as leituras e o ponto atual. */
 export function weekSeries(account: CostsWeekAccount, now: number): { points: [number, number][]; sparse: boolean } {
   const current = account.lido_ts ?? now;
-  const history = account.historico ?? [];
+  const history = account.history ?? [];
   const sparse = history.length < 2;
-  const read = sparse ? [] : history.filter(([ts]) => ts >= account.inicio_ts && ts < current).sort((a, b) => a[0] - b[0]);
+  // O servidor manda o histórico em ordem.
+  const read = sparse ? [] : history.filter(([ts]) => ts >= account.inicio_ts && ts < current);
   const start: [number, number][] = read[0]?.[0] === account.inicio_ts ? [] : [[account.inicio_ts, 0]];
   return { points: [...start, ...read, [current, account.pct]], sparse };
 }

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{pricing::Pricing, report_costs::row_cost, rows::UsageRow};
 
-pub const WEEK_SECS: f64 = 7.0 * 86400.0;
+pub use hangar_quota_history::WEEK_SECS;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Spent {
@@ -106,10 +106,8 @@ pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> std::io::Res
             provider: row["provedor"].as_str().unwrap_or_default().to_owned(), pct, reset_ts, read_ts, identity: id, rows: vec![row_id.to_owned()] };
         match out.iter_mut().find(|w| w.identity == window.identity) {
             Some(seen) => {
-                let mut rows = std::mem::take(&mut seen.rows);
-                rows.push(row_id.to_owned());
-                if seen.read_ts.unwrap_or(0.0) < window.read_ts.unwrap_or(0.0) { *seen = window; }
-                seen.rows = rows;
+                if seen.read_ts.unwrap_or(0.0) < window.read_ts.unwrap_or(0.0) { *seen = Window { rows: std::mem::take(&mut seen.rows), ..window }; }
+                seen.rows.push(row_id.to_owned());
             }
             None => out.push(window),
         }

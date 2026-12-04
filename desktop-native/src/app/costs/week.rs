@@ -21,7 +21,7 @@ impl Hangar {
                 .child(Button::new("costs-week-retry").outline().small().label(web("config_server_tentar_de_novo"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_week(cx)))));
         }
-        let accounts = value["contas"].as_array().cloned().unwrap_or_default();
+        let accounts = value["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
         if accounts.is_empty() { return state(empty_state(web("custos_limite_vazio"))); }
         let (mut summed, mut left) = (0, Vec::new());
         for m in value["maquinas"].as_array().into_iter().flatten() {
@@ -39,7 +39,7 @@ impl Hangar {
         let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
         let now = chrono::Utc::now().timestamp() as f64;
         let list = div().flex().flex_col().gap(px(16.))
-            .children(accounts.iter().map(|a| week_account(a, now, rate, summed, &self.costs.week_open, Some(toggle.clone()), motion)))
+            .children(accounts.iter().map(|a| week_account(a, now, rate, summed, &self.costs.week_open, toggle.clone(), motion)))
             .when(!left.is_empty(), |el| el.child(hint_text(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))));
         popup::anchor(list, crate::tour::anchors::COSTS_WEEK)
     }
@@ -83,9 +83,8 @@ impl Week {
         let f = |v: &Value| v.as_f64().unwrap_or(0.);
         let (pct, start, reset) = (f(&a["pct"]), f(&a["inicio_ts"]), f(&a["reset_ts"]));
         let read = Some(f(&a["lido_ts"])).filter(|t| *t > 0.).unwrap_or(now);
-        let key = a["id"].as_str().map(str::to_owned)
-            .unwrap_or_else(|| format!("{}-{}", a["provedor"].as_str().unwrap_or_default(), a["label"].as_str().unwrap_or_default()));
-        let history = a["historico"].as_array().into_iter().flatten()
+        let key = a["id"].as_str().unwrap_or_default().to_owned();
+        let history = a["history"].as_array().into_iter().flatten()
             .filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect();
         let color = if pct >= 80. { theme::danger() } else if pct >= 50. { theme::warning() } else { theme::success() };
         Week { key, pct, start, reset, read, now, history, pace: pace(pct, start, read, now, reset), color }
@@ -181,15 +180,8 @@ fn icon_box(icon: IconName, color: Hsla) -> Div {
         .child(chrome::small_icon(icon, 18., color))
 }
 
-fn card_head(icon: IconName, title: String, sub: String) -> Div {
-    div().flex().flex_col().gap(px(3.))
-        .child(div().flex().items_center().gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
-            .child(chrome::small_icon(icon, 16., theme::accent())).child(title))
-        .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(sub))
-}
-
 /// Uma conta: o resumo da semana, para onde foi o uso e quanto vale a cota.
-pub(crate) fn week_account(a: &Value, now: f64, rate: Option<f64>, machines: usize, open: &HashSet<String>, toggle: Option<WeekToggle>,
+fn week_account(a: &Value, now: f64, rate: Option<f64>, machines: usize, open: &HashSet<String>, toggle: WeekToggle,
     motion: Option<u64>) -> Div {
     let w = Week::of(a, now);
     div().flex().flex_col().gap(px(16.))
@@ -229,10 +221,15 @@ fn overview(w: &Week, a: &Value, machines: usize, motion: Option<u64>) -> Div {
             .child(tile_text(web("custos_limite_acabou_titulo"), web("custos_limite_acabou"), Some(web("custos_limite_acabou_pe")), Some(theme::danger()))),
         None => tile().child(icon_box(IconName::Hourglass, theme::muted()))
             .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(web("custos_limite_ritmo_cedo"))),
-        Some(Pace { per_day, full: Some(full), .. }) => tile().bg(theme::danger().alpha(0.10)).border_1().border_color(theme::danger().alpha(0.35))
+        Some(Pace { per_day, full: Some(full), .. }) => {
+            // Dia e hora saem do mesmo horário arredondado: 23h40 de sábado vira "dom, ~0h", nunca "sáb, ~0h".
+            let rounded = (full / 3600.).round() * 3600.;
+            let full = if rounded >= w.reset { full } else { rounded };
+            tile().bg(theme::danger().alpha(0.10)).border_1().border_color(theme::danger().alpha(0.35))
             .child(icon_box(IconName::Hourglass, theme::danger()))
             .child(tile_text(web("custos_limite_acaba"), when(full, w.now),
-                Some(web_with("custos_limite_acaba_pe", &[("dia", day(full)), ("pct", dec(per_day, 0))])), Some(theme::danger()))),
+                Some(web_with("custos_limite_acaba_pe", &[("dia", day(full)), ("pct", dec(per_day, 0))])), Some(theme::danger())))
+        }
         Some(Pace { per_day, at_reset, .. }) => tile().child(icon_box(IconName::Hourglass, theme::accent()))
             .child(tile_text(web("custos_limite_chega"), percent(at_reset),
                 Some(web_with("custos_limite_chega_pe", &[("pct", dec(per_day, 0))])), None)),
@@ -251,10 +248,10 @@ fn chart(w: &Week, motion: Option<u64>) -> Div {
     let (start, reset, read, pct, color) = (w.start, w.reset.max(w.start + 1.), w.read, w.pct, w.color);
     let fx = move |ts: f64| ((ts - start) / (reset - start)).clamp(0., 1.) as f32;
     let fy = move |p: f64, h: f32| h - (p.clamp(0., 100.) / 100.) as f32 * (h - TOP);
+    // O servidor manda o histórico em ordem.
     let mut series: Vec<(f64, f64)> = w.history.iter().copied().filter(|p| p.0 >= start && p.0 < read).collect();
-    series.sort_by(|a, b| a.0.total_cmp(&b.0));
     // Sem leituras ao longo da semana, a reta da renovação até agora: a curva real chega com o histórico.
-    let few = series.len() < 2;
+    let few = w.history.len() < 2;
     if few { series.clear(); }
     // Na renovação a cota está zerada: a curva sempre parte do 0.
     if series.first().is_none_or(|p| p.0 > start) { series.insert(0, (start, 0.)); }
@@ -344,7 +341,7 @@ fn share_text(cost: f64, total: f64) -> String {
 
 fn breakdown(w: &Week, u: &Value, rate: Option<f64>) -> Div {
     let list = parts(u);
-    let title = card_head(IconName::Layers, web("custos_limite_onde_titulo"), web_with("custos_limite_onde_pe", &[("inicio", day_time(w.start))]));
+    let title = card_head(IconName::Layers, web("custos_limite_onde_titulo"), Some(web_with("custos_limite_onde_pe", &[("inicio", day_time(w.start))])));
     if list.is_empty() { return card_plain().child(title).child(hint_text(web("custos_limite_sem_uso"))); }
     let total: f64 = list.iter().map(|p| p.cost).sum();
     let share = |cost: f64| if total > 0. { (cost / total) as f32 } else { 0. };
@@ -391,15 +388,16 @@ fn breakdown(w: &Week, u: &Value, rate: Option<f64>) -> Div {
 
 /// Quanto vale 1%, o que sobra e a semana inteira, pelo uso já feito; sem uso registrado não há o que dividir. Sem
 /// `details` (a miniatura), ficam fora os detalhes recolhíveis.
-fn worth(w: &Week, u: &Value, rate: Option<f64>, details: Option<(&HashSet<String>, Option<WeekToggle>)>) -> Option<Div> {
+fn worth(w: &Week, u: &Value, rate: Option<f64>, details: Option<(&HashSet<String>, WeekToggle)>) -> Option<Div> {
     let list = parts(u);
     if list.is_empty() { return None; }
-    let card = card_plain().child(card_head(IconName::Coins, web("custos_limite_vale_titulo"), web("custos_limite_vale_pe")));
+    let card = icon_card(IconName::Coins, web("custos_limite_vale_titulo"), Some(web("custos_limite_vale_pe")));
     let disclosure = |what: &str, label: String| details.as_ref().map(|(open, toggle)| {
         let key = format!("{}-{what}", w.key);
         let is_open = open.contains(&key);
         let d = Disclosure::new(SharedString::from(format!("week-{key}")), is_open, label, false);
-        (is_open, match toggle.clone() { Some(t) => d.on_change(move |o, cx| t(key.clone(), o, cx)), None => d })
+        let toggle = toggle.clone();
+        (is_open, d.on_change(move |o, cx| toggle(key.clone(), o, cx)))
     });
     let how = disclosure("how", web("custos_limite_como_titulo")).map(|(open, toggle)| div().flex().flex_col().items_start().gap(px(6.)).child(toggle)
         .when(open, |el| el.child(hint_text(web_with("custos_limite_como", &[("pct", dec(w.pct, 0))])))));

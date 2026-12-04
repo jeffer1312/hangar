@@ -270,7 +270,6 @@ export function WeekWorth({ account, cash, now }: { account: CostsWeekAccount; c
   const { pct } = account;
   const { total, rows } = spendRows(account.uso);
   const pace = weekPace(account, now);
-  if (rows.length === 0) return null;
   const one = total / pct;
   const free = Math.max(0, 100 - pct);
   const perPoint = pace.rate === null ? null : DAY / pace.rate;
