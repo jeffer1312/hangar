@@ -53,7 +53,7 @@ export function WeekAccount({ account, money, now }: { account: CostsWeekAccount
       </View>
       <Text style={{ color: c.text, fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] }}>{`${number(pct)}%`}</Text>
     </View>
-    <View style={{ height: 8, borderRadius: 4, backgroundColor: c.borderStrong, overflow: 'hidden' }}>
+    <View style={{ height: 8, borderRadius: theme.base.radius.xs, backgroundColor: c.borderStrong, overflow: 'hidden' }}>
       <View style={{ height: 8, width: `${Math.min(100, Math.max(1, pct))}%`, backgroundColor: tone }} />
     </View>
     {pct < 5 ? <Copy muted>{m.custos_limite_pouco()}</Copy> : u.input + u.output + u.cache_write + u.cache_read === 0 ? <Copy muted>{m.custos_limite_sem_uso()}</Copy> : <>
@@ -62,7 +62,7 @@ export function WeekAccount({ account, money, now }: { account: CostsWeekAccount
         {[m.custos_limite_col_usado(), m.custos_limite_col_1(), m.custos_limite_col_100()].map((title) => <Text key={title} style={{ flex: 1, textAlign: 'right', color: c.muted, fontSize: theme.base.text.xs }}>{title}</Text>)}
       </View>
       {rows.map((row) => line(row.label, <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}>
-        <View style={{ width: 9, height: 9, borderRadius: 2, backgroundColor: row.color }} /><Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{row.label}</Text>
+        <View style={{ width: 9, height: 9, borderRadius: theme.base.radius.xs, backgroundColor: row.color }} /><Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{row.label}</Text>
       </View>, row.tokens, row.cost))}
       {line('total', <Text style={{ color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{m.custos_limite_total()}</Text>, null, total)}
       {(u.unpriced ?? 0) > 0 && <Copy muted>{m.custos_limite_sem_preco()}</Copy>}
