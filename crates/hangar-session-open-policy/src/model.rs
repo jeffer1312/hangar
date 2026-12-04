@@ -337,6 +337,9 @@ pub struct WorktreeSpec {
     /// recém-buscado, nunca de uma branch velha daqui nem de pasta com trabalho daqui.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fresh: bool,
+    /// A pasta de onde a worktree saiu: com a worktree apagada, a sessão volta a subir nela.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 /// A sessão decidida: nada fica implícito. Ausente em `model`, `effort` e `service_tier` quer dizer

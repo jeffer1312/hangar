@@ -302,8 +302,8 @@ const PARK_AFTER_IDLE_COMPACT:Duration = Duration::from_secs(60);
 
 /// A conta e a pasta do Claude sem terminal que vai subir, como o sidecar as grava.
 /// Aqui não há resposta que leve os avisos à tela, como na reabertura: ficam no log.
-async fn reconcile_sidecar_account(policy:&PolicyClient,metadata:&Value) -> Result<(),RuntimeError> {
-    let warnings=super::claude_reopen::reconcile_account(&policy.codex_environment(),metadata["config_dir"].as_str(),metadata["cwd"].as_str().unwrap_or_default()).await?;
+async fn reconcile_sidecar_account(policy:&PolicyClient,metadata:&Value,cwd:&std::path::Path) -> Result<(),RuntimeError> {
+    let warnings=super::claude_reopen::reconcile_account(&policy.codex_environment(),metadata["config_dir"].as_str(),&cwd.to_string_lossy()).await?;
     for warning in warnings {tracing::warn!(code="account_reconcile_warning",%warning,"conta: a reconciliação antes de subir deixou aviso");}
     Ok(())
 }
@@ -313,12 +313,17 @@ async fn reconcile_sidecar_account(policy:&PolicyClient,metadata:&Value) -> Resu
 /// guardado): o Codex por `codex_launch`, o Claude pelo spec da sessão (`claude_launch`).
 pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path) -> Result<Option<process::Cano>,RuntimeError> {
     let recorded = target.binding.pid;
-    if recorded != 0 {
-        let key = target.key.clone();
-        let state = tokio::task::spawn_blocking(move||process::liveness(recorded,&key)).await.map_err(|_|failure("launch_job"))?;
-        if state == process::Liveness::Ours { return Ok(None); }
+    let (key,probe) = (target.key.clone(),target.metadata.clone());
+    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&probe)))
+        .await.map_err(|_|failure("launch_job"))?;
+    if state == Some(process::Liveness::Ours) {
+        // Processo de antes de reiniciar o servidor: o ator manda a pasta em uso, não a da worktree apagada.
+        if let Ok(cwd) = &cwd { use_cwd(target,cwd); }
+        return Ok(None);
     }
-    if target.provider == "claude" { reconcile_sidecar_account(policy,&target.metadata).await?; }
+    let cwd = cwd?;
+    use_cwd(target,&cwd);
+    if target.provider == "claude" { reconcile_sidecar_account(policy,&target.metadata,&cwd).await?; }
     let (base,dir,mut meta) = (policy.codex_environment(),sidecar_dir.to_owned(),target.metadata.clone());
     if let Value::Object(fields) = &mut meta { fields.insert("name".into(),json!(target.name)); fields.insert("key".into(),json!(target.key)); }
     let (claude,bridge,name,runtime) = (target.provider == "claude",policy.plugin_bridge(),target.name.clone(),tokio::runtime::Handle::current());
@@ -334,9 +339,8 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     if target.provider == "codex" {
         policy.prepare_codex(env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?).await?;
     }
-    let cwd = target.metadata["cwd"].as_str().filter(|cwd|!cwd.is_empty()).ok_or_else(||failure("launch_cwd"))?;
     let spec = process::LaunchSpec { provider:process::Provider::from_str(&target.provider).ok_or_else(||failure("runtime_provider"))?,
-        key:target.key.clone(),cwd:cwd.into(),program,env:env.into_iter().collect(),sidecar_dir:sidecar_dir.to_owned() };
+        key:target.key.clone(),cwd,program,env:env.into_iter().collect(),sidecar_dir:sidecar_dir.to_owned() };
     let cano = match spawn_unregistered(&spec,stamp).await {
         Ok(cano)=>cano,
         Err(error)=>{
@@ -357,6 +361,12 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     target.binding = CanoBinding { pid:cano.pid,escuta:cano.escuta.clone(),token:cano.token.clone(),versao:cano.versao };
     target.metadata["cano"] = value;
     Ok(Some(cano))
+}
+/// O Codex e o Antigravity mandam a pasta nos pedidos ao agente, e a conta extra liga a memória pela
+/// pasta: com a worktree apagada, vale a de origem em que o processo roda.
+fn use_cwd(target:&mut RuntimeTarget,cwd:&std::path::Path) {
+    let cwd = cwd.to_string_lossy();
+    if target.metadata["cwd"] != &*cwd { target.metadata["cwd"] = json!(cwd); }
 }
 /// Marca da configuração que o `claude -p` leu ao nascer: o botão Recarregar e a adoção da reserva
 /// pré-aquecida comparam com ela. Bloqueante.
@@ -2044,6 +2054,7 @@ impl RuntimeRegistry {
         let fresh = matches!(launched,Ok(Some(_)));
         // A vista gravada é do processo anterior: com ela o novo nunca recebe o `initialize`.
         if fresh { metadata["initialized"] = json!(false); metadata["ready"] = json!(false); }
+        metadata["cwd"] = target.metadata["cwd"].clone();
         let epoch_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs_f64()).unwrap_or(0.0);
         let revision = self.revisions.lock().await.entry(target.key.clone()).or_insert_with(||Arc::new(AtomicU64::new(0))).clone();
         let mut engine = RuntimeEngine::new(&target.provider,metadata,target.generation,ClockSample { monotonic_s:0.0,epoch_s })?
@@ -2953,20 +2964,21 @@ impl RuntimeRegistry {
             Arc::new(recipe)
         };
         let sidecar_dir=self.policy.claude_sidecar_dir()?;
-        reconcile_sidecar_account(&self.policy,&target.metadata).await?;
+        let probe=target.metadata.clone();
+        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
+        reconcile_sidecar_account(&self.policy,&target.metadata,&cwd).await?;
         // A vida nova sai do spec da sessão com a configuração de agora, nunca da receita do processo que
         // morre: a mesma conversa, o modo pedido e o modelo e o esforço que ela usava.
         let prepared={
             let (env,bridge,key,dir,name,runtime)=(self.policy.codex_environment(),self.policy.plugin_bridge(),key.to_owned(),sidecar_dir.clone(),name.to_owned(),tokio::runtime::Handle::current());
             let (sid,mode,model,effort)=(binding.conversation.clone(),selected.clone(),view["model"].clone(),view["effort"].clone());
-            let cwd=target.metadata["cwd"].as_str().filter(|cwd|!cwd.is_empty()).ok_or_else(||failure("launch_cwd"))?.to_owned();
             tokio::task::spawn_blocking(move||{
                 let sidecar=Value::Object(super::codex_sidecar::load(&super::codex_sidecar::path(&dir,&name)).ok_or_else(||failure("lifecycle_sidecar_read"))?);
                 let meta=super::claude_launch::relaunch_meta(sidecar,&sid,&mode,&model,&effort);
                 let launch=super::claude_launch::prepare(&env,bridge.as_ref(),&meta,&name,runtime)?;
                 let mut extra=serde_json::Map::new();
                 if let Ok(stamp)=super::local_policy::config_stamp(meta["config_dir"].as_str().filter(|dir|!dir.is_empty())) {extra.insert("config_marca".into(),json!(stamp));}
-                let spec=process::LaunchSpec {provider:process::Provider::Claude,key,cwd:cwd.into(),program:launch.program,env:launch.env.into_iter().collect(),sidecar_dir:dir};
+                let spec=process::LaunchSpec {provider:process::Provider::Claude,key,cwd,program:launch.program,env:launch.env.into_iter().collect(),sidecar_dir:dir};
                 process::prepare_launch(&spec,extra).map_err(|e|RuntimeError::new(e.code(),"não preparei o lançamento; origem conservada"))
             }).await.map_err(|_|failure("relaunch_recipe"))??
         };

@@ -172,7 +172,7 @@ impl RuntimeRegistry {
 
             if surface == Surface::Headless {
                 let created = crate::accounts::quotas::now();
-                let sidecar = json!({
+                let mut sidecar = json!({
                     "name": name,
                     "provider": "antigravity",
                     "headless": true,
@@ -186,6 +186,7 @@ impl RuntimeRegistry {
                     "jev": next.jev,
                     "created": created,
                 });
+                crate::session_open::open::worktree_origin(&next, &mut sidecar);
                 let dir = crate::runtime::antigravity_sidecar::dir(&env.home);
                 let owned = name.to_owned();
                 let meta_map = sidecar.as_object().cloned().unwrap_or_default();
