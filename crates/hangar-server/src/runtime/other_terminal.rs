@@ -750,17 +750,19 @@ impl OtherHandle {
                         let next=options.preview.as_ref().is_some_and(|preview|preview.interested(&target));
                         if interested && !next {if let Some(preview)=&options.preview {preview.forget(&target);}let mut value=live.borrow().as_deref().cloned().unwrap_or_default();value.preview.clear();value.preview_flags=None;live.send_replace(Some(Arc::new(value)));}
                         interested=next;
-                        let held = options
-                            .registry
-                            .as_ref()
-                            .and_then(std::sync::Weak::upgrade)
-                            .is_some_and(|registry| registry.queue_held(&target.name));
+                        let queue_held = || {
+                            options
+                                .registry
+                                .as_ref()
+                                .and_then(std::sync::Weak::upgrade)
+                                .is_some_and(|registry| registry.queue_held(&target.name))
+                        };
                         let mut observed = observer.read(&target, &io, interested).await;
                         if let Ok((_, ref read_frame)) = observed {
                             if target.provider == hangar_transcript::Provider::Antigravity
                                 && hangar_core::terminal_state::agy_feedback_survey(&read_frame.text)
                             {
-                                if !held && feedback_dismiss_attempts < AGY_FEEDBACK_DISMISS_LIMIT {
+                                if !queue_held() && feedback_dismiss_attempts < AGY_FEEDBACK_DISMISS_LIMIT {
                                     feedback_dismiss_attempts = feedback_dismiss_attempts.saturating_add(1);
                                     match drive::dismiss_agy_feedback(&target, &*io).await {
                                         Ok(Some(_)) => {
@@ -807,7 +809,7 @@ impl OtherHandle {
                             }
                         };
                         let frame=frames.borrow().clone();
-                        if !held
+                        if !queue_held()
                             && let Err(error) = dispatch::drain(
                                 &target,
                                 &queue,

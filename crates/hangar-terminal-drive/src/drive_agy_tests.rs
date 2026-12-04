@@ -556,29 +556,51 @@ fn agy_feedback_survey_matches_only_active_survey_and_never_false_positives() {
         "> 1. Good\n",
         "  2. Fine\n",
         "  3. Bad\n",
-        "↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+        "↑/↓ navigate · 1-3 select\n",
+        "· enter confirm · esc dismiss\n",
+    );
+    let step1_with_bg_task = concat!(
+        "● Resposta normal da sessão\n",
+        "────────────────────────────────────────────────────────────\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "> 1. Good\n",
+        "  2. Fine\n",
+        "  3. Bad\n",
+        "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
+        "────────────────────────────────────────────────────────────\n",
+        "  ● [08:01:33] npm run dev ... running\n",
+        "────────────────────────────────────────────────────────────\n",
+        "? for shortcuts   auto · Gemini 4 Neon · high · 1 task(s) · /tasks\n",
     );
     let step2 = concat!(
         "────────────────────────────────────────────────────────────\n",
         "What went wrong? Select a category to assist your report:\n",
-        "> 1. Repeated itself (e.g., stuck running the same tool over again)\n",
-        "  2. Got stuck (e.g., unable to recover from an error)\n",
+        "> 1. Repeated itself (e.g., stuck running the\n",
+        "     same tool over again)\n",
+        "  2. Got stuck (e.g., unable to recover from\n",
+        "     an error)\n",
         "  3. Other\n",
         "  ↑/↓ navigate · 1-3 select · enter confirm · esc dismiss\n",
     );
     let quoted_above_composer = format!("{step1}{}", screen("idle.txt"));
     let ask_q = "Question\n────────────────────\nQual banco?\n> 1. Postgres\n  2. Outro\n↑/↓ Navigate · Enter Select\n";
+    let ask_q_in_scrollback = format!("{ask_q}{}", screen("idle.txt"));
 
     assert!(hangar_core::terminal_state::agy_feedback_survey(step1));
     assert!(hangar_core::terminal_state::agy_feedback_survey(step1_wrapped));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(step1_with_bg_task));
     assert!(hangar_core::terminal_state::agy_feedback_survey(step2));
 
     // Nunca vira formulário ask_question; se o Escape falhar, cai no menu comum de fallback.
     assert!(hangar_core::terminal_state::agy_question(step1).is_none());
     assert!(hangar_core::terminal_state::agy_question(step2).is_none());
+    assert!(hangar_core::terminal_state::agy_question(&ask_q_in_scrollback).is_none());
     let fallback = hangar_core::terminal_state::agy_analyze(step1);
     assert_eq!(fallback.state, "awaiting_input");
     assert_eq!(fallback.options, Some(vec!["Good".into(), "Fine".into(), "Bad".into()]));
+    let fallback_step2 = hangar_core::terminal_state::agy_analyze(step2);
+    assert_eq!(fallback_step2.state, "awaiting_input");
+    assert_eq!(fallback_step2.options.as_ref().map(Vec::len), Some(3));
 
     // Nunca dispara em permissão, Termos, idle, ask_question nem citação no histórico acima do composer.
     assert!(!hangar_core::terminal_state::agy_feedback_survey(&screen("permission.txt")));
@@ -602,11 +624,17 @@ async fn agy_dismiss_feedback_sends_escape_only_when_fresh_frame_still_shows_sur
     let idle = screen("idle.txt");
     let agy = target();
 
-    // Pesquisa aberta no quadro fresco: envia um Escape e comprova fechamento.
-    let io_ok = Screens::texts(&[survey, &idle]);
+    // Pesquisa aberta no quadro fresco: envia um Escape, ignora captura vazia transitória e comprova fechamento.
+    let io_ok = Screens::texts(&[survey, "", &idle]);
     let dismissed = crate::drive::dismiss_agy_feedback(&agy, &io_ok).await.unwrap();
-    assert!(dismissed.is_some());
+    assert!(dismissed.as_ref().is_some_and(|f| !f.text.trim().is_empty()));
     assert_eq!(io_ok.keys(), ["Escape"]);
+
+    // Captura inicial vazia durante redesenho: não aperta tecla nem declara fechamento.
+    let io_empty = Screens::texts(&["   \n"]);
+    let empty_res = crate::drive::dismiss_agy_feedback(&agy, &io_empty).await.unwrap();
+    assert!(empty_res.is_none());
+    assert!(io_empty.keys().is_empty());
 
     // Pesquisa já fechou ou virou permissão antes do envio: não aperta nenhuma tecla.
     let perm = screen("permission.txt");

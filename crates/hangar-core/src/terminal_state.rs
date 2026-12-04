@@ -837,6 +837,60 @@ fn agy_is_nav_footer(line: &str) -> bool {
     line.to_ascii_lowercase().contains("↑/↓ navigate")
 }
 
+fn agy_has_composer_after(lines: &[&str], after: usize) -> bool {
+    lines[after..]
+        .iter()
+        .map(|l| trim(l))
+        .any(|l| l == ">" || l.starts_with("> "))
+}
+
+fn agy_is_bg_task_line(line: &str) -> bool {
+    let t = trim(line);
+    (t.starts_with("● [")
+        || t.starts_with("○ [")
+        || t.starts_with("◯ [")
+        || t.starts_with("✔ [")
+        || t.starts_with("✓ [")
+        || t.starts_with("✗ ["))
+        && t.contains(']')
+}
+
+/// Localiza o bloco de opções numeradas imediatamente acima de `end`, tolerando
+/// linhas de continuação indentadas quando uma opção longa quebra em pane estreito.
+fn agy_option_block(lines: &[&str], end: usize) -> (usize, Vec<String>) {
+    let mut start = end;
+    let mut items: Vec<String> = Vec::new();
+    let mut pending_cont: Vec<&str> = Vec::new();
+    while start > 0 {
+        let line = lines[start - 1];
+        if let Some(mut opt) = agy_option(line) {
+            for cont in pending_cont.iter().rev() {
+                opt.push(' ');
+                opt.push_str(trim(cont));
+            }
+            pending_cont.clear();
+            items.push(opt);
+            start -= 1;
+        } else if pending_cont.len() < 3
+            && !trim(line).is_empty()
+            && line.starts_with("  ")
+            && !agy_is_separator(line)
+            && !agy_is_nav_footer(line)
+            && trim(line) != "Requesting permission for:"
+            && !trim(line).starts_with("How's the CLI experience")
+            && !trim(line).starts_with("What went wrong?")
+        {
+            pending_cont.push(line);
+            start -= 1;
+        } else {
+            break;
+        }
+    }
+    start += pending_cont.len();
+    items.reverse();
+    (start, items)
+}
+
 /// Detecta a pesquisa de feedback proativa do `agy` (`ProactiveFeedbackModel`),
 /// que pede avaliação da experiência da CLI e oferece `esc dismiss` no rodapé.
 /// Restringe a leitura ao bloco ativo no fim da tela para não casar com histórico,
@@ -846,33 +900,46 @@ pub fn agy_feedback_survey(pane: &str) -> bool {
     if agy_terms_question(&lines).is_some() || agy_onboarding_list(pane).is_some() {
         return false;
     }
-    let Some(nav) = lines.iter().rposition(|l| {
-        let lower = l.to_ascii_lowercase();
-        lower.contains("↑/↓ navigate") && lower.contains("esc dismiss")
-    }) else {
+    let Some(nav) = lines.iter().rposition(|l| agy_is_nav_footer(l)) else {
         return false;
     };
-    let tail_non_empty: Vec<&str> = lines[nav + 1..]
+    let mut footer_end = nav;
+    let mut has_esc_dismiss = lines[nav].to_ascii_lowercase().contains("esc dismiss");
+    if !has_esc_dismiss
+        && let Some((offset, next)) = lines[nav + 1..]
+            .iter()
+            .enumerate()
+            .find(|(_, l)| !trim(l).is_empty())
+        && next.to_ascii_lowercase().contains("esc dismiss")
+    {
+        has_esc_dismiss = true;
+        footer_end = nav + 1 + offset;
+    }
+    if !has_esc_dismiss {
+        return false;
+    }
+    let tail: Vec<&str> = lines[footer_end + 1..]
         .iter()
         .map(|l| trim(l))
-        .filter(|l| !l.is_empty())
+        .filter(|l| !l.is_empty() && !agy_is_separator(l))
         .collect();
-    if tail_non_empty.len() > 2
-        || tail_non_empty.iter().any(|l| {
-            *l == ">"
-                || l.starts_with("> ")
-                || agy_option(l).is_some()
-                || *l == "Requesting permission for:"
-                || agy_is_nav_footer(l)
-        })
-    {
+    if tail.iter().any(|l| {
+        *l == ">"
+            || l.starts_with("> ")
+            || agy_option(l).is_some()
+            || *l == "Requesting permission for:"
+            || agy_is_nav_footer(l)
+    }) {
+        return false;
+    }
+    // Abaixo do rodapé da pesquisa só pode haver a faixa opcional de tarefas de fundo e o rodapé de status.
+    if tail.len() > 1 && !tail[..tail.len() - 1].iter().all(|l| agy_is_bg_task_line(l)) {
         return false;
     }
     let mut end = nav;
     while end > 0 && trim(lines[end - 1]).is_empty() { end -= 1; }
-    let mut start = end;
-    while start > 0 && agy_option(lines[start - 1]).is_some() { start -= 1; }
-    if end - start < 2 {
+    let (start, options) = agy_option_block(&lines, end);
+    if options.len() < 2 {
         return false;
     }
     let block_start = lines[..start]
@@ -903,7 +970,10 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     {
         return None;
     }
-    let nav = lines.iter().rposition(|l| l.contains("↑/↓ Navigate"))?;
+    let nav = lines.iter().rposition(|l| agy_is_nav_footer(l))?;
+    if agy_has_composer_after(&lines, nav + 1) {
+        return None;
+    }
     let mut end = nav;
     while end > 0 && trim(lines[end - 1]).is_empty() { end -= 1; }
     let mut start = end;
@@ -965,14 +1035,12 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
 
 fn agy_menu(lines: &[&str]) -> Option<TerminalQuestion> {
     let nav = lines.iter().rposition(|l| agy_is_nav_footer(l))?;
-    if lines[nav + 1..].iter().map(|l| trim(l)).any(|l| l == ">" || l.starts_with("> ")) {
+    if agy_has_composer_after(lines, nav + 1) {
         return None;
     }
     let mut end = nav;
     while end > 0 && trim(lines[end - 1]).is_empty() { end -= 1; }
-    let mut start = end;
-    while start > 0 && agy_option(lines[start - 1]).is_some() { start -= 1; }
-    let options: Vec<String> = lines[start..end].iter().filter_map(|l| agy_option(l)).collect();
+    let (start, options) = agy_option_block(lines, end);
     if options.len() < 2 { return None; }
     let above = lines[..start].iter().rposition(|l| !trim(l).is_empty())?;
     let mut question = trim(lines[above]).to_owned();

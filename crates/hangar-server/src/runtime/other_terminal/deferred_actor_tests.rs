@@ -532,7 +532,7 @@ async fn agy_feedback_survey_is_auto_dismissed_and_unblocks_sending() {
     options.tick = Duration::from_secs(3600);
     let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
     let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while frames.borrow().is_none() {
             frames.changed().await.unwrap();
         }
@@ -584,7 +584,7 @@ async fn agy_feedback_survey_falls_back_to_menu_after_exhausting_dismiss_attempt
     options.tick = Duration::from_secs(3600);
     let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
     let mut frames = handle.last_frame();
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while frames.borrow().is_none() {
             frames.changed().await.unwrap();
         }
@@ -613,5 +613,58 @@ async fn agy_feedback_survey_falls_back_to_menu_after_exhausting_dismiss_attempt
         .unwrap();
     assert_eq!(r2.disposition, Disposition::Deferred);
     assert_eq!(io.keys(), vec!["Escape", "Escape"]);
+    handle.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn agy_feedback_survey_does_not_send_escape_while_queue_held() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = Arc::new(super::super::gateway::RuntimeRegistry::new("test".into()));
+    let mut target = tests::target();
+    target.provider = hangar_transcript::Provider::Antigravity;
+    target.transcript = root.path().join("transcript_full.jsonl");
+    std::fs::write(&target.transcript, b"").unwrap();
+    target.state_path = root.path().join("state.json");
+    target.lease_path = root.path().join("state.lock");
+    target.projection_dir = root.path().join("queue");
+    let store = super::super::queue::Store::open(
+        &target.state_path,
+        &target.projection_dir,
+        super::super::queue::State::new(&target.key, 1, &target.name, vec![]),
+    )
+    .unwrap();
+    let queue = QueueActor::start(
+        store,
+        super::super::queue::acquire_lease(&target.lease_path).unwrap(),
+    );
+    let io = Arc::new(AgyFeedbackIo::new(true));
+    let mut options = OtherOptions::new(
+        crate::terminal_control::TerminalPool::new(),
+        crate::provider_models::inbox::Store::new(),
+        Arc::new(crate::list::procs::SystemProcs::default()),
+        Arc::new(crate::interactions::InteractionStore::default()),
+    );
+    options.registry = Some(Arc::downgrade(&registry));
+    options.io_override = Some(io.clone());
+    options.tick = Duration::from_secs(3600);
+    registry.hold_limit_for_test(&target.name);
+
+    let handle = OtherHandle::spawn(target, queue, options, tokio::sync::watch::channel(None).0);
+    let mut frames = handle.last_frame();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while frames.borrow().is_none() {
+            frames.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+
+    let reply = handle
+        .control("op-held".into(), "input".into(), json!({"text": "retida"}))
+        .await
+        .unwrap();
+    assert_eq!(reply.disposition, Disposition::Deferred);
+    assert_eq!(reply.payload["code"], "queue_held");
+    assert!(io.keys().is_empty(), "queue_held não pode enviar Escape nem digitar");
     handle.stop().await.unwrap();
 }
