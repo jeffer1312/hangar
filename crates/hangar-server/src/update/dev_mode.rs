@@ -175,7 +175,9 @@ pub async fn switch<R: Restarter, H: HealthProbe>(home: &Path, state_dir: &Path,
         .map_err(|e| Failure::new("erro_dev_mode_falhou", e.to_string()))?;
     if restarter.manual() { return Ok(Outcome::SwitchedManual(target)); }
     on_step("reiniciar");
-    let restarted = restarter.restart(RestartIntent::new(ExitKind::Requested, "dev_mode")).await;
+    // Ao ligar, quem derruba o pacote de pé é o script dele, não o do checkout.
+    let scripts = if matches!(request, Request::On(_)) { previous.clone() } else { None };
+    let restarted = restarter.restart(RestartIntent::new(ExitKind::Requested, "dev_mode").with_scripts(scripts)).await;
     let proved = match restarted {
         Err(e) => Err(format!("o servidor não reiniciou: {e}")),
         Ok(()) => match &manifest {
@@ -266,9 +268,14 @@ mod tests {
     use super::*;
     use crate::update::{Layout, Reading};
 
-    struct FakeRestart(Arc<AtomicUsize>);
+    /// Conta os reinícios e guarda a pasta dos scripts de cada um.
+    struct FakeRestart(Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<Option<PathBuf>>>>);
     impl Restarter for FakeRestart {
-        async fn restart(&self, _why: RestartIntent) -> Result<(), String> { self.0.fetch_add(1, Ordering::SeqCst); Ok(()) }
+        async fn restart(&self, why: RestartIntent) -> Result<(), String> {
+            self.1.lock().unwrap().push(why.scripts);
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
     }
 
     /// Pid 10 antes de reiniciar; depois, 10 + reinícios (ou 10 sempre, com `proves` falso). `commit`
@@ -286,7 +293,8 @@ mod tests {
     fn real(path: &Path) -> PathBuf { crate::list::links::without_verbatim(std::fs::canonicalize(path).unwrap()) }
 
     /// Uma máquina em pacote (`0.1.0.5`, commit `c5`) e um checkout ao lado.
-    struct Machine { _dir: tempfile::TempDir, home: PathBuf, checkout: PathBuf, restarts: Arc<AtomicUsize> }
+    struct Machine { _dir: tempfile::TempDir, home: PathBuf, checkout: PathBuf, restarts: Arc<AtomicUsize>,
+        scripts: Arc<std::sync::Mutex<Vec<Option<PathBuf>>>> }
 
     impl Machine {
         fn new() -> Machine {
@@ -295,7 +303,7 @@ mod tests {
             let checkout = dir.path().join("hangar");
             std::fs::create_dir_all(checkout.join(".git")).unwrap();
             std::fs::create_dir_all(checkout.join("backend/app")).unwrap();
-            let m = Machine { _dir: dir, home, checkout, restarts: Arc::default() };
+            let m = Machine { _dir: dir, home, checkout, restarts: Arc::default(), scripts: Arc::default() };
             let version = m.version("0.1.0.5", &crate::update::platform());
             crate::update::swap(&m.layout(), &version).unwrap();
             m
@@ -311,7 +319,7 @@ mod tests {
             dir
         }
         fn current(&self) -> PathBuf { real(&self.layout().current()) }
-        fn restart(&self) -> FakeRestart { FakeRestart(self.restarts.clone()) }
+        fn restart(&self) -> FakeRestart { FakeRestart(self.restarts.clone(), self.scripts.clone()) }
         fn health(&self, proves: bool, commit: Option<&str>) -> FakeHealth {
             FakeHealth { restarts: self.restarts.clone(), proves, commit: commit.map(str::to_owned) }
         }
@@ -517,6 +525,23 @@ mod tests {
     }
 
     /// `ROLLED_BACK` (e o `voltou: true` da tela) só com a versão anterior provada de pé de novo.
+    /// Ligar reinicia com os scripts do pacote de pé, que o do checkout pode não reconhecer; a volta e o
+    /// desligar, com os do `current`.
+    #[tokio::test]
+    async fn dev_mode_on_restarts_with_the_scripts_of_the_previous_package() {
+        let m = Machine::new();
+        let package = m.current();
+        failed_on(&m, &m.restart(), old_comes_back).await;
+        assert_eq!(*m.scripts.lock().unwrap(), [Some(package.clone()), None], "a troca e a volta");
+
+        let m = Machine::new();
+        let package = m.current();
+        let health = m.health(true, Some("c5"));
+        m.switch(Request::On(m.checkout.clone()), false, &health).await.unwrap();
+        m.switch(Request::Off, false, &health).await.unwrap();
+        assert_eq!(*m.scripts.lock().unwrap(), [Some(package), None], "ligar e desligar");
+    }
+
     #[tokio::test]
     async fn dev_mode_rolled_back_only_when_the_previous_server_is_proven_up() {
         let m = Machine::new();
