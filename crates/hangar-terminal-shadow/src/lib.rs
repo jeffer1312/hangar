@@ -198,8 +198,37 @@ impl ShadowScreen {
         }
         let was_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
         let prev_history = self.term.grid().history_size();
-        self.parser.advance(&mut self.term, bytes);
+        // Verifica também em ASCII puro quando aparece `b` (`CSI Ps b` / `REP` pode repetir a marca combinante anterior),
+        // antes de qualquer sequência `CSI ?` no mesmo delta (para inspecionar a grade principal antes de trocar para
+        // a tela alternativa) e ao sair da tela alternativa de volta para a grade principal.
+        let may_add_zerowidth = bytes.iter().any(|&b| b >= 0x80 || b == b'b');
+        let mut budget_exceeded = false;
+        if may_add_zerowidth {
+            let mut start = 0;
+            let mut i = 0;
+            while i < bytes.len() {
+                let is_private_csi = (bytes[i] == 0x1b && i + 2 < bytes.len() && bytes[i + 1] == b'[' && bytes[i + 2] == b'?')
+                    || (bytes[i] == 0x9b && i + 1 < bytes.len() && bytes[i + 1] == b'?');
+                if is_private_csi && i > start {
+                    self.parser.advance(&mut self.term, &bytes[start..i]);
+                    if !budget_exceeded && exceeds_zerowidth_budget(&self.term) {
+                        budget_exceeded = true;
+                    }
+                    start = i;
+                }
+                i += 1;
+            }
+            self.parser.advance(&mut self.term, &bytes[start..]);
+            if !budget_exceeded && exceeds_zerowidth_budget(&self.term) {
+                budget_exceeded = true;
+            }
+        } else {
+            self.parser.advance(&mut self.term, bytes);
+        }
         let now_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        if !budget_exceeded && was_alt && !now_alt {
+            budget_exceeded = exceeds_zerowidth_budget(&self.term);
+        }
         if !was_alt && now_alt {
             let scrolled_before_alt = bytes
                 .windows(3)
@@ -215,9 +244,6 @@ impl ShadowScreen {
         } else {
             false
         };
-        // Verifica também em ASCII puro quando aparece `b` (`CSI Ps b` / `REP` pode repetir a marca combinante anterior).
-        let budget_exceeded = bytes.iter().any(|&b| b >= 0x80 || b == b'b')
-            && exceeds_zerowidth_budget(&self.term);
         self.revision = self.revision.saturating_add(1);
         FeedOutcome {
             changed: true,
@@ -713,6 +739,14 @@ mod tests {
         assert!(!rep.feed("a\u{0301}".as_bytes()).budget_exceeded);
         let rep_cmd = format!("\x1b[{}b", MAX_ZEROWIDTH_PER_CELL + 4);
         assert!(rep.feed(rep_cmd.as_bytes()).budget_exceeded);
+
+        // Excesso seguido de entrada na tela alternativa no mesmo delta e saída em delta ASCII separado.
+        let mut alt_bomb = ShadowScreen::new(10, 2, DEFAULT_SCROLLBACK);
+        assert!(alt_bomb.seed(10, 2, 0, 0, false, SeedModes::default(), "\n"));
+        let mut same_delta = bomb.clone();
+        same_delta.push_str("\x1b[?1049hALT");
+        assert!(alt_bomb.feed(same_delta.as_bytes()).budget_exceeded);
+        assert!(alt_bomb.feed(b"\x1b[?1049l").budget_exceeded);
     }
 
     #[test]
