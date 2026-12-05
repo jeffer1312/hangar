@@ -864,7 +864,7 @@ pub const MCP_CAUSES: &[&str] = &[
     "desktop_registry_unreadable", "desktop_app_restarting", "desktop_app_closed", "desktop_app_dead", "desktop_app_unreachable",
     "desktop_app_timeout", "browser_not_open", "browser_not_ready", "browser_paused", "browser_verb_refused", "jev_off", "jev_unconfigured",
     "browser_host_none", "browser_host_stale", "browser_host_not_allowed", "browser_host_gone", "browser_host_timeout",
-    "browser_host_verb_unsupported", "browser_host_app_outdated",
+    "browser_host_verb_unsupported", "browser_host_app_outdated", "browser_host_lost", "browser_host_pinned",
     "page_gone", "browser_starting", "browser_start_failed", "app_closing", "app_no_answer", "cdp_closed", "dialog_open",
     "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
     "browser_picking", "cdp_error", "input_not_delivered", "focus_not_editable", "eval_timeout", "eval_exception", "navigation_failed", "no_frame",
