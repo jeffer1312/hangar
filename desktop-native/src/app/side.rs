@@ -78,7 +78,8 @@ impl Shortcut {
 }
 
 /// Um repositório que a sessão (ou uma filha ligada) alterou, de `GET git/repos`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct RepoRow {
     root: String,
     name: String,
@@ -92,7 +93,11 @@ pub(super) struct RepoRow {
     /// Escrito pela sessão e já limpo, sem commit à frente.
     dim: bool,
     /// A filha ligada de onde a linha veio.
+    #[serde(skip)]
     child: Option<String>,
+    /// A pasta existe neste disco, conferido uma vez na chegada: o desenho não consulta o disco.
+    #[serde(skip)]
+    local: bool,
 }
 
 /// A leitura do painel: as linhas alteradas e, para quando nenhuma mudou, o repositório da pasta da sessão.
@@ -100,11 +105,8 @@ pub(super) struct RepoRow {
 pub(super) struct RepoList { rows: Vec<RepoRow>, primary: Option<RepoRow> }
 
 fn parse_repo(value: &Value) -> Option<RepoRow> {
-    let n = |k: &str| value.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let flag = |k: &str| value.get(k).and_then(Value::as_bool).unwrap_or(false);
-    Some(RepoRow { root: value.get("root")?.as_str()?.to_owned(), name: value.get("name")?.as_str()?.to_owned(),
-        branch: value.get("branch").and_then(Value::as_str).map(str::to_owned), added: n("added"), removed: n("removed"),
-        files: n("files"), ahead: n("ahead"), primary: flag("primary"), dim: flag("dim"), child: None })
+    let row = <RepoRow as serde::Deserialize>::deserialize(value).ok().filter(|row| !row.root.is_empty() && !row.name.is_empty())?;
+    Some(RepoRow { local: std::path::Path::new(&row.root).is_dir(), ..row })
 }
 
 /// O repositório da pasta da sessão pelas contagens da linha da lista, para o servidor que não tem `git/repos`.
@@ -113,7 +115,7 @@ fn repo_of_session(session: &SessionInfo) -> Option<RepoRow> {
     let name = std::path::Path::new(&root).file_name()?.to_string_lossy().into_owned();
     let n = |v: Option<i64>| u64::try_from(v.unwrap_or(0)).unwrap_or(0);
     Some(RepoRow { name, branch: session.branch.clone(), added: n(session.git_added.map(i64::from)), removed: n(session.git_removed.map(i64::from)),
-        files: n(session.git_dirty.map(i64::from)), ahead: n(session.git_ahead.map(i64::from)), primary: true, root, ..Default::default() })
+        files: n(session.git_dirty.map(i64::from)), ahead: n(session.git_ahead.map(i64::from)), primary: true, local: std::path::Path::new(&root).is_dir(), root, ..Default::default() })
 }
 
 fn parse_repos(value: &Value) -> Vec<RepoRow> {
@@ -465,11 +467,10 @@ impl Hangar {
     pub(super) fn load_files(&mut self, cx: &mut Context<Self>) { self.read_files(false, cx); }
 
     /// As filhas ligadas da sessão, na mesma máquina, por nome.
-    fn linked_children_names(&self, key: &SessionKey) -> Vec<String> {
-        let mut names: Vec<String> = self.sessions_of(&key.server).iter()
-            .filter(|s| s.linked_by.as_deref() == Some(key.name.as_str())).map(|s| s.name.clone()).collect();
-        names.sort();
-        names
+    fn linked_children(&self, key: &SessionKey) -> Vec<&SessionInfo> {
+        let mut kids: Vec<&SessionInfo> = self.sessions_of(&key.server).iter().filter(|s| s.linked_by.as_deref() == Some(key.name.as_str())).collect();
+        kids.sort_by(|a, b| a.name.cmp(&b.name));
+        kids
     }
 
     /// O clique numa linha de repositório: o da sessão abre a janela de Git dela; outro, a de pasta, quando ele está
@@ -491,15 +492,14 @@ impl Hangar {
         self.side.files_gen += 1;
         let generation = self.side.files_gen;
         let (connection, tx) = (self.connection, self.tx.clone());
-        let children = self.linked_children_names(&key);
+        let children: Vec<String> = self.linked_children(&key).into_iter().map(|s| s.name.clone()).collect();
         self.runtime.spawn(async move {
             // A filha que não respondeu só fica de fora: a lista da sessão não espera nem falha por ela.
             let result = match api.read(&key.name, &["git", "repos"], &[], 30).await {
                 Ok(own) => {
-                    let mut kids = Vec::new();
-                    for name in children {
-                        if let Ok(value) = api.read(&name, &["git", "repos"], &[], 30).await { kids.push(json!([name, value])); }
-                    }
+                    let reads = children.iter().map(|name| api.read(name, &["git", "repos"], &[], 30));
+                    let kids: Vec<Value> = children.iter().zip(futures::future::join_all(reads).await)
+                        .filter_map(|(name, read)| read.ok().map(|value| json!([name, value]))).collect();
                     Ok(json!({"own": own, "children": kids}))
                 }
                 Err(error) => Err(error),
@@ -992,7 +992,7 @@ impl Hangar {
             let turn_end = (s.state != "working").then_some(s.last_activity).flatten();
             format!("{}:{:?}/{:?}/{:?}/{:?}/{:?}/{:?}/{:?}", s.name, s.git_added, s.git_removed, s.git_dirty, s.branch, s.git_ahead, s.git_behind, turn_end)
         };
-        let kids = self.sessions_of(&key.server).iter().filter(|s| s.linked_by.as_deref() == Some(key.name.as_str())).map(one);
+        let kids = self.linked_children(key).into_iter().map(one);
         std::iter::once(one(session)).chain(kids).collect::<Vec<_>>().join("|")
     }
 
@@ -1039,7 +1039,7 @@ impl Hangar {
         let clean = list.rows.is_empty();
         let rows: Vec<RepoRow> = if clean { list.primary.iter().cloned().collect() } else { list.rows.clone() };
         div().mt(px(6.)).flex().flex_col().gap(px(2.)).children(rows.into_iter().enumerate().map(|(n, row)| {
-            let opens = (row.primary && row.child.is_none()) || std::path::Path::new(&row.root).is_dir();
+            let opens = (row.primary && row.child.is_none()) || row.local;
             let count = |one: &str, many: &str, value: u64| tr(if value == 1 { one } else { many }).replace("{n}", &value.to_string());
             let mut detail = Vec::new();
             if row.files > 0 { detail.push(count("beta_side_repo_files_one", "beta_side_repo_files", row.files)); }

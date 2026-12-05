@@ -14,7 +14,7 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(20);
 const NETWORK: Duration = Duration::from_secs(120);
 pub const DIFF_MAX: usize = 200_000;
-const MAINLINES: &[&str] = &[
+pub(crate) const MAINLINES: &[&str] = &[
     "origin/HEAD",
     "origin/develop",
     "origin/main",

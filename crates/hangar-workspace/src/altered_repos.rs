@@ -1,21 +1,21 @@
 //! Os repositórios que uma sessão alterou: o da pasta dela (worktree do agente e cwd) e os que ela
 //! escreveu fora dali, lidos do marcador que o hook grava a cada escrita. "Alterou" é working tree suja
 //! ou commits à frente da base; o escrito que ficou limpo continua, apagado.
-use crate::{Result, folder_state::git_root, process::run, real, unavailable, worktrees};
+use crate::{Result, folder_state::{self, git_root}, git, process::run, real, worktrees};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 
-/// Com a máquina ocupada um `git status` passa de 2 s sem nada errado.
 const TIMEOUT: Duration = Duration::from_secs(8);
-/// Base da branch sem upstream, na ordem de preferência.
-const BASES: &[&str] = &["origin/HEAD", "origin/develop", "origin/main", "develop", "main"];
+/// Bases locais tentadas depois da gravada na criação da branch e das principais do remoto.
+const LOCAL_BASES: &[&str] = &["develop", "main", "master"];
 /// Pasta do marcador do hook `state-hook` (`hangar-agent-hooks`), ao lado de `.hangar-state`.
 pub const WRITES_DIR: &str = ".hangar-writes";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Repo {
     pub root: String,
     /// O repositório de origem: numa worktree, o principal.
@@ -29,13 +29,6 @@ pub struct Repo {
     /// O da worktree do agente (`git_cwd`), que a janela de Git da sessão abre.
     pub primary: bool,
     pub dim: bool,
-}
-
-impl Repo {
-    fn to_json(&self) -> Value {
-        json!({"root": self.root, "name": self.name, "branch": self.branch, "added": self.added,
-            "removed": self.removed, "files": self.files, "ahead": self.ahead, "primary": self.primary, "dim": self.dim})
-    }
 }
 
 /// Fica na lista com mudança na working tree ou commit à frente; sem isso, só o escrito pela sessão, apagado.
@@ -93,71 +86,41 @@ pub fn altered(dirs: &[String], jsonl: Option<&str>) -> Result<Value> {
             Err(_) => continue,
         };
         repo.primary = n == 0 && !dirs.is_empty();
-        if repo.primary { primary = repo.to_json(); }
+        if repo.primary { primary = json!(repo); }
         if let Some(dim) = shown(repo.files, repo.ahead, *was_written) {
             repo.dim = dim;
-            out.push(repo.to_json());
+            out.push(json!(repo));
         }
     }
     Ok(json!({"repos": out, "primary": primary}))
 }
 
 fn read(root: &Path) -> Result<Repo> {
-    let status = run(root, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal"], TIMEOUT)?;
-    if status.code != 0 {
-        return Err(unavailable(status.reason("git status falhou")));
-    }
-    let parsed = Status::parse(&status.stdout);
-    let (added, removed) = numstat(root);
-    let ahead = match parsed.ahead {
-        Some(ahead) => ahead,
-        None => ahead_of_base(root, parsed.branch.as_deref()),
-    };
+    let status = folder_state::status(root)?;
     let root_text = root.to_string_lossy().into_owned();
+    // A mesma conta da linha da lista, com o cache dela.
+    let diff = git::summary(Some(&root_text), true);
+    let ahead = if status.tracked { status.ahead } else { ahead_of_base(root, status.branch.as_deref()) };
     let main = worktrees::main_repo_of(&root_text);
     let name = Path::new(&main).file_name().map_or_else(|| main.clone(), |n| n.to_string_lossy().into_owned());
-    Ok(Repo { root: root_text, name, branch: parsed.branch, added, removed, files: parsed.files, ahead, primary: false, dim: false })
+    Ok(Repo {
+        name, branch: status.branch.clone(), added: diff["added"].as_u64().unwrap_or(0), removed: diff["removed"].as_u64().unwrap_or(0),
+        files: status.untracked + status.changed_beyond_eol(root)?, ahead, root: root_text, primary: false, dim: false,
+    })
 }
 
-fn numstat(root: &Path) -> (u64, u64) {
-    let Ok(out) = run(root, &["diff", "--numstat", "HEAD"], TIMEOUT) else { return (0, 0) };
-    if out.code != 0 { return (0, 0); }
-    let nums = crate::git::numstat(&out.stdout);
-    (nums.values().map(|v| v.0).sum(), nums.values().map(|v| v.1).sum())
-}
-
-/// Sem upstream, os commits que a primeira base existente não tem (a própria branch não é base dela).
+/// Sem upstream, os commits que a base não tem: a gravada na criação da branch, depois as principais do remoto e as
+/// locais (a própria branch não é base dela).
 fn ahead_of_base(root: &Path, branch: Option<&str>) -> u64 {
-    BASES.iter().filter(|base| branch.is_none_or(|b| b != **base))
+    let recorded = branch.and_then(|b| run(root, &["config", "--get", &format!("branch.{b}.hangar-base")], TIMEOUT).ok())
+        .filter(|out| out.code == 0).map(|out| out.stdout.trim().to_owned()).filter(|base| !base.is_empty());
+    recorded.into_iter().chain(git::MAINLINES.iter().chain(LOCAL_BASES).map(|base| (*base).to_owned()))
+        .filter(|base| branch.is_none_or(|b| b != base))
         .find_map(|base| {
             let out = run(root, &["rev-list", "--count", &format!("{base}..HEAD")], TIMEOUT).ok()?;
             (out.code == 0).then(|| out.stdout.trim().parse().ok()).flatten()
         })
         .unwrap_or(0)
-}
-
-#[derive(Default)]
-struct Status {
-    branch: Option<String>,
-    /// `Some` só com upstream presente (`branch.ab`).
-    ahead: Option<u64>,
-    files: u64,
-}
-
-impl Status {
-    fn parse(out: &str) -> Self {
-        let mut s = Self::default();
-        for line in out.lines() {
-            if let Some(head) = line.strip_prefix("# branch.head ") {
-                s.branch = (head != "(detached)").then(|| head.to_owned());
-            } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
-                s.ahead = Some(ab.split_whitespace().next().and_then(|a| a.strip_prefix('+')).and_then(|a| a.parse().ok()).unwrap_or(0));
-            } else if ["1 ", "2 ", "u ", "? "].iter().any(|p| line.starts_with(p)) {
-                s.files += 1;
-            }
-        }
-        s
-    }
 }
 
 #[cfg(test)]
@@ -191,6 +154,21 @@ mod tests {
         assert_eq!(shown(0, 1, false), Some(false), "commit à frente da base conta depois do commit");
         assert_eq!(shown(0, 0, true), Some(true), "escrito e limpo fica apagado");
         assert_eq!(shown(0, 0, false), None, "a pasta limpa da sessão sai da lista");
+    }
+
+    #[test]
+    fn commits_ahead_count_from_the_base_the_branch_was_created_from() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = repo(&real(base.path()), "r");
+        for (branch, file) in [("feature", "b.txt"), ("nova", "c.txt")] {
+            git(&dir, &["switch", "-qc", branch]);
+            std::fs::write(dir.join(file), "x\n").unwrap();
+            git(&dir, &["add", file]);
+            git(&dir, &["commit", "-qm", file]);
+        }
+        assert_eq!(read(&dir).unwrap().ahead, 2, "sem base gravada, conta da main");
+        git(&dir, &["config", "branch.nova.hangar-base", "feature"]);
+        assert_eq!(read(&dir).unwrap().ahead, 1, "a base gravada na criação vence a main");
     }
 
     #[test]
