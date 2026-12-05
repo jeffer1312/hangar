@@ -303,6 +303,42 @@ impl RenderOnce for CopyReasoningButton {
     }
 }
 
+/// Tipo de uma ação para juntar as seguidas: a família e, nas ferramentas sem família, o nome da ferramenta.
+pub(super) type ActionKind = (Family, Option<String>);
+
+pub(super) fn action_kind(ev: &ChatEvent) -> Option<ActionKind> {
+    // Subagente fica na linha dele: agrupado, o andamento de cada um sumiria dentro da linha fechada.
+    if ev.kind == "thinking" || conversation::is_agent_call(ev.tool_name.as_deref()) { return None; }
+    let family = conversation::family(ev.tool_name.as_deref());
+    Some((family, (family == Family::Other).then(|| ev.tool_name.clone().unwrap_or_default())))
+}
+
+/// Trechos da lista em ordem: ações seguidas do mesmo tipo viram um trecho só; pensamento (`None`) fica sozinho.
+pub(super) fn action_runs<K: PartialEq>(kinds: &[Option<K>]) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < kinds.len() {
+        let mut end = start + 1;
+        if let Some(kind) = &kinds[start] {
+            while end < kinds.len() && kinds[end].as_ref() == Some(kind) { end += 1; }
+        }
+        runs.push(start..end);
+        start = end;
+    }
+    runs
+}
+
+/// Rótulo da linha que junta `n` ações do mesmo tipo: "Rodou 3 comandos", "Leu 2 arquivos"; nas outras
+/// ferramentas, o nome dela com a contagem.
+pub(super) fn run_label(family: Family, tool: Option<&str>, n: usize) -> String {
+    let key = match family {
+        Family::Read => "chip_title_read", Family::Search => "chip_title_search", Family::Edit => "chip_title_edit",
+        Family::Create => "chip_title_create", Family::Run => "chip_title_run",
+        Family::Other => return format!("{} ×{n}", rows::verb(tool)),
+    };
+    super::controls::capitalized(&rows::counted(key, n))
+}
+
 /// Linha de ferramenta ou pensamento na timeline contínua (sem caixas aninhadas).
 fn timeline_step(last: bool, node: Div, content: Div) -> Div {
     div().relative().flex().items_start().gap(px(10.))
@@ -571,14 +607,21 @@ impl Hangar {
             });
             let list_max = if any_inner_open { LIST_EXPANDED_MAX } else { LIST_BASE_MAX };
 
-            let visible_len = visible.len();
             let mut steps = div().id(SharedString::from(format!("capsule-list-{row}")))
                 .pl(px(5.)).pr(px(4.)).pt(px(2.)).pb(px(4.))
                 .max_h(px(list_max)).overflow_y_scroll()
                 .flex().flex_col().gap(px(8.));
-            for (idx, tool) in visible.into_iter().enumerate() {
-                let last = !show_live_step && idx + 1 == visible_len;
-                let step = self.render_capsule_step(tool, row, summary.first_ts, last, cx);
+            // Ações seguidas do mesmo tipo numa linha só: a que chega depois só muda a contagem e o alvo da linha.
+            let kinds: Vec<Option<ActionKind>> = visible.iter().map(|t| action_kind(&self.chat.events[t.call])).collect();
+            let runs = action_runs(&kinds);
+            let runs_len = runs.len();
+            for (idx, run) in runs.into_iter().enumerate() {
+                let last = !show_live_step && idx + 1 == runs_len;
+                let step = if run.len() == 1 {
+                    self.render_capsule_step(visible[run.start], row, summary.first_ts, last, cx)
+                } else {
+                    self.render_capsule_run(&visible[run], row, summary.first_ts, last, cx)
+                };
                 steps = steps.child(step);
             }
             if show_live_step {
@@ -656,6 +699,50 @@ impl Hangar {
                     row: row.to_owned(),
                 }))
             })
+    }
+
+    /// Várias ações seguidas do mesmo tipo: uma linha com a contagem e o alvo da última; aberta, mostra cada uma. A chave
+    /// de abrir é a da primeira ação, que não muda enquanto o grupo cresce.
+    fn render_capsule_run(&mut self, tools: &[Tool], row: &str, start_ts: Option<f64>, last: bool, cx: &mut Context<Self>) -> Div {
+        let first = &self.chat.events[tools[0].call];
+        let first_id = first.id.clone();
+        let family = conversation::family(first.tool_name.as_deref());
+        let label = run_label(family, first.tool_name.as_deref(), tools.len());
+        let last_ev = &self.chat.events[tools[tools.len() - 1].call];
+        let target = rows::chip_text(last_ev);
+        let step_ts = format_step_offset(start_ts, last_ev.ts);
+        let failed = tools.iter().any(|t| t.result.is_some_and(|r| self.chat.events[r].is_error == Some(true)) || self.agent_failed(t.call));
+        let key = format!("{row}#run-{first_id}");
+        let open = self.expanded.contains(&key);
+        let a11y = if target.is_empty() { label.clone() } else { format!("{label} · {target}") };
+
+        let line = Button::new(SharedString::from(format!("capsule-run-{first_id}")))
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                .hover(theme::hover()).active(theme::hover()))
+            .w_full().h_auto().px(px(4.)).py(px(2.)).rounded(px(6.)).justify_start().toggled(open)
+            .accessibility_label(a11y)
+            .child(div().w_full().flex().items_center().justify_between().gap(px(8.))
+                .child(div().flex_1().min_w_0().flex().items_baseline().gap(px(7.))
+                    .child(div().flex_none().text_size(px(12.8)).font_weight(FontWeight::MEDIUM)
+                        .text_color(if failed { theme::danger() } else { theme::text() }).child(label))
+                    .when(!target.is_empty(), |el| el.child(div().flex_1().min_w_0().truncate()
+                        .font_family(theme::CODE_MONO).text_size(px(11.5)).text_color(theme::muted()).child(target))))
+                .child(div().flex_none().flex().items_center().gap(px(6.))
+                    .when_some(step_ts, |el, ts| el.child(div().font_family(theme::CODE_MONO)
+                        .text_size(px(11.)).text_color(theme::faint()).child(ts)))
+                    .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::faint()))))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
+
+        let detail = open.then(|| {
+            let count = tools.len();
+            let mut inner = div().pl(px(4.)).pt(px(4.)).flex().flex_col().gap(px(8.));
+            for (idx, tool) in tools.iter().enumerate() {
+                inner = inner.child(self.render_capsule_step(*tool, row, start_ts, idx + 1 == count, cx));
+            }
+            inner
+        });
+        let content = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(line).children(detail);
+        timeline_step(last, tool_node(family, failed), content)
     }
 
     fn render_capsule_step(&mut self, tool: Tool, row: &str, start_ts: Option<f64>, last: bool, cx: &mut Context<Self>) -> Div {
@@ -746,7 +833,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChatEvent, Tool, capsule_headline, capsule_meta_items, collect_reasoning_text,
+        ChatEvent, Tool, action_kind, action_runs, run_label, capsule_headline, capsule_meta_items, collect_reasoning_text,
         format_step_offset, live_preview, split_thought_headline, summarize_capsule,
     };
     use serde_json::json;
@@ -764,6 +851,37 @@ mod tests {
 
     fn res(id: &str, error: bool, ts: f64) -> ChatEvent {
         ChatEvent { kind: "tool_result".into(), id: id.into(), is_error: Some(error), ts: Some(ts), ..Default::default() }
+    }
+
+    #[test]
+    fn consecutive_actions_of_the_same_kind_share_one_run() {
+        let events = [
+            call("c1", "Bash", json!({"command": "ls"}), 1.0),
+            call("c2", "Bash", json!({"command": "pwd"}), 2.0),
+            call("c3", "PowerShell", json!({"command": "dir"}), 3.0),
+            call("c4", "Read", json!({"file_path": "/a.rs"}), 4.0),
+            thought("t1", "pensando", 5.0),
+            call("c5", "Read", json!({"file_path": "/b.rs"}), 6.0),
+            call("c6", "mcp__x__a", json!({}), 7.0),
+            call("c7", "mcp__x__b", json!({}), 8.0),
+            call("c8", "mcp__x__b", json!({}), 9.0),
+        ];
+        let kinds: Vec<_> = events.iter().map(action_kind).collect();
+        // Rodou ×3 (Bash e PowerShell são a mesma família), Leu, pensamento, Leu, uma ferramenta e outra ×2.
+        assert_eq!(action_runs(&kinds), vec![0..3, 3..4, 4..5, 5..6, 6..7, 7..9]);
+        // Ação sozinha e lista vazia continuam como antes.
+        assert_eq!(action_runs::<u8>(&[None, None]), vec![0..1, 1..2]);
+        assert!(action_runs::<u8>(&[]).is_empty());
+    }
+
+    #[test]
+    fn run_label_counts_the_kind_with_the_verb_up_front() {
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(run_label(crate::conversation::Family::Run, Some("Bash"), 3), "Rodou 3 comandos");
+        assert_eq!(run_label(crate::conversation::Family::Read, Some("Read"), 2), "Leu 2 arquivos");
+        crate::i18n::english_in_this_thread(true);
+        assert_eq!(run_label(crate::conversation::Family::Run, Some("Bash"), 3), "Ran 3 commands");
+        crate::i18n::english_in_this_thread(false);
     }
 
     #[test]
