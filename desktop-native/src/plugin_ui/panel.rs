@@ -192,6 +192,140 @@ pub(super) fn render(spec: &PanelSpec, site: &str, tree: &Value, plugin: Option<
     render_blocks(&spec.blocks, site, &buttons, view, &prefix)
 }
 
+/// Largura a partir da qual a tela grande põe a leitura ao lado do resto, e a de uma coluna de registros.
+const SPLIT_MIN: f32 = 1100.;
+const CARD_MIN: f32 = 480.;
+const GAP: f32 = 18.;
+/// Coluna de leitura: perto de 80 caracteres por linha na escala da tela grande.
+const READING_WIDTH: f32 = 660.;
+/// Texto corrido a partir deste tamanho é leitura (descrição), não rótulo.
+const READING_CHARS: usize = 280;
+
+/// Como a tela grande arruma os blocos do painel. Os índices são das unidades de `units`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Arrangement {
+    /// Uma coluna, como acima do prompt.
+    Single,
+    /// O topo na largura toda; embaixo, a leitura à esquerda e o resto numa coluna ao lado.
+    Split { lead: Vec<usize>, reading: Vec<usize>, side: Vec<usize> },
+    /// Registros distribuídos em colunas, cada um na coluna mais curta.
+    Columns(Vec<Vec<usize>>),
+}
+
+/// Agrupa os blocos em unidades: um cabeçalho junta o que vem depois dele até o próximo cabeçalho, seção ou divisor
+/// (um MR, um build); cada seção é uma unidade sozinha; o divisor só separa. Cada unidade guarda os índices dos blocos.
+pub(super) fn units(blocks: &[PanelBlock]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut open = false;
+    for (i, block) in blocks.iter().enumerate() {
+        match block {
+            PanelBlock::Divider => open = false,
+            PanelBlock::Section(_) => { out.push(vec![i]); open = false; }
+            PanelBlock::Header(_) => { out.push(vec![i]); open = true; }
+            _ if open => out.last_mut().expect("unidade aberta").push(i),
+            _ => out.push(vec![i]),
+        }
+    }
+    out
+}
+
+fn is_reading(block: &PanelBlock) -> bool {
+    match block {
+        PanelBlock::Text { text, muted: false } => text.chars().count() >= READING_CHARS,
+        PanelBlock::Section(sec) => sec.blocks.iter().any(is_reading),
+        _ => false,
+    }
+}
+
+fn starts_with_header(blocks: &[PanelBlock], unit: &[usize]) -> bool { matches!(blocks[unit[0]], PanelBlock::Header(_)) }
+
+/// Peso aproximado da altura de uma unidade, para pôr cada registro na coluna mais curta.
+fn weight(block: &PanelBlock) -> usize {
+    match block {
+        PanelBlock::Header(_) => 2,
+        PanelBlock::Kv(items) => 2 + items.len() / 3,
+        PanelBlock::List(items) => 1 + items.len() * 2,
+        PanelBlock::Steps(items) => items.len(),
+        PanelBlock::Text { text, .. } => 1 + text.chars().count() / 90,
+        PanelBlock::Thread(_) => 4,
+        PanelBlock::Section(sec) => 1 + if sec.open { sec.blocks.iter().map(weight).sum() } else { 0 },
+        _ => 1,
+    }
+}
+
+/// Distribui as unidades `list` em até `max` colunas que cabem em `width`, cada uma na coluna mais curta.
+fn spread(blocks: &[PanelBlock], units: &[Vec<usize>], list: &[usize], width: f32, max: usize) -> Vec<Vec<usize>> {
+    let cols = (((width + GAP) / (CARD_MIN + GAP)) as usize).clamp(1, max).min(list.len().max(1));
+    let mut columns: Vec<Vec<usize>> = vec![Vec::new(); cols];
+    let mut heights = vec![0usize; cols];
+    for &u in list {
+        let shortest = (0..cols).min_by_key(|&c| (heights[c], c)).expect("ao menos uma coluna");
+        heights[shortest] += units[u].iter().map(|&i| weight(&blocks[i])).sum::<usize>() + 1;
+        columns[shortest].push(u);
+    }
+    columns
+}
+
+/// Decide o desenho pela largura disponível (em pixels da tela, antes da escala) e pelos tipos de bloco: com texto
+/// corrido longo e largura, leitura ao lado do resto; sem ele, registros em colunas; estreito, uma coluna.
+pub(super) fn arrange(blocks: &[PanelBlock], width: f32) -> Arrangement {
+    let units = units(blocks);
+    let reading: Vec<usize> = (0..units.len()).filter(|&u| units[u].iter().any(|&i| is_reading(&blocks[i]))).collect();
+    if !reading.is_empty() {
+        if width < SPLIT_MIN { return Arrangement::Single; }
+        // O topo é o que vem antes da primeira seção: a identidade do item (cabeçalho e campos).
+        let first_section = units.iter().position(|u| matches!(blocks[u[0]], PanelBlock::Section(_))).unwrap_or(units.len());
+        let lead: Vec<usize> = (0..first_section).filter(|u| !reading.contains(u)).collect();
+        // Ações soltas vêm primeiro na coluna ao lado, à vista sem rolar a leitura.
+        let (mut side, rest): (Vec<usize>, Vec<usize>) = (first_section..units.len()).filter(|u| !reading.contains(u))
+            .partition(|&u| units[u].iter().all(|&i| matches!(blocks[i], PanelBlock::Actions(_))));
+        side.extend(rest);
+        return Arrangement::Split { lead, reading, side };
+    }
+    let all: Vec<usize> = (0..units.len()).collect();
+    let columns = spread(blocks, &units, &all, width, 3);
+    if columns.len() < 2 { return Arrangement::Single; }
+    Arrangement::Columns(columns)
+}
+
+/// O painel na tela grande: o mesmo desenho dos blocos, arrumado pela largura `width` (pixels da tela). Os ids dos
+/// blocos são os do desenho em uma coluna, então rolagem, foco e cliques seguem o mesmo bloco ao mudar a largura.
+pub(super) fn render_wide(spec: &PanelSpec, site: &str, tree: &Value, plugin: Option<&str>, view: &View<'_>, width: f32) -> AnyElement {
+    let arrangement = arrange(&spec.blocks, width);
+    if arrangement == Arrangement::Single { return render(spec, site, tree, plugin, view); }
+    let expected = plugin.filter(|p| !p.is_empty())
+        .or_else(|| tree["part"]["plugin"].as_str().filter(|p| !p.is_empty()));
+    let buttons = ButtonIndex::collect(tree, expected);
+    let prefix = format!("plg-p-{site}");
+    let blocks = &spec.blocks;
+    let units = units(blocks);
+    let unit = |u: usize, boxed: bool| -> AnyElement {
+        let inner = div().w_full().min_w_0().flex().flex_col().gap(px(10.))
+            .children(units[u].iter().map(|&i| render_block(&blocks[i], site, &buttons, view, &format!("{prefix}-{i}"))));
+        // Registro puxado por cabeçalho (um MR, um build) ganha moldura própria; seção já tem a dela.
+        if boxed && starts_with_header(blocks, &units[u]) {
+            inner.p(px(14.)).rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::boxed()).into_any_element()
+        } else { inner.into_any_element() }
+    };
+    let column = |list: &[usize], boxed: bool| div().flex().flex_col().gap(px(GAP)).min_w_0()
+        .children(list.iter().map(|&u| unit(u, boxed)));
+    match arrangement {
+        Arrangement::Split { lead, reading, side } => div().w_full().flex().flex_col().gap(px(GAP))
+            .children((!lead.is_empty()).then(|| column(&lead, false)))
+            .child(div().w_full().flex().flex_row().items_start().gap(px(GAP + 10.))
+                .child(column(&reading, false).flex_shrink_0().w(px(READING_WIDTH)).line_height(px(22.)))
+                // O lado fica com o resto da largura: com espaço para dois registros, em duas colunas.
+                .child(div().flex_1().min_w_0().flex().flex_row().items_start().gap(px(GAP))
+                    .children(spread(blocks, &units, &side, width - READING_WIDTH - GAP - 10., 2).into_iter()
+                        .map(|list| column(&list, false).flex_1().flex_basis(px(0.))))))
+            .into_any_element(),
+        Arrangement::Columns(columns) => div().w_full().flex().flex_row().items_start().gap(px(GAP))
+            .children(columns.iter().map(|list| column(list, true).flex_1().flex_basis(px(0.))))
+            .into_any_element(),
+        Arrangement::Single => unreachable!("tratado acima"),
+    }
+}
+
 fn find_marker_json(node: &Value) -> Option<&str> {
     if !node.is_object() {
         return None;

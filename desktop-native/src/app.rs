@@ -10874,7 +10874,7 @@ impl Render for Hangar {
             .when(page.is_none() && !self.new_chat_screen(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
             .children(self.render_terminal(window, cx))
             .children(self.render_file_view(window, cx))
-            .children(self.render_plugin_expanded(cx))
+            .children(self.render_plugin_expanded(window, cx))
             .children(vault_float)
             .children(integration_float)
             // Depois das áreas: lê onde elas desenharam o campo, a linha da fila e a bolha.

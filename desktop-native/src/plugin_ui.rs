@@ -886,15 +886,25 @@ pub fn pane_title(pane: &Value) -> String {
 
 /// Um painel inteiro na tela grande do cartão: o mesmo corpo do painel acima do prompt (os botões apertam o mesmo
 /// `site`), em escala maior, numa coluna de leitura centrada.
-pub fn pane_page(pane: &Value, view: &View) -> AnyElement {
+pub fn pane_page(pane: &Value, view: &View, width: f32) -> AnyElement {
     let id = pane["id"].as_str().unwrap_or("").to_owned();
     let parsed = panel::parse(&pane["tree"]);
     // Painel ainda sem conteúdo (só o marcador do engine): diz isso, em vez de uma página em branco.
     let body = if parsed.is_none() && is_empty(&pane["tree"]) {
         div().text_color(theme::muted()).child(crate::i18n::tr("plugin_pane_empty")).into_any_element()
-    } else { panel::with_zoom(PAGE_ZOOM, || pane_body(pane, parsed.as_ref(), &id, view)) };
+    } else {
+        // Largura útil, na escala do painel: a página tira o recuo dos lados e o zoom aumenta cada medida.
+        let usable = (width.min(PAGE_WIDE) - 48.) / PAGE_ZOOM;
+        panel::with_zoom(PAGE_ZOOM, || match parsed.as_ref() {
+            Some(spec) => panel::render_wide(spec, &id, &pane["tree"], pane["plugin"].as_str(), view, usable),
+            None => pane_body(pane, None, &id, view),
+        })
+    };
+    // Uma coluna fica na largura de leitura; arrumado em colunas, usa a tela (até o teto de `PAGE_WIDE`).
+    let single = parsed.as_ref().is_none_or(|spec| panel::arrange(&spec.blocks, (width.min(PAGE_WIDE) - 48.) / PAGE_ZOOM) == panel::Arrangement::Single);
+    let page_width = if single { PAGE_WIDTH } else { PAGE_WIDE };
     div().id(SharedString::from(format!("plg-page-{id}"))).flex_1().min_h_0().overflow_y_scroll()
-        .child(div().w_full().max_w(px(PAGE_WIDTH)).mx_auto().px_6().pt_5().pb_8()
+        .child(div().w_full().max_w(px(page_width)).mx_auto().px_6().pt_5().pb_8()
             .font_family(theme::SANS).text_size(px(13. * PAGE_ZOOM)).line_height(px(20. * PAGE_ZOOM)).text_color(theme::text())
             .flex().flex_col().gap_4()
             .child(body))
@@ -904,6 +914,8 @@ pub fn pane_page(pane: &Value, view: &View) -> AnyElement {
 /// Escala e largura da página da tela grande: texto um pouco maior e linha que ainda se lê sem virar a cabeça.
 const PAGE_ZOOM: f32 = 1.15;
 const PAGE_WIDTH: f32 = 960.;
+/// Teto da página arrumada em colunas: mais largo que isso, as linhas dos registros ficam longas demais.
+const PAGE_WIDE: f32 = 2000.;
 
 fn node(v: &Value, c: &Ctx, at: &Spot) -> AnyElement {
     match v {
@@ -2115,6 +2127,36 @@ mod tests {
         assert_eq!(input_kind(&InputEvent::PressEnter { secondary: false, shift: false }), Some("submit"));
         assert_eq!(input_kind(&InputEvent::Focus), None);
         assert_eq!(input_kind(&InputEvent::Blur), None);
+    }
+
+    #[test]
+    fn wide_page_arranges_blocks_by_kind_and_falls_back_to_one_column() {
+        use super::panel::{arrange, parse, Arrangement, PANEL_META_PREFIX};
+        let spec = |blocks: serde_json::Value| {
+            let payload = json!({ "tab": { "label": "x" }, "blocks": blocks });
+            let tree = json!({ "type": "Box", "children": [
+                { "type": "Box", "props": { "key": format!("{PANEL_META_PREFIX}{payload}"), "display": "none" } }] });
+            parse(&tree).expect("painel válido").blocks
+        };
+        let long = "Descrição longa. ".repeat(30);
+        // Aba de item: topo, leitura longa numa seção e o resto ao lado, com as ações soltas primeiro.
+        let pm = spec(json!([
+            { "type": "header", "title": "PM-1" }, { "type": "kv", "items": [{ "label": "Versão", "value": "4" }] },
+            { "type": "section", "title": "Merges", "blocks": [{ "type": "text", "text": "curto" }] },
+            { "type": "section", "title": "Descrição", "open": true, "blocks": [{ "type": "text", "text": long }] },
+            { "type": "actions", "items": [{ "label": "Abrir", "button_key": "a" }] }
+        ]));
+        assert_eq!(arrange(&pm, 2000.), Arrangement::Split { lead: vec![0], reading: vec![2], side: vec![3, 1] });
+        assert_eq!(arrange(&pm, 900.), Arrangement::Single);
+        // Registros (cabeçalho e o que vem depois, separados por divisor) em colunas, conforme a largura.
+        let mrs = spec(json!([
+            { "type": "header", "title": "MR 1" }, { "type": "kv", "items": [{ "label": "Review", "value": "ok" }] }, { "type": "divider" },
+            { "type": "header", "title": "MR 2" }, { "type": "kv", "items": [{ "label": "Review", "value": "ok" }] }, { "type": "divider" },
+            { "type": "header", "title": "MR 3" }, { "type": "kv", "items": [{ "label": "Review", "value": "ok" }] }
+        ]));
+        assert_eq!(arrange(&mrs, 2000.), Arrangement::Columns(vec![vec![0], vec![1], vec![2]]));
+        assert_eq!(arrange(&mrs, 1100.), Arrangement::Columns(vec![vec![0, 2], vec![1]]));
+        assert_eq!(arrange(&mrs, 700.), Arrangement::Single);
     }
 
     #[test]

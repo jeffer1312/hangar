@@ -107,7 +107,7 @@ impl Hangar {
     /// A área principal coberta por uma tela expandida (arquivos ou cartão): sem a lista e sem o painel direito.
     pub(super) fn main_expanded(&self) -> bool { self.files_expanded() || self.plugin_expanded_shown() }
 
-    pub(super) fn render_plugin_expanded(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_plugin_expanded(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (card, panes, tab) = self.plugin_expanded_parts()?;
         let view = self.plugin_view(cx);
         let mut tab_bar = div().id("plugin-expanded-tabs").min_w_0().flex().items_center().gap_1().overflow_x_scroll();
@@ -115,7 +115,7 @@ impl Hangar {
         for (index, pane) in panes.iter().enumerate() {
             let id = pane["id"].as_str().unwrap_or("").to_owned();
             let active = id == tab;
-            if active { page = Some(crate::plugin_ui::pane_page(pane, &view)); }
+            if active { page = Some(crate::plugin_ui::pane_page(pane, &view, f32::from(window.viewport_size().width))); }
             let name = crate::plugin_ui::pane_title(pane);
             let name = match card.tab_detail(&id) { Some(detail) => format!("{name} {detail}"), None => name };
             let target = id.clone();
