@@ -42,7 +42,7 @@ function Header({ score, title, sub }: { score: { value: number; color: string; 
 function BandBar({ label, items, total }: { label: string; items: { label: string; value: number; color: string; detail: string }[]; total: number }) {
   const c = useSettingsColors();
   return <View accessible accessibilityRole="image" accessibilityLabel={`${label}: ${items.map((it) => `${it.label} ${it.detail}`).join(' · ')}`}
-    style={{ flexDirection: 'row', gap: 2, height: 9, borderRadius: 5, overflow: 'hidden', backgroundColor: withAlpha(c.text, 0.07) }}>
+    style={{ flexDirection: 'row', gap: SPACE[0.5], height: 9, borderRadius: RADIUS.full, overflow: 'hidden', backgroundColor: withAlpha(c.text, 0.07) }}>
     {items.filter((it) => it.value > 0).map((it) => <View key={it.label}
       style={{ width: `${total > 0 ? Math.min(100, it.value / total * 100) : 0}%`, height: 9, backgroundColor: it.color }} />)}
   </View>;
@@ -135,10 +135,10 @@ function Summary({ snap, serverId, go, openStatus }: {
           {s.name} <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{providerName(s.provider as Provider)}</Text>
         </Text>
         <MiniSpark values={s.cpu_series} color={tone} width={58} height={18} max={100} />
-        <View style={{ width: 70, alignItems: 'flex-end', gap: 3 }}>
+        <View style={{ width: 70, alignItems: 'flex-end', gap: SPACE[0.5] }}>
           <Text style={{ color: c.text, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{pct(s.cpu_pct)}</Text>
-          <View style={{ alignSelf: 'stretch', height: 5, borderRadius: 3, overflow: 'hidden', backgroundColor: withAlpha(c.text, 0.08) }}>
-            <View style={{ width: `${Math.max(0, Math.min(100, s.cpu_pct ?? 0))}%`, height: 5, borderRadius: 3, backgroundColor: tone }} />
+          <View style={{ alignSelf: 'stretch', height: 5, borderRadius: RADIUS.full, overflow: 'hidden', backgroundColor: withAlpha(c.text, 0.08) }}>
+            <View style={{ width: `${Math.max(0, Math.min(100, s.cpu_pct ?? 0))}%`, height: 5, borderRadius: RADIUS.full, backgroundColor: tone }} />
           </View>
         </View>
       </Pressable>; })}
@@ -193,7 +193,7 @@ export function HealthPanel({ open, anchor, view, serverId, onRetry, onClose, on
           <Flatline color={error} />
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], padding: SPACE[2], borderRadius: RADIUS.sm,
             borderWidth: 1, borderColor: withAlpha(error, 0.35), backgroundColor: withAlpha(error, 0.14) }}>
-            <View style={{ width: 24, height: 24, borderRadius: 7, alignItems: 'center', justifyContent: 'center', backgroundColor: withAlpha(error, 0.3) }}>
+            <View style={{ width: 24, height: 24, borderRadius: RADIUS.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: withAlpha(error, 0.3) }}>
               <Text style={{ color: error, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.bold }}>!</Text>
             </View>
             <Text style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs }}>{m.status_down_body()}</Text>
