@@ -19,7 +19,7 @@
     "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "com.hangar.mobile",
-      "supportsTablet": true,
+      "supportsTablet": false,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSAppTransportSecurity": {
