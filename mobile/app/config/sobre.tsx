@@ -50,6 +50,8 @@ export default function Sobre() {
     );
   };
 
+  const sponsorHost = SPONSOR_URL.replace('https://', '');
+  const sponsorLabel = `${m.native_settings_about_sponsored_by()} ${sponsorHost}`;
   const versao = Constants.expoConfig?.version ?? null;
   const runtime = Constants.expoConfig?.runtimeVersion;
 
@@ -85,11 +87,11 @@ export default function Sobre() {
         {servidor ? <SettingsRow title={m.atualizar_versao_servidor()} description={servidor} /> : null}
       </SectionCard>
       <SectionCard icon="Heart" title={m.native_settings_about_sponsor_group()}>
-        <SettingsRow title={m.native_settings_about_sponsored_by()} description={SPONSOR_URL.replace('https://', '')}
-          onPress={() => abrirLink(SPONSOR_URL)}
+        <SettingsRow title={m.native_settings_about_sponsored_by()} description={sponsorHost}
+          accessibilityLabel={sponsorLabel} onPress={() => abrirLink(SPONSOR_URL)}
           right={(
-            <Pressable onPress={() => abrirLink(SPONSOR_URL)} accessibilityRole="link" hitSlop={12}
-              accessibilityLabel={`${m.native_settings_about_sponsored_by()} ${SPONSOR_URL.replace('https://', '')}`}>
+            <Pressable onPress={() => abrirLink(SPONSOR_URL)} accessibilityRole="link" accessibilityLabel={sponsorLabel}
+              hitSlop={12} style={styles.sponsorLogo}>
               <SponsorLogo color={c.muted} />
             </Pressable>
           )} />
@@ -100,4 +102,5 @@ export default function Sobre() {
 
 const styles = StyleSheet.create((theme) => ({
   erro: { fontSize: theme.base.text.xxs, color: theme.tokens.status.error },
+  sponsorLogo: { minHeight: 44, justifyContent: 'center' },
 }));
