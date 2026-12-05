@@ -88,7 +88,8 @@ export default function Sobre() {
         <SettingsRow title={m.native_settings_about_sponsored_by()} description={SPONSOR_URL.replace('https://', '')}
           onPress={() => abrirLink(SPONSOR_URL)}
           right={(
-            <Pressable onPress={() => abrirLink(SPONSOR_URL)} accessibilityRole="link" hitSlop={12}>
+            <Pressable onPress={() => abrirLink(SPONSOR_URL)} accessibilityRole="link" hitSlop={12}
+              accessibilityLabel={`${m.native_settings_about_sponsored_by()} ${SPONSOR_URL.replace('https://', '')}`}>
               <SponsorLogo color={c.muted} />
             </Pressable>
           )} />
