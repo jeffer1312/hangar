@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import type { AggSession, CotaContaResumo } from '@hangar/core';
-import { accountQuotaLine, recentSessions } from './drawerMenu';
+import type { AggSession } from '@hangar/core';
+import { initials, recentSessions, serversOnline } from './drawerMenu';
 
 const row = (name: string, state: AggSession['state'], last_activity: number | null) =>
   ({ name, state, last_activity, serverId: 'casa' }) as AggSession;
@@ -16,14 +16,19 @@ it('recentes: sem as ocultas nem a de fora presa a uma oculta', () => {
   expect(recentSessions(rows, 5).map((r) => r.name)).toEqual(['visivel']);
 });
 
-it('cota: conta ativa com as janelas lidas', () => {
-  const configs = [{ path: '/a', label: 'Outra', active: false }, { path: '/b', label: 'Felizardo e Batista', active: true }];
-  const cotas = [{ id: 'claude:/b', estado: 'lida', janelas: [{ rotulo: '5h', pct: 27.4 }, { rotulo: '7d', pct: 10 }] }] as CotaContaResumo[];
-  expect(accountQuotaLine(configs, cotas)).toBe('Felizardo e Batista · 5h 27% · 7d 10%');
+
+it('iniciais: duas palavras dão as duas primeiras letras; uma palavra, as duas primeiras dela', () => {
+  expect(initials('Jefferson Felizardo')).toBe('JF');
+  expect(initials('felizardo - pmedico')).toBe('FP');
+  expect(initials('acme')).toBe('AC');
+  expect(initials('ana@exemplo.com')).toBe('AE');
 });
 
-it('cota: sem leitura mostra só a conta; sem conta ativa, nada', () => {
-  const configs = [{ path: '/b', label: 'Felizardo e Batista', active: true }];
-  expect(accountQuotaLine(configs, [])).toBe('Felizardo e Batista');
-  expect(accountQuotaLine([{ path: '/b', label: 'X', active: false }], [])).toBe('');
+it('servidores ligados: só as máquinas do dono já lidas, com mais de uma, e ligada é a que respondeu sem erro', () => {
+  const own = {};
+  expect(serversOnline([{ server: own, loaded: true, error: null }])).toBeNull();
+  expect(serversOnline([{ server: own, loaded: true, error: null }, { server: own, loaded: true, error: 'offline' },
+    { server: own, loaded: false, error: null }, { server: { invite: { id: 'x' } } as never, loaded: true, error: null },
+    { server: { disabled: true }, loaded: false, error: null }]))
+    .toEqual({ online: 1, total: 2 });
 });

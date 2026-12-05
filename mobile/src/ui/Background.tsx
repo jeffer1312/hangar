@@ -22,7 +22,8 @@ const FAIXA = { dark: ['#0f0d12', '#141019'], light: ['#fbf8f4', '#f3eff2'] } as
 // Alfa do centro da luz: 14% do acento no escuro, 9% no claro (o `color-mix` do app.css).
 const LUZ = { dark: 0.14, light: 0.09 } as const;
 
-export function Background() {
+// `passive`: segunda cópia na mesma tela (a gaveta); só desenha, quem processa o efeito é a da tela.
+export function Background({ passive = false }: { passive?: boolean }) {
   const { theme, rt } = useUnistyles();
   const fundo = useAparencia((s) => s.fundo);
   const uri = useAparencia((s) => s.imagemUri);
@@ -39,8 +40,9 @@ export function Background() {
     : [misturar(base, claro ? '#6b5f55' : '#000000', claro ? 0.03 : 0.22), misturar(base, theme.tokens.accent.base, claro ? 0.04 : 0.05)] as const;
   const comImagem = hasImageBackground({ fundo, imagemUri: uri });
   useEffect(() => {
+    if (passive) return;
     void syncBackgroundEffect(comImagem ? uri : null, efeito, !claro);
-  }, [comImagem, uri, efeito, claro]);
+  }, [passive, comImagem, uri, efeito, claro]);
   // Enquanto a variante nova processa fica a anterior da mesma foto, como o desktop.
   const mostrada = comImagem && efeito !== 'none' && pronta?.fonte === uri ? pronta.uri : uri;
   return (
@@ -79,6 +81,7 @@ export function Background() {
           // Arquivo apagado por reinstalação ou limpeza: sem isto a preferência continua em `image`
           // e a tela fica chapada sem dizer por quê. Volta pro `flat`, que é o que está na tela.
           onError={(e) => {
+            if (passive) return;
             if (mostrada !== uri) { failBackgroundEffect(mostrada, e); return; }
             console.warn('Background: papel de parede não abriu', uri, e);
             toast.erro(m.erro_desconhecido());
@@ -98,7 +101,7 @@ export function Background() {
         />
       ) : null}
       {/* Só existe enquanto processa: a WebView é um processo inteiro a mais na memória. */}
-      {processando ? <EffectWorker /> : null}
+      {processando && !passive ? <EffectWorker /> : null}
     </View>
   );
 }

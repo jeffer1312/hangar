@@ -1,4 +1,6 @@
-import { custoDesconhecido, isFree, type ComboLocal, type DimBucket, type RelatorioMesclado } from '@hangar/core';
+import { custoDesconhecido, intlLocale, isFree, type ComboLocal, type DimBucket, type RelatorioMesclado } from '@hangar/core';
+
+export const dollars = (value: number) => `US$ ${value.toLocaleString(intlLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export const dimensions = ['provider', 'source', 'project', 'model', 'servidor'] as const;
 export type Dimension = typeof dimensions[number];
