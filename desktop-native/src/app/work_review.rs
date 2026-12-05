@@ -6,7 +6,7 @@ use crate::api::dto::{WorkReview, WorkReviewChoice, WorkReviewDecision, WorkRevi
 use gpui_kit::component::{link::Link, progress::Progress};
 use model::{Choices, Picked, StepStatus, Tone};
 
-mod compare;
+pub(super) mod compare;
 mod model;
 
 pub(super) use model::store;
@@ -642,14 +642,14 @@ impl Hangar {
         // Sem o lado direito, a cortina mostra só o esquerdo.
         let right = d.right.clone().unwrap_or_else(|| left.clone());
         let title = tr_shared("work_review_compare_title", &[("title", &d.title), ("left", &left.label), ("right", &right.label)]);
-        let pair = compare::Pair { title, before: left.asset.clone(), after: right.asset.clone(), size: Some((left.width, left.height)) };
+        let pair = compare::Pair { title, before: left.asset.clone(), after: right.asset.clone(), size: Some((left.width, left.height)), shot: None };
         self.open_compare(vec![pair], 0, (left.label, right.label), true, window, cx);
     }
 
     fn open_resolved_compare(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(resolved) = self.work_review.review().and_then(|r| r.resolved.clone()) else { return };
         let pairs: Vec<compare::Pair> = resolved.items.iter().filter_map(|item| Some(compare::Pair {
-            title: item.title.clone(), before: item.before.clone()?, after: item.after.clone()?, size: None,
+            title: item.title.clone(), before: item.before.clone()?, after: item.after.clone()?, size: None, shot: None,
         })).collect();
         let Some(at) = resolved.items.iter().take(index + 1).filter(|i| i.before.is_some() && i.after.is_some()).count().checked_sub(1) else { return };
         self.open_compare(pairs, at, (tr_shared("work_review_before", &[]), tr_shared("work_review_after", &[])), false, window, cx);
@@ -659,7 +659,7 @@ impl Hangar {
         let pair = &pairs[index];
         self.want_review_image(&pair.before, true, window, cx);
         self.want_review_image(&pair.after, true, window, cx);
-        compare::open(pairs, index, labels, single, window, cx);
+        compare::open(compare::Images::Review, pairs, index, labels, single, window, cx);
     }
 
     fn render_resolved(&mut self, resolved: &crate::api::dto::WorkReviewResolved, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

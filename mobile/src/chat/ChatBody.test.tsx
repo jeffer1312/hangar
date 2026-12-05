@@ -112,6 +112,7 @@ vi.mock('../features/sessions/DrawerMenu', () => ({ DrawerMenu: () => null }));
 vi.mock('../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../features/tablet/SessionsBar', () => ({ SessionsBar: () => createElement('nav', { 'data-tablet-bar': true }) }));
 vi.mock('../features/tablet/ContextPanel', () => ({ ContextPanel: () => createElement('aside', null, 'session-context') }));
+vi.mock('../features/visual/store', () => ({ useVisual: () => ({ listing: null, error: null, loading: false }) }));
 vi.mock('../ui/HangarMark', () => ({ HangarMark: () => null }));
 vi.mock('../stores/tabletPrefs', () => {
   const useTabletPrefs = create(() => ({ placement: 'bottom', panelOpen: true,

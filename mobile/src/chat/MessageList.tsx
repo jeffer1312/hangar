@@ -17,10 +17,9 @@ import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
 import { AgentesRodando, PensamentoVivo, WorkingLine } from './LiveWork';
 import type { AgentSubagents } from '../features/activity/useAgentSubagents';
-import { projectConversation, type ConversationProjection, type MessageRow } from './conversationProjection';
+import { placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
-import type { ConversationRow } from './tools/fold';
 import { HtmlPageCard } from './tools/HtmlPageCard';
 import { locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
@@ -30,7 +29,9 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent } from '@hangar/core';
+import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type VisualPair } from '@hangar/core';
+import { VisualTurnCard } from '../features/visual/VisualCard';
+import { LazyVisualCompareSheet } from '../features/visual/LazyCompareSheet';
 import { useAparencia } from '../stores/aparencia';
 import { TaskList } from './TaskList';
 import { sameMessage, type PendingMsg } from './pending';
@@ -77,6 +78,8 @@ interface Props {
   queuePanel?: QueuePanel;
   // Páginas do SSE `page` ainda sem a chamada no transcript (script que não terminou): cartão no fim da conversa.
   livePages?: readonly LivePage[];
+  // Prints de antes e depois da sessão (só do dono): um cartão no fim de cada turno que os tirou.
+  visualPairs?: readonly VisualPair[];
   // A tela tem campo de mensagem: só então o menu da seleção oferece "Citar" (sem campo, a citação
   // iria para uma bandeja que ninguém envia).
   canQuote?: boolean;
@@ -84,8 +87,9 @@ interface Props {
 
 const SEM_AGENTES: AgentRun[] = [];
 const SEM_PAGINAS: readonly LivePage[] = [];
+const SEM_PARES: readonly VisualPair[] = [];
 
-const keyOf = (row: ConversationRow) => row.id;
+const keyOf = (row: ListRow) => row.id;
 
 export function MessageList({
   events,
@@ -114,6 +118,7 @@ export function MessageList({
   onAbrirAgentes,
   queuePanel,
   livePages = SEM_PAGINAS,
+  visualPairs = SEM_PARES,
   canQuote = false,
 }: Props) {
   const codex = session?.provider === 'codex';
@@ -154,7 +159,17 @@ export function MessageList({
   const waitingPages = useMemo(() => (sessionName && turnState ? unseenLivePages(livePages, events, turnState) : SEM_PAGINAS), [sessionName, livePages, events, turnState]);
   // Render descartado ou repetido não publica o seu cache nem modifica o snapshot anterior.
   useLayoutEffect(() => { previous.current = projection; }, [projection]);
-  const data = projection.data;
+  // O cartão de antes e depois entra depois da projeção: os pares mudam sem a conversa mudar.
+  const previousList = useRef<ListRow[] | undefined>(undefined);
+  const data = useMemo<ListRow[]>(() => (sessionName && serverId ? placeVisualRows(projection.data, visualPairs, previousList.current) : projection.data),
+    [projection.data, visualPairs, sessionName, serverId]);
+  useLayoutEffect(() => { previousList.current = data; }, [data]);
+  // Só o cartão mais novo leva a dica do tour.
+  const lastVisualId = useMemo(() => data.findLast((row) => row.type === 'visual')?.id ?? null, [data]);
+  const [visualOpen, setVisualOpen] = useState<{ ids: string[]; index: number } | null>(null);
+  const openVisual = useCallback((ids: string[], index: number) => setVisualOpen({ ids, index }), []);
+  const closeVisual = useCallback(() => setVisualOpen(null), []);
+  const stepVisual = useCallback((index: number) => setVisualOpen((open) => (open ? { ...open, index } : open)), []);
   // Linha que chega com a conversa aberta entra esmaecendo, uma vez; a resposta que toma o lugar da
   // prévia continua o mesmo texto e aparece direto. Quem entrou fica com o invólucro: tirá-lo
   // remontaria a bolha.
@@ -285,8 +300,11 @@ export function MessageList({
     [ferramenta],
   );
 
-  const renderRow = useCallback((item: MessageRow) => {
+  const renderRow = useCallback((item: ListRow) => {
     switch (item.type) {
+      case 'visual':
+        return <VisualTurnCard pairs={item.pairs} serverId={serverId ?? ''} sessionName={sessionName ?? ''} onOpen={openVisual}
+          tour={item.id === lastVisualId} />;
       case 'fold':
         return <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
       case 'tasks':
@@ -330,8 +348,8 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, working, session?.provider, session?.headless, session?.plugin_tool_servers, stateEvent?.problema, goToQuote, canQuote, letteredId, preserveExpansion, pauseForToolGroup, fixes, taskColsCap]);
-  const renderItem = useCallback(({ item }: { item: MessageRow }) => {
+  }, [abrirDetalhe, sessionName, serverId, look, working, session?.provider, session?.headless, session?.plugin_tool_servers, stateEvent?.problema, goToQuote, canQuote, letteredId, preserveExpansion, pauseForToolGroup, fixes, taskColsCap, openVisual, lastVisualId]);
+  const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
     if (arrived === undefined || !row) return row;
@@ -561,6 +579,10 @@ export function MessageList({
       </Pressable>
     ) : null}
     <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} />
+    {visualOpen && sessionName && serverId ? (
+      <LazyVisualCompareSheet serverId={serverId} name={sessionName} ids={visualOpen.ids} index={visualOpen.index}
+        onIndex={stepVisual} onClose={closeVisual} />
+    ) : null}
     {sessionName && serverId ? (
       <ConversationGallery ref={gallery} events={events} serverId={serverId} sessionName={sessionName} onShowInChat={goToEvent} />
     ) : null}

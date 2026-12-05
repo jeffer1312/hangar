@@ -369,7 +369,10 @@ impl Hangar {
         if page != Page::Status { self.status_left(); }
         if page != Page::WhatsApp { self.whatsapp_page_left(); }
         match page {
-            Page::General if !self.device.rate.loading && self.device.rate_value().is_none() => self.load_rate(cx),
+            Page::General => {
+                if !self.device.rate.loading && self.device.rate_value().is_none() { self.load_rate(cx); }
+                self.visual_settings_opened(cx);
+            }
             Page::Diary => {
                 // Voltar à página começa um relatório novo; o envio em curso continua na tela.
                 if !matches!(self.device.report, Some(Report::Sending)) { self.device.report = None; }
@@ -909,6 +912,7 @@ impl Hangar {
                 .child(self.row(IconName::Globe, "settings_full_chrome", Some(tr("settings_full_chrome_desc")), true, full.into_any_element()))
         });
         let delivery = self.render_delivery_mode(cx);
+        let visual = self.render_visual_setting(cx);
         let lead = tr(if crate::tray::SUPPORTED { "settings_general_lead_window" } else { "settings_general_lead" });
         let body = div().flex().flex_col()
             .child(self.heading("settings_general_group").mt_0())
@@ -916,7 +920,7 @@ impl Hangar {
                 .child(self.row(IconName::Languages, "settings_language", Some(tr("settings_language_desc")), true, language))
                 .child(self.row(IconName::Banknote, "settings_currency", Some(rate_note), true, currency)))
             .child(self.heading("settings_conversation_group"))
-            .child(settings_box().child(delivery))
+            .child(settings_box().child(delivery).children(visual))
             .when_some(tray, |el, tray| el.child(self.heading("settings_window_group")).child(tray))
             .when_some(autofill, |el, autofill| el.child(self.heading("settings_browser_group")).child(autofill));
         SettingsPage::new(self.page_top("settings_page_general", lead), body)

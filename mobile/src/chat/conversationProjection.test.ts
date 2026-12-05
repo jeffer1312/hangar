@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { agruparConversa, entraNoPensamento, htmlPageFromResult, type ChatEvent } from '@hangar/core';
+import { agruparConversa, entraNoPensamento, htmlPageFromResult, parseVisualPair, type ChatEvent, type VisualPair } from '@hangar/core';
 import { foldConversation, summaryTitle, foldTitle } from './tools/fold';
-import { projectConversation, type ConversationProjection, type ProjectionInput } from './conversationProjection';
+import { placeVisualRows, projectConversation, type ConversationProjection, type ProjectionInput } from './conversationProjection';
 
 const tool = (id: string, name = 'Bash', input = {}): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: name, tool_input: input });
 const result = (id: string, text = 'ok', error = false): ChatEvent => ({ id: `r-${id}`, kind: 'tool_result', tool_use_id: id, result: text, is_error: error });
@@ -249,4 +249,40 @@ it('resumo de 5000 ferramentas e 200 resultados tardios não relê o trecho fech
   expect((before.data[0] as { summary?: { failures: number } }).summary?.failures).toBe(0);
   expect(before.results.size).toBe(0);
   expect(deltaReads).toBeLessThan(200 * 100);
+});
+
+describe('cartão de antes e depois no fim do turno', () => {
+  const ask = (id: string, ts: number): ChatEvent => ({ id, kind: 'user_msg', text: id, ts });
+  const reply = (id: string): ChatEvent => ({ id, kind: 'assistant_msg', text: id });
+  const visual = (id: string, created_at: number): VisualPair => parseVisualPair({
+    id, url: 'http://localhost:5173/x', source: 'auto', created_at, width: 1280, height: 800, before_bytes: 1, after_bytes: 1,
+    changed: 0.1, regions: [], masks: [],
+  })!;
+  const ids = (rows: ReturnType<typeof placeVisualRows>) => rows.map((row) => (row.type === 'visual' ? `[${row.pairs.map((p) => p.id).join(',')}]` : row.id));
+
+  it('vai depois da última fala do agente do turno do print, e o turno sem fala manda para o fim', () => {
+    const events = [ask('u1', 100), reply('a1'), tool('t1'), reply('a2'), ask('u2', 200), tool('t2')];
+    const rows = projectConversation(null, input(events)).data;
+    const placed = placeVisualRows(rows, [visual('p2', 205_000), visual('p1', 150_000), visual('p0', 110_000)]);
+    expect(ids(placed)).toEqual(['u1', 'a1', 'f-t1', 'a2', '[p0,p1]', 'u2', 'f-t2', '[p2]']);
+  });
+
+  it('par de antes da primeira mensagem carregada fica fora; sem pares a lista é a mesma', () => {
+    const rows = projectConversation(null, input([ask('u1', 100), reply('a1')])).data;
+    expect(ids(placeVisualRows(rows, [visual('old', 50_000)]))).toEqual(['u1', 'a1']);
+    expect(placeVisualRows(rows, [])).toBe(rows);
+  });
+
+  it('turno antigo sem fala do agente fecha o próprio trecho, antes da mensagem seguinte', () => {
+    const rows = projectConversation(null, input([ask('u1', 100), tool('t1'), ask('u2', 200), reply('a2')])).data;
+    expect(ids(placeVisualRows(rows, [visual('p1', 120_000)]))).toEqual(['u1', 'f-t1', '[p1]', 'u2', 'a2']);
+  });
+
+  it('a mesma linha volta quando os pares não mudaram', () => {
+    const rows = projectConversation(null, input([ask('u1', 100), reply('a1')])).data;
+    const pairs = [visual('p1', 120_000)];
+    const first = placeVisualRows(rows, pairs);
+    const again = placeVisualRows(rows, pairs, first);
+    expect(again.find((r) => r.type === 'visual')).toBe(first.find((r) => r.type === 'visual'));
+  });
 });

@@ -186,6 +186,7 @@ pub(crate) use work_review::{choice_button as review_choice_button, decision_car
     decision_nav as review_decision_nav, decision_nav_row as review_decision_nav_row, frames_row as review_frames_row, render_band as review_band,
     side_frame as review_side_frame, tab_pill as review_tab_pill};
 mod work_review;
+mod visual;
 mod worktrees;
 mod reviews;
 mod artifacts;
@@ -917,6 +918,8 @@ pub struct Hangar {
     work_reviews: HashMap<String, HashMap<String, WorkReviewSummary>>,
     /// Seção da revisão do trabalho da sessão aberta, na aba Contexto.
     work_review: work_review::Panel,
+    /// Prints de antes e depois da sessão aberta: a seção Telas do Contexto, o cartão do turno e o interruptor geral.
+    visual: visual::Panel,
     /// Avisos em que a pessoa agiu nesta janela (id do evento): seguem na tela com Desfazer ou com o erro.
     notice_acted: HashMap<String, notice_line::Acted>,
     /// Cartão da pergunta aberto: (máquina, dono — vazio = No Hangar, terminal) e o diálogo que o mostra.
@@ -1497,7 +1500,7 @@ impl Hangar {
             history_limit: 400, has_older: false, etag: None, error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
-            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
+            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
@@ -2101,6 +2104,8 @@ impl Hangar {
         self.sync_activity(cx);
         self.load_run_state();
         self.load_project_shortcuts();
+        // O cartão dos prints na conversa não espera o painel abrir.
+        self.sync_visual(window, cx);
         self.notify_all(cx);
     }
 
@@ -3416,6 +3421,8 @@ impl Hangar {
         self.sync_activity(cx);
         self.load_run_state();
         self.load_project_shortcuts();
+        // O cartão dos prints na conversa não espera o painel abrir.
+        self.sync_visual(window, cx);
         self.notify_all(cx);
     }
 
@@ -3470,6 +3477,8 @@ impl Hangar {
                     self.selected = Some(new);
                     if refold { self.list_state.remeasure(); self.sync_activity(cx); }
                     self.sync_artifacts_owner(cx);
+                    // Renomeada: a lista dos prints é pelo nome da sessão.
+                    self.sync_visual(window, cx);
                     // Recentes listados para a chave de antes: com outra chave, a lista some da tela mas seguiria aberta.
                     if self.selected_key() != before { self.close_recent(); }
                 }
@@ -3482,6 +3491,7 @@ impl Hangar {
                 None => {
                     self.close_terminal(false, window, cx);
                     if self.work_review.close_full() { self.root_focus.focus(window, cx); }
+                    self.visual_closed(window, cx);
                     self.selection += 1;
                     self.window_tray.session_paused = false;
         if let Some(task) = self.session_task.take() { task.abort(); }
@@ -3532,6 +3542,11 @@ impl Hangar {
             "suggest" => {
                 self.terminal_suggestion = data.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
                 return (true, Changed::Screen);
+            }
+            // Os prints de antes e depois da sessão mudaram: relê a lista.
+            "visual" => {
+                if !self.in_tab_preview { self.visual_event(window, cx); }
+                return (true, Changed::Nothing);
             }
             "plugin_ui" | "plugin_ui_delta" => {
                 // A árvore chega por valor: `surfaces` move em vez de copiar centenas de KB por evento. A diferença
@@ -5319,6 +5334,9 @@ impl Hangar {
         // Publicada dentro de um script que ainda roda: fica depois da última mensagem até o resultado chegar ao transcript.
         // Só num turno: com a sessão parada o transcript manda.
         if self.chat.in_turn() { for (page, _) in &self.chat.pending_pages { ids.push(format!("{PENDING_PAGE}{}", page.id)); signatures.push(String::new()); } }
+        // Prints de um turno sem mensagem do agente: o cartão fica no fim, depois das mensagens.
+        let visual_moved = if self.in_tab_preview { Vec::new() } else { self.visual.place(events, prefix, self.chat.version()) };
+        if !self.in_tab_preview && let Some(tail) = self.visual.tail() { ids.push(visual::VISUAL_TAIL.into()); signatures.push(tail); }
         // A bolha local de quem acabou de enviar fica onde a linha do servidor vai entrar: logo depois das mensagens.
         if local_send { ids.push(send_flight::LOCAL_SEND.into()); signatures.push(String::new()); }
         let keep_live_thinking = self.chat.state.state == "working"
@@ -5491,6 +5509,11 @@ impl Hangar {
         self.row_ids.extend(ids);
         self.row_signatures.truncate(from);
         self.row_signatures.extend(signatures);
+        // O cartão dos prints mudou de mensagem: a linha de antes e a de agora mudam de altura.
+        for at in visual_moved {
+            let row = self.prefix_items().iter().position(|item| matches!(item, Item::Event(i) if *i == at));
+            if let Some(row) = row { self.list_state.remeasure_items(row..row + 1); }
+        }
         self.sync_footer_dock(cx);
     }
 
@@ -5699,13 +5722,21 @@ impl Hangar {
             (WORKING, _) => self.render_working(cx),
             (landing::OPENING, _) => self.render_opening_bubble(cx),
             (send_flight::LOCAL_SEND, _) => self.render_local_send(cx),
+            (visual::VISUAL_TAIL, _) => self.render_visual_tail(window, cx),
             (pending, _) if pending.starts_with(PENDING_PAGE) => {
                 let page = self.chat.pending_pages.iter().find(|(page, _)| page.id == pending[PENDING_PAGE.len()..]).map(|(page, _)| page.clone());
                 match page { Some(page) => self.render_page_card(id.clone(), page, cx), None => div().into_any_element() }
             }
-            (_, Some(Item::Event(_))) => match notice {
+            (_, Some(Item::Event(at))) => match notice {
                 Some((event, _)) => self.render_notice_line(event, &id, cx),
-                None => self.render_message(index, &id, cx),
+                None => {
+                    let message = self.render_message(index, &id, cx);
+                    // Último recado do agente num turno com prints: o cartão de antes e depois logo abaixo.
+                    match self.render_visual_card(at, window, cx) {
+                        Some(card) => div().w_full().flex().flex_col().child(message).child(card).into_any_element(),
+                        None => message,
+                    }
+                }
             },
             (_, Some(Item::Tool(tool))) => self.render_tool(tool, &id, cx),
             (_, Some(Item::Orphan(result))) => self.render_orphan(result, &id, cx),
@@ -10541,6 +10572,11 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
+        // As Telas moram no Contexto da sessão aberta: o painel abre nele.
+        if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {
+            if !self.side.open { self.toggle_side(cx); }
+            self.choose_side_tab(crate::appearance::SideTab::Context, window, cx);
+        }
         self.tour.show_news(note);
         cx.notify();
     }

@@ -1,0 +1,77 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseVisualPair, type Server, type VisualListing } from '@hangar/core';
+
+const core = vi.hoisted(() => ({ calls: 0, reply: [] as (() => Promise<unknown>)[] }));
+vi.mock('@hangar/core', async (original) => ({
+  ...await original<typeof import('@hangar/core')>(),
+  getVisual: () => { const next = core.reply[Math.min(core.calls, core.reply.length - 1)]; core.calls++; return next(); },
+}));
+vi.mock('../../stores/servers', () => ({ useServers: Object.assign(() => null, { getState: () => ({ servers: [] }) }) }));
+
+import { _resetVisualForTests, applyVisualPair, reloadVisual, useVisualStore, visualKey, watchVisual } from './store';
+
+const server: Server = { id: 'srv', label: 'pc', baseUrl: 'http://pc:8765', token: 'tok' };
+const pair = (id: string, changed = 0.1) => parseVisualPair({ id, url: 'http://x/a', source: 'auto', created_at: 1, width: 10, height: 10,
+  before_bytes: 1, after_bytes: 1, changed, regions: [], masks: [] })!;
+const listing = (...pairs: ReturnType<typeof pair>[]): VisualListing => ({ enabled: true, session: null, global: true, pairs });
+const entry = () => useVisualStore.getState().entries[visualKey('srv', 'sess')];
+// As leituras são promessas já resolvidas: algumas voltas de microtarefa bastam.
+const settle = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
+
+let stops: (() => void)[] = [];
+beforeEach(() => { _resetVisualForTests(); core.calls = 0; core.reply = []; stops = []; });
+afterEach(() => { for (const stop of stops) stop(); });
+
+describe('prints por sessão', () => {
+  it('sem ninguém olhando, o SSE não gasta pedido', () => {
+    core.reply = [async () => listing()];
+    reloadVisual('srv', 'sess');
+    expect(core.calls).toBe(0);
+  });
+
+  it('quem olha lê uma vez; a releitura guarda o mesmo objeto do par que não mudou', async () => {
+    const a = pair('a');
+    core.reply = [async () => listing(a, pair('b')), async () => listing(pair('a'), pair('b', 0.5))];
+    stops.push(watchVisual(server, 'sess'));
+    await settle();
+    expect(core.calls).toBe(1);
+    const first = entry()!.listing!.pairs;
+    reloadVisual('srv', 'sess');
+    await settle();
+    const second = entry()!.listing!.pairs;
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).not.toBe(first[1]);
+  });
+
+  it('pedido com leitura em voo vira uma releitura só, depois dela', async () => {
+    core.reply = [async () => listing(pair('a'))];
+    stops.push(watchVisual(server, 'sess'));
+    reloadVisual('srv', 'sess');
+    reloadVisual('srv', 'sess');
+    await settle();
+    expect(core.calls).toBe(2);
+  });
+
+  it('servidor sem a rota não é falha; outra falha aparece', async () => {
+    core.reply = [async () => { throw Object.assign(new Error('404: x'), { status: 404 }); }];
+    stops.push(watchVisual(server, 'sess'));
+    await settle();
+    expect(entry()).toMatchObject({ listing: null, error: null, loading: false });
+    core.reply = [async () => { throw new Error('caiu'); }];
+    core.calls = 0;
+    reloadVisual('srv', 'sess');
+    await settle();
+    expect(entry()?.error).toBe('caiu');
+  });
+
+  it('o par regravado troca só ele', async () => {
+    core.reply = [async () => listing(pair('a'), pair('b'))];
+    stops.push(watchVisual(server, 'sess'));
+    await settle();
+    const before = entry()!.listing!.pairs;
+    applyVisualPair('srv', 'sess', pair('b', 0.9));
+    const after = entry()!.listing!.pairs;
+    expect(after[0]).toBe(before[0]);
+    expect(after[1].changed).toBe(0.9);
+  });
+});

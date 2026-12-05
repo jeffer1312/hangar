@@ -18,6 +18,7 @@ import { WebUiSetting } from './WebUiSetting';
 import { AutoReportSetting } from './AutoReportSetting';
 import { TelemetrySetting } from './TelemetrySetting';
 import { DevModeSetting } from './DevModeSetting';
+import { VisualSetting } from './VisualSetting';
 import { TagEditor } from '../tags/TagEditor';
 import * as m from '../../paraglide/messages';
 
@@ -117,5 +118,6 @@ function MachineEditor({ server, onNavigate, onClose }: {
       <MachineRow title={m.mobile_machines_leave()} danger action disabled={local.busy} onPress={() => forget(server)} />
     </MachineGroup>
     <Notice text={local.error || test.error} error /><Notice text={local.message || test.message} />
+    <VisualSetting key={`visual-${server.id}`} server={server} />
   </MachinePage>;
 }
