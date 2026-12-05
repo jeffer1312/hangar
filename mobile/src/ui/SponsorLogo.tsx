@@ -7,7 +7,7 @@ const HEIGHT = 22;
 
 export const SponsorLogo = memo(function SponsorLogo({ color }: { color: string }) {
   return (
-    <Svg width={(HEIGHT * 1588) / 426} height={HEIGHT} viewBox="0 0 1588 426" accessibilityLabel="Promedico">
+    <Svg width={(HEIGHT * 1588) / 426} height={HEIGHT} viewBox="0 0 1588 426">
       <Path d={D} fill={color} />
     </Svg>
   );
