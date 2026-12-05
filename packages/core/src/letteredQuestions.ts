@@ -14,8 +14,8 @@ export type LetteredPicks = ReadonlyMap<number | null, string>;
 const BULLETS = ['- ', '* ', '+ '];
 const FENCES = ['```', '~~~'];
 
-/** `N.`, `**N.` ou `**N)`, com N de 1 a 255, e o resto da linha depois dele. */
-function questionNumber(line: string): [number, string] | null {
+/** `N.`, `**N.` ou `**N)`, com N de 1 a 255, o resto da linha depois dele e se o negrito abriu antes do número. */
+function questionNumber(line: string): [number, string, boolean] | null {
   const bold = line.startsWith('**');
   const rest = bold ? line.slice(2) : line;
   const digits = /^[0-9]+/.exec(rest)?.[0];
@@ -23,28 +23,34 @@ function questionNumber(line: string): [number, string] | null {
   const number = Number(digits);
   if (number < 1 || number > 255) return null;
   const after = rest[digits.length];
-  return after === '.' || (after === ')' && bold) ? [number, rest.slice(digits.length + 1)] : null;
+  return after === '.' || (after === ')' && bold) ? [number, rest.slice(digits.length + 1), bold] : null;
 }
 
 /**
  * Opcional `- `, `* ` ou `+ `, opcional `**`, depois X de A a F seguido de `)`, ou de `.`, `:`, travessão ou
- * ` -` com espaço depois (o negrito pode fechar antes ou depois do separador).
+ * ` -` com espaço depois (o negrito pode fechar antes ou depois do separador). Dois-pontos só em negrito: `A: oi` e
+ * `B: tudo bem?` em linhas seguidas são um diálogo.
  */
 function optionLetter(line: string): string | null {
   const bullet = BULLETS.find((b) => line.startsWith(b));
   let rest = bullet ? line.slice(bullet.length) : line;
-  if (rest.startsWith('**')) rest = rest.slice(2);
-  return /^[A-F](?:\)|(?:\*\*|__)?(?:\.|:|\s*[—–]|\s+-)(?:\*\*|__)?(?:\s|$))/.test(rest) ? rest[0] : null;
+  const bold = rest.startsWith('**');
+  if (bold) rest = rest.slice(2);
+  const m = /^[A-F](?:\)|(\*\*|__)?(?:\.|(:)|\s*[—–]|\s+-)(\*\*|__)?(?:\s|$))/.exec(rest);
+  if (!m || (m[2] && !bold && !m[1] && !m[3])) return null;
+  return rest[0];
 }
 
 /**
  * Letras escritas na própria linha da pergunta (`1. **Tema:** A) …; B) …`): só depois do rótulo (`:`, `?` ou o
  * negrito que fecha) e começando em A, para um relato numerado ("1. Testei A) e B)") não virar pergunta.
  */
-function inlineLetters(afterNumber: string): string[] {
+function inlineLetters(afterNumber: string, bold: boolean): string[] {
+  const closedAtNumber = afterNumber.startsWith('**');
   const rest = afterNumber.replace(/^(?:\*\*)?\s*/, '');
   const labelEnds = [rest.indexOf(':'), rest.indexOf('?')].filter((i) => i >= 0).map((i) => i + 1);
-  const close = rest.startsWith('**') ? rest.indexOf('**', 2) : -1;
+  // O negrito aberto antes do número ("**1. Escolha** A) …") fecha no fim do rótulo.
+  const close = bold && !closedAtNumber ? rest.indexOf('**') : rest.startsWith('**') ? rest.indexOf('**', 2) : -1;
   if (close >= 0) labelEnds.push(close + 2);
   if (!labelEnds.length) return [];
   const tail = rest.slice(Math.min(...labelEnds));
@@ -58,10 +64,16 @@ function inlineLetters(afterNumber: string): string[] {
   return letters[0] === 'A' ? letters : [];
 }
 
-/** A linha depois do passo não é uma opção que recomeça as letras (`1. Prazo?` seguido de `- A) hoje` é pergunta). */
+/** A próxima linha com texto não é uma opção que recomeça as letras (`1. Prazo?` seguido de `- A) hoje` é pergunta). */
 function continuesOption(letters: readonly string[], markdown: string, from: number): boolean {
-  const nl = markdown.indexOf('\n', from);
-  const next = optionLetter(markdown.slice(from, nl < 0 ? markdown.length : nl + 1).trimStart());
+  let next: string | null = null;
+  for (let at = from; at < markdown.length;) {
+    const nl = markdown.indexOf('\n', at);
+    const end = nl < 0 ? markdown.length : nl + 1;
+    const line = markdown.slice(at, end).trimStart();
+    at = end;
+    if (line.trim()) { next = optionLetter(line); break; }
+  }
   const last = letters[letters.length - 1];
   return next === null || (last !== undefined && next.charCodeAt(0) === last.charCodeAt(0) + 1);
 }
@@ -108,12 +120,13 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
     const nested = !!ends[ends.length - 1]?.length && indent >= optionIndent + 2;
     const letter = !question && !nested ? optionLetter(line) : null;
     if (question) {
-      const [number, afterNumber] = question;
+      const [number, afterNumber, bold] = question;
       groups.push({ number, letters: [] });
       ends.push([]);
-      const letters = inlineLetters(afterNumber);
+      const letters = inlineLetters(afterNumber, bold);
       inline.push(letters.length ? [letters, end] : null);
-      open = false;
+      // A linha seguinte pode continuar a última opção escrita na linha da pergunta.
+      open = letters.length > 0;
     } else if (letter !== null) {
       if (!groups.length) { groups.push({ number: null, letters: [] }); ends.push([]); inline.push(null); }
       sublist = false;
@@ -125,7 +138,9 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
       open = false;
     } else if (open) {
       const last = ends[ends.length - 1];
+      const own = inline[inline.length - 1];
       if (last?.length) last[last.length - 1] = end;
+      else if (own) own[1] = end;
     }
   }
   // Letras seguidas a partir da primeira, seja qual for (A-B, C-D); uma letra solta não é escolha.

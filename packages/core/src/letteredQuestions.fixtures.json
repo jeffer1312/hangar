@@ -434,6 +434,57 @@
           ]
         }
       ]
+    },
+    {
+      "name": "bold opened before the number closes at the label",
+      "text": "**1. Escolha** A) manter; B) trocar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a blank line between a numbered question and its options keeps the question",
+      "text": "Qual caminho?\n- A) Um\n- B) Dois\n1. Prazo?\n\n- A) hoje\n- B) amanhã\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "plain colon lines are a dialogue, not options",
+      "text": "Exemplo:\nA: oi\nB: tudo bem?\n",
+      "expected": []
+    },
+    {
+      "name": "a continuation line after inline options keeps them",
+      "text": "1. Qual? A) manter; B) trocar\ncontinuação da opção B\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
     }
   ],
   "merges": [
