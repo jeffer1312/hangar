@@ -112,6 +112,28 @@ impl Hangar {
             .into_any_element()
     }
 
+    /// Conversa nova sem projeto, no padrão do servidor, com o pedido de criar o tema já enviado. A tela nova termina de
+    /// carregar depois do clique: o envio espera ela ficar pronta, e sem isso o texto fica no campo para o Enviar.
+    fn create_theme_with_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_chat_no_project(window, cx);
+        if self.selected.is_some() || self.new_chat.is_none() { return; }
+        let prompt = tr("themes_agent_prompt");
+        self.composer.update(cx, |input, cx| input.set_value(prompt, window, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..100 {
+                let done = this.update_in(cx, |this, window, cx| {
+                    if this.selected.is_some() { return true; }
+                    let Some(view) = this.new_chat.clone() else { return true };
+                    if !view.read(cx).can_create(cx) { return false; }
+                    this.submit(false, false, window, cx);
+                    true
+                }).unwrap_or(true);
+                if done { break; }
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
+        }).detach();
+    }
+
     /// Corpo da seção Temas: a galeria, as ações e a área que aceita o arquivo arrastado.
     pub(super) fn themes_body(&self, a: &Appearance, inset: Pixels, live: bool, cx: &mut Context<Self>) -> Div {
         let active = themes::active_id(a);
@@ -124,6 +146,8 @@ impl Hangar {
         let problems = themes::problems();
         let button = |id: &'static str, key: &'static str, icon: IconName| Button::new(id).outline().small().icon(icon).label(tr(key));
         let actions = div().px(inset).flex().flex_wrap().items_center().gap_2()
+            .child(button("theme-agent", "themes_with_agent", IconName::Sparkles).tooltip(tr("themes_with_agent_hint"))
+                .on_click(cx.listener(|this, _, window, cx| this.create_theme_with_agent(window, cx))))
             .child(button("theme-import", "themes_import", IconName::Upload)
                 .on_click(cx.listener(|this, _, window, cx| this.pick_theme_file(window, cx))))
             .when_some(current.clone(), |el, entry| {

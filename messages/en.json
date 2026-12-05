@@ -13818,5 +13818,8 @@
   "news_limit_switch_same_session": "Conversation kept in the same session",
   "native_settings_ui_text": "Interface text",
   "native_settings_ui_text_desc": "Makes all app text larger: tabs, footer, status and conversation.",
-  "native_settings_ui_text_normal": "Normal"
+  "native_settings_ui_text_normal": "Normal",
+  "native_themes_with_agent": "Create with agent",
+  "native_themes_with_agent_hint": "Opens a new conversation with your agent to create a theme your way.",
+  "native_themes_agent_prompt": "I want to create a theme for the Hangar app. Use the `theme` tool from the Hangar MCP: start with `action: \"schema\"` to read the format, the validation rules and the example. Before building it, ask me which style I want (light or dark, colors, fonts, corners and panels), a few questions at a time. Then build the theme, check the text contrast (at least 4.5:1 for the main and secondary text), install it with `action: \"install\"` and `apply: true`, and tell me what you made and how to adjust it."
 }

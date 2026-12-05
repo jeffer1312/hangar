@@ -13818,5 +13818,8 @@
   "news_limit_switch_same_session": "Conversa mantida na mesma sessão",
   "native_settings_ui_text": "Texto da interface",
   "native_settings_ui_text_desc": "Aumenta todo o texto do app: abas, rodapé, status e conversa.",
-  "native_settings_ui_text_normal": "Normal"
+  "native_settings_ui_text_normal": "Normal",
+  "native_themes_with_agent": "Criar com agente",
+  "native_themes_with_agent_hint": "Abre uma conversa nova com o seu agente para criar um tema do seu jeito.",
+  "native_themes_agent_prompt": "Quero criar um tema para o app do Hangar. Use a tool `theme` do MCP do Hangar: comece por `action: \"schema\"` para ler o formato, as regras de validação e o exemplo. Antes de montar, me pergunte o estilo que eu quero (claro ou escuro, cores, fontes, cantos e painéis), com poucas perguntas de uma vez. Depois monte o tema, confira o contraste do texto (pelo menos 4,5:1 no texto principal e no secundário), instale com `action: \"install\"` e `apply: true`, e me diga o que ficou e como ajustar."
 }

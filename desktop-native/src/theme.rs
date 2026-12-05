@@ -643,6 +643,8 @@ pub fn border_strong() -> Hsla {
     match look().border_strong { Some(line) => rgba(line).into(), None => hex(colors().line_strong, if floating() { 0.16 } else { 0.14 }) }
 }
 pub fn glass_border() -> Hsla { border_strong() }
+/// Contorno de campo (busca, entrada): nos temas novos é a borda forte, que chega a 3:1; Clássico e Neutro ficam como eram.
+pub fn control_border() -> Hsla { if look().legacy { border() } else { border_strong() } }
 // Estados: no claro os tons descem para o texto ler sobre papel.
 #[derive(Clone, Copy)]
 enum State { Success, Warning, Danger, Info }
@@ -883,7 +885,7 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     theme.ring = accent_focus();
     theme.link = link();
     // Texto e placeholder dos campos do kit vêm do tema; Clássico e Neutro ficam com os do kit.
-    if !look().legacy { theme.foreground = text(); theme.muted_foreground = faint(); }
+    if !look().legacy { theme.foreground = text(); theme.muted_foreground = faint(); theme.input = control_border(); }
     theme.font_family = ui_font().into();
     let (radius, radius_lg) = original_radii(theme);
     let control = control_radius();
