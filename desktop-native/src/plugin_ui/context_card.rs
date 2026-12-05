@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::style::{BadgeSpec, non_empty_str, parse_badge, render_badge, render_badge_wrapping};
+use super::style::{BadgeIcon, BadgeSpec, non_empty_str, parse_badge, render_badge, render_badge_wrapping};
 use crate::theme;
 
 /// Linha clicável de um cartão na aba `Contexto`.
@@ -22,6 +22,11 @@ pub struct ContextCardItem {
     pub detail: Option<String>,
     pub detail_mono: bool,
     pub pane_id: Option<String>,
+}
+
+impl ContextCardItem {
+    /// Algo rodando agora (build, revisão, pipeline): o selo traz o spinner.
+    fn running(&self) -> bool { self.badge.as_ref().is_some_and(|badge| badge.icon == BadgeIcon::Spinner) }
 }
 
 /// Como os itens do cartão aparecem: uma linha cada (`rows`, o padrão) ou uma fileira de chips de mesma largura.
@@ -305,6 +310,7 @@ fn render_chips(
     let chips = spec.items.iter().enumerate().map(|(idx, item)| {
         let target = item.pane_id.clone().or_else(|| spec.open_pane_id.clone());
         let clickable = expandable || target.is_some();
+        let running = item.running();
         let on_open = on_open.clone();
         div()
             .id(SharedString::from(format!("{id_prefix}-chip-{idx}")))
@@ -315,7 +321,8 @@ fn render_chips(
             .py(px(6.))
             .rounded(px(6.))
             .border_1()
-            .border_color(theme::border())
+            // Rodando, a borda leva a cor de informação, como o cartão do build na tela grande; o spinner do selo gira.
+            .border_color(if running { theme::accent().alpha(0.6) } else { theme::border() })
             .bg(theme::inset())
             .flex()
             .flex_col()
@@ -390,6 +397,16 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use serde_json::json;
+
+    #[test]
+    fn a_chip_is_running_only_with_the_spinner_badge() {
+        let card = |icon: Value| extract(&json!({"context_cards": [{"plugin": "demo", "card": {"title": "PM", "layout": "chips",
+            "items": [{"label": "Jenkins", "detail": "#240", "badge": {"text": "Testes 2/4", "tone": "info", "icon": icon}}]}}]}));
+        assert!(card(json!("spinner")).remove(0).items[0].running());
+        assert!(card(json!("loading")).remove(0).items[0].running(), "o sinônimo do contrato também");
+        assert!(!card(json!("check")).remove(0).items[0].running());
+        assert!(!card(Value::Null).remove(0).items[0].running());
+    }
 
     #[test]
     fn extract_parses_valid_context_cards_and_skips_malformed() {
