@@ -82,6 +82,22 @@ export interface StatusUsage {
 
 export interface StatusDeadSession { name: string; cause: string }
 
+/** Consumo de uma sessão; CPU em porcentagem de um núcleo. */
+export interface StatusSessionUse {
+  name: string;
+  provider: string;
+  headless: boolean;
+  asleep: boolean;
+  /** O mesmo da linha da lista (`working`, `idle`, `awaiting_input`, …). */
+  state: string;
+  rss_bytes?: number;
+  cpu_pct?: number;
+  /** Criação original da sessão; ausente sem spec. */
+  created_at?: string;
+  /** Até 20 pontos (5 min), mais antigo primeiro. */
+  cpu_series: number[];
+}
+
 export interface StatusSessionsBlock {
   open: number;
   by_provider: StatusUsage[];
@@ -90,6 +106,8 @@ export interface StatusSessionsBlock {
   asleep: number;
   queued: number;
   oldest_queued_secs?: number;
+  /** Ausente = servidor antigo; vazia = nenhuma sessão. */
+  items?: StatusSessionUse[];
 }
 
 export interface StatusHourBucket { hour_start: string; slow: number; errors: number }
@@ -132,6 +150,39 @@ export interface StatusHostBlock {
   disk_tmp?: StatusDiskUse;
   dir_hangar: StatusDirSize;
   dir_build_cache: StatusDirSize;
+  /** Máquina inteira, 0–100; ausente na primeira leitura. */
+  cpu_pct?: number;
+}
+
+/** Uma faixa; CPU em porcentagem da máquina. */
+export interface StatusShare { rss_bytes: number; cpu_pct?: number }
+
+/**
+ * Parte do Hangar (`server`, `app`, `cano`, `tmux`, `helpers`: o que o Hangar abriu fora das sessões);
+ * CPU em porcentagem de um núcleo. Na versão leve, `cpu_series` vem vazia.
+ */
+export interface StatusPart {
+  key: string;
+  count: number;
+  rss_bytes?: number;
+  cpu_pct?: number;
+  cpu_series: number[];
+}
+
+export interface StatusNamedUse { name: string; rss_bytes: number }
+
+/** CPU de cada faixa numa rodada, em porcentagem da máquina. */
+export interface StatusBandPoint { ts: string; hangar: number; agents: number; rest: number }
+
+export interface StatusPcBlock {
+  hangar: StatusShare;
+  agents: StatusShare;
+  rest: StatusShare;
+  hangar_parts: StatusPart[];
+  /** Até 3 programas de fora do Hangar, somados por executável. */
+  rest_top: StatusNamedUse[];
+  /** Até 240 pontos (1 h), mais antigo primeiro; vazia na versão leve. */
+  cpu_history: StatusBandPoint[];
 }
 
 export interface StatusConnectState { enabled: boolean; running: boolean }
@@ -169,14 +220,81 @@ export interface StatusSnapshot {
   host?: StatusHostBlock;
   outside?: StatusOutsideBlock;
   leftovers?: StatusLeftoversBlock;
+  pc?: StatusPcBlock;
   attention: StatusAttention[];
+}
+
+/** Memória usada ou CPU da máquina a partir daqui acende o brilho amarelo. */
+export const HEALTH_WARN_PCT = 85;
+
+export type StatusGlow = 'ok' | 'warn' | 'bad';
+
+export interface StatusHealth { bad: number; warn: number; glow: StatusGlow }
+
+/** Problema sério que acontece agora: a queda do servidor que já passou (`exits_crash`) é aviso. */
+export const isCurrentProblem = (a: StatusAttention) => a.severity === 'bad' && a.code !== 'exits_crash';
+
+/**
+ * Resumo do ícone: `bad` conta só problema sério que acontece agora. A queda do servidor que já
+ * passou (`exits_crash`) nunca acende o número e conta como aviso. O nativo tem a mesma regra em Rust,
+ * presa aos mesmos casos (`statusHealth.fixtures.json`).
+ */
+export function healthOf(snapshot: StatusSnapshot): StatusHealth {
+  const bad = snapshot.attention.filter(isCurrentProblem).length;
+  const warn = snapshot.attention.length - bad;
+  const host = snapshot.host;
+  const memory = host && host.mem_total > 0 ? ((host.mem_total - host.mem_available) * 100) / host.mem_total : 0;
+  const hot = memory >= HEALTH_WARN_PCT || (host?.cpu_pct ?? 0) >= HEALTH_WARN_PCT;
+  return { bad, warn, glow: bad > 0 ? 'bad' : hot ? 'warn' : 'ok' };
+}
+
+/**
+ * Frações das três faixas (Hangar, Agentes, Resto) num anel ou barra, a mesma conta do `fit` do nativo: valor não
+ * finito ou negativo vira 0; passou de uma volta, encolhem na proporção; as bordas acumuladas andam em passos de
+ * 0,5 %, para o ruído não reanimar o anel e a soma nunca passar de 1.
+ */
+export function fitBands(parts: readonly number[]): number[] {
+  const clean = parts.map((p) => (Number.isFinite(p) ? Math.max(p, 0) : 0));
+  const sum = clean.reduce((a, b) => a + b, 0);
+  const k = sum > 1 ? 1 / sum : 1;
+  let end = 0;
+  let edge = 0;
+  return clean.map((p) => {
+    end += p * k;
+    const next = Math.round(end * 200) / 200;
+    const share = next - edge;
+    edge = next;
+    return share;
+  });
+}
+
+/**
+ * Frações da máquina (0–1) por faixa, na ordem Hangar, Agentes, Resto: `mem` sobre a memória total e `cpu` sobre a
+ * CPU inteira, já passadas por `fitBands`. Servidor sem faixas: o uso todo entra em Resto. Sem a máquina, `null`.
+ */
+export function statusBands(snap: Pick<StatusSnapshot, 'host' | 'pc'>): { mem: number[]; cpu: number[] } | null {
+  const host = snap.host;
+  if (!host || host.mem_total <= 0) return null;
+  const total = host.mem_total;
+  const pc = snap.pc;
+  if (pc) {
+    const shares = [pc.hangar, pc.agents, pc.rest];
+    return { mem: fitBands(shares.map((s) => s.rss_bytes / total)), cpu: fitBands(shares.map((s) => (s.cpu_pct ?? 0) / 100)) };
+  }
+  return { mem: fitBands([0, 0, (total - host.mem_available) / total]), cpu: fitBands([0, 0, (host.cpu_pct ?? 0) / 100]) };
 }
 
 /** Nome do evento do SSE que carrega cada retrato. */
 export const STATUS_EVENT = 'status';
 
-export function getStatus(s: Server): Promise<StatusSnapshot> {
-  return apiFetchForServer<StatusSnapshot>(s, '/api/status');
+/**
+ * `light`: retrato sem `pc.cpu_history` nem a série de cada parte do Hangar (as das sessões ficam). O
+ * cliente pede leve com a tela de Status fechada e completo com ela aberta.
+ */
+export interface StatusRequestOptions { light?: boolean }
+
+export function getStatus(s: Server, opts: StatusRequestOptions = {}): Promise<StatusSnapshot> {
+  return apiFetchForServer<StatusSnapshot>(s, opts.light ? '/api/status?light=1' : '/api/status');
 }
 
 /** Dado de um evento `status`; `null` quando não é um retrato (JSON torto ou sem os campos da raiz). */
@@ -204,7 +322,7 @@ export function _resetStatusEventRejectsForTests(): void { rejectedStatusEvents.
 
 // Mesma convenção de `openSessionsStream`: ?token só fora da origem (EventSource não manda
 // cabeçalho e cross-origin não leva cookie), cookie na mesma origem.
-export function openStatusStream(s: Server, req = novoReq()): EventSourceLike {
+export function openStatusStream(s: Server, req = novoReq(), opts: StatusRequestOptions = {}): EventSourceLike {
   const o = apiEnv().origin;
   const base = baseOf(s);
   ensureConfirmedRoute(base);
@@ -212,6 +330,7 @@ export function openStatusStream(s: Server, req = novoReq()): EventSourceLike {
   const params = new URLSearchParams();
   if (!isSameOrigin) params.set('token', s.token);
   if (req) params.set('diag_req', req);
+  if (opts.light) params.set('light', '1');
   const qs = params.toString();
   return apiEnv().createEventSource(`${base}/api/status/events${qs ? `?${qs}` : ''}`, { withCredentials: isSameOrigin });
 }

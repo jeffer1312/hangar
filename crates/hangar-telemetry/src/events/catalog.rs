@@ -318,7 +318,7 @@ pub const WARN_CODES: &[&str] = &[
     "state_feed_binding_unavailable", "state_feed_panic", "state_hooks_mkdir", "state_hooks_watch",
     "state_monitor_panic", "state_mux_no_answer", "state_plugin_diverged", "state_runtime_closed",
     "state_shells_unreadable", "stats_job_failed", "stats_read_failed", "status_agent_unread",
-    "status_funnel_unread", "status_own_user_unread", "status_peer_version_unread", "status_sample_missed",
+    "status_funnel_unread", "status_own_user_unread", "status_peer_version_unread", "status_sample_missed", "status_spec_unreadable",
     "steer_receipt", "stop_intent_life_unreadable", "stop_intent_not_removed", "stop_intent_unwritable",
     "stop_intent_update_seen_unwritable", "stop_intent_without_server", "stop_signal_unavailable",
     "submit_enter_repeated", "systemd_notify_failed", "systemd_scope_refused", "systemd_watchdog_diary_busy",

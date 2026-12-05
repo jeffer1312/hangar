@@ -1,10 +1,12 @@
-//! Página Status: o retrato do servidor selecionado (`GET /api/status/events`, só do dono), ao vivo
-//! enquanto a página está aberta e a janela à vista. Fechar a página, esconder a janela na bandeja ou
-//! trocar de servidor encerra a conexão; voltar à vista abre outra.
+//! Status: o retrato do servidor selecionado (`GET /api/status/events`, só do dono). Uma conexão só, a do
+//! `StatusFeed`, ligada enquanto há servidor, não é convite e a janela está à vista: o ícone da barra e a página
+//! leem o último retrato dela. Esconder na bandeja fecha; voltar reabre; trocar de servidor fecha e reabre.
 mod agent_fix;
 mod agent_view;
 mod down;
 mod model;
+mod pulse;
+mod pulse_view;
 mod view;
 
 /// As partes da página que a animação da novidade desenha com dados de amostra.
@@ -13,8 +15,10 @@ pub(crate) mod parts {
     pub(crate) use super::agent_view::{fix_bar, fix_button, fixed_head, fixed_sub, see_status_button, single_agent, stop_button,
         working_head, working_steps, working_sub};
     pub(crate) use super::down::{down_head, silent_for, start_button};
-    pub(crate) use super::model::{Block, view_model};
-    pub(crate) use super::view::{health_card, status_days, status_server};
+    pub(crate) use super::model::{Block, Pc, view_model};
+    pub(crate) use super::pulse::{Badge, Glow, icon};
+    pub(crate) use super::pulse_view::health_glyph;
+    pub(crate) use super::view::{health_card, status_days, status_hangar_parts};
 }
 
 use hangar_api::status::{AttentionTarget, StatusSnapshot};
@@ -23,7 +27,7 @@ use super::*;
 use super::device::{DeviceReply, Remote};
 use super::settings::Page;
 
-/// O que a conexão manda à página.
+/// O que a conexão manda ao `StatusFeed`.
 pub(super) enum Feed {
     Snapshot(Box<StatusSnapshot>),
     Ping,
@@ -36,21 +40,120 @@ pub(super) enum Feed {
     Local(u64, down::LocalReply),
 }
 
+/// A conexão do retrato e o último que chegou, guardados no `Hangar`: vivem com ou sem a página aberta.
+#[derive(Default)]
+pub(super) struct StatusFeed {
+    generation: u64,
+    stream: Option<JoinHandle<()>>,
+    /// A conexão aberta pede o retrato completo (página aberta) e não o leve, sem as séries longas.
+    full: bool,
+    snapshot: Option<Box<StatusSnapshot>>,
+    /// O último retrato veio da conexão aberta agora.
+    live: bool,
+    /// A última notícia da conexão aberta foi a queda ou a recusa: o servidor de outra máquina não responde.
+    failed: bool,
+    /// A falha antes do primeiro retrato desta conexão; com um retrato, a falha só apaga o "ao vivo".
+    error: Option<Failure>,
+    /// O ícone da última vez que a barra foi avisada: retrato que não o muda não redesenha a barra.
+    drawn: Option<pulse::Icon>,
+}
+
+impl Drop for StatusFeed {
+    fn drop(&mut self) { self.stop(); }
+}
+
+impl StatusFeed {
+    /// Fecha a conexão; o que ainda chegar dela é descartado. O último retrato fica.
+    fn stop(&mut self) {
+        self.generation = next_generation();
+        if let Some(task) = self.stream.take() { task.abort(); }
+        (self.live, self.failed) = (false, false);
+    }
+
+    /// Geração de uma conexão nova, que substitui a anterior. A falha da anterior continua até a nova responder: só a
+    /// troca leve↔completo reabre com uma conexão aberta, e o servidor fora não pode parecer de pé nessa troca. A bandeja
+    /// (`stop`) e o `status_feed_reset` zeram.
+    fn begin(&mut self) -> u64 {
+        let failed = self.failed;
+        self.stop();
+        self.failed = failed;
+        self.generation
+    }
+
+    /// Aplica um evento da conexão atual; devolve se mudou algo que a tela mostra. Evento de conexão anterior não conta.
+    fn accept(&mut self, generation: u64, feed: Feed) -> bool {
+        if generation != self.generation { return false; }
+        match feed {
+            Feed::Snapshot(snapshot) => {
+                (self.snapshot, self.error, self.live, self.failed) = (Some(snapshot), None, true, false);
+            }
+            // Só prova que a conexão vive: muda a tela só quando desfaz uma queda.
+            Feed::Ping => return std::mem::take(&mut self.failed),
+            Feed::Lost => {
+                (self.live, self.failed) = (false, true);
+                // Caiu antes do primeiro retrato: sem o erro, a página ficaria no esqueleto a cada reconexão.
+                if self.snapshot.is_none() { self.error = Some(Failure::local("stream_lost")); }
+            }
+            Feed::Failed(error) => {
+                // Só falha de rede (ou o proxy dizendo que não alcança) prova o servidor fora: um 404 ou 403 é
+                // resposta dele, e o painel de parado esconderia a rota ausente. Retrato ilegível também é resposta.
+                let unreachable = error.detail != "invalid_response" && error.status.is_none_or(|code| matches!(code, 502..=504));
+                (self.live, self.failed) = (false, unreachable);
+                if self.snapshot.is_none() { self.error = Some(error); }
+            }
+            Feed::Local(..) => return false,
+        }
+        true
+    }
+
+    /// Conexão aberta: `Some(falhou)`; sem conexão, `None` (não se sabe).
+    fn reach(&self) -> Option<bool> { self.stream.as_ref().map(|_| self.failed) }
+}
+
+/// A conexão do retrato pode existir: há servidor, não é convite (a rota responde 403) e a janela está à vista.
+fn feed_wanted(has_api: bool, invite: bool, hidden: bool) -> bool { has_api && !invite && !hidden }
+
+/// O que fazer com a conexão: `wanted` de `feed_wanted`, `open` com a completude da aberta e `full` com a página aberta.
+#[derive(Debug, PartialEq, Eq)]
+enum FeedAction { Keep, Open, Stop }
+
+fn feed_action(wanted: bool, open: Option<bool>, full: bool) -> FeedAction {
+    match (wanted, open) {
+        (false, Some(_)) => FeedAction::Stop,
+        (false, None) => FeedAction::Keep,
+        (true, None) => FeedAction::Open,
+        // A página abriu ou fechou: o retrato completo só com ela à vista, o leve no resto do tempo.
+        (true, Some(open)) if open != full => FeedAction::Open,
+        (true, Some(_)) => FeedAction::Keep,
+    }
+}
+
+/// Os anéis da página indo do valor anterior ao novo: `epoch` muda a cada retrato que os muda e recomeça a animação.
+#[derive(Default)]
+struct Rings { from: Vec<f32>, to: Vec<f32>, epoch: u64 }
+
+impl Rings {
+    fn aim(&mut self, values: Vec<f32>) {
+        if values == self.to { return; }
+        // A primeira vez enche do zero.
+        let from = if self.to.len() == values.len() { std::mem::take(&mut self.to) } else { vec![0.; values.len()] };
+        (self.from, self.to, self.epoch) = (from, values, self.epoch + 1);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct StatusPage {
     view: Remote<Vec<model::Block>>,
     /// O que "Copiar detalhe" leva quando a leitura falhou.
     detail: Option<String>,
-    /// O retrato na tela veio da conexão aberta agora.
-    live: bool,
-    by_process: bool,
+    /// Ordem e filtro da tabela de sessões, e o período do gráfico de CPU (1 h em vez de 5 min).
+    sort: model::Column,
+    filter: model::Filter,
+    cpu_hour: bool,
+    rings: Rings,
     /// Bloco que acabou de receber o pulo de um ponto de atenção.
     flash: Option<AttentionTarget>,
     flash_task: Option<Task<()>>,
-    generation: u64,
-    stream: Option<JoinHandle<()>>,
-    /// A última notícia da conexão aberta foi a queda ou a recusa: o servidor de outra máquina não responde.
-    stream_failed: bool,
     /// O servidor selecionado fora do ar; com ele nesta máquina, a leitura do serviço e as ações.
     down: Option<down::Down>,
     /// Os agentes no PATH e a conta de cada um; `None` antes da primeira leitura.
@@ -61,52 +164,80 @@ pub(super) struct StatusPage {
     fix: Option<agent_view::AgentRun>,
 }
 
-impl Drop for StatusPage {
-    fn drop(&mut self) { if let Some(task) = self.stream.take() { task.abort(); } }
-}
-
 impl Hangar {
-    /// Página aberta pela navegação ou pela busca: começa do carregando, sem o retrato de uma visita anterior.
-    pub(super) fn status_opened(&mut self, _cx: &mut Context<Self>) {
+    /// O último retrato, para o ícone e a página. `None` antes do primeiro desta conexão.
+    pub(in crate::app) fn status_snapshot(&self) -> Option<&StatusSnapshot> { self.status_feed.snapshot.as_deref() }
+
+    /// O último retrato veio da conexão aberta agora (o "ao vivo").
+    pub(in crate::app) fn status_live(&self) -> bool { self.status_feed.live }
+
+    /// Página aberta pela navegação ou pela busca: mostra o último retrato da conexão, que já vinha aberta.
+    pub(super) fn status_opened(&mut self, cx: &mut Context<Self>) {
         self.status_left();
-        self.device.status.view.reset();
-        self.device.status.detail = None;
-        self.status_connect();
+        self.status_ensure();
+        self.status_page_sync(cx);
     }
 
-    /// Fora da página (outra página, fechada ou janela na bandeja): a conexão fecha e o que chegar dela é descartado.
+    /// Fora da página (outra página, fechada ou janela na bandeja): o estado da página sai e a conexão segue, leve.
     pub(super) fn status_left(&mut self) {
         let page = &mut self.device.status;
-        page.generation = next_generation();
-        if let Some(task) = page.stream.take() { task.abort(); }
-        (page.live, page.stream_failed) = (false, false);
+        (page.flash, page.flash_task, page.agent_pick) = (None, None, 0);
+        self.status_ensure();
+    }
+
+    /// Liga, desliga ou troca a conexão pelo estado da janela, do servidor e da página. Conexão aberta na completude
+    /// certa fica como está, inclusive a que parou por recusa (rota ausente, sem permissão): ela só volta com um
+    /// "Tentar de novo", outra conexão ou a página abrindo ou fechando.
+    pub(in crate::app) fn status_ensure(&mut self) {
+        let wanted = feed_wanted(self.api.is_some(), self.active_invite(), self.window_tray.hidden);
+        let feed = &self.status_feed;
+        match feed_action(wanted, feed.stream.as_ref().map(|_| feed.full), self.settings == Some(Page::Status)) {
+            FeedAction::Open => self.status_connect(),
+            FeedAction::Stop => self.status_feed.stop(),
+            FeedAction::Keep => {}
+        }
+    }
+
+    /// Conexão nova (outro servidor, o mesmo religado ou nenhum): nada do anterior fica.
+    pub(super) fn status_feed_reset(&mut self) {
+        self.status_feed = StatusFeed::default();
+        self.status_ensure();
     }
 
     /// Abre a conexão. O retrato que já está na tela fica até o próximo chegar.
     fn status_connect(&mut self) {
+        #[cfg(debug_assertions)]
+        if PREVIEW_UP.load(std::sync::atomic::Ordering::Relaxed) { return; }
         let Some(api) = self.api.clone() else { return };
-        // O convite leva 403 na rota; escondida na bandeja, ninguém lê a tela.
-        if self.active_invite() || self.window_tray.hidden { return; }
-        let page = &mut self.device.status;
-        if let Some(task) = page.stream.take() { task.abort(); }
-        page.generation = next_generation();
-        page.stream_failed = false;
-        if page.view.value.is_none() { page.view.loading = true; }
-        let generation = page.generation;
+        let full = self.settings == Some(Page::Status);
+        let generation = self.status_feed.begin();
         let done = self.device_send_later();
-        self.device.status.stream = Some(self.runtime.spawn(stream(api, generation, done)));
+        self.status_feed.full = full;
+        self.status_feed.stream = Some(self.runtime.spawn(stream(api, generation, full, done)));
     }
 
-    /// No desenho: a janela voltou da bandeja ou a conexão trocou de servidor. Conexão que parou por recusa fica parada.
-    fn status_ensure(&mut self) {
-        if self.device.status.stream.is_none() { self.status_connect(); }
+    /// A página a partir do que a conexão tem: o retrato, a falha antes dele ou o carregando.
+    fn status_page_sync(&mut self, cx: &mut Context<Self>) {
+        let failure = match (&self.status_feed.snapshot, &self.status_feed.error) {
+            (None, Some(error)) => Some(failure_text(&self.server_label(cx), error)),
+            _ => None,
+        };
+        let page = &mut self.device.status;
+        match (&self.status_feed.snapshot, failure) {
+            (Some(snapshot), _) => {
+                let blocks = model::view_model(snapshot);
+                page.rings.aim(model::ring_values(&blocks));
+                page.view.set(Ok(blocks));
+                page.detail = None;
+            }
+            (None, Some((text, detail))) => { page.view.set(Err(text)); page.detail = Some(detail); }
+            (None, None) => { page.view.reset(); page.view.loading = true; page.detail = None; }
+        }
     }
 
     fn status_retry(&mut self, cx: &mut Context<Self>) {
-        self.status_left();
-        self.device.status.view.reset();
-        self.device.status.detail = None;
-        self.status_connect();
+        self.status_feed_reset();
+        self.status_page_sync(cx);
         cx.notify();
     }
 
@@ -122,52 +253,25 @@ impl Hangar {
     }
 
     pub(super) fn receive_status(&mut self, generation: u64, feed: Feed, cx: &mut Context<Self>) {
-        // O ponto da navegação também lê o servidor parado: vale com a página fechada.
+        // A leitura do servidor parado é do painel de queda e vale sem a conexão do retrato.
         let feed = match feed {
             Feed::Local(generation, reply) => return self.receive_local(generation, reply, cx),
             feed => feed,
         };
-        if generation != self.device.status.generation { return; }
-        // Fechada ou na bandeja: a conexão só volta com a página à vista (o `ping` de 10 s traz a notícia).
-        if self.settings != Some(Page::Status) || self.window_tray.hidden { self.status_left(); return; }
-        match feed {
-            Feed::Snapshot(snapshot) => {
-                let blocks = model::view_model(&snapshot);
-                let page = &mut self.device.status;
-                page.view.set(Ok(blocks));
-                (page.detail, page.live, page.stream_failed) = (None, true, false);
-            }
-            // Só prova que a conexão vive: nada a redesenhar, salvo o painel de outra máquina parada.
-            // A leitura local já saiu acima.
-            Feed::Ping => {
-                if !std::mem::take(&mut self.device.status.stream_failed) { return; }
-            }
-            Feed::Local(..) => return,
-            Feed::Lost => {
-                // Caiu antes do primeiro retrato: sem o erro, a página ficaria no esqueleto a cada reconexão.
-                let failure = self.device.status.view.ok().is_none().then(|| failure_text(&self.server_label(cx), &Failure::local("stream_lost")));
-                let page = &mut self.device.status;
-                (page.live, page.stream_failed) = (false, true);
-                if let Some((text, detail)) = failure {
-                    page.view.set(Err(text));
-                    page.detail = Some(detail);
-                }
-            }
-            Feed::Failed(error) => {
-                let (text, detail) = failure_text(&self.server_label(cx), &error);
-                let page = &mut self.device.status;
-                // Só falha de rede (ou o proxy dizendo que não alcança) prova o servidor fora: um 404 ou 403 é
-                // resposta dele, e o painel de parado esconderia a rota ausente. Retrato ilegível também é resposta.
-                let unreachable = error.detail != "invalid_response" && error.status.is_none_or(|code| matches!(code, 502..=504));
-                (page.live, page.stream_failed) = (false, unreachable);
-                // Com um retrato na tela, a falha só apaga o "ao vivo": o servidor parado aparece no ponto da navegação.
-                if page.view.ok().is_none() {
-                    page.view.set(Err(text));
-                    page.detail = Some(detail);
-                }
-            }
-        }
-        cx.notify();
+        if generation != self.status_feed.generation { return; }
+        // Na bandeja a conexão fecha sem esperar quem a fecharia; o `ping` de 10 s traz a notícia.
+        if self.window_tray.hidden { self.status_feed.stop(); return; }
+        let changed = self.status_feed.accept(generation, feed);
+        // A queda de outra máquina só a conexão do retrato confirma: o ícone a vê com as configurações fechadas.
+        let down = self.status_down_sync();
+        if !changed && !down { return; }
+        let page = self.settings == Some(Page::Status);
+        if page { self.status_page_sync(cx); }
+        // Fora da página, só o ícone (valor arredondado, selo e brilho) e o popover aberto pedem desenho.
+        let icon = pulse::icon(self.status_snapshot(), self.server_down());
+        let moved = self.status_feed.drawn.replace(icon) != Some(icon);
+        if !page && !moved && !down && !self.health_open { return; }
+        if self.settings.is_some() { cx.notify(); } else { self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx); }
     }
 
     /// O ponto na linha "Status" da navegação: só o estado do servidor selecionado. Vermelho quando ele não responde,
@@ -176,6 +280,41 @@ impl Hangar {
         self.status_down_sync();
         self.device.status.down.as_ref()?;
         self.local_dot().unwrap_or_else(|| Some((theme::danger(), tr("status_nav_down"))))
+    }
+}
+
+/// `HANGAR_NATIVE_PREVIEW=status-page` e `=health-popover`: o servidor conta como de pé e a conexão não abre, só o
+/// retrato da fixture fica na tela.
+#[cfg(debug_assertions)]
+pub(super) static PREVIEW_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(debug_assertions)]
+impl Hangar {
+    /// `HANGAR_NATIVE_PREVIEW=status-page|health-popover|health-popover-down` (build de debug): a página e o popover com o
+    /// retrato completo da fixture. O caído vale com o servidor da conexão fora do ar (endereço que não responde).
+    pub(in crate::app) fn status_preview(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot: StatusSnapshot =
+            serde_json::from_str(include_str!("../../../../crates/hangar-api/tests/fixtures/status.json")).expect("fixture");
+        // `status-page@sessions`: rola até o bloco de um ponto de atenção, para fotografar a parte de baixo.
+        let (name, jump) = name.split_once('@').map_or((name, None), |(name, key)| (name, Some(key)));
+        let down = name == "health-popover-down";
+        PREVIEW_UP.store(!down, std::sync::atomic::Ordering::Relaxed);
+        if !down { self.status_feed.stop(); }
+        (self.status_feed.snapshot, self.status_feed.live) = (Some(Box::new(snapshot)), !down);
+        if name == "status-page" {
+            self.open_settings(Page::Status, window, cx);
+            let target = match jump {
+                Some("machines") => Some(AttentionTarget::Machines),
+                Some("sessions") => Some(AttentionTarget::Sessions),
+                Some("host") => Some(AttentionTarget::Host),
+                _ => None,
+            };
+            if let Some(target) = target { self.jump_to(target_key(target)); }
+        } else {
+            self.close_popups();
+            self.health_open = true;
+        }
+        cx.notify();
     }
 }
 
@@ -211,14 +350,16 @@ fn failure_text(server: &str, error: &Failure) -> (String, String) {
 }
 
 /// Lê os eventos até a conexão cair e reabre com espera crescente; recusa que não muda sozinha encerra.
-async fn stream<F>(api: Api, generation: u64, done: F)
+async fn stream<F>(api: Api, generation: u64, full: bool, done: F)
 where F: Fn(DeviceReply) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static {
     use eventsource_stream::Eventsource;
     use futures::StreamExt;
     let mut delay = 1u64;
     loop {
         api::route::ensure(&api).await;
-        match api.server_events(&["status", "events"]).await {
+        // Leve: sem o histórico das faixas nem as séries das partes; servidor antigo ignora o parâmetro.
+        let query: &[(&str, &str)] = if full { &[] } else { &[("light", "1")] };
+        match api.server_events_query(&["status", "events"], query).await {
             Ok(response) => {
                 // O servidor manda `ping` a cada 10 s: sem bytes por 25 s, a conexão está morta.
                 let bytes = futures::stream::unfold(Box::pin(response.bytes_stream()), |mut stream| async move {
@@ -252,5 +393,141 @@ where F: Fn(DeviceReply) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> +
         }
         tokio::time::sleep(Duration::from_secs(delay)).await;
         delay = (delay * 2).min(30);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::prelude::v1::test;
+
+    use super::*;
+
+    fn snapshot() -> Box<StatusSnapshot> {
+        Box::new(serde_json::from_str(include_str!("../../../../crates/hangar-api/tests/fixtures/status.json")).expect("fixture"))
+    }
+
+    fn http(code: u16) -> Failure { Failure { status: Some(code), ..Failure::local("http") } }
+
+    #[test]
+    fn the_feed_stays_on_with_the_page_closed_and_off_for_invite_tray_or_no_server() {
+        assert!(feed_wanted(true, false, false));
+        assert!(!feed_wanted(true, true, false), "convite: a rota responde 403");
+        assert!(!feed_wanted(true, false, true), "janela na bandeja");
+        assert!(!feed_wanted(false, false, false), "sem servidor");
+    }
+
+    #[test]
+    fn the_page_opening_or_closing_swaps_between_full_and_light() {
+        assert_eq!(feed_action(true, None, false), FeedAction::Open);
+        assert_eq!(feed_action(true, Some(false), false), FeedAction::Keep, "página fechada, conexão leve");
+        assert_eq!(feed_action(true, Some(false), true), FeedAction::Open, "página abriu: reabre completa");
+        assert_eq!(feed_action(true, Some(true), false), FeedAction::Open, "página fechou: reabre leve");
+        assert_eq!(feed_action(true, Some(true), true), FeedAction::Keep);
+        assert_eq!(feed_action(false, Some(true), true), FeedAction::Stop, "bandeja ou convite");
+        assert_eq!(feed_action(false, None, false), FeedAction::Keep);
+    }
+
+    #[test]
+    fn a_new_connection_discards_events_of_the_previous_one() {
+        let mut feed = StatusFeed::default();
+        let old = feed.begin();
+        let new = feed.begin();
+        assert_ne!(old, new);
+        assert!(!feed.accept(old, Feed::Snapshot(snapshot())));
+        assert!(feed.snapshot.is_none());
+        assert!(feed.accept(new, Feed::Snapshot(snapshot())));
+        assert!(feed.snapshot.is_some() && feed.live);
+    }
+
+    #[test]
+    fn stopping_keeps_the_last_snapshot_but_not_the_live_mark() {
+        let mut feed = StatusFeed::default();
+        let generation = feed.begin();
+        feed.accept(generation, Feed::Snapshot(snapshot()));
+        feed.stop();
+        assert!(feed.snapshot.is_some());
+        assert!(!feed.live && !feed.failed);
+        assert!(!feed.accept(generation, Feed::Ping), "a conexão fechada não muda mais nada");
+    }
+
+    #[test]
+    fn lost_before_the_first_snapshot_is_an_error_and_after_it_only_a_drop() {
+        let mut feed = StatusFeed::default();
+        let generation = feed.begin();
+        assert!(feed.accept(generation, Feed::Lost));
+        assert_eq!(feed.error.as_ref().map(|e| e.detail.as_str()), Some("stream_lost"));
+        assert!(feed.failed);
+
+        let mut feed = StatusFeed::default();
+        let generation = feed.begin();
+        feed.accept(generation, Feed::Snapshot(snapshot()));
+        assert!(feed.accept(generation, Feed::Lost));
+        assert!(feed.error.is_none() && feed.snapshot.is_some());
+        assert!(feed.failed && !feed.live);
+    }
+
+    #[test]
+    fn only_a_network_failure_says_the_server_is_unreachable() {
+        let cases = [(Failure::local("network_error"), true), (http(502), true), (http(504), true), (http(404), false),
+            (http(403), false), (Failure::local("invalid_response"), false)];
+        for (error, unreachable) in cases {
+            let detail = format!("{:?}", error.status);
+            let mut feed = StatusFeed::default();
+            let generation = feed.begin();
+            feed.accept(generation, Feed::Failed(error));
+            assert_eq!(feed.failed, unreachable, "{detail}");
+        }
+    }
+
+    #[test]
+    fn the_light_full_swap_keeps_the_failure_and_the_tray_clears_it() {
+        let mut feed = StatusFeed::default();
+        let generation = feed.begin();
+        feed.accept(generation, Feed::Failed(Failure::local("network_error")));
+        // A página abriu ou fechou: conexão nova, a queda continua valendo até ela responder.
+        let swapped = feed.begin();
+        assert!(feed.failed, "a troca leve↔completo não apaga a queda");
+        assert!(feed.accept(swapped, Feed::Snapshot(snapshot())));
+        assert!(!feed.failed, "o retrato da conexão nova desfaz a queda");
+        feed.accept(swapped, Feed::Lost);
+        feed.stop();
+        assert!(!feed.failed, "bandeja: zera");
+        feed.begin();
+        assert!(!feed.failed);
+    }
+
+    #[test]
+    fn a_ping_redraws_only_when_it_undoes_a_drop() {
+        let mut feed = StatusFeed::default();
+        let generation = feed.begin();
+        assert!(!feed.accept(generation, Feed::Ping));
+        feed.accept(generation, Feed::Lost);
+        assert!(feed.accept(generation, Feed::Ping));
+        assert!(!feed.failed);
+    }
+
+    #[test]
+    fn rings_fill_from_zero_then_go_from_the_last_value() {
+        let mut rings = Rings::default();
+        rings.aim(vec![0.5, 0.25]);
+        assert_eq!((rings.from.as_slice(), rings.to.as_slice(), rings.epoch), (&[0., 0.][..], &[0.5, 0.25][..], 1));
+        rings.aim(vec![0.5, 0.25]);
+        assert_eq!(rings.epoch, 1, "o mesmo valor não anima de novo");
+        rings.aim(vec![0.75, 0.]);
+        assert_eq!((rings.from.as_slice(), rings.to.as_slice(), rings.epoch), (&[0.5, 0.25][..], &[0.75, 0.][..], 2));
+    }
+
+    #[test]
+    fn a_remote_server_down_is_known_with_the_page_closed() {
+        // A conexão do retrato é a do feed, aberta com ou sem a página: a falha de rede dela confirma a queda.
+        let mut feed = StatusFeed::default();
+        let generation = feed.begin();
+        feed.accept(generation, Feed::Failed(Failure::local("network_error")));
+        assert!(down::is_down(false, true, false, Some(feed.failed)));
+        // Resposta do servidor (404 da rota) não é queda, mesmo com a lista caída.
+        feed.accept(generation, Feed::Failed(http(404)));
+        assert!(!down::is_down(false, true, false, Some(feed.failed)));
+        // Sem a conexão (bandeja, convite), de outra máquina não se sabe.
+        assert_eq!(StatusFeed::default().reach(), None);
     }
 }

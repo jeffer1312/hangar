@@ -1098,8 +1098,11 @@ impl Api {
     }
 
     /// SSE avulso do servidor (o andamento do sonho), já conferido; quem chama lê os eventos.
-    pub async fn server_events(&self, path: &[&str]) -> Result<Response, Failure> {
-        let req = self.client.get(self.server_url(path, &[])).header(header::ACCEPT, "text/event-stream");
+    pub async fn server_events(&self, path: &[&str]) -> Result<Response, Failure> { self.server_events_query(path, &[]).await }
+
+    /// Como `server_events`, com parâmetros na URL.
+    pub async fn server_events_query(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Response, Failure> {
+        let req = self.client.get(self.server_url(path, query)).header(header::ACCEPT, "text/event-stream");
         let r = tokio::time::timeout(Duration::from_secs(15), req.send_by(self)).await
             .map_err(|_| Failure::transport(false))?.map_err(|_| Failure::transport(false))?;
         // Sucesso volta sem ler o corpo; o prazo só pega o corpo de erro que nunca termina, e o fluxo segue sem prazo.
