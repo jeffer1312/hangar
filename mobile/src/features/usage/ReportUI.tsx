@@ -23,7 +23,6 @@ export const number = (value: number, digits = 0) => value.toLocaleString(intlLo
 export const compactNumber = (value: number) => compactTokens(value, intlLocale());
 // O compacto arredonda "1,5 mil" para "2 mil" e 1,5 para "2": o meio do eixo precisa do valor certo.
 export const axisNumber = (value: number) => value < 999.5 ? number(value, 1) : value < 999.5e3 ? number(value) : compactNumber(value);
-export const dollars = (value: number) => `US$ ${value.toLocaleString(intlLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export const percent = (part: number, total: number) => `${number(total > 0 ? part / total * 100 : 0, 1)}%`;
 
 export function useReportSelection() {

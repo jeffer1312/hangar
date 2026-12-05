@@ -71,7 +71,7 @@ vi.mock('react-native-gesture-handler/ReanimatedDrawerLayout', () => ({
   DrawerType: {}, DrawerKeyboardDismissMode: {}, DrawerLockMode: { UNLOCKED: 0, LOCKED_CLOSED: 1 },
 }));
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: { children: ReactNode }) => children }));
-vi.mock('../../ui/Glass', () => ({ Glass: () => createElement('span', { 'data-testid': 'glass' }) }));
+vi.mock('../../ui/Background', () => ({ Background: () => createElement('span', { 'data-testid': 'background' }) }));
 vi.mock('./DrawerMenu', async () => {
   const { useContext } = await import('react');
   const { WorkingMarkPaused } = await import('../../ui/WorkingMark');
@@ -108,11 +108,11 @@ it.each(['home', 'chat'] as const)('Back fecha só a gaveta de %s; o segundo Bac
   roots.add(root);
   await act(async () => root.render(createElement(SessionsDrawer, { ref, onClose, onOpenServers: () => {}, children: 'tela' })));
   await act(async () => ref.current!.openDrawer());
-  expect(container.querySelector('[data-testid="glass"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="background"]')).not.toBeNull();
 
   await act(async () => { nativeBack.press(); });
   expect(drawer.closeDrawer).toHaveBeenCalledTimes(1);
-  expect(container.querySelector('[data-testid="glass"]')).toBeNull();
+  expect(container.querySelector('[data-testid="background"]')).toBeNull();
   expect(onClose).not.toHaveBeenCalled();
   expect(route.dismissTo).not.toHaveBeenCalled();
   expect(route.back).not.toHaveBeenCalled();
@@ -169,14 +169,14 @@ it('Back respeita foco e limpa a interceptação ao perder foco e desmontar', as
   expect(nativeBack.listeners.size).toBe(0);
   await act(async () => { expect(nativeBack.press()).toBe(false); });
   expect(drawer.closeDrawer).not.toHaveBeenCalled();
-  expect(container.querySelector('[data-testid="glass"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="background"]')).not.toBeNull();
 
   route.focused = true;
   await render();
   expect(nativeBack.listeners.size).toBe(1);
   await act(async () => { expect(nativeBack.press()).toBe(true); });
   expect(drawer.closeDrawer).toHaveBeenCalledTimes(1);
-  expect(container.querySelector('[data-testid="glass"]')).toBeNull();
+  expect(container.querySelector('[data-testid="background"]')).toBeNull();
 
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="gesto-abrir"]')!.click());
   expect(nativeBack.listeners.size).toBe(1);
@@ -198,7 +198,7 @@ it('Back após fechar por gesto segue normal sem chamar onClose', async () => {
   expect(nativeBack.listeners.size).toBe(1);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="gesto-fechar"]')!.click());
   expect(nativeBack.listeners.size).toBe(0);
-  expect(container.querySelector('[data-testid="glass"]')).toBeNull();
+  expect(container.querySelector('[data-testid="background"]')).toBeNull();
   await act(async () => { expect(nativeBack.press()).toBe(false); });
   expect(nativeBack.exitApp).toHaveBeenCalledTimes(1);
   expect(drawer.closeDrawer).not.toHaveBeenCalled();
@@ -216,27 +216,27 @@ it('iOS não intercepta Back com a gaveta aberta', async () => {
   await act(async () => ref.current!.openDrawer());
   expect(nativeBack.listeners.size).toBe(0);
   await act(async () => { expect(nativeBack.press()).toBe(false); });
-  expect(container.querySelector('[data-testid="glass"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="background"]')).not.toBeNull();
   expect(drawer.closeDrawer).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
 });
 
-it('vidro só com a gaveta aberta; a lista nasce na primeira abertura e fica, com as marcas paradas fechada', async () => {
+it('fundo só com a gaveta aberta; a lista nasce na primeira abertura e fica, com as marcas paradas fechada', async () => {
   const container = document.createElement('div');
   const root = createRoot(container);
   await act(async () => root.render(createElement(SessionsDrawer, { onClose: () => {}, onOpenServers: () => {}, children: 'tela' })));
-  const glass = () => container.querySelector('[data-testid="glass"]');
+  const background = () => container.querySelector('[data-testid="background"]');
   const list = () => container.querySelector('[data-testid="list"]');
-  expect(glass()).toBeNull();
+  expect(background()).toBeNull();
   expect(list()).toBeNull();
   drawer.progress.value = 0.2;
   await act(async () => drawer.reactions.forEach((r) => r()));
-  expect(glass()).not.toBeNull();
+  expect(background()).not.toBeNull();
   expect(list()).not.toBeNull();
   expect(list()!.getAttribute('data-paused')).toBe('false');
   drawer.progress.value = 0;
   await act(async () => drawer.reactions.forEach((r) => r()));
-  expect(glass()).toBeNull();
+  expect(background()).toBeNull();
   expect(list()).not.toBeNull();
   expect(list()!.getAttribute('data-paused')).toBe('true');
   act(() => root.unmount());

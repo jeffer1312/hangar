@@ -308,7 +308,7 @@ export default function Aparencia() {
       </SectionCard>
 
       <SectionCard>
-        <SettingsRow icon="SlidersHorizontal" title={m.native_settings_row_layout()} description={m.mobile_row_layout_settings_hint()}
+        <SettingsRow icon="LayoutList" title={m.native_settings_row_layout()} description={m.mobile_row_layout_settings_hint()}
           onPress={() => router.push('/row-layout' as never)} />
       </SectionCard>
 

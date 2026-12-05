@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isFallenSession } from '@hangar/core';
-import { BackHandler, Keyboard, PanResponder, Platform, Text, View } from 'react-native';
+import { BackHandler, Keyboard, PanResponder, Platform, Pressable as NativePressable, Text, View } from 'react-native';
+import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { Pressable } from 'react-native-gesture-handler';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
@@ -17,8 +18,8 @@ import { ServerSheet } from '../src/features/sessions/ServerSheet';
 import { CreateSessionSheet } from '../src/features/create/CreateSessionSheet';
 import * as m from '../src/paraglide/messages';
 import { LiveVoiceChatButton } from '../src/features/voice/LiveVoiceChatButton';
-import { RowLayoutButton } from '../src/features/rowLayout/RowLayoutButton';
 import { HealthIcon } from '../src/features/status/HealthIcon';
+import { useTourAnchor } from '../src/features/tour/TourAnchor';
 import { useServers } from '../src/stores/servers';
 import { useSessions } from '../src/stores/sessions';
 import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
@@ -78,32 +79,26 @@ export default function Index() {
     onPanResponderRelease: (_event, gesture) => { if (gesture.dy > 40) showSessions(); },
   }), [mode, showSessions]);
 
-  const topButton = (icon: 'Server' | 'Settings' | 'ChartNoAxesCombined' | 'GitPullRequest', label: string, onPress: () => void) => (
-    <Pressable onPress={onPress} style={styles.icon} accessibilityRole="button" accessibilityLabel={label} hitSlop={4}>
-      <Icon name={icon} size={20} color={theme.tokens.text.secondary} />
-    </Pressable>
-  );
-
   // Com o chat por cima, as marcas desta tela param.
   return (
     <WorkingMarkPaused.Provider value={!focused}>
     <Screen edges={[]}>
-      <SessionsDrawer ref={drawer} enabled={!tablet} openOnBack={mode === 'sessions'} onClose={closeDrawer} onOpenServers={() => setServersOpen(true)}>
+      <SessionsDrawer ref={drawer} home enabled={!tablet} openOnBack={mode === 'sessions'} onClose={closeDrawer} onOpenServers={() => setServersOpen(true)}>
         {!tablet ? <View style={styles.bar} {...swipe.panHandlers}>
-          <EdgeButton onPress={mode === 'newConversation' ? showSessions : openDrawer} style={styles.sessions}
+          <EdgeButton onPress={mode === 'newConversation' ? showSessions : openDrawer} style={styles.sessions} containerStyle={styles.sessionsShrink}
             accessibilityLabel={m.native_sessions()} accessibilityValue={{ text: String(count) }}>
             <Icon name={mode === 'newConversation' ? 'ChevronLeft' : 'PanelLeft'} size={22} color={theme.tokens.text.primary} />
-            <Text style={styles.sessionsLabel}>{m.native_sessions()}</Text>
-            <View style={styles.badge}><Text style={styles.count}>{count}</Text></View>
+            {/* A barra não cresce com a fonte: sem teto, o rótulo empurrava a engrenagem para fora da tela. */}
+            <Text style={styles.sessionsLabel} numberOfLines={1} maxFontSizeMultiplier={FONT_CAP}>{m.native_sessions()}</Text>
+            <View style={styles.badge}><Text style={styles.count} maxFontSizeMultiplier={FONT_CAP}>{count}</Text></View>
           </EdgeButton>
           <View style={styles.spacer} />
           <HealthIcon tour />
           {activeId ? <LiveVoiceChatButton serverId={activeId} /> : null}
-          {topButton('ChartNoAxesCombined', m.nav_custos(), () => router.push('/costs' as never))}
-          {topButton('GitPullRequest', m.native_review_title(), () => router.push('/reviews' as never))}
-          <RowLayoutButton style={styles.icon} />
-          {topButton('Server', m.maquinas_este_aparelho(), () => setServersOpen(true))}
-          {topButton('Settings', m.config_modal_titulo(), () => router.push('/config' as never))}
+          <MoreMenu onServers={() => setServersOpen(true)} />
+          <Pressable onPress={() => router.push('/config' as never)} style={styles.icon} accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()} hitSlop={4}>
+            <Icon name="Settings" size={20} color={theme.tokens.text.secondary} />
+          </Pressable>
         </View> : null}
         <CreateSessionSheet keyboardOffset={!tablet && Platform.OS === 'ios' ? insets.top + BAR : undefined}
           home={{ mode: tablet ? 'newConversation' : mode, focusRequest, onNewConversation: openConversation,
@@ -115,10 +110,39 @@ export default function Index() {
   );
 }
 
+// Custos, Revisões, Servidores e as linhas da lista: com nome no menu do sistema, a engrenagem fica sempre à vista.
+// A dica do tour das linhas aponta para este botão.
+function MoreMenu({ onServers }: { onServers: () => void }) {
+  const router = useRouter();
+  const { theme } = useUnistyles();
+  const anchor = useTourAnchor('row-layout');
+  const actions = [
+    { id: 'costs', title: m.nav_custos(), image: Platform.select({ ios: 'dollarsign.circle' }) },
+    { id: 'reviews', title: m.native_review_title(), image: Platform.select({ ios: 'arrow.triangle.pull' }) },
+    { id: 'servers', title: m.maquinas_titulo(), image: Platform.select({ ios: 'server.rack' }) },
+    { id: 'row-layout', title: m.native_settings_row_layout_open(), image: Platform.select({ ios: 'list.bullet.rectangle' }) },
+  ];
+  // O id de cada ação é a rota dela; Servidores abre a folha.
+  const onPressAction = ({ nativeEvent }: NativeActionEvent) =>
+    nativeEvent.event === 'servers' ? onServers() : router.push(`/${nativeEvent.event}` as never);
+  return (
+    <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
+      <MenuView actions={actions} onPressAction={onPressAction}>
+        {/* O Pressable do React Native, sem onPress, como nos outros menus: o leitor de tela abre o menu por ele. */}
+        <NativePressable style={styles.icon} accessibilityRole="button" accessibilityLabel={m.mobile_machines_more()}>
+          <Icon name="Ellipsis" size={20} color={theme.tokens.text.secondary} />
+        </NativePressable>
+      </MenuView>
+    </View>
+  );
+}
+
 const BAR = 44;
+const FONT_CAP = 1.3;
 const styles = StyleSheet.create((theme) => ({
   bar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.base.space[1] },
   spacer: { flex: 1 },
+  sessionsShrink: { flexShrink: 1, minWidth: BAR },
   icon: { width: BAR, height: BAR, alignItems: 'center', justifyContent: 'center' },
   sessions: { minHeight: BAR, minWidth: BAR, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[2], flexShrink: 1 },
   sessionsLabel: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary, flexShrink: 1 },

@@ -1,5 +1,4 @@
-import { cotaDaConta, resumoCota } from '@hangar/core';
-import type { AggSession, CotaContaResumo } from '@hangar/core';
+import { isOwnMachine, type AggSession, type Server } from '@hangar/core';
 
 export function recentSessions(rows: AggSession[], limit: number): AggSession[] {
   // Como na lista: a de fora some junto com a sessão oculta a que está presa.
@@ -10,9 +9,16 @@ export function recentSessions(rows: AggSession[], limit: number): AggSession[] 
     .slice(0, limit);
 }
 
-// Linha de "Contas" no menu: só a conta ativa, para caber numa linha.
-export function accountQuotaLine(configs: { path: string; label: string; active?: boolean }[], cotas: CotaContaResumo[]): string {
-  const active = configs.find((c) => c.active);
-  if (!active) return '';
-  return [active.label, resumoCota(cotaDaConta(cotas, active.path))].filter(Boolean).join(' · ');
+export function initials(label: string): string {
+  const words = label.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const letters = words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? '').slice(0, 2);
+  return letters.toUpperCase();
+}
+
+// Só as máquinas do dono que não estão pausadas, e só com mais de uma: com uma, o cabeçalho já diz se ela está ligada.
+export function serversOnline(buckets: { server: Pick<Server, 'invite' | 'ephemeral' | 'removed' | 'disabled'>; loaded: boolean; error: string | null }[]): { online: number; total: number } | null {
+  // A que ainda não respondeu nem falhou fica fora: contaria como desligada no começo do app.
+  const own = buckets.filter((b) => isOwnMachine(b.server) && !b.server.disabled && (b.loaded || b.error));
+  if (own.length < 2) return null;
+  return { online: own.filter((b) => b.loaded && !b.error).length, total: own.length };
 }

@@ -17,6 +17,7 @@ import { CodexActivityAnimation } from './CodexActivityAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
+import { DrawerRedoAnimation } from './DrawerRedoAnimation';
 import { ConnectSignInAnimation } from './ConnectSignInAnimation';
 import { ConnectEmailAnimation } from './ConnectEmailAnimation';
 import { ConnectRemoveComputerAnimation } from './ConnectRemoveComputerAnimation';
@@ -84,6 +85,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'etiquetas-maquina-conta': TagsPlateAnimation,
   'galeria-da-conversa': ConversationGalleryAnimation,
   'hangar-connect': ConnectAnimation,
+  'gaveta-do-celular': DrawerRedoAnimation,
   'entrar-pelo-connect': ConnectSignInAnimation,
   'email-do-connect': ConnectEmailAnimation,
   'connect-remover-computador': ConnectRemoveComputerAnimation,
