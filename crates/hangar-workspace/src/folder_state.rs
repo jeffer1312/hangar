@@ -87,8 +87,8 @@ fn differs_beyond_eol(root: &Path) -> Result<bool> {
 pub(crate) struct Status {
     pub(crate) branch: Option<String>,
     /// Upstream configurado e presente (`branch.ab` só sai assim).
-    pub(crate) tracked: bool,
-    pub(crate) ahead: u64,
+    tracked: bool,
+    ahead: u64,
     initial: bool,
     /// Arquivos rastreados mudados.
     changed: u64,

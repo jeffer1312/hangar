@@ -95,7 +95,8 @@ pub(super) struct RepoRow {
     /// A filha ligada de onde a linha veio.
     #[serde(skip)]
     child: Option<String>,
-    /// A pasta existe neste disco, conferido uma vez na chegada: o desenho não consulta o disco.
+    /// Sessão desta máquina e a pasta existe no disco, conferido uma vez na chegada: o desenho não consulta o disco, e
+    /// a pasta de outra máquina nunca abre a cópia que por acaso exista aqui no mesmo caminho.
     #[serde(skip)]
     local: bool,
 }
@@ -104,9 +105,9 @@ pub(super) struct RepoRow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct RepoList { rows: Vec<RepoRow>, primary: Option<RepoRow> }
 
-fn parse_repo(value: &Value) -> Option<RepoRow> {
+fn parse_repo(value: &Value, here: bool) -> Option<RepoRow> {
     let row = <RepoRow as serde::Deserialize>::deserialize(value).ok().filter(|row| !row.root.is_empty() && !row.name.is_empty())?;
-    Some(RepoRow { local: std::path::Path::new(&row.root).is_dir(), ..row })
+    Some(RepoRow { local: here && std::path::Path::new(&row.root).is_dir(), ..row })
 }
 
 /// O repositório da pasta da sessão pelas contagens da linha da lista, para o servidor que não tem `git/repos`.
@@ -115,11 +116,11 @@ fn repo_of_session(session: &SessionInfo) -> Option<RepoRow> {
     let name = std::path::Path::new(&root).file_name()?.to_string_lossy().into_owned();
     let n = |v: Option<i64>| u64::try_from(v.unwrap_or(0)).unwrap_or(0);
     Some(RepoRow { name, branch: session.branch.clone(), added: n(session.git_added.map(i64::from)), removed: n(session.git_removed.map(i64::from)),
-        files: n(session.git_dirty.map(i64::from)), ahead: n(session.git_ahead.map(i64::from)), primary: true, local: std::path::Path::new(&root).is_dir(), root, ..Default::default() })
+        files: n(session.git_dirty.map(i64::from)), ahead: n(session.git_ahead.map(i64::from)), primary: true, root, ..Default::default() })
 }
 
-fn parse_repos(value: &Value) -> Vec<RepoRow> {
-    value.get("repos").and_then(Value::as_array).map(|list| list.iter().filter_map(parse_repo).collect()).unwrap_or_default()
+fn parse_repos(value: &Value, here: bool) -> Vec<RepoRow> {
+    value.get("repos").and_then(Value::as_array).map(|list| list.iter().filter_map(|row| parse_repo(row, here)).collect()).unwrap_or_default()
 }
 
 /// As linhas da sessão e as das filhas, nessa ordem e sem repetir o repositório: fica a primeira vez que ele aparece
@@ -477,7 +478,7 @@ impl Hangar {
     /// neste disco.
     fn open_repo(&mut self, row: &RepoRow, window: &mut Window, cx: &mut Context<Self>) {
         if row.primary && row.child.is_none() { self.open_git_panel(window, cx); return; }
-        if !std::path::Path::new(&row.root).is_dir() { return; }
+        if !row.local { return; }
         super::git::open_folder_git(row.root.clone().into(), row.name.clone(), self.runtime.clone(), |_, _| {}, window, cx);
     }
 
@@ -493,6 +494,7 @@ impl Hangar {
         let generation = self.side.files_gen;
         let (connection, tx) = (self.connection, self.tx.clone());
         let children: Vec<String> = self.linked_children(&key).into_iter().map(|s| s.name.clone()).collect();
+        let here = api.is_loopback();
         self.runtime.spawn(async move {
             // A filha que não respondeu só fica de fora: a lista da sessão não espera nem falha por ela.
             let result = match api.read(&key.name, &["git", "repos"], &[], 30).await {
@@ -500,7 +502,7 @@ impl Hangar {
                     let reads = children.iter().map(|name| api.read(name, &["git", "repos"], &[], 30));
                     let kids: Vec<Value> = children.iter().zip(futures::future::join_all(reads).await)
                         .filter_map(|(name, read)| read.ok().map(|value| json!([name, value]))).collect();
-                    Ok(json!({"own": own, "children": kids}))
+                    Ok(json!({"own": own, "children": kids, "here": here}))
                 }
                 Err(error) => Err(error),
             };
@@ -694,10 +696,11 @@ impl Hangar {
                         let changed = fallback.as_ref().is_some_and(|row| row.files + row.added + row.removed + row.ahead > 0);
                         return RepoList { rows: fallback.clone().filter(|_| changed).into_iter().collect(), primary: fallback };
                     }
+                    let here = value["here"].as_bool().unwrap_or(false);
                     let children = value["children"].as_array().into_iter().flatten().filter_map(|pair| {
-                        Some((pair.get(0)?.as_str()?.to_owned(), parse_repos(pair.get(1)?)))
+                        Some((pair.get(0)?.as_str()?.to_owned(), parse_repos(pair.get(1)?, here)))
                     }).collect();
-                    RepoList { rows: merge_repos(parse_repos(&value["own"]), children), primary: value["own"].get("primary").and_then(parse_repo) }
+                    RepoList { rows: merge_repos(parse_repos(&value["own"], here), children), primary: value["own"].get("primary").and_then(|row| parse_repo(row, here)) }
                 }));
                 // A lista boa fica guardada para a conversa nova mostrar enquanto relê; a falha da leitura automática não
                 // é ação da pessoa: vai ao log, e a lista anterior continua à vista (sem lista, a falha aparece).

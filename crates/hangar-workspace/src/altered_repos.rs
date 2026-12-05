@@ -12,6 +12,8 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// Bases locais tentadas depois da gravada na criação da branch e das principais do remoto.
 const LOCAL_BASES: &[&str] = &["develop", "main", "master"];
+/// Repositórios lidos ao mesmo tempo: a sessão que escreveu em muitos não espera um depois do outro.
+const PARALLEL: usize = 8;
 /// Pasta do marcador do hook `state-hook` (`hangar-agent-hooks`), ao lado de `.hangar-state`.
 pub const WRITES_DIR: &str = ".hangar-writes";
 
@@ -59,33 +61,39 @@ pub fn written_roots(marker: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Os repositórios de `dirs` (worktree do agente primeiro, depois o cwd) e das escritas, sem repetir, em ordem
-/// estável. `primary` é o da primeira pasta, mesmo limpo: sem nada alterado, o painel mostra ele.
+/// Os repositórios da pasta da sessão e das escritas, sem repetir, em ordem estável. A pasta da sessão é a primeira de
+/// `dirs` que está num repositório (a worktree do agente, senão o cwd): o checkout de abertura, com o agente numa
+/// worktree, só entra se a sessão escreveu nele. `primary` é o dela, mesmo limpo: sem nada alterado, o painel mostra ele.
 pub fn altered(dirs: &[String], jsonl: Option<&str>) -> Result<Value> {
+    let own = dirs.iter().filter(|d| !d.is_empty()).find_map(|d| git_root(&real(Path::new(d))));
+    // Escrita numa pasta que já não existe (worktree apagada) sai: subir dela acharia o repositório que a continha.
     let written: Vec<PathBuf> = jsonl.and_then(|j| marker_of(Path::new(j))).map(|m| written_roots(&m)).unwrap_or_default()
-        .iter().filter_map(|w| git_root(&real(Path::new(w)))).collect();
-    let mut roots: Vec<(PathBuf, bool)> = Vec::new();
-    for dir in dirs.iter().filter(|d| !d.is_empty()) {
-        if let Some(root) = git_root(&real(Path::new(dir))) && !roots.iter().any(|(r, _)| *r == root) {
-            roots.push((root, false));
-        }
-    }
+        .iter().map(Path::new).filter(|w| w.exists()).filter_map(|w| git_root(&real(w))).collect();
+    let mut roots: Vec<(PathBuf, bool)> = own.iter().map(|root| (root.clone(), false)).collect();
     for root in written {
         match roots.iter_mut().find(|(r, _)| *r == root) {
             Some(entry) => entry.1 = true,
             None => roots.push((root, true)),
         }
     }
+    let mut reads: Vec<Option<Result<Repo>>> = Vec::with_capacity(roots.len());
+    for chunk in roots.chunks(PARALLEL) {
+        std::thread::scope(|scope| {
+            let running: Vec<_> = chunk.iter().map(|(root, _)| scope.spawn(move || read(root))).collect();
+            reads.extend(running.into_iter().map(|thread| thread.join().ok()));
+        });
+    }
     let mut out = Vec::new();
     let mut primary = Value::Null;
-    for (n, (root, was_written)) in roots.iter().enumerate() {
-        let mut repo = match read(root) {
-            Ok(repo) => repo,
-            // A pasta da sessão sem leitura é falha da consulta; a de uma escrita antiga (apagada, travada) só sai.
-            Err(e) if n == 0 && !was_written => return Err(e),
-            Err(_) => continue,
+    for (n, ((_, was_written), read)) in roots.iter().zip(reads).enumerate() {
+        let is_own = n == 0 && own.is_some();
+        let mut repo = match read {
+            Some(Ok(repo)) => repo,
+            // A pasta da sessão sem leitura é falha da consulta; a de uma escrita antiga (travada) só sai.
+            Some(Err(e)) if is_own && !was_written => return Err(e),
+            _ => continue,
         };
-        repo.primary = n == 0 && !dirs.is_empty();
+        repo.primary = is_own;
         if repo.primary { primary = json!(repo); }
         if let Some(dim) = shown(repo.files, repo.ahead, *was_written) {
             repo.dim = dim;
@@ -100,7 +108,8 @@ fn read(root: &Path) -> Result<Repo> {
     let root_text = root.to_string_lossy().into_owned();
     // A mesma conta da linha da lista, com o cache dela.
     let diff = git::summary(Some(&root_text), true);
-    let ahead = if status.tracked { status.ahead } else { ahead_of_base(root, status.branch.as_deref()) };
+    // Contra a base, não o upstream: a branch publicada com commits fora da base continua alterada.
+    let ahead = ahead_of_base(root, status.branch.as_deref());
     let main = worktrees::main_repo_of(&root_text);
     let name = Path::new(&main).file_name().map_or_else(|| main.clone(), |n| n.to_string_lossy().into_owned());
     Ok(Repo {
@@ -109,7 +118,7 @@ fn read(root: &Path) -> Result<Repo> {
     })
 }
 
-/// Sem upstream, os commits que a base não tem: a gravada na criação da branch, depois as principais do remoto e as
+/// Os commits que a base não tem: a gravada na criação da branch, depois as principais do remoto e as
 /// locais (a própria branch não é base dela).
 fn ahead_of_base(root: &Path, branch: Option<&str>) -> u64 {
     let recorded = branch.and_then(|b| run(root, &["config", "--get", &format!("branch.{b}.hangar-base")], TIMEOUT).ok())
@@ -169,6 +178,27 @@ mod tests {
         assert_eq!(read(&dir).unwrap().ahead, 2, "sem base gravada, conta da main");
         git(&dir, &["config", "branch.nova.hangar-base", "feature"]);
         assert_eq!(read(&dir).unwrap().ahead, 1, "a base gravada na criação vence a main");
+    }
+
+    #[test]
+    fn a_folder_outside_git_has_no_session_repo_and_a_gone_write_is_left_out() {
+        let base = tempfile::tempdir().unwrap();
+        let base_path = real(base.path());
+        let (written, plain) = (repo(&base_path, "written"), base_path.join("plain"));
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(written.join("a.txt"), "mudou\n").unwrap();
+        let gone = written.join(".claude/worktrees/feat");
+        std::fs::create_dir_all(base_path.join("conta/projects/p")).unwrap();
+        std::fs::create_dir_all(base_path.join("conta").join(WRITES_DIR)).unwrap();
+        let roots = json!({"roots": [gone.to_string_lossy(), written.to_string_lossy()]});
+        std::fs::write(base_path.join("conta").join(WRITES_DIR).join("s.json"), roots.to_string()).unwrap();
+        let jsonl = base_path.join("conta/projects/p/s.jsonl").to_string_lossy().into_owned();
+        let got = altered(&[plain.to_string_lossy().into_owned()], Some(&jsonl)).unwrap();
+        let repos = got["repos"].as_array().unwrap();
+        assert_eq!(repos.len(), 1, "a worktree apagada não vira o repositório que a continha: {repos:?}");
+        assert_eq!(repos[0]["name"], "written");
+        assert_eq!(repos[0]["primary"], false, "escrita não é a pasta da sessão");
+        assert!(got["primary"].is_null());
     }
 
     #[test]
