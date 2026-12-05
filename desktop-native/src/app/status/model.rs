@@ -1034,7 +1034,7 @@ mod tests {
         assert_eq!(memory, ["966 MB", "3,2 GB", "17,1 GB"]);
         assert_eq!(now.rows[2].cpu, "21,7 %");
         assert_eq!((now.free_memory.as_str(), now.free_cpu.as_str()), ("9,8 GB", "76,6 %"));
-        assert_eq!(chips[0], tr_shared("status_pop_soft", &[("count", "3")]), "dois avisos e a queda já passada");
+        assert_eq!(chips[0], tr_shared("status_pop_soft", &[("count", "4")]), "três avisos (a máquina remota fora é um) e a queda já passada");
         assert_eq!(chips[1], "0.1.0.10824");
     }
 
