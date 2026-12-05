@@ -307,7 +307,8 @@ impl RenderOnce for CopyReasoningButton {
 pub(super) type ActionKind = (Family, Option<String>);
 
 pub(super) fn action_kind(ev: &ChatEvent) -> Option<ActionKind> {
-    if ev.kind == "thinking" { return None; }
+    // Subagente fica na linha dele: agrupado, o andamento de cada um sumiria dentro da linha fechada.
+    if ev.kind == "thinking" || conversation::is_agent_call(ev.tool_name.as_deref()) { return None; }
     let family = conversation::family(ev.tool_name.as_deref());
     Some((family, (family == Family::Other).then(|| ev.tool_name.clone().unwrap_or_default())))
 }
