@@ -67,7 +67,10 @@ class Handler(BASE["Handler"]):
                 targets = [(wfile, lock, list(sessions)) for wfile, lock, sessions in HOSTS]
             for wfile, lock, sessions in targets:
                 for s in sessions:
-                    ws_send(wfile, lock, 1, pin_frame(s))
+                    try:
+                        ws_send(wfile, lock, 1, pin_frame(s))
+                    except OSError:
+                        break  # o app caiu depois da cópia da lista
             self.send_json(PIN)
             return
         if url.path == "/api/browser-host":

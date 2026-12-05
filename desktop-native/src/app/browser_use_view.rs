@@ -16,6 +16,8 @@ pub(crate) fn browser_use_labels() -> [String; 2] { [tr("browser_use_here"), tr(
 /// A linha "O agente usa" com o seletor já montado: a aba Navegador e a novidade desenham a mesma.
 pub(crate) fn browser_use_row(picker: AnyElement) -> Stateful<Div> { browser_use_row_with(tr("browser_use_label"), picker) }
 
+// Só a aba Navegador usa, e ela não existe no macOS.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(super) fn browser_use_row_with(label: String, picker: AnyElement) -> Stateful<Div> {
     div().id("browser-use").flex_shrink_0().relative().flex().items_center().gap_2().px_3().py(px(6.))
         .border_b_1().border_color(theme::border())

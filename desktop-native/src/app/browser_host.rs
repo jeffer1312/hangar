@@ -409,7 +409,8 @@ impl Hangar {
             if let Some((session, pin)) = pin_of(&request) {
                 let key = format!("{server}::{session}");
                 let before = self.browser_hosts.pins.insert(key.clone(), pin);
-                if pin.place == Place::Session && before.is_none_or(|b| b.place != Place::Session) { self.browser_hosts.remote_due.insert(key); }
+                if pin.place != Place::Session { self.browser_hosts.remote_due.remove(&key); }
+                else if before.is_none_or(|b| b.place != Place::Session) { self.browser_hosts.remote_due.insert(key); }
                 if before != Some(pin) { cx.notify(); }
             }
             return;
