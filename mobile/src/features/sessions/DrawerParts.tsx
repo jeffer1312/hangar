@@ -13,7 +13,7 @@ export function DrawerItem({ icon, label, onPress, sub, right, badge, current }:
 }) {
   const { theme } = useUnistyles();
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={[label, sub, badge].filter(Boolean).join(', ')}
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={[label, right, sub, badge].filter(Boolean).join(', ')}
       accessibilityState={current ? { selected: true } : undefined}
       style={({ pressed }) => [styles.item, current && { backgroundColor: theme.tokens.accent.dim }, pressed && styles.pressed]}>
       <Icon name={icon} size={22} color={current ? theme.tokens.accent.base : theme.tokens.text.primary} />

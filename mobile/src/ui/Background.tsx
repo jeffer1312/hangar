@@ -81,6 +81,7 @@ export function Background({ passive = false }: { passive?: boolean }) {
           // Arquivo apagado por reinstalação ou limpeza: sem isto a preferência continua em `image`
           // e a tela fica chapada sem dizer por quê. Volta pro `flat`, que é o que está na tela.
           onError={(e) => {
+            if (passive) return;
             if (mostrada !== uri) { failBackgroundEffect(mostrada, e); return; }
             console.warn('Background: papel de parede não abriu', uri, e);
             toast.erro(m.erro_desconhecido());

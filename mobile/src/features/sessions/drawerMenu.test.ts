@@ -28,6 +28,7 @@ it('servidores ligados: só as máquinas do dono, com mais de uma, e ligada é a
   const own = {};
   expect(serversOnline([{ server: own, loaded: true, error: null }])).toBeNull();
   expect(serversOnline([{ server: own, loaded: true, error: null }, { server: own, loaded: true, error: 'offline' },
-    { server: own, loaded: false, error: null }, { server: { invite: { id: 'x' } } as never, loaded: true, error: null }]))
+    { server: own, loaded: false, error: null }, { server: { invite: { id: 'x' } } as never, loaded: true, error: null },
+    { server: { disabled: true }, loaded: false, error: null }]))
     .toEqual({ online: 1, total: 3 });
 });

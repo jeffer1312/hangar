@@ -1,9 +1,9 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { isFallenSession, mergeReports, rotuloEstado, type AggSession, type ServerBucket } from '@hangar/core';
+import { isFallenSession, mergeReports, rotuloEstado, type AggSession, type Server, type ServerBucket } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
@@ -28,7 +28,7 @@ const NO_BUCKETS: ServerBucket[] = [];
 // Gaveta em tela cheia no padrão dos apps de chat: Nova sessão no alto, destinos, recentes e quem
 // entrou no Hangar Connect no rodapé (as contas dos agentes são várias; o login do Hangar é esse). A lista completa de sessões mora no Início. `onClose` roda antes de navegar;
 // `onDismiss` só fecha a gaveta (no chat, `onClose` volta ao Início).
-export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: boolean; onClose: () => void; onDismiss: () => void; onOpenServers: () => void }) {
+export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServers }: { open: boolean; home?: boolean; onClose: () => void; onDismiss: () => void; onOpenServers: () => void }) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -40,9 +40,9 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
   const server = useServers((s) => s.servers.find((x) => x.id === s.activeId));
   const activeId = server?.id;
   const voiceOk = !!server && !server.invite && !server.inviteEnded && !server.removed;
-  const waitingReviews = useWaitingReviewCount();
-  const connect = useConnect((s) => s.account);
-  const connectEmail = useConnect((s) => s.email?.email ?? null);
+  const waitingReviews = useWaitingReviewCount(open);
+  const connect = useConnect((s) => (open ? s.account : null));
+  const connectEmail = useConnect((s) => (open ? s.email?.email ?? null : null));
   useEffect(() => {
     if (!open) return;
     const state = useConnect.getState();
@@ -94,7 +94,7 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
           <Icon name="SquarePen" size={22} color={ink} />
           <Text style={partStyles.itemLabel}>{m.sessao_nova()}</Text>
         </Pressable>
-        {item('House', m.menu_inicio(), onClose, { right: String(count), current: true })}
+        {item('House', m.menu_inicio(), onClose, { right: String(count), current: home })}
         {item('CircleDollarSign', m.nav_custos(), () => go('/costs'), { sub: todayCost || undefined })}
         {voiceOk && activeId ? item('AudioLines', m.drawer_voice(), () => { onClose(); useLiveVoice.getState().openFor(activeId, ''); }) : null}
         {item('GitPullRequest', m.native_review_title(), () => go('/reviews'), { badge: waitingReviews ? String(waitingReviews) : undefined })}
@@ -144,10 +144,13 @@ const RecentRow = memo(function RecentRow({ session, onOpen }: { session: AggSes
 // Gasto de hoje somado nas máquinas do dono, pelo mesmo leitor da tela de Custos (cache de 60 s,
 // espera do índice aquecendo). É só dica: sem nenhuma máquina na soma, a linha some.
 const NO_FILTERS = {};
+const NO_SERVERS: Server[] = [];
 function useTodayCost(open: boolean): string {
-  const servers = useServers((s) => s.servers);
+  const servers = useServers((s) => (open ? s.servers : NO_SERVERS));
   const load = useReports('costs', servers, '1d', NO_FILTERS, open, true);
-  return load.accepted ? m.drawer_cost_today({ valor: dollars(mergeReports(load.parts, '1d').report.totals.cost) }) : '';
+  // Soma parcial pareceria o dia inteiro: só mostra com todas as máquinas lidas.
+  const complete = load.accepted && load.parts.every((part) => !part.pending && !part.error);
+  return complete ? m.drawer_cost_today({ valor: dollars(mergeReports(load.parts, '1d').report.totals.cost) }) : '';
 }
 
 const styles = StyleSheet.create((theme) => ({

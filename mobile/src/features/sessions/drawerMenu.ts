@@ -15,9 +15,9 @@ export function initials(label: string): string {
   return letters.toUpperCase();
 }
 
-// Só as máquinas do dono, e só com mais de uma: com uma, o cabeçalho já diz se ela está ligada.
-export function serversOnline(buckets: { server: Pick<Server, 'invite' | 'ephemeral' | 'removed'>; loaded: boolean; error: string | null }[]): { online: number; total: number } | null {
-  const own = buckets.filter((b) => isOwnMachine(b.server));
+// Só as máquinas do dono que não estão pausadas, e só com mais de uma: com uma, o cabeçalho já diz se ela está ligada.
+export function serversOnline(buckets: { server: Pick<Server, 'invite' | 'ephemeral' | 'removed' | 'disabled'>; loaded: boolean; error: string | null }[]): { online: number; total: number } | null {
+  const own = buckets.filter((b) => isOwnMachine(b.server) && !b.server.disabled);
   if (own.length < 2) return null;
   return { online: own.filter((b) => b.loaded && !b.error).length, total: own.length };
 }

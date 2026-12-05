@@ -29,8 +29,8 @@ export function clearWorkReviewSummaries() {
 export function workReviewSummaries(): Record<string, Record<string, WorkReviewSummary>> { return all; }
 
 /** Revisões esperando a pessoa, somadas em todas as máquinas: o número ao lado de Revisões na gaveta. */
-export function useWaitingReviewCount(): number {
-  return useSyncExternalStore(subscribe, () => Object.values(all).reduce((n, reviews) => n + Object.values(reviews).filter((r) => r.state === 'waiting').length, 0));
+export function useWaitingReviewCount(active = true): number {
+  return useSyncExternalStore(subscribe, () => !active ? 0 : Object.values(all).reduce((n, reviews) => n + Object.values(reviews).filter((r) => r.state === 'waiting').length, 0));
 }
 
 export function useWorkReviewSummary(serverId: string, name: string): WorkReviewSummary | null {

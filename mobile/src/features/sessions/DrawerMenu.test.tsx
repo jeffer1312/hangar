@@ -138,7 +138,7 @@ it('recentes mostram o sinal e anunciam sessão sem terminal', () => {
 });
 
 it('Início só fecha a gaveta; Servidores abre a folha de servidores', () => {
-  act(() => byLabel(m.menu_inicio())!.click());
+  act(() => startsWith(m.menu_inicio())!.click());
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(nav.push).not.toHaveBeenCalled();
   act(() => startsWith(m.maquinas_titulo())!.click());

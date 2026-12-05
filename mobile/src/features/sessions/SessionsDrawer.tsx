@@ -23,8 +23,9 @@ import { DrawerMenu } from './DrawerMenu';
 // `openOnBack` (Início): o Back do Android abre a gaveta fechada; com ela aberta, segue o sistema
 // e sai do app, senão o Back nunca sairia dali.
 // `enabled`: desliga a navegação sem remontar os filhos quando o tablet gira.
-export function SessionsDrawer({ ref, edgeStart, openOnBack, onClose, onOpenServers, children, enabled = true }: {
+export function SessionsDrawer({ ref, edgeStart, openOnBack, onClose, onOpenServers, children, enabled = true, home = false }: {
   enabled?: boolean;
+  home?: boolean;
   ref?: Ref<DrawerLayoutMethods>;
   edgeStart?: number;
   openOnBack?: boolean;
@@ -80,7 +81,7 @@ export function SessionsDrawer({ ref, edgeStart, openOnBack, onClose, onOpenServ
       keyboardDismissMode={DrawerKeyboardDismissMode.ON_DRAG}
       renderNavigationView={(progress) => enabled ? (
         <DrawerPanel progress={progress}>
-          <DrawerMenu open={open} onClose={onClose} onDismiss={() => inner.current?.closeDrawer()} onOpenServers={onOpenServers} />
+          <DrawerMenu open={open} home={home} onClose={onClose} onDismiss={() => inner.current?.closeDrawer()} onOpenServers={onOpenServers} />
         </DrawerPanel>
       ) : null}
     >

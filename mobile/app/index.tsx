@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isFallenSession } from '@hangar/core';
-import { BackHandler, Keyboard, PanResponder, Platform, Text, View } from 'react-native';
+import { BackHandler, Keyboard, PanResponder, Platform, Pressable as NativePressable, Text, View } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { Pressable } from 'react-native-gesture-handler';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -83,7 +83,7 @@ export default function Index() {
   return (
     <WorkingMarkPaused.Provider value={!focused}>
     <Screen edges={[]}>
-      <SessionsDrawer ref={drawer} enabled={!tablet} openOnBack={mode === 'sessions'} onClose={closeDrawer} onOpenServers={() => setServersOpen(true)}>
+      <SessionsDrawer ref={drawer} home enabled={!tablet} openOnBack={mode === 'sessions'} onClose={closeDrawer} onOpenServers={() => setServersOpen(true)}>
         {!tablet ? <View style={styles.bar} {...swipe.panHandlers}>
           <EdgeButton onPress={mode === 'newConversation' ? showSessions : openDrawer} style={styles.sessions}
             accessibilityLabel={m.native_sessions()} accessibilityValue={{ text: String(count) }}>
@@ -128,10 +128,10 @@ function MoreMenu({ onServers }: { onServers: () => void }) {
   return (
     <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
       <MenuView actions={actions} onPressAction={onPressAction}>
-        {/* Sem Pressable aqui dentro: ele roubaria o toque que abre o menu nativo. */}
-        <View style={styles.icon} accessible accessibilityRole="button" accessibilityLabel={m.mobile_machines_more()}>
+        {/* O Pressable do React Native, sem onPress, como nos outros menus: o leitor de tela abre o menu por ele. */}
+        <NativePressable style={styles.icon} accessibilityRole="button" accessibilityLabel={m.mobile_machines_more()}>
           <Icon name="Ellipsis" size={20} color={theme.tokens.text.secondary} />
-        </View>
+        </NativePressable>
       </MenuView>
     </View>
   );
