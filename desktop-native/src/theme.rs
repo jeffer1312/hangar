@@ -693,10 +693,34 @@ pub fn warning_text() -> Hsla { state_text(State::Warning, 0.4) }
 pub fn on_press() -> Hsla { hsla(0., 0., 1., 1.) }
 /// Fundo do botão âmbar (Responder, Enviar) com texto branco: o âmbar escurecido em 25%.
 pub fn warning_press() -> Hsla { rgb(mix(state_color(State::Warning), 0x000000, 0.25)).into() }
-/// Moldura do pedido que espera a pessoa (pergunta do agente, seletor do terminal).
-pub fn ask_highlight() -> Hsla {
-    match appearance::get().ask_highlight { appearance::AskHighlight::Accent => accent(), appearance::AskHighlight::Amber => warning() }
+/// Cor de destaque do pedido que espera a pessoa (pergunta do agente, seletor do terminal), em hexadecimal.
+fn ask_highlight_hex() -> u32 {
+    match appearance::get().ask_highlight {
+        appearance::AskHighlight::Accent => accent_hex(),
+        appearance::AskHighlight::Amber => state_color(State::Warning),
+    }
 }
+/// Moldura do pedido que espera a pessoa (pergunta do agente, seletor do terminal).
+pub fn ask_highlight() -> Hsla { rgb(ask_highlight_hex()).into() }
+/// Texto no cabeçalho do cartão de pergunta, com contraste sobre a faixa tingida.
+pub fn ask_highlight_text() -> Hsla {
+    match appearance::get().ask_highlight {
+        appearance::AskHighlight::Accent => accent_text(),
+        appearance::AskHighlight::Amber => warning_text(),
+    }
+}
+/// Superfície elevada do cartão de pergunta: separa o pedido do fundo da conversa e do compositor.
+pub fn ask_card_bg() -> Hsla {
+    let base = colors().elevated;
+    let tint = if colors().dark { 0.08 } else { 0.05 };
+    rgb(mix(base, ask_highlight_hex(), tint)).into()
+}
+/// Faixa do cabeçalho do cartão de pergunta, tingida na cor de destaque para leitura imediata.
+pub fn ask_card_header_bg() -> Hsla {
+    ask_highlight().opacity(if colors().dark { 0.16 } else { 0.11 })
+}
+/// Borda do cartão de pergunta: contraste >= 3:1 contra o fundo da conversa em todos os temas.
+pub fn ask_card_border() -> Hsla { ask_highlight().opacity(0.85) }
 /// Vermelho das remoções no diff, mais claro que o de erro para ler em texto pequeno.
 pub fn removed() -> Hsla {
     if look().semantic[State::Danger as usize].is_some() { return danger_text(); }
@@ -874,10 +898,14 @@ pub fn document_markdown(cx: &App, font_size: u8) -> gpui_kit::base::TextViewSty
 
 /// Leva modo claro/escuro, destaque e fonte para os componentes do gpui-kit (entrada, menus, botão primário).
 pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
+    static KIT_OVERRIDDEN: AtomicBool = AtomicBool::new(false);
     let (original_font, _) = original_code_typography(cx);
     let appearance = appearance::get();
     let dark = is_dark();
-    if Theme::global(cx).is_dark() != dark {
+    let legacy = look().legacy;
+    // Ao sair de um tema novo para Clássico/Neutro no mesmo modo, recarrega a paleta do kit para limpar os campos sobrescritos.
+    let was_overridden = KIT_OVERRIDDEN.swap(!legacy, Ordering::Relaxed);
+    if Theme::global(cx).is_dark() != dark || (was_overridden && legacy) {
         Theme::change(if dark { KitMode::Dark } else { KitMode::Light }, window, cx);
     }
     let theme = Theme::global_mut(cx);
@@ -892,7 +920,7 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     theme.ring = accent_focus();
     theme.link = link();
     // Texto e placeholder dos campos do kit vêm do tema; Clássico e Neutro ficam com os do kit.
-    if !look().legacy {
+    if !legacy {
         // O branco neutro do kit (#fafafa) destoa ao lado do texto do tema: todo texto comum do kit passa a ser o do tema.
         let t = text();
         theme.foreground = t; theme.muted_foreground = faint(); theme.input = control_border();
@@ -992,6 +1020,27 @@ mod tests {
         // O Noite não acompanha o sistema.
         let noite = hangar_themes::builtin::get("noite").unwrap();
         assert_eq!(super::build_look(noite, true, None, Some(0xff0000), false).colors.accent, 0x8b8cf8);
+    }
+
+    #[test]
+    fn ask_card_stands_out_with_contrast_in_every_builtin_theme() {
+        use crate::appearance::{Appearance, with_test_appearance};
+        use hangar_themes::color::{contrast, over};
+        for theme in hangar_themes::builtin::all() {
+            let applied = crate::themes::applied(theme, Appearance::default());
+            if theme.id == "fiorde" {
+                assert_eq!(applied.ui_text_offset, 1);
+            }
+            with_test_appearance(applied, || {
+                let c = super::colors();
+                let bg = if super::floating() { c.float_bg } else { c.bg };
+                let border_rgba = (super::ask_highlight_hex() << 8) | 0xd9; // opacity(0.85)
+                let border_on_bg = over(border_rgba, bg);
+                assert!(contrast(border_on_bg, bg) >= 3.0, "{}: borda {:.2}:1", theme.id, contrast(border_on_bg, bg));
+                assert_ne!(super::ask_card_bg(), super::background(), "{}: fundo igual ao da conversa", theme.id);
+                assert_ne!(super::ask_card_bg(), super::boxed(), "{}: fundo igual ao do compositor", theme.id);
+            });
+        }
     }
 
     #[test]

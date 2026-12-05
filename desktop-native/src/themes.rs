@@ -94,10 +94,11 @@ pub fn active() -> Entry {
     find(active_id(&a)).unwrap_or_else(|| Entry::Builtin(builtin::get(builtin::CLASSIC).expect("Clássico embutido")))
 }
 
-/// A Aparência com o tema aplicado: paleta, modo (tema de um modo só), destaque e tinta da paleta, fontes e os ajustes
-/// que o tema liga. O resto da escolha da pessoa fica.
+/// A Aparência com o tema aplicado: paleta, modo (tema de um modo só), destaque e tinta da paleta, fontes, reset dos
+/// ajustes visuais que outro tema pode ter ligado e os ajustes que este tema liga. O resto da escolha da pessoa fica.
 pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
     let mut a = current;
+    let defaults = Appearance::default();
     match theme.id.as_str() {
         builtin::CLASSIC => { a.theme_id = None; a.palette = Palette::Classic; }
         builtin::NEUTRAL => { a.theme_id = None; a.palette = Palette::Neutral; }
@@ -110,6 +111,24 @@ pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
         None | Some(crate::theme::CODE_MONO) => CodeFont::JetBrainsMono,
         Some(family) => CodeFont::Named(appearance::FontName::intern(family)),
     };
+    // Ajustes visuais que outro tema pode ter ligado voltam ao padrão antes de aplicar os deste tema, para Clássico,
+    // Neutro ou outro tema que não os redefine não herdarem luz, vidro, fonte maior ou painéis soltos do anterior.
+    a.panels = defaults.panels;
+    a.background = defaults.background;
+    a.background_effect = defaults.background_effect;
+    a.background_scope = defaults.background_scope;
+    a.wallpaper = defaults.wallpaper;
+    a.surface_material = defaults.surface_material;
+    a.transparency = defaults.transparency;
+    a.solidity = defaults.solidity;
+    a.ui_text_offset = defaults.ui_text_offset;
+    a.sidebar_height = defaults.sidebar_height;
+    a.sidebar_compact = defaults.sidebar_compact;
+    a.tabs_full = defaults.tabs_full;
+    a.tool_look = defaults.tool_look;
+    a.ask_highlight = defaults.ask_highlight;
+    a.answer_buttons = defaults.answer_buttons;
+    a.column = defaults.column;
     if theme.settings.is_empty() { return a; }
     let Ok(mut value) = serde_json::to_value(a) else { return a };
     for (key, setting) in &theme.settings { value[key] = setting.clone(); }
@@ -246,5 +265,34 @@ mod tests {
         // Retrato de outro tema (troca vinda de fora) não vale: volta a regra dos ajustes do tema.
         let claro = applied(builtin::get("claro").unwrap(), Appearance::default());
         assert!(!customized_since(&Appearance { text_size: 130, ..noite }, Some(&claro)));
+    }
+
+    #[test]
+    fn switching_from_fiorde_or_vidro_to_classic_and_neutral_clears_theme_settings() {
+        let base = Appearance { text_size: 86, navigation: appearance::Navigation::BottomTabs, ..Appearance::default() };
+        let vidro = applied(builtin::get("vidro").unwrap(), base);
+        let fiorde = applied(builtin::get("fiorde").unwrap(), vidro);
+        assert_eq!(fiorde.background, appearance::Background::Light);
+        assert_eq!(fiorde.panels, appearance::Panels::Floating);
+        assert_eq!(fiorde.ui_text_offset, 1);
+        assert_eq!(fiorde.wallpaper, appearance::Wallpaper::Window, "Vidro não vaza wallpaper para o Fiorde");
+
+        let classic = applied(builtin::get(builtin::CLASSIC).unwrap(), fiorde);
+        let neutral = applied(builtin::get(builtin::NEUTRAL).unwrap(), classic);
+        let defaults = Appearance::default();
+        for a in [classic, neutral] {
+            assert_eq!(a.theme_id, None);
+            assert_eq!(a.background, defaults.background, "luz do Fiorde não vaza para Clássico/Neutro");
+            assert_eq!(a.panels, defaults.panels);
+            assert_eq!(a.solidity, defaults.solidity);
+            assert_eq!(a.transparency, defaults.transparency);
+            assert_eq!(a.wallpaper, defaults.wallpaper);
+            assert_eq!(a.ui_text_offset, 0, "deslocamento de fonte do Fiorde volta a 0");
+            assert_eq!(a.code_font, CodeFont::JetBrainsMono);
+            assert_eq!(a.text_size, 86, "preferência pessoal de leitura continua");
+            assert_eq!(a.navigation, appearance::Navigation::BottomTabs, "navegação escolhida continua");
+        }
+        assert_eq!(classic.palette, Palette::Classic);
+        assert_eq!(neutral.palette, Palette::Neutral);
     }
 }

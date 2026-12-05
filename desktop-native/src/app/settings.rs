@@ -732,9 +732,16 @@ impl Hangar {
         let before = appearance::get();
         appearance::set(next);
         theme::sync_kit(None, cx);
-        // Quem muda as linhas ou o desenho delas refaz a conversa: a lista guarda a altura de cada linha.
-        if (before.tool_look, before.task_list, before.thinking_tools, before.thinking_collapsed, before.table_chart, before.code_font, before.code_size, before.conversation_beta)
-            != (next.tool_look, next.task_list, next.thinking_tools, next.thinking_collapsed, next.table_chart, next.code_font, next.code_size, next.conversation_beta) {
+        // Quem muda as linhas, o tema ou a tipografia refaz a conversa: a lista guarda a altura e o código destacado de cada linha.
+        let rows_changed = (before.tool_look, before.task_list, before.thinking_tools, before.thinking_collapsed,
+            before.table_chart, before.code_font, before.code_size, before.conversation_beta)
+            != (next.tool_look, next.task_list, next.thinking_tools, next.thinking_collapsed,
+                next.table_chart, next.code_font, next.code_size, next.conversation_beta);
+        let look_changed = (before.theme_id, before.palette, before.theme, before.font,
+            before.ui_text_offset, before.text_size, before.line_height)
+            != (next.theme_id, next.palette, next.theme, next.font,
+                next.ui_text_offset, next.text_size, next.line_height);
+        if rows_changed || look_changed {
             self.chat.invalidate();
             self.sync_rows(cx);
             self.list_state.remeasure();

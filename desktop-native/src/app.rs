@@ -6569,12 +6569,16 @@ impl Hangar {
     }
 
     fn interaction_card(&self, title: String, body: AnyElement, footer: AnyElement) -> AnyElement {
-        // Pedido que espera você: mesmo material do compositor (legível sobre papel de parede e vidro), com a
-        // moldura na cor escolhida em Aparência (destaque ou âmbar).
-        in_column(div().p(px(14.)).rounded(px(14.)).border_1().border_color(theme::ask_highlight().opacity(0.55))
-                .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().gap(px(10.))
-                .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                .child(body).child(footer)).py_2()
+        // Pedido que espera você: superfície elevada com faixa e borda na cor escolhida em Aparência (destaque ou âmbar).
+        let header = div().flex().items_center().gap_2().px(px(14.)).py(px(10.)).bg(theme::ask_card_header_bg())
+            .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
+            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text()).child(title));
+        in_column(div().rounded(px(14.)).overflow_hidden().border_1().border_color(theme::ask_card_border())
+                .bg(theme::ask_card_bg()).shadow(theme::card_shadow()).flex().flex_col()
+                .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
+                .child(header)
+                .child(div().p(px(14.)).flex().flex_col().gap(px(10.)).child(body).child(footer))).py_2()
             .into_any_element()
     }
 

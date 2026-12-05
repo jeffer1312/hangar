@@ -104,20 +104,23 @@ pub(super) fn dock_wanted(minimized: bool, declined: bool, detached: bool, fits:
 }
 
 fn title(minimized: bool, progress: String) -> Div {
-    div().flex().items_center().gap_2().px_3().py_2()
+    div().flex().items_center().gap_2().px_3().py_2().bg(theme::ask_card_header_bg())
+        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
         .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_2()
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(tr(if minimized { "ask_pending" } else { "ask_title" })))
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text())
+                .child(tr(if minimized { "ask_pending" } else { "ask_title" })))
             .child(div().text_xs().text_color(theme::muted()).child(progress)))
 }
 
 /// Moldura comum: cabeçalho, abas e ações ficam parados e só o corpo encolhe e rola.
 fn frame(id: &'static str, header: Div, parts: Option<(Option<AnyElement>, AnyElement, AnyElement)>, scroll: &ScrollHandle, max_height: f32) -> Stateful<Div> {
-    div().id(id).debug_selector(move || id.into()).max_h(px(max_height)).min_h_0().rounded(px(12.)).border_1()
-        .border_color(theme::ask_highlight().opacity(0.55))
-        .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().text_sm()
+    div().id(id).debug_selector(move || id.into()).max_h(px(max_height)).min_h_0().rounded(px(12.)).overflow_hidden().border_1()
+        .border_color(theme::ask_card_border())
+        .bg(theme::ask_card_bg()).shadow(theme::card_shadow()).flex().flex_col().text_sm()
+        .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
         .child(header.flex_shrink_0())
         .when_some(parts, |el, (tabs, body, footer)| {
-            let body = div().relative().flex_shrink_1().min_h_0().flex().flex_col().border_t_1().border_color(theme::border())
+            let body = div().relative().flex_shrink_1().min_h_0().flex().flex_col().border_t_1().border_color(theme::ask_highlight().opacity(0.28))
                 .child(div().id("ask-body-scroll").flex_shrink_1().min_h_0().overflow_y_scroll().track_scroll(scroll).p_3().pr_6().child(body))
                 .child(div().absolute().inset_0().child(Scrollbar::vertical(scroll).mode(ScrollbarMode::Always)));
             el.when_some(tabs, |el, tabs| el.child(div().flex_shrink_0().px_3().child(tabs)))

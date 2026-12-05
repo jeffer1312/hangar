@@ -11,6 +11,7 @@ impl Hangar {
         };
         let next = themes::applied(&theme, appearance::get());
         self.apply_appearance(next, true, cx);
+        theme::sync_kit(Some(window), cx);
         themes::remember_applied(appearance::get());
         cx.background_spawn(async { let _ = themes::save_applied(); }).detach();
         self.sync_sliders(window, cx);

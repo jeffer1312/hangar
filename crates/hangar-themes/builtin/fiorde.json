@@ -73,6 +73,6 @@
     "solidity": 55,
     "tool_look": "terminal",
     "column": 100,
-    "ui_text_offset": 2
+    "ui_text_offset": 1
   }
 }
