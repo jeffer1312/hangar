@@ -31,6 +31,13 @@
       "android": {
         "serviceAccountKeyPath": "$HOME/.config/hangar/play-service-account.json",
         "track": "alpha"
+      },
+      "ios": {
+        "ascAppId": "6843352272",
+        "appleTeamId": "23AH874D3J",
+        "ascApiKeyPath": "$HOME/.config/hangar/AuthKey_WG8RW6D9M3.p8",
+        "ascApiKeyId": "WG8RW6D9M3",
+        "ascApiKeyIssuerId": "69a6de78-6cf5-47e3-e053-5b8c7c11a4d1"
       }
     }
   }

@@ -21,6 +21,7 @@
       "bundleIdentifier": "com.hangar.mobile",
       "supportsTablet": true,
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
         },

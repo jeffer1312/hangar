@@ -125,7 +125,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Diary, &[("settings_diary_rules", Some("settings_diary_rule_private")), ("settings_diary_download", Some("settings_diary_rule_local")),
         ("settings_diary_recent", None)]),
     (Page::About, &[("settings_about_app", None), ("settings_about_server", None), ("settings_about_update", Some("settings_about_update_desc")),
-        ("settings_channel_title", Some("settings_channel_help"))]),
+        ("settings_channel_title", Some("settings_channel_help")), ("settings_about_sponsored_by", None)]),
     (Page::Accounts, &[("accounts_subscriptions", Some("accounts_menu_note")), ("accounts_models", None),
         ("accounts_others", Some("accounts_others_empty")), ("accounts_density", None), ("accounts_refresh", None)]),
     (Page::LimitSwitch, &[("limit_switch_enabled", Some("limit_switch_enabled_desc")),
