@@ -180,7 +180,7 @@ impl Hangar {
 
     fn footer_has_tasks(&self) -> bool {
         self.trailing_active_tasks().is_some()
-            || (appearance::get().task_list && !self.plugin_tasks.is_empty())
+            || (appearance::get().task_list && self.plugin_tasks.iter().any(plugin_list_in_bar))
     }
 
     fn footer_has_running_agents(&self) -> bool {
@@ -661,7 +661,8 @@ impl Hangar {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .child(chrome::small_icon(IconName::Bot, 13., icon_color))
+                    // A pílula só existe com agente rodando: a antena balança enquanto ela está à vista.
+                    .child(chrome::BotMark::new("footer-bar-agents-bot", 13., icon_color, count > 0))
                     .child(label)
                     .child(chrome::small_icon(
                         if open {
@@ -708,7 +709,7 @@ impl Hangar {
             });
         }
         if promote_tasks {
-            for list in &self.plugin_tasks {
+            for list in self.plugin_tasks.iter().filter(|list| plugin_list_in_bar(list)) {
                 lists.push(FooterTaskList {
                     row_key: format!("{PLUGIN_TASKS}{}", list.id),
                     title: (!list.title.is_empty()).then(|| list.title.clone()),
@@ -910,6 +911,14 @@ fn shows_steps_pill(has_steps: bool, drawer: FooterDrawer) -> bool { has_steps &
 
 /// O tempo do turno fica na barra só com a lista fechada; aberta, ele vai para o cabeçalho dela.
 fn shows_working_in_bar(working_live: bool, drawer: FooterDrawer) -> bool { working_live && drawer != FooterDrawer::Steps }
+
+/// A lista da conversa desce para a barra só durante o turno; parado (fim ou interrupção), ela fica na conversa.
+pub(super) fn tasks_ride_the_bar(enabled: bool, state: &str) -> bool { enabled && state == "working" }
+
+/// Lista do mod na barra só enquanto anda: concluída ou interrompida (erro), a cápsula não ocupa a linha.
+fn plugin_list_in_bar(list: &crate::plugin_ui::PluginTaskList) -> bool {
+    !list.is_error() && list.tasks.iter().any(|task| matches!(task.status, TaskStatus::Pending | TaskStatus::InProgress))
+}
 
 fn should_show_bar(has_steps: bool, has_agents: bool, working_live: bool, has_band: bool) -> bool {
     has_steps || has_agents || (working_live && has_band)
@@ -1113,6 +1122,28 @@ mod tests {
             status_error: false,
             tasks,
         }
+    }
+
+    fn plugin_list(status: Option<&str>, tasks: Vec<Task>) -> crate::plugin_ui::PluginTaskList {
+        crate::plugin_ui::PluginTaskList { id: "l".into(), title: "Lista".into(), status: status.map(str::to_owned), note: None, tasks }
+    }
+
+    #[test]
+    fn the_bar_keeps_only_task_lists_that_are_still_running() {
+        assert!(tasks_ride_the_bar(true, "working"));
+        assert!(!tasks_ride_the_bar(true, "idle"), "turno parado: a lista volta para a conversa");
+        assert!(!tasks_ride_the_bar(true, "awaiting_input"));
+        assert!(!tasks_ride_the_bar(false, "working"), "prévia de aba não leva a lista para a barra");
+
+        let going = vec![task("1", "a", "", TaskStatus::Completed), task("2", "b", "", TaskStatus::InProgress)];
+        let next = vec![task("1", "a", "", TaskStatus::Completed), task("2", "b", "", TaskStatus::Pending)];
+        let done = vec![task("1", "a", "", TaskStatus::Completed), task("2", "b", "", TaskStatus::Skipped)];
+        let failed = vec![task("1", "a", "", TaskStatus::Completed), task("2", "b", "", TaskStatus::Failed)];
+        assert!(plugin_list_in_bar(&plugin_list(None, going.clone())));
+        assert!(plugin_list_in_bar(&plugin_list(Some("waiting"), next)), "esperando alguém ainda é trabalho aberto");
+        assert!(!plugin_list_in_bar(&plugin_list(None, done)), "concluída");
+        assert!(!plugin_list_in_bar(&plugin_list(None, failed)), "interrompida por um passo que falhou");
+        assert!(!plugin_list_in_bar(&plugin_list(Some("error"), going)), "interrompida pelo mod");
     }
 
     #[test]

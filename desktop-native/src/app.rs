@@ -5251,7 +5251,8 @@ impl Hangar {
     /// Último item da conversa é a lista de tarefas em aberto: ela é movida para a barra única do rodapé,
     /// de modo que prévias, pensamentos e ferramentas ao vivo sigam acima dela sem poluir o fim da conversa.
     fn trailing_active_tasks(&self) -> Option<(&str, &[conversation::Task])> {
-        if !self.tasks_in_footer { return None; }
+        // Com o turno parado a lista assenta na conversa: a barra de baixo não guarda cápsula de trabalho que acabou.
+        if !footer_bar::tasks_ride_the_bar(self.tasks_in_footer, &self.chat.state.state) { return None; }
         match self.conversation.items.last() {
             Some(Item::Tasks { id, tasks }) if conversation::has_open_tasks(tasks) => Some((id.as_str(), tasks.as_slice())),
             _ => None,
