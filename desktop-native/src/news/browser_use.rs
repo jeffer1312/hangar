@@ -26,7 +26,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         .overflow_hidden().bg(linear_gradient(180., linear_color_stop(theme::chrome(), 0.), linear_color_stop(theme::background(), 1.)))
         .flex().flex_col()
         // O seletor da prévia ocupa a largura do pai: preso à largura da tela real, o rótulo fica à vista.
-        .child(app::browser_use_row(div().w(px(260.)).child(picker).into_any_element()))
+        .child(app::browser_use_row(div().w(px(320.)).child(picker).into_any_element()))
         .when(session, |el| el.child(app::browser_use_moved(app::browser_use_take().tab_stop(false))))
         .into_any_element()
 }
