@@ -1417,8 +1417,9 @@ impl Hangar {
         if self.plugin_context_cards.is_empty() {
             return None;
         }
-        // A dica da tela grande aponta o primeiro cartão que a abre.
-        let anchor_at = self.plugin_context_cards.iter().position(|card| !card.expand_panes.is_empty());
+        // A dica da tela grande aponta o primeiro cartão que a abre agora, com painel dela já publicado.
+        let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
+        let anchor_at = self.plugin_context_cards.iter().position(|card| !card.expand_targets(&ids).is_empty());
         let cards: Vec<AnyElement> = self
             .plugin_context_cards
             .iter()

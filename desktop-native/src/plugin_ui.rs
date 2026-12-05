@@ -17,7 +17,7 @@ mod panel;
 mod strip;
 mod style;
 
-pub use context_card::{ContextCardSpec, parse_card as parse_context_card, render_card as render_context_card, replaced_strips};
+pub use context_card::{CardOpen, ContextCardSpec, cards_cover_panes, parse_card as parse_context_card, render_card as render_context_card, replaced_strips};
 
 pub mod presentation;
 

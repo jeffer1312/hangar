@@ -67,6 +67,18 @@ impl ContextCardSpec {
         self.expand_panes.iter().filter(|id| available.contains(id)).cloned().collect()
     }
 
+    /// Destino do clique em `pane` (`None`: o ícone de expandir). As abas da tela grande são só as de `expand_panes`:
+    /// painel delas abre a aba dele, e outro painel publicado abre acima do prompt. Item sem painel publicado cai na
+    /// primeira aba; sem aba publicada, vale o comportamento antigo.
+    pub fn open_target(&self, pane: Option<String>, published: &[String]) -> Option<CardOpen> {
+        let targets = self.expand_targets(published);
+        match pane {
+            Some(pane) if targets.contains(&pane) => Some(CardOpen::Expanded(pane)),
+            Some(pane) if targets.is_empty() || published.contains(&pane) => Some(CardOpen::Panel(pane)),
+            _ => targets.into_iter().next().map(CardOpen::Expanded).or_else(|| self.header_pane().map(CardOpen::Panel)),
+        }
+    }
+
     /// O item do cartão que abre o painel `pane`: o que o aponta, ou o que abre o painel do cabeçalho.
     fn item_for(&self, pane: &str) -> Option<&ContextCardItem> {
         self.items.iter().find(|item| item.pane_id.as_deref() == Some(pane))
@@ -81,6 +93,21 @@ impl ContextCardSpec {
         let item = self.item_for(pane)?;
         Some(render_badge(format!("plg-xtab-badge-{pane}"), item.badge.as_ref()?, None))
     }
+}
+
+/// Para onde vai o clique no cartão.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CardOpen {
+    /// A tela grande, nesta aba.
+    Expanded(String),
+    /// O painel acima do prompt.
+    Panel(String),
+}
+
+/// Os cartões abrem todos os painéis publicados na tela grande: a linha do mod minimizado acima da caixa de texto só
+/// repetiria o cartão.
+pub fn cards_cover_panes(cards: &[ContextCardSpec], published: &[String]) -> bool {
+    !published.is_empty() && published.iter().all(|id| cards.iter().any(|card| card.expand_panes.contains(id)))
 }
 
 /// Os `replaces_strip` dos cartões da sessão: as linhas da faixa com esses prefixos cedem o lugar ao cartão.
@@ -377,8 +404,13 @@ fn render_chips(
         .items_stretch()
         .gap(px(4.))
         .children(chips)
+        // Cartão com menos itens guarda as vagas que faltam: um chip só fica do tamanho de um entre três, não a linha toda.
+        .children((spec.items.len()..CHIP_SLOTS).map(|_| div().flex_1().flex_basis(px(0.)).min_w_0()))
         .into_any_element()
 }
+
+/// Vagas mínimas da fileira de chips.
+const CHIP_SLOTS: usize = 3;
 
 fn render_footer(footer: &str) -> AnyElement {
     div()
@@ -400,6 +432,33 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use serde_json::json;
+
+    #[test]
+    fn cards_cover_the_panes_only_when_every_published_pane_opens_in_the_big_screen() {
+        let cards = extract(&json!({"context_cards": [{"plugin": "pm", "card": {"title": "PM", "expand_panes": ["pm-pm", "pm-jenkins"]}}]}));
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        assert!(cards_cover_panes(&cards, &ids(&["pm-jenkins"])));
+        assert!(cards_cover_panes(&cards, &ids(&["pm-pm", "pm-jenkins"])));
+        assert!(!cards_cover_panes(&cards, &ids(&["pm-jenkins", "pm-comparacao"])), "painel fora do cartão: a linha fica");
+        assert!(!cards_cover_panes(&cards, &[]), "sem painel não há linha a esconder");
+        assert!(!cards_cover_panes(&[], &ids(&["pm-jenkins"])), "sem cartão a linha fica");
+    }
+
+    #[test]
+    fn open_target_keeps_the_clicked_pane() {
+        let card = extract(&json!({"context_cards": [{"plugin": "pm", "card": {"title": "PM", "open_pane_id": "pm-pm",
+            "expand_panes": ["pm-pm", "pm-mr"]}}]})).remove(0);
+        let published = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        let all = published(&["pm-pm", "pm-mr", "pm-jenkins"]);
+        let open = |pane: Option<&str>, ids: &[String]| card.open_target(pane.map(str::to_owned), ids);
+        assert_eq!(open(Some("pm-mr"), &all), Some(CardOpen::Expanded("pm-mr".into())));
+        assert_eq!(open(Some("pm-jenkins"), &all), Some(CardOpen::Panel("pm-jenkins".into())), "fora das abas: acima do prompt");
+        assert_eq!(open(Some("pm-sumiu"), &all), Some(CardOpen::Expanded("pm-pm".into())), "item sem painel publicado: primeira aba");
+        assert_eq!(open(None, &all), Some(CardOpen::Expanded("pm-pm".into())));
+        let none_yet = published(&["pm-jenkins"]);
+        assert_eq!(open(None, &none_yet), Some(CardOpen::Panel("pm-pm".into())), "sem aba publicada: o cabeçalho de antes");
+        assert_eq!(open(Some("pm-jenkins"), &none_yet), Some(CardOpen::Panel("pm-jenkins".into())));
+    }
 
     #[test]
     fn a_chip_is_running_only_with_the_spinner_badge() {

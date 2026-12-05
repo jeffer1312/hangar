@@ -673,7 +673,7 @@ fn render_indices(blocks: &[PanelBlock], list: &[usize], site: &str, buttons: &B
 fn with_actions(fields: AnyElement, acts: &[ActionSpec], site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, id: &str) -> Div {
     div().w_full().min_w_0().flex().flex_row().flex_wrap().items_center().gap_x(px(16.)).gap_y(px(8.))
         .child(div().flex_1().min_w_0().child(fields))
-        .child(div().flex_shrink_0().ml_auto().flex().flex_row().flex_wrap().items_center().gap(px(6.))
+        .child(div().min_w_0().ml_auto().flex().flex_row().flex_wrap().items_center().gap(px(6.))
             .children(acts.iter().enumerate().map(|(k, act)| {
                 let click = resolve_click(site, act.pane_id.as_deref(), act.button_key.as_deref(), buttons, view);
                 render_action_button(format!("{id}-act-{k}"), act, false, click)

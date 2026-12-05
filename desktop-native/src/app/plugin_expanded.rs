@@ -19,20 +19,20 @@ pub(super) fn step_tab(tabs: &[String], current: &str, step: isize) -> Option<St
 }
 
 impl Hangar {
-    /// Clique no cartão: com painéis de `expand_panes` publicados agora, abre a tela grande na aba do chip clicado (no
-    /// ícone de expandir, na primeira); sem nenhum, segue o comportamento antigo e abre o painel acima do prompt.
+    /// Clique no cartão: abre a tela grande na aba do chip clicado ou o painel acima do prompt, como decide
+    /// `ContextCardSpec::open_target`.
     pub(super) fn open_context_card(&mut self, plugin: &str, pane: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.plugin_context_cards.iter().find(|card| card.plugin == plugin) else { return };
-        let targets = card.expand_targets(&crate::plugin_ui::pane_ids(&self.plugin_panes));
-        if targets.is_empty() {
-            if let Some(pane) = pane.or_else(|| card.header_pane()) {
+        let tab = match card.open_target(pane, &crate::plugin_ui::pane_ids(&self.plugin_panes)) {
+            None => return,
+            Some(crate::plugin_ui::CardOpen::Panel(pane)) => {
                 self.open_plugin(Some(&pane), window, cx);
                 self.redraw(panes::Area::Bottom, cx);
+                return;
             }
-            return;
-        }
+            Some(crate::plugin_ui::CardOpen::Expanded(tab)) => tab,
+        };
         let Some(key) = self.selected_key() else { return };
-        let tab = pane.filter(|pane| targets.contains(pane)).unwrap_or_else(|| targets[0].clone());
         self.plugin_expanded = Some(PluginExpanded { key, plugin: plugin.to_owned(), tab: tab.clone() });
         // Fora do campo de mensagem: as teclas 1, 2, 3 trocam de aba sem virar texto.
         self.root_focus.focus(window, cx);
@@ -43,10 +43,23 @@ impl Hangar {
     /// Troca a aba à vista e traz o painel dela à frente no motor, que só desenha (e atualiza) o painel da frente.
     pub(super) fn select_expanded_tab(&mut self, tab: String, cx: &mut Context<Self>) {
         let Some(open) = self.plugin_expanded.as_mut() else { return };
-        if open.tab == tab { return; }
-        open.tab = tab.clone();
+        if open.tab != tab {
+            open.tab = tab.clone();
+            cx.notify();
+        }
+        // Também na aba à vista: um `show` que falhou se repete aqui, e o motor que já a tem na frente não recebe outro.
         self.bring_expanded_tab(tab);
-        cx.notify();
+    }
+
+    /// Aba que saiu da publicação: a tela grande passa à primeira e o motor a traz à frente, senão ela mostraria um
+    /// painel que o motor não atualiza.
+    pub(super) fn keep_expanded_tab(&mut self) {
+        let Some(ids) = self.plugin_expanded_published()
+            .map(|(_, panes)| panes.filter_map(|pane| pane["id"].as_str().map(str::to_owned)).collect::<Vec<_>>()) else { return };
+        let (Some(open), Some(first)) = (self.plugin_expanded.as_mut(), ids.first()) else { return };
+        if ids.contains(&open.tab) { return; }
+        open.tab = first.clone();
+        self.bring_expanded_tab(first.clone());
     }
 
     fn bring_expanded_tab(&self, tab: String) {
@@ -90,7 +103,8 @@ impl Hangar {
     /// O cartão da tela grande e os painéis dele ainda publicados, quando ela pertence à sessão aberta.
     fn plugin_expanded_published(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, impl Iterator<Item = &Value>)> {
         let open = self.plugin_expanded.as_ref()?;
-        if self.selected_key().as_ref() != Some(&open.key) || !(self.settings.is_none() || self.settings_live()) { return None; }
+        // Outra página por cima: a tela grande fica guardada, sem desenho nem atalhos, até ela fechar.
+        if self.selected_key().as_ref() != Some(&open.key) || self.page_open() { return None; }
         let card = self.plugin_context_cards.iter().find(|card| card.plugin == open.plugin)?;
         Some((card, card.expand_panes.iter()
             .filter_map(|id| self.plugin_panes.iter().find(|pane| pane["id"].as_str() == Some(id.as_str())))))

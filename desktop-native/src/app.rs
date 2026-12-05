@@ -3581,6 +3581,7 @@ impl Hangar {
                 self.plugin_columns = s.columns;
                 self.plugin_source = s.source;
                 self.plugin_caps = s.caps;
+                self.keep_expanded_tab();
                 self.plugin_draws += 1;
                 self.keep_plugin_hovered();
                 self.sync_working_row(cx);
@@ -10018,7 +10019,9 @@ impl Hangar {
         let active = self.active_plugin_pane(&ids).filter(|id| Some(id.as_str()) != gone);
         let pane = active.as_deref()
             .and_then(|id| self.plugin_panes.iter().find(|p| p["id"].as_str() == Some(id)).map(|p| (id, &p["tree"])));
-        let band = crate::plugin_ui::visible_band(&self.plugin_band, appearance::get().task_list);
+        // A mesma faixa do desenho: sem as linhas que um cartão substitui, os caminhos batem com os desenhados.
+        let band = crate::plugin_ui::shown_band(&self.plugin_band, appearance::get().task_list,
+            &crate::plugin_ui::replaced_strips(&self.plugin_context_cards));
         let places: Vec<(&str, &Value)> = band.as_deref().map(|tree| (crate::plugin_ui::BAND_SITE, tree)).into_iter().chain(pane).collect();
         crate::plugin_ui::keep_hovered(&mut self.plugin_hovered, &places);
     }
@@ -10037,14 +10040,18 @@ impl Hangar {
         })
     }
 
-    /// Hover dos mods: o app guarda os trechos com o ponteiro e redesenha só a área de baixo quando muda.
+    /// Hover dos mods: o app guarda os trechos com o ponteiro e redesenha a área de baixo quando muda (e a raiz, que
+    /// desenha a tela grande do cartão).
     fn plugin_hover(&self, cx: &mut Context<Self>) -> crate::plugin_ui::Hover {
         let view = cx.entity().downgrade();
         std::rc::Rc::new(move |id: &str, on: bool, _: &mut Window, cx: &mut App| {
             let id = id.to_owned();
             let _ = view.update(cx, |this, cx| {
                 let changed = if on { this.plugin_hovered.insert(id) } else { this.plugin_hovered.remove(&id) };
-                if changed { this.redraw(panes::Area::Bottom, cx); }
+                if changed {
+                    this.redraw(panes::Area::Bottom, cx);
+                    if this.plugin_expanded_shown() { this.notify_areas(panes::AreaSet::NONE, cx); }
+                }
             });
         })
     }
@@ -10402,6 +10409,8 @@ impl Hangar {
         let presentation = key.map(|key| self.plugin_presentations.entry(key).or_default()).unwrap_or(&mut default);
         let display = match presentation.display(active.is_some(), question.is_some()) {
             Display::Panel if docked => Display::Minimized,
+            // O cartão da aba Contexto já abre esses painéis na tela grande: a linha minimizada só o repetiria.
+            Display::Minimized if crate::plugin_ui::cards_cover_panes(&self.plugin_context_cards, &ids) => Display::None,
             display => display,
         };
         let reserve = presentation.reserves_panel(active.is_some());
@@ -11041,6 +11050,8 @@ impl Render for Hangar {
                 let page_open = this.page_open();
                 if !this.connection_dialog && !page_open && (this.selected.as_ref().is_some_and(SessionInfo::takes_messages)
                     || this.selected.is_none() && this.api.is_some()) {
+                    // A tela grande cobre o campo: sem fechá-la, o texto iria para um campo escondido.
+                    if this.plugin_expanded.take().is_some() { cx.notify(); }
                     this.composer.update(cx, |input, cx| input.focus(window, cx));
                 }
             }))
