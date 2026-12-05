@@ -434,8 +434,10 @@ fn watch_disk(window: &mut Window, cx: &mut Context<Hangar>) -> Task<()> {
         loop {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             let (read, themes_changed, request) = cx.background_executor().spawn(async {
-                let themes_changed = crate::themes::rescan(false);
-                (appearance::changed_on_disk().then(appearance::load), themes_changed, crate::themes::take_request())
+                // O pedido vem logo depois da instalação: sem releitura forçada, o tema novo pode ainda não estar na lista.
+                let request = crate::themes::take_request();
+                let themes_changed = crate::themes::rescan(request.is_some());
+                (appearance::changed_on_disk().then(appearance::load), themes_changed, request)
             }).await;
             let accent_changed = std::mem::replace(&mut accent, crate::system_accent::get()) != accent;
             if read.is_none() && !themes_changed && request.is_none() && !accent_changed { continue; }
