@@ -163,6 +163,7 @@ mod side;
 mod ports_panel;
 #[cfg(not(target_os = "macos"))]
 mod browser_host;
+mod browser_use_view;
 mod terminal;
 mod sidebar;
 mod machines_tray;
@@ -181,6 +182,7 @@ mod costs;
 mod mission;
 pub(crate) use mission::ticket_card_view;
 pub(crate) use ports_panel::{port_actions, port_buttons, port_row_view};
+pub(crate) use browser_use_view::{browser_use_labels, browser_use_moved, browser_use_row, browser_use_take};
 pub(crate) use activity::{side_tab_button, side_tab_slot};
 pub(crate) use work_review::{choice_button as review_choice_button, decision_card as review_decision_card, decision_frame_width as review_frame_width,
     decision_nav as review_decision_nav, decision_nav_row as review_decision_nav_row, frames_row as review_frames_row, render_band as review_band,
