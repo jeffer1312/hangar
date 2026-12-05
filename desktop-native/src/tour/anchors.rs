@@ -31,6 +31,8 @@ pub const PICK_ELEMENT: &str = "browser-pick";
 pub const BROWSER_TABS: &str = "browser-tabs";
 /// O botão de downloads da barra do navegador.
 pub const BROWSER_DOWNLOADS: &str = "browser-downloads";
+/// A linha "O agente usa" da aba Navegador, em sessão de outra máquina.
+pub const BROWSER_USE: &str = "browser-use";
 /// O ícone de Revisões (PR e MR) na barra do topo.
 pub const TOPBAR_REVIEWS: &str = "topbar-reviews";
 /// A aba Revisão do painel lateral: só existe na sessão com revisão do trabalho.
@@ -66,7 +68,7 @@ pub const CONTEXT_CARD: &str = "context-card";
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
-    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, CONTEXT_CARD];
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, CONTEXT_CARD];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

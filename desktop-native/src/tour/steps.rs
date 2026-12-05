@@ -122,6 +122,7 @@ pub const TIPS: [Tip; 33] = [
     sighted(step("session-description", anchors::SESSION_DESCRIPTION, "tour_tip_session_description_title", "tour_tip_session_description_body")),
     sighted(step("browser-tabs", anchors::BROWSER_TABS, "tour_tip_tabs_title", "tour_tip_tabs_body")),
     sighted(step("browser-downloads", anchors::BROWSER_DOWNLOADS, "tour_tip_downloads_title", "tour_tip_downloads_body")),
+    sighted(step("browser-use", anchors::BROWSER_USE, "tour_tip_browser_use_title", "tour_tip_browser_use_body")),
     sighted(step("codex-hooks", anchors::CODEX_HOOKS, "tour_tip_codex_hooks_title", "tour_tip_codex_hooks_body")),
     sighted(step("agy-account", anchors::CREATE_AGY_ACCOUNT, "tour_tip_agy_account_title", "tour_tip_agy_account_body")),
     sighted(step("costs-week", anchors::COSTS_WEEK, "tour_tip_costs_week_title", "tour_tip_costs_week_body")),

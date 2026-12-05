@@ -298,6 +298,7 @@ async fn after_close(st: &Arc<AppState>, name: &str) -> Vec<Value> {
         warnings.push(cleanup_failed(st, name, "loop_forget_failed", "o loop da sessão encerrada não saiu"));
     }
     st.list.forget(name);
+    st.browser_host.forget(name);
     st.list.invalidate();
     warnings
 }
@@ -393,6 +394,7 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
         if runtime.other_cleanup_allowed(&life).await? {
             st.side.hubs.forget_pages(&name);
             st.list.forget(&name);
+            st.browser_host.forget(&name);
             st.list.invalidate();
         }
         if runtime.other_cleanup_allowed(&life).await? {

@@ -74,8 +74,12 @@ pub(crate) async fn last_seen_elsewhere(cx: &Cx<'_>, name: Option<&str>) -> Opti
         Ok(text) => text,
         Err(error) => return unanswered(cause(&error)),
     };
-    // Servidor sem o verbo o repassa ao app de lá e volta `erro:`: sem hora, fica o app daqui.
-    let rest = text.strip_prefix("ok: host ")?;
+    // A troca de navegador que o agente ainda não soube vem na linha seguinte.
+    let (first, moved) = text.split_once('\n').unwrap_or((&text, ""));
+    if first.starts_with("ok: host ") && !moved.trim().is_empty() { cx.warn(&format!("aviso: {}\n", moved.trim())); }
+    // Servidor sem o verbo o repassa ao app de lá e volta `erro:`: sem hora, fica o app daqui. Presa ao navegador daqui
+    // (`session`), também.
+    let rest = first.strip_prefix("ok: host ")?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     let ms = digits.parse().ok()?;
     Some((ms, !rest[digits.len()..].starts_with(" detached")))
