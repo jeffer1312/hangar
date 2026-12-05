@@ -8,12 +8,12 @@ import { initials } from './drawerMenu';
 // Peças da gaveta sem dados nem stores: a animação da novidade usa as mesmas.
 
 /** Linha de destino da gaveta; `current` é o lugar onde a pessoa está. */
-export function DrawerItem({ icon, label, onPress, sub, right, current }: {
-  icon: IconName; label: string; onPress?: () => void; sub?: string; right?: string; current?: boolean;
+export function DrawerItem({ icon, label, onPress, sub, right, badge, current }: {
+  icon: IconName; label: string; onPress?: () => void; sub?: string; right?: string; badge?: string; current?: boolean;
 }) {
   const { theme } = useUnistyles();
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={sub ? `${label}, ${sub}` : label}
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={[label, sub, badge].filter(Boolean).join(', ')}
       accessibilityState={current ? { selected: true } : undefined}
       style={({ pressed }) => [styles.item, current && { backgroundColor: theme.tokens.accent.dim }, pressed && styles.pressed]}>
       <Icon name={icon} size={22} color={current ? theme.tokens.accent.base : theme.tokens.text.primary} />
@@ -22,6 +22,9 @@ export function DrawerItem({ icon, label, onPress, sub, right, current }: {
         {sub ? <Text style={styles.sub} numberOfLines={1}>{sub}</Text> : null}
       </View>
       {right ? <Text style={styles.right}>{right}</Text> : null}
+      {badge ? <View style={[styles.badge, { backgroundColor: theme.tokens.accent.base }]}>
+        <Text style={[styles.badgeText, { color: theme.tokens.text.inverse }]} maxFontSizeMultiplier={1.3}>{badge}</Text>
+      </View> : null}
     </Pressable>
   );
 }
@@ -53,6 +56,8 @@ const styles = StyleSheet.create((theme) => ({
   itemLabel: { fontSize: theme.base.text.base, color: theme.tokens.text.primary },
   itemCurrent: { fontWeight: theme.base.weight.semibold },
   sub: { ...theme.type.caption, color: theme.tokens.text.muted },
+  badge: { minWidth: 22, minHeight: 22, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[1.5], alignItems: 'center', justifyContent: 'center' },
+  badgeText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] },
   right: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted, fontVariant: ['tabular-nums'] },
   account: { flex: 1, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], borderRadius: theme.base.radius.lg, paddingHorizontal: theme.base.space[1] },
   avatar: { width: 44, height: 44, borderRadius: theme.base.radius.full, borderWidth: 2, padding: theme.base.space[0.5] },

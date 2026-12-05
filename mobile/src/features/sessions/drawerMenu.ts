@@ -1,5 +1,4 @@
-import { cotaDaConta, resumoCota } from '@hangar/core';
-import type { AggSession, CotaContaResumo } from '@hangar/core';
+import type { AggSession } from '@hangar/core';
 
 export function recentSessions(rows: AggSession[], limit: number): AggSession[] {
   // Como na lista: a de fora some junto com a sessão oculta a que está presa.
@@ -8,13 +7,6 @@ export function recentSessions(rows: AggSession[], limit: number): AggSession[] 
     .filter((r) => r.state !== 'dead' && !r.hidden_from_list && !(r.outside && hidden.has(`${r.outside.localServerId}::${r.outside.localSession}`)))
     .sort((a, b) => (b.last_activity ?? -Infinity) - (a.last_activity ?? -Infinity))
     .slice(0, limit);
-}
-
-// Rodapé da gaveta: só a conta ativa, com a cota dela quando há leitura.
-export function accountSummary(configs: { path: string; label: string; active?: boolean }[], cotas: CotaContaResumo[]): { label: string; quota: string } | null {
-  const active = configs.find((c) => c.active);
-  if (!active) return null;
-  return { label: active.label, quota: resumoCota(cotaDaConta(cotas, active.path)) };
 }
 
 export function initials(label: string): string {

@@ -147,10 +147,23 @@ it('Início só fecha a gaveta; Servidores abre a folha de servidores', () => {
   expect(onOpenServers).toHaveBeenCalledTimes(1);
 });
 
-it('Contas mostra a cota da conta ativa e Voz abre a chamada do servidor ativo', () => {
-  expect(startsWith(m.contas_titulo())!.getAttribute('aria-label')).toBe(`${m.contas_titulo()}, Felizardo e Batista · 5h 27%`);
-  act(() => byLabel(m.voz_titulo())!.click());
+it('Conversa por voz abre a chamada do servidor ativo', () => {
+  act(() => byLabel(m.drawer_voice())!.click());
   expect(state.openVoice).toHaveBeenCalledWith('casa', '');
+});
+
+it('Revisões mostra quantas esperam por você, somando as máquinas', async () => {
+  const { setWorkReviewSummaries } = await import('../workReview/summaries');
+  const review = (state: 'waiting' | 'running') => ({ review_id: state, state, badge: null, updated_at: '2026-12-05T10:00:00Z' });
+  await act(async () => {
+    setWorkReviewSummaries('casa', { a: review('waiting'), b: review('running') });
+    setWorkReviewSummaries('trabalho', { c: review('waiting') });
+  });
+  expect(startsWith(m.native_review_title())!.getAttribute('aria-label')).toBe(`${m.native_review_title()}, 2`);
+});
+
+it('o cabeçalho diz se a máquina ativa está conectada', () => {
+  expect(host.textContent).toContain(`Casa · ${m.drawer_status_connected()}`);
 });
 
 it('o X só fecha a gaveta, sem navegar (no chat, onClose voltaria ao Início)', () => {

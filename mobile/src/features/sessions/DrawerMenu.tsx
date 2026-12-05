@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { fetchCostsForServer, isFallenSession, listClaudeConfigsForServer, mergeReports, probeServerResponse, rotuloEstado, type AggSession, type CotaContaResumo, type ServerBucket } from '@hangar/core';
+import { fetchCostsForServer, isFallenSession, mergeReports, rotuloEstado, type AggSession, type ServerBucket } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
@@ -13,7 +13,8 @@ import { useServers } from '../../stores/servers';
 import { useLiveVoice } from '../voice/liveVoiceStore';
 import { useConnect } from '../connect/connectStore';
 import { dollars } from '../usage/costs-model';
-import { accountSummary, recentSessions, serversOnline } from './drawerMenu';
+import { recentSessions, serversOnline } from './drawerMenu';
+import { useWaitingReviewCount } from '../workReview/summaries';
 import { ConnectFooter, DrawerItem } from './DrawerParts';
 import { HealthIcon } from '../status/HealthIcon';
 import { HeadlessSignal } from './HeadlessSignal';
@@ -38,7 +39,7 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
   const server = useServers((s) => s.servers.find((x) => x.id === s.activeId));
   const activeId = server?.id;
   const voiceOk = !!server && !server.invite && !server.inviteEnded && !server.removed;
-  const account = useAccount(server?.invite ? undefined : server, open);
+  const waitingReviews = useWaitingReviewCount();
   const connect = useConnect((s) => s.account);
   const connectEmail = useConnect((s) => s.email?.email ?? null);
   useEffect(() => {
@@ -60,7 +61,7 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
   const openSession = useCallback((session: AggSession) => go(`/s/${session.serverId}/${session.name}`), [go]);
   const ink = theme.tokens.text.primary;
   const accent = theme.tokens.accent.base;
-  const item = (icon: IconName, label: string, onPress: () => void, opts: { sub?: string; right?: string; current?: boolean } = {}) =>
+  const item = (icon: IconName, label: string, onPress: () => void, opts: { sub?: string; right?: string; badge?: string; current?: boolean } = {}) =>
     <DrawerItem key={label} icon={icon} label={label} onPress={onPress} {...opts} />;
   const dot = !activeBucket ? null : activeBucket.error ? theme.tokens.status.error : activeBucket.loaded ? theme.tokens.status.success : theme.tokens.text.muted;
 
@@ -72,7 +73,7 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
           <Text style={styles.brand} accessibilityRole="header" numberOfLines={1}>{m.native_brand()}</Text>
           {server ? <View style={styles.status}>
             {dot ? <View style={[styles.dot, { backgroundColor: dot }]} /> : null}
-            <Text style={styles.sub} numberOfLines={1}>{server.label}</Text>
+            <Text style={styles.sub} numberOfLines={1}>{activeBucket?.error ? `${server.label} · ${m.drawer_status_offline()}` : activeBucket?.loaded ? `${server.label} · ${m.drawer_status_connected()}` : server.label}</Text>
           </View> : null}
         </View>
         <Pressable onPress={() => go('/search')} style={styles.circle} hitSlop={4}
@@ -91,16 +92,15 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
         </Pressable>
         {item('House', m.menu_inicio(), onClose, { right: String(count), current: true })}
         {item('CircleDollarSign', m.nav_custos(), () => go('/costs'), { sub: todayCost || undefined })}
-        {voiceOk && activeId ? item('AudioLines', m.voz_titulo(), () => { onClose(); useLiveVoice.getState().openFor(activeId, ''); }) : null}
-        {item('CircleUser', m.contas_titulo(), () => go('/config/contas'), { sub: account ? [account.label, account.quota].filter(Boolean).join(' · ') : undefined })}
-        {item('GitPullRequest', m.native_review_title(), () => go('/reviews'))}
+        {voiceOk && activeId ? item('AudioLines', m.drawer_voice(), () => { onClose(); useLiveVoice.getState().openFor(activeId, ''); }) : null}
+        {item('GitPullRequest', m.native_review_title(), () => go('/reviews'), { badge: waitingReviews ? String(waitingReviews) : undefined })}
         {item('GitBranch', m.worktrees_titulo(), () => go('/config/worktrees'))}
         {item('Server', m.maquinas_titulo(), () => { onClose(); onOpenServers(); },
           { sub: machines ? m.drawer_servers_online({ n: String(machines.online), total: String(machines.total) }) : undefined })}
         {recent.length ? <View style={styles.sectionRow}>
           <Text style={styles.section} accessibilityRole="header">{m.conversas_recentes()}</Text>
-          <Pressable onPress={onClose} accessibilityRole="button" hitSlop={8} style={styles.seeAll}>
-            <Text style={[styles.seeAllText, { color: accent }]}>{m.native_sidebar_all_sessions()}</Text>
+          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={m.native_sidebar_all_sessions()} hitSlop={8} style={styles.seeAll}>
+            <Text style={[styles.seeAllText, { color: accent }]}>{m.drawer_see_all()}</Text>
             <Icon name="ChevronRight" size={14} color={accent} />
           </Pressable>
         </View> : null}
@@ -136,25 +136,6 @@ const RecentRow = memo(function RecentRow({ session, onOpen }: { session: AggSes
     </Pressable>
   );
 });
-
-// A cota é só uma dica na linha: sem leitura, ela mostra só o nome e a tela de Contas mostra o motivo.
-// Relida a cada abertura: a gaveta fica montada e o número de horas atrás pareceria atual.
-function useAccount(server: Parameters<typeof listClaudeConfigsForServer>[0] | undefined, open: boolean) {
-  const [account, setAccount] = useState<{ label: string; quota: string } | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    if (!server) { setAccount(null); return; }
-    let alive = true;
-    const cotas = probeServerResponse(server, '/api/cotas')
-      .then((r) => (r.ok ? r.json() as Promise<CotaContaResumo[]> : []))
-      .catch(() => [] as CotaContaResumo[]);
-    void Promise.all([listClaudeConfigsForServer(server), cotas])
-      .then(([configs, cs]) => { if (alive) setAccount(accountSummary(configs, cs)); })
-      .catch(() => { if (alive) setAccount(null); });
-    return () => { alive = false; };
-  }, [server, open]);
-  return account;
-}
 
 // Gasto de hoje somado nas máquinas do dono, como na tela de Custos. Também é só dica: sem nenhuma
 // máquina na soma, a linha some e a tela de Custos diz por quê.
@@ -196,7 +177,7 @@ const styles = StyleSheet.create((theme) => ({
   itemLabel: { fontSize: theme.base.text.base, color: theme.tokens.text.primary },
   sub: { ...theme.type.caption, color: theme.tokens.text.muted },
   sectionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: theme.base.space[2], paddingTop: theme.base.space[5], paddingBottom: theme.base.space[1] },
-  section: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted },
+  section: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold, letterSpacing: 0.8, textTransform: 'uppercase', color: theme.tokens.text.muted },
   seeAll: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], minHeight: 32 },
   seeAllText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   recent: { minHeight: 48, paddingVertical: theme.base.space[1], paddingHorizontal: theme.base.space[2], flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
@@ -204,6 +185,5 @@ const styles = StyleSheet.create((theme) => ({
   recentName: { flexShrink: 1 },
   recentLine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   serverLabel: { ...theme.type.caption, flexShrink: 1, color: theme.tokens.text.muted },
-  foot: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2],
-    borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.tokens.border.subtle },
+  foot: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2] },
 }));
