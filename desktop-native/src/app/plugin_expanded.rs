@@ -1,18 +1,26 @@
-//! Tela grande do cartão de contexto: os painéis de `expand_panes` lado a lado, ocupando a área principal (sem a lista
-//! de sessões e sem o painel direito, como o visor de arquivos expandido). Cada coluna usa o mesmo desenhador do painel
-//! acima do prompt, então os botões seguem apertando o mod.
+//! Tela grande do cartão de contexto: os painéis de `expand_panes` em abas, um por vez, ocupando a área principal (sem a
+//! lista de sessões e sem o painel direito, como o visor de arquivos expandido). A página usa o mesmo desenhador do
+//! painel acima do prompt, em escala maior, então os botões seguem apertando o mod.
 use super::*;
 
-/// Qual cartão está aberto na tela grande, de qual sessão, e a coluna em destaque (a do chip clicado).
+/// Qual cartão está aberto na tela grande, de qual sessão, e a aba à vista.
 pub(super) struct PluginExpanded {
     key: SessionKey,
     plugin: String,
-    focus: Option<String>,
+    tab: String,
+}
+
+/// Aba seguinte (`step` 1) ou anterior (-1), dando a volta; `None` sem abas.
+pub(super) fn step_tab(tabs: &[String], current: &str, step: isize) -> Option<String> {
+    if tabs.is_empty() { return None; }
+    let at = tabs.iter().position(|tab| tab == current).unwrap_or(0) as isize;
+    let len = tabs.len() as isize;
+    Some(tabs[(at + step).rem_euclid(len) as usize].clone())
 }
 
 impl Hangar {
-    /// Clique no cartão: com painéis de `expand_panes` publicados agora, abre a tela grande (`pane` vira a coluna em
-    /// destaque); sem nenhum, segue o comportamento antigo e abre o painel acima do prompt.
+    /// Clique no cartão: com painéis de `expand_panes` publicados agora, abre a tela grande na aba do chip clicado (no
+    /// ícone de expandir, na primeira); sem nenhum, segue o comportamento antigo e abre o painel acima do prompt.
     pub(super) fn open_context_card(&mut self, plugin: &str, pane: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.plugin_context_cards.iter().find(|card| card.plugin == plugin) else { return };
         let targets = card.expand_targets(&crate::plugin_ui::pane_ids(&self.plugin_panes));
@@ -24,30 +32,28 @@ impl Hangar {
             return;
         }
         let Some(key) = self.selected_key() else { return };
-        let focus = pane.filter(|pane| targets.contains(pane));
-        let undrawn = crate::plugin_ui::undrawn_panes(&targets, &self.plugin_panes, &self.plugin_pane_trees);
-        self.plugin_expanded = Some(PluginExpanded { key, plugin: plugin.to_owned(), focus });
-        self.draw_expand_panes(undrawn);
+        let tab = pane.filter(|pane| targets.contains(pane)).unwrap_or_else(|| targets[0].clone());
+        self.plugin_expanded = Some(PluginExpanded { key, plugin: plugin.to_owned(), tab: tab.clone() });
+        // Fora do campo de mensagem: as teclas 1, 2, 3 trocam de aba sem virar texto.
+        self.root_focus.focus(window, cx);
+        self.bring_expanded_tab(tab);
         cx.notify();
     }
 
-    /// O motor só desenha o painel que está na frente: traz cada painel ainda não desenhado à frente, um de cada vez, e
-    /// devolve a frente ao que estava. A árvore de cada um fica guardada em `plugin_pane_trees` quando chega.
-    fn draw_expand_panes(&self, undrawn: Vec<String>) {
-        if undrawn.is_empty() || self.plugin_source == Some(crate::plugin_ui::UiSource::External)
-            || self.selected.as_ref().is_some_and(|s| s.read_only()) { return; }
-        let (Some(api), Some(session)) = (self.session_api(), self.selected.clone()) else { return };
-        let back = self.plugin_shown.clone().flatten().filter(|id| !undrawn.contains(id));
-        let (connection, selection, tx) = (self.connection, self.selection, self.tx.clone());
-        self.runtime.spawn(async move {
-            let mut outcome = Ok(Value::Null);
-            for site in undrawn.into_iter().chain(back) {
-                let result = api.act(&session.name, &["plugin", "show"], Some(json!({"site": site})), false, 10).await;
-                // Uma recusa (servidor antigo, diálogo aberto) vale para todos: para e avisa uma vez.
-                if result.is_err() { outcome = result; break; }
-            }
-            let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::PluginShown(outcome) }).await;
-        });
+    /// Troca a aba à vista e traz o painel dela à frente no motor, que só desenha (e atualiza) o painel da frente.
+    pub(super) fn select_expanded_tab(&mut self, tab: String, cx: &mut Context<Self>) {
+        let Some(open) = self.plugin_expanded.as_mut() else { return };
+        if open.tab == tab { return; }
+        open.tab = tab.clone();
+        self.bring_expanded_tab(tab);
+        cx.notify();
+    }
+
+    fn bring_expanded_tab(&self, tab: String) {
+        let external = self.plugin_panes.iter().any(|p| p["id"].as_str() == Some(tab.as_str()) && p["external"].as_bool() == Some(true));
+        if external || self.plugin_source == Some(crate::plugin_ui::UiSource::External)
+            || self.selected.as_ref().is_some_and(|s| s.read_only()) || self.plugin_shown.as_ref().and_then(Option::as_deref) == Some(tab.as_str()) { return; }
+        self.spawn_plugin("show", json!({"site": tab}), Payload::PluginShown);
     }
 
     pub(super) fn close_plugin_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -65,8 +71,25 @@ impl Hangar {
         true
     }
 
-    /// O cartão e os painéis da tela grande, quando ela pertence à sessão aberta e o cartão ainda tem painel publicado.
-    fn plugin_expanded_parts(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, Vec<std::borrow::Cow<'_, Value>>, Option<&str>)> {
+    /// Ctrl+Tab e Ctrl+Shift+Tab andam pelas abas; 1 a 9, fora de um campo de texto, vão direto à aba.
+    pub(super) fn plugin_expanded_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some((_, panes, tab)) = self.plugin_expanded_parts() else { return false };
+        let tabs: Vec<String> = panes.iter().filter_map(|pane| pane["id"].as_str().map(str::to_owned)).collect();
+        let m = &event.keystroke.modifiers;
+        let next = match event.keystroke.key.as_str() {
+            "tab" if m.control && !m.alt && !m.platform => step_tab(&tabs, &tab, if m.shift { -1 } else { 1 }),
+            digit if !m.modified() && self.root_focus.is_focused(window) => digit.parse::<usize>().ok()
+                .and_then(|n| n.checked_sub(1)).and_then(|index| tabs.get(index).cloned()),
+            _ => None,
+        };
+        let Some(next) = next else { return false };
+        self.select_expanded_tab(next, cx);
+        true
+    }
+
+    /// O cartão, os painéis e a aba à vista, quando a tela grande pertence à sessão aberta e o cartão ainda tem painel
+    /// publicado. Aba que saiu da publicação cai na primeira.
+    fn plugin_expanded_parts(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, Vec<std::borrow::Cow<'_, Value>>, String)> {
         let open = self.plugin_expanded.as_ref()?;
         if self.selected_key().as_ref() != Some(&open.key) || !(self.settings.is_none() || self.settings_live()) { return None; }
         let card = self.plugin_context_cards.iter().find(|card| card.plugin == open.plugin)?;
@@ -74,7 +97,9 @@ impl Hangar {
             .filter_map(|id| self.plugin_panes.iter().find(|pane| pane["id"].as_str() == Some(id.as_str())))
             .map(|pane| crate::plugin_ui::with_kept_tree(pane, &self.plugin_pane_trees))
             .collect();
-        (!panes.is_empty()).then_some((card, panes, open.focus.as_deref()))
+        let first = panes.first()?["id"].as_str()?.to_owned();
+        let tab = if panes.iter().any(|pane| pane["id"].as_str() == Some(open.tab.as_str())) { open.tab.clone() } else { first };
+        Some((card, panes, tab))
     }
 
     pub(super) fn plugin_expanded_shown(&self) -> bool { self.plugin_expanded_parts().is_some() }
@@ -83,25 +108,57 @@ impl Hangar {
     pub(super) fn main_expanded(&self) -> bool { self.files_expanded() || self.plugin_expanded_shown() }
 
     pub(super) fn render_plugin_expanded(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (card, panes, focus) = self.plugin_expanded_parts()?;
+        let (card, panes, tab) = self.plugin_expanded_parts()?;
         let view = self.plugin_view(cx);
-        let columns: Vec<AnyElement> = panes.iter()
-            .map(|pane| crate::plugin_ui::pane_column(pane, &view, focus == pane["id"].as_str()))
-            .collect();
-        let header = div().h(px(48.)).flex_shrink_0().px_4().flex().items_center().gap_3()
+        let mut tab_bar = div().id("plugin-expanded-tabs").min_w_0().flex().items_center().gap_1().overflow_x_scroll();
+        let mut page = None;
+        for (index, pane) in panes.iter().enumerate() {
+            let id = pane["id"].as_str().unwrap_or("").to_owned();
+            let active = id == tab;
+            if active { page = Some(crate::plugin_ui::pane_page(pane, &view)); }
+            let name = crate::plugin_ui::pane_title(pane);
+            let name = match card.tab_detail(&id) { Some(detail) => format!("{name} {detail}"), None => name };
+            let target = id.clone();
+            tab_bar = tab_bar.child(Button::new(SharedString::from(format!("plugin-expanded-tab-{id}")))
+                .custom(ButtonCustomVariant::new(cx)
+                    .color(if active { theme::hover() } else { transparent_black() })
+                    .foreground(if active { theme::text() } else { theme::muted() })
+                    .hover(theme::hover()).active(theme::hover()))
+                .h(px(32.)).px(px(12.)).rounded(px(8.)).toggled(active)
+                .tooltip(format!("{} {}", tr("plugin_expanded_tab_key"), index + 1))
+                .child(div().flex().items_center().gap(px(8.)).text_size(px(13.5))
+                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                    .child(name)
+                    .children(card.tab_badge(&id)))
+                .on_click(cx.listener(move |this, _, _, cx| this.select_expanded_tab(target.clone(), cx))));
+        }
+        let header = div().h(px(56.)).flex_shrink_0().px_4().flex().items_center().gap_4()
             .border_b_1().border_color(theme::border())
-            .child(div().min_w_0().flex().items_baseline().gap_2()
-                .child(div().flex_shrink_0().font_family(theme::CODE_MONO).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+            .child(div().flex_shrink_0().flex().flex_col()
+                .child(div().font_family(theme::CODE_MONO).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text()).child(card.title.clone()))
-                .when_some(card.subtitle.clone(), |el, subtitle| el.child(div().min_w_0().truncate().text_size(px(12.5))
+                .when_some(card.subtitle.clone(), |el, subtitle| el.child(div().max_w(px(320.)).truncate().text_size(px(12.))
                     .text_color(theme::muted()).child(subtitle))))
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0().flex().justify_center().child(tab_bar))
             .child(Button::new("plugin-expanded-close").ghost().small().icon(IconName::Close).label(tr("close"))
                 .tooltip(tr("close")).on_click(cx.listener(|this, _, window, cx| this.close_plugin_expanded(window, cx))));
         Some(div().id("plugin-expanded").absolute().inset_0().occlude().flex().flex_col().min_h_0().bg(theme::surface())
             .child(header)
-            .child(div().id("plugin-expanded-columns").flex_1().min_h_0().p_3().flex().flex_row().gap_3().overflow_x_scroll()
-                .children(columns))
+            .children(page)
             .into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step_tab;
+
+    #[test]
+    fn tabs_step_around_both_ways() {
+        let tabs = ["pm-pm".to_owned(), "pm-mr".to_owned(), "pm-jenkins".to_owned()];
+        assert_eq!(step_tab(&tabs, "pm-pm", 1).as_deref(), Some("pm-mr"));
+        assert_eq!(step_tab(&tabs, "pm-jenkins", 1).as_deref(), Some("pm-pm"));
+        assert_eq!(step_tab(&tabs, "pm-pm", -1).as_deref(), Some("pm-jenkins"));
+        assert_eq!(step_tab(&[], "pm-pm", 1), None);
     }
 }

@@ -257,13 +257,6 @@ pub fn with_kept_tree<'a>(pane: &'a Value, kept: &HashMap<String, Value>) -> Cow
     }
 }
 
-/// Dos painéis da tela grande, os que nunca foram desenhados (sem árvore publicada nem guardada), na ordem do cartão.
-/// Painel do canal externo fica de fora: ele chega desenhado e não passa pela troca de aba do terminal.
-pub fn undrawn_panes(targets: &[String], panes: &[Value], kept: &HashMap<String, Value>) -> Vec<String> {
-    targets.iter().filter(|id| !kept.contains_key(id.as_str()) && panes.iter().any(|pane| {
-        pane["id"].as_str() == Some(id.as_str()) && pane["external"].as_bool() != Some(true) && is_empty(&pane["tree"])
-    })).cloned().collect()
-}
 
 /// Clique num botão de mod: (site, botão). O site é `above-prompt` ou o id do painel.
 pub type Press = Rc<dyn Fn(&str, &Control, &mut Window, &mut App)>;
@@ -882,28 +875,35 @@ fn pane_body(pane: &Value, parsed: Option<&panel::PanelSpec>, id: &str, view: &V
     }
 }
 
-/// Um painel numa coluna da tela grande do cartão de contexto: cabeçalho com o título e corpo com rolagem própria, na
-/// altura toda do lugar. O corpo é o mesmo do painel acima do prompt, e os botões apertam o mesmo lugar (`site` = id).
-/// `focused` realça a coluna que o chip clicado pediu.
-pub fn pane_column(pane: &Value, view: &View, focused: bool) -> AnyElement {
+/// Nome do painel: o rótulo da aba do contrato, o `title` publicado ou o id.
+pub fn pane_title(pane: &Value) -> String {
+    let parsed = panel::parse(&pane["tree"]);
+    let fallback = parsed.is_none().then(|| panel::tab_meta(&pane["tree"])).flatten();
+    parsed.as_ref().map(|spec| &spec.tab).or(fallback.as_ref()).and_then(|m| m.label.clone())
+        .or_else(|| pane["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
+        .unwrap_or_else(|| pane["id"].as_str().unwrap_or("").to_owned())
+}
+
+/// Um painel inteiro na tela grande do cartão: o mesmo corpo do painel acima do prompt (os botões apertam o mesmo
+/// `site`), em escala maior, numa coluna de leitura centrada.
+pub fn pane_page(pane: &Value, view: &View) -> AnyElement {
     let id = pane["id"].as_str().unwrap_or("").to_owned();
     let parsed = panel::parse(&pane["tree"]);
-    let heading = pane_heading(pane, parsed.as_ref(), &id);
-    // Painel publicado sem conteúdo (só o marcador do engine): diz isso, em vez de uma coluna em branco.
+    // Painel ainda sem conteúdo (só o marcador do engine): diz isso, em vez de uma página em branco.
     let body = if parsed.is_none() && is_empty(&pane["tree"]) {
         div().text_color(theme::muted()).child(crate::i18n::tr("plugin_pane_empty")).into_any_element()
-    } else { pane_body(pane, parsed.as_ref(), &id, view) };
-    div().id(SharedString::from(format!("plg-col-{id}"))).flex_1().flex_basis(px(0.)).min_w(px(280.)).h_full().min_h_0()
-        .font_family(theme::SANS).text_size(px(13.)).line_height(px(20.)).text_color(theme::text())
-        .rounded(px(10.)).border_1().bg(theme::inset()).overflow_hidden().flex().flex_col()
-        .map(|el| if focused { el.border_color(theme::accent()) } else { el.border_color(theme::border()) })
-        .child(div().h(px(44.)).flex_shrink_0().px_3().border_b_1().border_color(theme::border()).flex().items_center()
-            .when(focused, |el| el.bg(theme::accent_dim()))
-            .child(heading))
-        .child(div().id(SharedString::from(format!("plg-xbody-{id}"))).relative().flex_1().min_h_0().p_4().overflow_y_scroll()
+    } else { panel::with_zoom(PAGE_ZOOM, || pane_body(pane, parsed.as_ref(), &id, view)) };
+    div().id(SharedString::from(format!("plg-page-{id}"))).flex_1().min_h_0().overflow_y_scroll()
+        .child(div().w_full().max_w(px(PAGE_WIDTH)).mx_auto().px_6().pt_5().pb_8()
+            .font_family(theme::SANS).text_size(px(13. * PAGE_ZOOM)).line_height(px(20. * PAGE_ZOOM)).text_color(theme::text())
+            .flex().flex_col().gap_4()
             .child(body))
         .into_any_element()
 }
+
+/// Escala e largura da página da tela grande: texto um pouco maior e linha que ainda se lê sem virar a cabeça.
+const PAGE_ZOOM: f32 = 1.15;
+const PAGE_WIDTH: f32 = 960.;
 
 fn node(v: &Value, c: &Ctx, at: &Spot) -> AnyElement {
     match v {
@@ -2118,27 +2118,22 @@ mod tests {
     }
 
     #[test]
-    fn expanded_panes_keep_the_last_drawn_tree_and_ask_only_for_the_undrawn() {
+    fn expanded_panes_keep_the_last_drawn_tree() {
         use std::collections::HashMap;
         let marker = json!({"type": "engine", "ref": 0});
         let drawn = json!({"type": "Box", "props": {"key": "painel-mr"}, "children": []});
         let ids = vec!["pm-pm".to_owned(), "pm-mr".to_owned(), "pm-jenkins".to_owned()];
         let mut kept = HashMap::new();
-        // Só o painel da frente chega desenhado: os outros dois precisam vir à frente, na ordem do cartão.
+        // Só o painel da frente chega desenhado; os outros, só com o marcador do engine.
         let first = vec![json!({"id": "pm-pm", "tree": {"type": "Box"}}), json!({"id": "pm-mr", "tree": marker}),
             json!({"id": "pm-jenkins", "tree": marker}), json!({"id": "fora", "tree": {"type": "Box"}})];
         super::keep_drawn_trees(&mut kept, &first, &ids);
         assert_eq!(kept.keys().count(), 1, "só guarda painéis do cartão");
-        assert_eq!(super::undrawn_panes(&ids, &first, &kept), vec!["pm-mr", "pm-jenkins"]);
         // Desenhado uma vez, o painel fica guardado e volta no lugar do marcador.
         let later = vec![json!({"id": "pm-mr", "tree": drawn})];
         super::keep_drawn_trees(&mut kept, &later, &ids);
         let again = json!({"id": "pm-mr", "tree": marker});
         assert_eq!(super::with_kept_tree(&again, &kept)["tree"], drawn);
-        assert_eq!(super::undrawn_panes(&ids, &[again], &kept), Vec::<String>::new());
-        // Painel do canal externo não passa pela troca de aba.
-        let external = vec![json!({"id": "pm-jenkins", "external": true, "tree": marker})];
-        assert!(super::undrawn_panes(&ids, &external, &HashMap::new()).is_empty());
     }
 
     #[test]

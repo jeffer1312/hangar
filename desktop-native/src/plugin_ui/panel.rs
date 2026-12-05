@@ -19,6 +19,22 @@ use super::{children, chrome_chevron, View};
 use crate::app::chrome;
 use crate::theme;
 
+thread_local! {
+    /// Escala do desenho do painel: 1 acima do prompt; maior na tela grande do cartão, que tem espaço de leitura.
+    static ZOOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) };
+}
+
+/// Medidas do painel passam por aqui: o `px` local cobre o do glob e aplica a escala de `with_zoom`.
+fn px(value: f32) -> Pixels { gpui_kit::px(value * ZOOM.get()) }
+
+/// Monta `build` com o painel desenhado na escala `zoom` (texto e espaços juntos), sem mexer nos outros desenhos.
+pub fn with_zoom<T>(zoom: f32, build: impl FnOnce() -> T) -> T {
+    let before = ZOOM.replace(zoom);
+    let out = build();
+    ZOOM.set(before);
+    out
+}
+
 /// Prefixo da `key` de um nó oculto (`display="none"`) que publica o contrato estruturado de painel.
 pub(super) const PANEL_META_PREFIX: &str = "hangar:panel:v1:";
 

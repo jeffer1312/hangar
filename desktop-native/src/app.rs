@@ -10986,6 +10986,9 @@ impl Render for Hangar {
                 this.note_session_seen(cx);
             }))
             .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.note_session_seen(cx)))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.plugin_expanded_key(event, window, cx) { cx.stop_propagation(); }
+            }))
             // Sessão solta fora da lista: nada acontece, só termina o arrasto.
             .on_drop(cx.listener(|this, _: &grouping::SessionDrag, _, cx| this.end_session_drag(cx)))
             .bg(if !chat_background { theme::window_fill() }

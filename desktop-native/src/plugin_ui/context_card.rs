@@ -61,6 +61,21 @@ impl ContextCardSpec {
     pub fn expand_targets(&self, available: &[String]) -> Vec<String> {
         self.expand_panes.iter().filter(|id| available.contains(id)).cloned().collect()
     }
+
+    /// O item do cartão que abre o painel `pane`: o que o aponta, ou o que abre o painel do cabeçalho.
+    fn item_for(&self, pane: &str) -> Option<&ContextCardItem> {
+        self.items.iter().find(|item| item.pane_id.as_deref() == Some(pane))
+            .or_else(|| self.items.iter().find(|item| item.pane_id.is_none() && self.open_pane_id.as_deref() == Some(pane)))
+    }
+
+    /// O `detail` do chip do painel (`3` em "MR 3"), para o rótulo da aba da tela grande.
+    pub fn tab_detail(&self, pane: &str) -> Option<String> { self.item_for(pane)?.detail.clone() }
+
+    /// O selo do chip do painel, desenhado na aba da tela grande.
+    pub fn tab_badge(&self, pane: &str) -> Option<AnyElement> {
+        let item = self.item_for(pane)?;
+        Some(render_badge(format!("plg-xtab-badge-{pane}"), item.badge.as_ref()?, None))
+    }
 }
 
 /// Os `replaces_strip` dos cartões da sessão: as linhas da faixa com esses prefixos cedem o lugar ao cartão.

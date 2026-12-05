@@ -1583,6 +1583,7 @@
   "plugin_copiado": "Copiado",
   "plugin_painel_fechar": "Fechar painel",
   "native_plugin_minimize": "Minimizar",
+  "native_plugin_expanded_tab_key": "Tecla",
   "native_plugin_pane_empty": "Nada publicado neste painel ainda.",
   "native_plugin_restore": "Abrir",
   "native_plugin_minimized": "Mods minimizados",
