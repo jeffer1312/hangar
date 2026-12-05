@@ -21,7 +21,7 @@ export function DrawerItem({ icon, label, onPress, sub, right, badge, current }:
         <Text style={[styles.itemLabel, current && styles.itemCurrent]} numberOfLines={1}>{label}</Text>
         {sub ? <Text style={styles.sub} numberOfLines={1}>{sub}</Text> : null}
       </View>
-      {right ? <Text style={styles.right}>{right}</Text> : null}
+      {right ? <Text style={styles.right} maxFontSizeMultiplier={1.3}>{right}</Text> : null}
       {badge ? <View style={[styles.badge, { backgroundColor: theme.tokens.accent.base }]}>
         <Text style={[styles.badgeText, { color: theme.tokens.text.inverse }]} maxFontSizeMultiplier={1.3}>{badge}</Text>
       </View> : null}

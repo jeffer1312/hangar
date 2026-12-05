@@ -22,6 +22,8 @@ import { HeadlessSignal } from './HeadlessSignal';
 import { SessionAvatar } from './SessionAvatar';
 
 const RECENT = 5;
+// Conta sem e-mail cadastrado responde nulo: sem a marca, cada abertura da gaveta perguntaria de novo.
+let emailAsked: string | null = null;
 const NO_ROWS: AggSession[] = [];
 const NO_BUCKETS: ServerBucket[] = [];
 
@@ -41,6 +43,7 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
   const activeId = server?.id;
   const voiceOk = !!server && !server.invite && !server.inviteEnded && !server.removed;
   const waitingReviews = useWaitingReviewCount(open);
+  const connectReady = useConnect((s) => open && s.ready);
   const connect = useConnect((s) => (open ? s.account : null));
   const connectEmail = useConnect((s) => (open ? s.email?.email ?? null : null));
   useEffect(() => {
@@ -48,7 +51,9 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
     const state = useConnect.getState();
     void (state.ready ? Promise.resolve() : state.load()).then(() => {
       const now = useConnect.getState();
-      if (now.account && now.email === null && now.emailSupported) void now.refreshEmail();
+      if (!now.account || now.email !== null || !now.emailSupported || emailAsked === now.account.name) return;
+      emailAsked = now.account.name;
+      void now.refreshEmail();
     });
   }, [open]);
   const todayCost = useTodayCost(open);
@@ -111,7 +116,8 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
         {recent.map((s) => <RecentRow key={`${s.serverId}:${s.name}`} session={s} onOpen={openSession} />)}
       </ScrollView>
       <View style={styles.foot}>
-        <ConnectFooter name={connect?.name ?? null} email={connectEmail} onPress={() => go('/connect')} />
+        {/* Antes de ler o login, o convite para entrar piscaria para quem já entrou. */}
+        {connectReady ? <ConnectFooter name={connect?.name ?? null} email={connectEmail} onPress={() => go('/connect')} /> : <View style={styles.footSpacer} />}
         <Pressable onPress={() => go('/config')} style={styles.circle} hitSlop={4}
           accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()}>
           <Icon name="Settings" size={22} color={ink} />
@@ -173,5 +179,6 @@ const styles = StyleSheet.create((theme) => ({
   recentName: { flexShrink: 1 },
   recentLine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   serverLabel: { ...theme.type.caption, flexShrink: 1, color: theme.tokens.text.muted },
+  footSpacer: { flex: 1, minHeight: 52 },
   foot: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2] },
 }));

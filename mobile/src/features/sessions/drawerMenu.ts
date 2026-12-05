@@ -17,7 +17,8 @@ export function initials(label: string): string {
 
 // Só as máquinas do dono que não estão pausadas, e só com mais de uma: com uma, o cabeçalho já diz se ela está ligada.
 export function serversOnline(buckets: { server: Pick<Server, 'invite' | 'ephemeral' | 'removed' | 'disabled'>; loaded: boolean; error: string | null }[]): { online: number; total: number } | null {
-  const own = buckets.filter((b) => isOwnMachine(b.server) && !b.server.disabled);
+  // A que ainda não respondeu nem falhou fica fora: contaria como desligada no começo do app.
+  const own = buckets.filter((b) => isOwnMachine(b.server) && !b.server.disabled && (b.loaded || b.error));
   if (own.length < 2) return null;
   return { online: own.filter((b) => b.loaded && !b.error).length, total: own.length };
 }
