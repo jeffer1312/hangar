@@ -2776,6 +2776,7 @@ dependencies = [
  "hangar-terminal-monitor",
  "hangar-terminal-pty",
  "hangar-terminal-shadow",
+ "hangar-themes",
  "hangar-ticket-actions",
  "hangar-transcript",
  "hangar-update-news",
@@ -3024,6 +3025,16 @@ name = "hangar-terminal-shadow"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+]
+
+[[package]]
+name = "hangar-themes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]

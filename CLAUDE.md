@@ -297,6 +297,12 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
   [Decisão](docs/decisoes/frontend.md#configurações-do-nativo-painel-de-vidro-unificado-29112026).
+- **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
+  `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
+  embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
+  tool `theme` do MCP (rotas `/api/themes*`, só do dono), e o app aplica pelo `apply-request.json` que o laço da
+  Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
+  constante. [Decisão](docs/decisoes/plataforma.md#temas-do-nativo-como-dado-05122026).
 - **Configurações do Expo usam listas de ajustes agrupados.** Cada linha mostra o nome e o
   valor atual; o toque edita ou abre os detalhes. Agrupe opções relacionadas, com rótulos únicos
   e explicações curtas quando ajudarem a decidir. Ações frequentes ficam à vista; diagnóstico
@@ -968,8 +974,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#módulo-novo-nasce-como-crate-próprio-06112026).
   Exceções: `hangar-connect-client`, crate folha compartilhado com o `desktop-native`, que não pode
   depender do `hangar-core` ([motivo](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026));
-  `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`); e
-  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`.
+  `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`);
+  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`; e
+  `hangar-themes`, crate folha do formato de tema compartilhado com o `desktop-native`.
 - **Motores, login de convidados e peers são do Rust.** Catálogo, CLIProxy, espelhos e instalação
   ficam em `engines/`, `harness_setup/` e `codex_setup/`; identidade, permissões, raízes e lista do
   convidado em `login_guests/`; configuração, descoberta e canal dos peers em `machine_peers/`.

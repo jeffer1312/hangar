@@ -462,7 +462,7 @@ fn conversation_metrics(user: bool) -> (f32, f32) { if user { (16., 1.55) } else
 pub(crate) fn conversation_text(el: Div, user: bool) -> Div {
     let a = crate::appearance::get();
     let (size, line) = conversation_metrics(user);
-    el.font_family(a.font.family())
+    el.font_family(if user { a.font.family() } else { theme::answer_font() })
         .text_size(px(size * a.text_size as f32 / 100.)).line_height(relative(line * a.line_height as f32 / 100.))
 }
 
@@ -8037,13 +8037,13 @@ impl Hangar {
         let panel = chrome::glass_panel(div().w(px(width)).flex_shrink_0().flex().flex_col().bg(if conversations { surface } else { theme::chrome() })
             // A linha da janela estica os filhos; "Só o conteúdo" solta a barra do fundo.
             .map(|el| if fit_content { el.max_h_full() } else { el.h_full() })
-            .map(|el| if floating { el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
+            .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                 else { el.border_r_1().border_color(theme::border()) })
             .when(conversations, |el| el.border_color(border))
             .relative()
             .child(content)
             .children(handle),
-            px(if floating { theme::PANEL_RADIUS } else { 0. }));
+            px(if floating { theme::panel_radius() } else { 0. }));
         // A view guardada não é flex: quem centra a barra "só o conteúdo" na altura é esta coluna, como o `align-self: center` do web.
         if fit_content { div().size_full().flex().flex_col().justify_center().child(panel).into_any_element() } else { panel }
     }
@@ -8670,7 +8670,7 @@ impl Hangar {
                 .child(tr(if self.list_online { "empty_sessions" } else { "connecting" }))));
         chrome::glass_panel(div().id("session-tabs-bar").h(px(session_tabs::bar_height())).w_full().flex_shrink_0().px(px(8.)).flex().items_center().gap(px(6.))
             .bg(theme::chrome()).border_color(theme::border())
-            .map(|el| if floating { el.rounded(px(theme::PANEL_RADIUS)).border_1().shadow(theme::panel_shadow()) }
+            .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().shadow(theme::panel_shadow()) }
                 else if appearance::get().navigation == appearance::Navigation::BottomTabs { el.border_t_1() } else { el.border_b_1() })
             // A prévia da aba segue a aba sob o mouse, pela posição. Ouvinte da janela, fora da faixa (lá ele contaria
             // como aba na rolagem): as abas da faixa de grupo bloqueiam o mouse para trás, e um ouvinte da faixa não as veria.
@@ -8724,7 +8724,7 @@ impl Hangar {
             .children(self.render_vault_chips(false, cx))
             .children(self.render_integration_chips(false, cx))
             .children(self.render_whatsapp_chips(false, cx)),
-            px(if floating { theme::PANEL_RADIUS } else { 0. }))
+            px(if floating { theme::panel_radius() } else { 0. }))
     }
 
     /// Linha do Zeron: estado, glifo, nome e hora numa linha só; no Normal, a branch fora de main/master embaixo.
@@ -10596,6 +10596,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
+        if note.anchor == crate::tour::anchors::THEMES_GALLERY { self.open_settings(settings::Page::Appearance, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         self.tour.show_news(note);
         cx.notify();
@@ -10769,13 +10770,13 @@ impl Render for Hangar {
         if let Some(setup) = self.setup.clone() {
             // Sem a camada de fundo, Imagem e Desktop deixavam a raiz transparente e o texto ficava sobre o papel de parede cru.
             return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
-                .font_family(theme::SANS).children(self.render_backdrop(window)).child(setup).into_any_element();
+                .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(setup).into_any_element();
         }
         // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
         // vence: pedido de login por baixo dela não teria onde aparecer.
         if !self.connection_dialog && let Some(curtain) = self.work_review.full_curtain() {
             return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
-                .font_family(theme::SANS).children(self.render_backdrop(window)).child(curtain).into_any_element();
+                .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(curtain).into_any_element();
         }
         self.sync_plan_review(window, cx);
         self.rail_frame(window);
@@ -11050,7 +11051,7 @@ impl Render for Hangar {
                 }
             }).absolute().inset_0()))
             .when(!chat_background, |el| el.children(self.render_backdrop(window)))
-            .font_family(theme::SANS)
+            .font_family(theme::ui_font())
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, window, cx| {
                 this.keyboard_modifiers_changed(event, window, cx);
                 this.session_number_modifiers(event.modifiers, window, cx);

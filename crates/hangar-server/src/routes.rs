@@ -1132,6 +1132,12 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
+        // Temas do app nativo (tool `theme` do MCP): só o dono, nunca repassada (o Python não tem a rota).
+        .route("/api/themes", axum::routing::get(crate::themes_routes::collection).post(crate::themes_routes::collection))
+        .route("/api/themes/schema", get(crate::themes_routes::schema))
+        .route("/api/themes/{id}", axum::routing::get(crate::themes_routes::item).delete(crate::themes_routes::item))
+        .route("/api/themes/{id}/apply", axum::routing::post(crate::themes_routes::apply))
+        .route("/api/themes/{id}/export", axum::routing::post(crate::themes_routes::export))
         // Tela Status: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/status", get(crate::status::snapshot))
         .route("/api/status/events", get(crate::status::events))

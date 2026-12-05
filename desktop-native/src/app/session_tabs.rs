@@ -122,7 +122,7 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
     div().flex_shrink_0().w(px(if roomy { BETA_TAB_WIDTH } else { TAB_WIDTH })).h(px(tab_height())).px(px(8.))
         .when(roomy, |el| el.pr(px(12.)))
         .when(compact, |el| el.pl(px(20.)))
-        .flex().items_center().gap(px(if compact { 4. } else if roomy { 10. } else { 6. })).rounded(px(if roomy { 10. } else { 6. })).border_1()
+        .flex().items_center().gap(px(if compact { 4. } else if roomy { 10. } else { 6. })).rounded(px(theme::tab_radius(if roomy { 10. } else { 6. }, tab_height()))).border_1()
         .map(|el| if beta && on {
             el.relative().bg(theme::text().alpha(0.08)).border_color(transparent_black()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD)
                 .child(div().absolute().left(px(4.)).right(px(4.)).bottom(px(-1.)).h(px(2.)).rounded_full().bg(theme::accent()))
@@ -716,7 +716,7 @@ impl Hangar {
         let weak = cx.entity().downgrade();
         let tooltip = aria.clone();
         let tab = div().id(SharedString::from(format!("tab-{}", mother.id()))).relative().track_focus(&focus)
-            .flex_shrink_0().w(px(TAB_WIDTH)).h(px(tab_height())).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(6.)).border_1().cursor_pointer()
+            .flex_shrink_0().w(px(TAB_WIDTH)).h(px(tab_height())).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(theme::tab_radius(6., tab_height()))).border_1().cursor_pointer()
             .map(|el| if on { el.bg(theme::accent_dim()).border_color(theme::accent()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
                 // Fundo e borda sempre à vista: a aba de grupo se distingue das soltas sem precisar do mouse.
                 else { el.bg(theme::text().alpha(0.07)).border_color(if waiting > 0 { theme::warning() } else if was_open { theme::accent() } else { theme::border_strong() })

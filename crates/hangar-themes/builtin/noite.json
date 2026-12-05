@@ -1,0 +1,69 @@
+{
+  "format": 1,
+  "id": "noite",
+  "name": "Noite",
+  "description": "Escuro azulado e frio, destaque lavanda, Geist e Geist Mono.",
+  "author": "Hangar",
+  "dark": {
+    "background": "#0e0f13",
+    "sidebar": "#14161c",
+    "surface": "#14161c",
+    "inset": "#0b0c10",
+    "hover": "#1a1b1f",
+    "user_bubble": "#1e2030",
+    "selected": "#1b1c2a",
+    "popover": "#1a1c24",
+    "raised": "#1a1c24",
+    "text": "#ecedf2",
+    "text_muted": "#b3b6c3",
+    "text_faint": "#8a8ea0",
+    "accent": "#8b8cf8",
+    "on_accent": "#0b0c16",
+    "line": "#ecedf2",
+    "border": "#22252e",
+    "border_strong": "#2e3240",
+    "accent_soft": "#8b8cf829",
+    "accent_text": "#a9aafc",
+    "link": "#a9aafc",
+    "code_background": "#1c1e29",
+    "code_text": "#c7c8ff",
+    "success": {
+      "color": "#3dd68c",
+      "background": "#3dd68c1f"
+    },
+    "warning": {
+      "color": "#f5b94a",
+      "background": "#f5b94a21"
+    },
+    "danger": {
+      "color": "#f2617a",
+      "background": "#f2617a21"
+    },
+    "info": {
+      "color": "#6cb6ff",
+      "background": "#6cb6ff21"
+    },
+    "syntax": {
+      "keyword": "#c49bff",
+      "function": "#7fb2ff",
+      "type": "#f4c77a",
+      "string": "#9ee0a0",
+      "comment": "#7f8599"
+    }
+  },
+  "fonts": {
+    "ui": "Geist",
+    "mono": "Geist Mono"
+  },
+  "radii": {
+    "panel": 12,
+    "control": 8
+  },
+  "settings": {
+    "panels": "attached",
+    "navigation": "bottom_tabs",
+    "background": "plain",
+    "tool_look": "terminal",
+    "column": 100
+  }
+}

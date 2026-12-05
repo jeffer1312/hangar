@@ -36,6 +36,8 @@ mod status;
 mod tables;
 mod ws;
 mod theme;
+mod themes;
+mod system_accent;
 mod tour;
 mod tray;
 mod ui_map;
@@ -160,7 +162,8 @@ pub(crate) mod embedded_fonts {
     pub(crate) const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf");
 }
 
-const FONTS: [&[u8]; 11] = [
+// Os temas prontos (Noite, Claude, Fiorde, Vidro) trazem as próprias famílias, com a licença OFL ao lado de cada uma.
+const FONTS: [&[u8]; 38] = [
     embedded_fonts::GEIST_REGULAR, embedded_fonts::GEIST_MEDIUM,
     embedded_fonts::GEIST_SEMIBOLD, embedded_fonts::GEIST_BOLD,
     embedded_fonts::GEIST_ITALIC,
@@ -168,6 +171,33 @@ const FONTS: [&[u8]; 11] = [
     include_bytes!("../assets/fonts/inter/Inter-SemiBold.ttf"), include_bytes!("../assets/fonts/inter/Inter-Bold.ttf"),
     include_bytes!("../assets/fonts/inter/Inter-Italic.ttf"),
     embedded_fonts::JETBRAINS_MONO_REGULAR,
+    include_bytes!("../assets/fonts/geist-mono/GeistMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/geist-mono/GeistMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/geist-mono/GeistMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/geist-mono/GeistMono-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-Italic.ttf"),
+    include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-Medium.ttf"),
+    include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/ibm-plex-mono/IBMPlexMono-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/instrument-sans/InstrumentSans-Bold.ttf"),
+    include_bytes!("../assets/fonts/instrument-sans/InstrumentSans-Italic.ttf"),
+    include_bytes!("../assets/fonts/instrument-sans/InstrumentSans-Medium.ttf"),
+    include_bytes!("../assets/fonts/instrument-sans/InstrumentSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/instrument-sans/InstrumentSans-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/manrope/Manrope-Bold.ttf"),
+    include_bytes!("../assets/fonts/manrope/Manrope-Medium.ttf"),
+    include_bytes!("../assets/fonts/manrope/Manrope-Regular.ttf"),
+    include_bytes!("../assets/fonts/manrope/Manrope-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/plus-jakarta-sans/PlusJakartaSans-Bold.ttf"),
+    include_bytes!("../assets/fonts/plus-jakarta-sans/PlusJakartaSans-Italic.ttf"),
+    include_bytes!("../assets/fonts/plus-jakarta-sans/PlusJakartaSans-Medium.ttf"),
+    include_bytes!("../assets/fonts/plus-jakarta-sans/PlusJakartaSans-Regular.ttf"),
+    include_bytes!("../assets/fonts/plus-jakarta-sans/PlusJakartaSans-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/source-serif-4/SourceSerif4-Bold.ttf"),
+    include_bytes!("../assets/fonts/source-serif-4/SourceSerif4-It.ttf"),
+    include_bytes!("../assets/fonts/source-serif-4/SourceSerif4-Regular.ttf"),
+    include_bytes!("../assets/fonts/source-serif-4/SourceSerif4-SemiBold.ttf"),
 ];
 
 /// Só para medir: HANGAR_NATIVE_WINDOW=LxA abre a janela nesse tamanho lógico. Sem a variável, 1180×800.
@@ -326,6 +356,9 @@ fn main() {
         if let Err(error) = cx.text_system().add_fonts(FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect()) {
             eprintln!("fonte embutida recusada: {error}");
         }
+        themes::rescan(true);
+        themes::load_fonts(cx);
+        system_accent::start();
         theme::sync_kit(None, cx);
         update::start(runtime.clone(), cx);
         cx.open_window(WindowOptions {

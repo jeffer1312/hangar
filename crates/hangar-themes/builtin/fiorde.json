@@ -1,0 +1,75 @@
+{
+  "format": 1,
+  "id": "fiorde",
+  "name": "Fiorde",
+  "description": "Azul-petróleo profundo com luz difusa, painéis soltos e arredondados, Plus Jakarta Sans e IBM Plex Mono.",
+  "author": "Hangar",
+  "dark": {
+    "background": "#0e1520",
+    "sidebar": "#141d2a",
+    "surface": "#1a212b",
+    "inset": "#090f17",
+    "hover": "#1c232d",
+    "user_bubble": "#1b2a38",
+    "selected": "#192734",
+    "popover": "#1f2631",
+    "raised": "#19202a",
+    "text": "#e5edf6",
+    "text_muted": "#a7b6ca",
+    "text_faint": "#8596ad",
+    "accent": "#7cc6e6",
+    "on_accent": "#08131c",
+    "line": "#96b4d7",
+    "border": "#96b4d71f",
+    "border_strong": "#96b4d738",
+    "floating_background": "#0c121b",
+    "floating_sidebar": "#101824",
+    "floating_surface": "#1a212b",
+    "floating_bubble": "#1b2a38",
+    "accent_soft": "#7cc6e626",
+    "accent_text": "#9cd6ee",
+    "link": "#9cd6ee",
+    "code_background": "#ffffff0f",
+    "code_text": "#b9ddf0",
+    "success": {
+      "color": "#7cd9a9",
+      "background": "#7cd9a921"
+    },
+    "warning": {
+      "color": "#edc47e",
+      "background": "#edc47e21"
+    },
+    "danger": {
+      "color": "#f29191",
+      "background": "#f2919121"
+    },
+    "info": {
+      "color": "#c3a6ff",
+      "background": "#c3a6ff24"
+    },
+    "syntax": {
+      "keyword": "#b9a6ff",
+      "function": "#7cc6e6",
+      "type": "#edc47e",
+      "string": "#7cd9a9",
+      "comment": "#8194ad"
+    }
+  },
+  "fonts": {
+    "ui": "Plus Jakarta Sans",
+    "mono": "IBM Plex Mono"
+  },
+  "radii": {
+    "panel": 20,
+    "control": 12,
+    "pill": true
+  },
+  "settings": {
+    "panels": "floating",
+    "navigation": "bottom_tabs",
+    "background": "light",
+    "solidity": 55,
+    "tool_look": "terminal",
+    "column": 100
+  }
+}

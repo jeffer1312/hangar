@@ -1,0 +1,15 @@
+[package]
+name = "hangar-themes"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Crate folha: o desktop nativo usa o mesmo formato, a mesma validação e o mesmo pacote do servidor, e não pode
+# depender do hangar-core (mesma exceção do hangar-connect-client).
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "=3.27.0"

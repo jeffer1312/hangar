@@ -1,0 +1,410 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hangar.dev.br/schemas/theme-1.json",
+  "title": "Tema do Hangar (formato 1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "id",
+    "name"
+  ],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 300
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 80
+    },
+    "dark": {
+      "$ref": "#/$defs/palette"
+    },
+    "light": {
+      "$ref": "#/$defs/palette"
+    },
+    "fonts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ui": {
+          "type": "string"
+        },
+        "reading": {
+          "type": "string"
+        },
+        "mono": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "pattern": "^fonts/[A-Za-z0-9 ._-]+\\.(ttf|otf|TTF|OTF)$"
+          }
+        }
+      }
+    },
+    "radii": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "panel": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 40
+        },
+        "control": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "pill": {
+          "type": "boolean"
+        }
+      }
+    },
+    "accent_source": {
+      "enum": [
+        "fixed",
+        "system"
+      ]
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "panels": {
+          "enum": [
+            "attached",
+            "floating"
+          ]
+        },
+        "navigation": {
+          "enum": [
+            "sidebar",
+            "tabs",
+            "bottom_tabs",
+            "conversations"
+          ]
+        },
+        "background": {
+          "enum": [
+            "plain",
+            "texture",
+            "light",
+            "desktop"
+          ]
+        },
+        "background_scope": {
+          "enum": [
+            "chat",
+            "everywhere"
+          ]
+        },
+        "wallpaper": {
+          "enum": [
+            "window",
+            "glass"
+          ]
+        },
+        "surface_material": {
+          "enum": [
+            "glass",
+            "opaque"
+          ]
+        },
+        "reading": {
+          "enum": [
+            "auto",
+            "none",
+            "text",
+            "sheet"
+          ]
+        },
+        "sidebar_height": {
+          "enum": [
+            "full",
+            "content"
+          ]
+        },
+        "tool_look": {
+          "enum": [
+            "classic",
+            "chips",
+            "tree",
+            "terminal",
+            "claude_desktop"
+          ]
+        },
+        "ask_highlight": {
+          "enum": [
+            "accent",
+            "amber"
+          ]
+        },
+        "answer_buttons": {
+          "enum": [
+            "subtle",
+            "prominent"
+          ]
+        },
+        "transparency": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "solidity": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "sheet_solidity": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "text_contrast": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "text_size": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 150
+        },
+        "line_height": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 150
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 150
+        },
+        "sidebar_compact": {
+          "type": "boolean"
+        },
+        "tabs_full": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "anyOf": [
+    {
+      "required": [
+        "dark"
+      ]
+    },
+    {
+      "required": [
+        "light"
+      ]
+    }
+  ],
+  "$defs": {
+    "color": {
+      "type": "string",
+      "description": "#rgb, #rrggbb, #rrggbbaa, transparent, accent (o destaque em vigor) ou mix(<cor> <p>%, <cor>), como o color-mix do CSS",
+      "examples": [
+        "#0e0f13",
+        "#8b8cf829",
+        "mix(accent 62%, #ffffff)"
+      ]
+    },
+    "semantic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "color"
+      ],
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/color"
+        },
+        "text": {
+          "$ref": "#/$defs/color"
+        },
+        "background": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "syntax": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keyword": {
+          "$ref": "#/$defs/color"
+        },
+        "function": {
+          "$ref": "#/$defs/color"
+        },
+        "type": {
+          "$ref": "#/$defs/color"
+        },
+        "string": {
+          "$ref": "#/$defs/color"
+        },
+        "comment": {
+          "$ref": "#/$defs/color"
+        },
+        "number": {
+          "$ref": "#/$defs/color"
+        },
+        "constant": {
+          "$ref": "#/$defs/color"
+        },
+        "variable": {
+          "$ref": "#/$defs/color"
+        },
+        "operator": {
+          "$ref": "#/$defs/color"
+        },
+        "punctuation": {
+          "$ref": "#/$defs/color"
+        },
+        "tag": {
+          "$ref": "#/$defs/color"
+        },
+        "attribute": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "background",
+        "sidebar",
+        "surface",
+        "inset",
+        "hover",
+        "user_bubble",
+        "selected",
+        "popover",
+        "raised",
+        "text",
+        "text_muted",
+        "text_faint",
+        "accent"
+      ],
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/color"
+        },
+        "sidebar": {
+          "$ref": "#/$defs/color"
+        },
+        "surface": {
+          "$ref": "#/$defs/color"
+        },
+        "inset": {
+          "$ref": "#/$defs/color"
+        },
+        "hover": {
+          "$ref": "#/$defs/color"
+        },
+        "user_bubble": {
+          "$ref": "#/$defs/color"
+        },
+        "selected": {
+          "$ref": "#/$defs/color"
+        },
+        "popover": {
+          "$ref": "#/$defs/color"
+        },
+        "raised": {
+          "$ref": "#/$defs/color"
+        },
+        "text": {
+          "$ref": "#/$defs/color"
+        },
+        "text_muted": {
+          "$ref": "#/$defs/color"
+        },
+        "text_faint": {
+          "$ref": "#/$defs/color"
+        },
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "on_accent": {
+          "$ref": "#/$defs/color"
+        },
+        "line": {
+          "$ref": "#/$defs/color"
+        },
+        "line_strong": {
+          "$ref": "#/$defs/color"
+        },
+        "border": {
+          "$ref": "#/$defs/color"
+        },
+        "border_strong": {
+          "$ref": "#/$defs/color"
+        },
+        "floating_background": {
+          "$ref": "#/$defs/color"
+        },
+        "floating_sidebar": {
+          "$ref": "#/$defs/color"
+        },
+        "floating_surface": {
+          "$ref": "#/$defs/color"
+        },
+        "floating_bubble": {
+          "$ref": "#/$defs/color"
+        },
+        "accent_soft": {
+          "$ref": "#/$defs/color"
+        },
+        "accent_text": {
+          "$ref": "#/$defs/color"
+        },
+        "link": {
+          "$ref": "#/$defs/color"
+        },
+        "code_background": {
+          "$ref": "#/$defs/color"
+        },
+        "code_text": {
+          "$ref": "#/$defs/color"
+        },
+        "success": {
+          "$ref": "#/$defs/semantic"
+        },
+        "warning": {
+          "$ref": "#/$defs/semantic"
+        },
+        "danger": {
+          "$ref": "#/$defs/semantic"
+        },
+        "info": {
+          "$ref": "#/$defs/semantic"
+        },
+        "syntax": {
+          "$ref": "#/$defs/syntax"
+        }
+      }
+    }
+  }
+}

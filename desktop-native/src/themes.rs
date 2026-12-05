@@ -1,0 +1,207 @@
+//! Temas do app: os embutidos (`hangar-themes`) e os do usuário, na pasta `themes/` ao lado da Aparência. A pasta
+//! é relida quando muda (o agente instala por ela, pelo servidor) e as fontes dos pacotes entram no sistema de texto.
+use crate::appearance::{self, Appearance, CodeFont, Font, Palette, Swatch, ThemeId, ThemeMode};
+use gpui_kit::App;
+use hangar_themes::{Package, ThemeFile, builtin, package, store};
+use std::{borrow::Cow, collections::HashSet, path::{Path, PathBuf}, sync::{Arc, Mutex, RwLock, atomic::{AtomicU64, Ordering}}};
+
+#[derive(Clone)]
+pub enum Entry { Builtin(&'static ThemeFile), User(Arc<store::Installed>) }
+
+impl std::ops::Deref for Entry {
+    type Target = ThemeFile;
+    fn deref(&self) -> &ThemeFile { match self { Self::Builtin(theme) => theme, Self::User(installed) => &installed.theme } }
+}
+
+impl Entry {
+    pub fn is_user(&self) -> bool { matches!(self, Self::User(_)) }
+}
+
+static USER: RwLock<Vec<Arc<store::Installed>>> = RwLock::new(Vec::new());
+static PROBLEMS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// Sobe a cada releitura com mudança: a paleta resolvida em cache é refeita.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+static STAMP: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
+static LOADED_FONTS: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+pub fn generation() -> u64 { GENERATION.load(Ordering::Relaxed) }
+
+pub fn dir() -> Option<PathBuf> { Some(appearance::dir()?.join("themes")) }
+
+/// Temas da pasta que não abriram, para a galeria dizer por quê.
+pub fn problems() -> Vec<String> { PROBLEMS.read().unwrap_or_else(|e| e.into_inner()).clone() }
+
+/// Bloqueante. Relê a pasta quando ela mudou (ou `force`); `true` quando a lista trocou.
+pub fn rescan(force: bool) -> bool {
+    let Some(root) = dir() else { return false };
+    let stamp = std::fs::metadata(&root).and_then(|m| m.modified()).ok();
+    {
+        let mut seen = STAMP.lock().unwrap_or_else(|e| e.into_inner());
+        if !force && *seen == stamp { return false; }
+        *seen = stamp;
+    }
+    let (found, problems) = store::list(&root);
+    let found: Vec<Arc<store::Installed>> = found.into_iter().map(Arc::new).collect();
+    let mut user = USER.write().unwrap_or_else(|e| e.into_inner());
+    let same = user.len() == found.len() && user.iter().zip(&found).all(|(a, b)| a.theme == b.theme && a.dir == b.dir);
+    *user = found;
+    *PROBLEMS.write().unwrap_or_else(|e| e.into_inner()) = problems;
+    if !same { GENERATION.fetch_add(1, Ordering::Relaxed); }
+    !same || force
+}
+
+/// Fontes dos temas do usuário ainda não carregadas. Cada arquivo entra uma vez por execução.
+pub fn load_fonts(cx: &mut App) {
+    let user = USER.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut loaded = LOADED_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+    let loaded = loaded.get_or_insert_with(HashSet::new);
+    let mut fresh = Vec::new();
+    for installed in &user {
+        for file in &installed.theme.fonts.files {
+            let path = installed.font_path(file);
+            if loaded.contains(&path) { continue; }
+            match std::fs::read(&path) {
+                Ok(bytes) if package::is_font(&bytes) => { fresh.push(Cow::Owned(bytes)); loaded.insert(path); }
+                Ok(_) => eprintln!("tema {}: {} não é fonte", installed.theme.id, path.display()),
+                Err(e) => eprintln!("tema {}: {}: {e}", installed.theme.id, path.display()),
+            }
+        }
+    }
+    if !fresh.is_empty() && let Err(error) = cx.text_system().add_fonts(fresh) {
+        eprintln!("fontes dos temas não carregaram: {error}");
+    }
+}
+
+/// Embutidos na ordem da galeria e, depois, os do usuário.
+pub fn all() -> Vec<Entry> {
+    let user = USER.read().unwrap_or_else(|e| e.into_inner());
+    builtin::all().iter().map(Entry::Builtin).chain(user.iter().cloned().map(Entry::User)).collect()
+}
+
+pub fn find(id: &str) -> Option<Entry> {
+    if let Some(theme) = builtin::get(id) { return Some(Entry::Builtin(theme)); }
+    USER.read().unwrap_or_else(|e| e.into_inner()).iter().find(|t| t.theme.id == id).cloned().map(Entry::User)
+}
+
+/// O tema da Aparência: o escolhido ou, sem escolha, a paleta de antes.
+pub fn active_id(a: &Appearance) -> &'static str {
+    a.theme_id.map(|id| id.0).unwrap_or(match a.palette { Palette::Classic => builtin::CLASSIC, Palette::Neutral => builtin::NEUTRAL })
+}
+
+/// Tema apagado ou ilegível volta ao Clássico, sem perder a escolha gravada.
+pub fn active() -> Entry {
+    let a = appearance::get();
+    find(active_id(&a)).unwrap_or_else(|| Entry::Builtin(builtin::get(builtin::CLASSIC).expect("Clássico embutido")))
+}
+
+/// A Aparência com o tema aplicado: paleta, modo (tema de um modo só), destaque e tinta da paleta, fontes e os ajustes
+/// que o tema liga. O resto da escolha da pessoa fica.
+pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
+    let mut a = current;
+    match theme.id.as_str() {
+        builtin::CLASSIC => { a.theme_id = None; a.palette = Palette::Classic; }
+        builtin::NEUTRAL => { a.theme_id = None; a.palette = Palette::Neutral; }
+        id => a.theme_id = Some(ThemeId::intern(id)),
+    }
+    if let Some(dark) = theme.only_mode() { a.theme = if dark { ThemeMode::Dark } else { ThemeMode::Light }; }
+    for mode in [&mut a.dark, &mut a.light] { mode.accent = Swatch::Preset(0); mode.tint = Swatch::Preset(0); }
+    a.font = Font::System;
+    a.code_font = match theme.fonts.mono.as_deref() {
+        None | Some(crate::theme::CODE_MONO) => CodeFont::JetBrainsMono,
+        Some(family) => CodeFont::Named(appearance::FontName::intern(family)),
+    };
+    if theme.settings.is_empty() { return a; }
+    let Ok(mut value) = serde_json::to_value(a) else { return a };
+    for (key, setting) in &theme.settings { value[key] = setting.clone(); }
+    serde_json::from_value(value).unwrap_or(a)
+}
+
+/// Algum ajuste que o tema em uso controla foi mexido depois de aplicá-lo.
+pub fn customized(a: &Appearance) -> bool {
+    find(active_id(a)).is_some_and(|theme| applied(&theme, *a) != *a)
+}
+
+/// Bloqueante. Pedido de aplicar deixado pelo servidor (tool `theme` do MCP).
+pub fn take_request() -> Option<String> { store::take_apply_request(&dir()?) }
+
+/// Bloqueante. Instala o pacote ou o JSON puro; devolve o id e os avisos.
+pub fn import(path: &Path) -> Result<(String, Vec<String>), String> {
+    let root = dir().ok_or("sem pasta de configuração")?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let package = package::read(&bytes)?;
+    let id = package.theme.id.clone();
+    let report = store::install(&root, &package).map_err(|report| report.errors.join("\n"))?;
+    rescan(true);
+    Ok((id, report.warnings))
+}
+
+/// Bloqueante. Pacote `.hangar-theme` do tema, com as fontes dele (as dos embutidos já vêm no app).
+pub fn export(id: &str, target: &Path) -> Result<(), String> {
+    let package = match builtin::get(id) {
+        Some(theme) => Package { theme: theme.clone(), fonts: Vec::new() },
+        None => store::package(&dir().ok_or("sem pasta de configuração")?, id)?,
+    };
+    std::fs::write(target, package::write(&package)?).map_err(|e| e.to_string())
+}
+
+/// Bloqueante.
+pub fn remove(id: &str) -> Result<(), String> {
+    store::remove(&dir().ok_or("sem pasta de configuração")?, id)?;
+    rescan(true);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hangar_themes::settings;
+
+    #[test]
+    fn every_setting_a_theme_may_turn_on_is_read_by_the_appearance() {
+        for (key, values) in settings::CHOICES {
+            for value in *values {
+                let json = serde_json::json!({ *key: value });
+                let read: Appearance = serde_json::from_value(json.clone()).unwrap_or_else(|e| panic!("{json}: {e}"));
+                assert_eq!(serde_json::to_value(read).unwrap()[*key], json[*key], "{key}={value}");
+            }
+        }
+        for (key, min, max) in settings::NUMBERS {
+            for n in [*min, *max] {
+                let read: Appearance = serde_json::from_value(serde_json::json!({ *key: n })).unwrap();
+                assert_eq!(serde_json::to_value(read).unwrap()[*key], n, "{key}");
+            }
+        }
+        for key in settings::FLAGS {
+            let read: Appearance = serde_json::from_value(serde_json::json!({ *key: true })).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap()[*key], true, "{key}");
+        }
+    }
+
+    #[test]
+    fn applying_a_theme_sets_its_look_and_keeps_the_rest() {
+        let mut before = Appearance { text_size: 120, theme: ThemeMode::Light, ..Appearance::default() };
+        before.dark.accent = Swatch::Preset(3);
+        let fiorde = builtin::get("fiorde").unwrap();
+        let after = applied(fiorde, before);
+        assert_eq!(after.theme_id, Some(ThemeId::intern("fiorde")));
+        assert_eq!(after.theme, ThemeMode::Dark, "Fiorde só tem escuro");
+        assert_eq!((after.panels, after.navigation, after.solidity), (appearance::Panels::Floating, appearance::Navigation::BottomTabs, 55));
+        assert_eq!(after.code_font, CodeFont::Named(appearance::FontName::intern("IBM Plex Mono")));
+        assert_eq!((after.dark.accent, after.text_size), (Swatch::Preset(0), 120));
+        // O Clássico volta para a paleta de antes, sem id gravado.
+        let back = applied(builtin::get("classic").unwrap(), after);
+        assert_eq!((back.theme_id, back.palette, back.theme), (None, Palette::Classic, ThemeMode::Dark));
+    }
+
+    #[test]
+    fn a_changed_theme_setting_marks_the_theme_as_customized() {
+        let noite = applied(builtin::get("noite").unwrap(), Appearance::default());
+        assert_eq!(active_id(&noite), "noite");
+        assert!(!customized(&noite));
+        assert!(!customized(&Appearance { text_size: 130, ..noite }), "ajuste fora do tema não conta");
+        assert!(customized(&Appearance { panels: appearance::Panels::Floating, ..noite }));
+        let mut accent = noite;
+        accent.dark.accent = Swatch::Preset(2);
+        assert!(customized(&accent));
+    }
+}

@@ -1,0 +1,151 @@
+//! Galeria de temas da Aparência: aplicar com um clique, importar (arquivo ou arrastar), exportar e excluir os do
+//! usuário. O tema também chega pelo agente (tool `theme` do MCP), pela pasta que o laço da Aparência relê.
+use super::*;
+use crate::themes;
+
+impl Hangar {
+    /// Aplica o tema pelo id (galeria ou pedido do agente). Tema que não existe vira aviso.
+    pub(in crate::app) fn apply_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(theme) = themes::find(id) else {
+            return window.push_notification(Notification::warning(tr("themes_missing").replace("{id}", id)), cx);
+        };
+        let next = themes::applied(&theme, appearance::get());
+        self.apply_appearance(next, true, cx);
+        self.sync_sliders(window, cx);
+        // O tema pode ligar o fundo Desktop (Vidro): a imagem do papel de parede é lida agora.
+        self.refresh_backdrop(window, cx);
+    }
+
+    /// Instala o pacote ou o JSON puro e já aplica. A validação recusa o tema com erro e diz o que corrigir.
+    pub(in crate::app) fn import_theme_from(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { themes::import(&path) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok((id, warnings)) => {
+                    themes::load_fonts(cx);
+                    this.apply_theme(&id, window, cx);
+                    let name = themes::find(&id).map_or(id, |theme| theme.name.clone());
+                    let mut text = tr("themes_imported").replace("{name}", &name);
+                    for warning in warnings { text.push('\n'); text.push_str(&warning); }
+                    window.push_notification(Notification::success(text), cx);
+                }
+                Err(reason) => window.push_notification(Notification::error(tr("themes_import_failed").replace("{reason}", &reason)), cx),
+            });
+        }).detach();
+    }
+
+    fn pick_theme_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.swap_remove(0),
+                Ok(Ok(_)) => return,
+                _ => { let _ = this.update_in(cx, |_, window, cx| window.push_notification(Notification::error(tr("picker_failed")), cx)); return; }
+            };
+            let _ = this.update_in(cx, |this, window, cx| this.import_theme_from(path, window, cx));
+        }).detach();
+    }
+
+    fn export_theme(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_new_path(&crate::app::downloads_folder(), Some(&format!("{id}.{}", hangar_themes::package::EXTENSION)));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) => return,
+                _ => { let _ = this.update_in(cx, |_, window, cx| window.push_notification(Notification::error(tr("save_dialog_failed")), cx)); return; }
+            };
+            let target = path.clone();
+            let result = cx.background_executor().spawn(async move { themes::export(id, &target) }).await;
+            let _ = this.update_in(cx, |_, window, cx| match result {
+                Ok(()) => window.push_notification(Notification::success(tr("themes_exported").replace("{path}", &path.display().to_string())), cx),
+                Err(reason) => window.push_notification(Notification::error(tr("themes_export_failed").replace("{reason}", &reason)), cx),
+            });
+        }).detach();
+    }
+
+    fn delete_theme(&mut self, id: &'static str, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        chrome::confirm_alert(window, cx, tr("themes_delete_title").replace("{name}", &name), tr("themes_delete_desc"), tr("themes_delete"),
+            ButtonVariant::Danger, move |window, cx| {
+                let name = name.clone();
+                let _ = weak.update(cx, |this, cx| {
+                    // Quem usa o tema excluído volta ao Clássico antes de a pasta sumir.
+                    if themes::active_id(&appearance::get()) == id { this.apply_theme(hangar_themes::builtin::CLASSIC, window, cx); }
+                    match themes::remove(id) {
+                        Ok(()) => window.push_notification(Notification::success(tr("themes_deleted").replace("{name}", &name)), cx),
+                        Err(reason) => window.push_notification(Notification::error(reason), cx),
+                    }
+                    cx.notify();
+                });
+                true
+            });
+    }
+
+    /// Cartão de um tema: miniatura nas cores dele, o nome na fonte dele e a marca de escolhido ou personalizado.
+    fn theme_card(&self, entry: &themes::Entry, active: bool, custom: bool, live: bool, cx: &mut Context<Self>) -> AnyElement {
+        let s = theme::theme_swatch(entry);
+        let art = theme::theme_art(&s, if live { 52. } else { 66. });
+        let id = intern_id(&entry.id);
+        let family: SharedString = entry.fonts.ui.clone().unwrap_or_else(|| theme::ui_font().to_owned()).into();
+        let mark = if active && custom {
+            Some(div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::accent_dim()).text_size(px(10.5)).text_color(theme::accent_text())
+                .child(tr("themes_custom")).into_any_element())
+        } else if active {
+            Some(chrome::small_icon(IconName::Check, 14., theme::accent_text()).into_any_element())
+        } else if entry.is_user() {
+            Some(div().flex_shrink_0().text_size(px(10.5)).text_color(theme::faint()).child(tr("themes_user")).into_any_element())
+        } else { None };
+        div().id(SharedString::from(format!("theme-card-{id}"))).w(px(if live { 104. } else { 150. })).p(px(6.)).flex().flex_col().gap(px(6.))
+            .rounded(px(12.)).border_2().border_color(if active { theme::accent() } else { transparent_black() })
+            .when(!active, |el| el.hover(|style| style.bg(theme::hover())))
+            .cursor_pointer()
+            .when(!entry.description.is_empty(), |el| { let tip = entry.description.clone(); el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)) })
+            .when(active && custom, |el| el.tooltip(|window, cx| Tooltip::new(tr("themes_custom_hint")).build(window, cx)))
+            .child(art)
+            .child(div().flex().items_center().gap(px(6.)).px(px(2.))
+                .child(div().flex_1().min_w_0().truncate().font_family(family).text_size(px(13.)).font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text()).child(entry.name.clone()))
+                .children(mark))
+            .on_click(cx.listener(move |this, _, window, cx| this.apply_theme(id, window, cx)))
+            .into_any_element()
+    }
+
+    /// Corpo da seção Temas: a galeria, as ações e a área que aceita o arquivo arrastado.
+    pub(super) fn themes_body(&self, a: &Appearance, inset: Pixels, live: bool, cx: &mut Context<Self>) -> Div {
+        let active = themes::active_id(a);
+        let custom = themes::customized(a);
+        let entries = themes::all();
+        let current = themes::find(active);
+        let cards = div().px(inset).flex().flex_wrap().gap(px(if live { 6. } else { 10. }))
+            .children(entries.iter().map(|entry| self.theme_card(entry, entry.id == active, custom, live, cx)));
+        let cards = if live { cards } else { popup::anchor(cards, crate::tour::anchors::THEMES_GALLERY) };
+        let problems = themes::problems();
+        let button = |id: &'static str, key: &'static str, icon: IconName| Button::new(id).outline().small().icon(icon).label(tr(key));
+        let actions = div().px(inset).flex().flex_wrap().items_center().gap_2()
+            .child(button("theme-import", "themes_import", IconName::Upload)
+                .on_click(cx.listener(|this, _, window, cx| this.pick_theme_file(window, cx))))
+            .when_some(current.clone(), |el, entry| {
+                let id = intern_id(&entry.id);
+                el.child(button("theme-export", "themes_export", IconName::Download).tooltip(entry.name.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| this.export_theme(id, window, cx))))
+                    .when(entry.is_user(), |el| {
+                        let name = entry.name.clone();
+                        el.child(button("theme-delete", "themes_delete", IconName::Trash)
+                            .on_click(cx.listener(move |this, _, window, cx| this.delete_theme(id, name.clone(), window, cx))))
+                    })
+            })
+            .child(div().flex_1().min_w(px(160.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("themes_drop_hint")));
+        div().pb(px(14.)).flex().flex_col().gap(px(12.))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                if let Some(path) = paths.paths().first() { this.import_theme_from(path.clone(), window, cx); }
+            }))
+            .child(cards)
+            .child(actions)
+            .when(!problems.is_empty(), |el| el.child(div().px(inset).text_size(px(12.)).text_color(theme::warning_text()).whitespace_normal()
+                .child(tr("themes_broken").replace("{list}", &problems.join("; ")))))
+    }
+}
+
+/// O id do tema como `&'static`, para os cliques guardarem sem clonar a cada quadro.
+fn intern_id(id: &str) -> &'static str { appearance::ThemeId::intern(id).0 }

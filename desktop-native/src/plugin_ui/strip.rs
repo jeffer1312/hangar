@@ -219,7 +219,7 @@ fn render_lead(lead: &LeadSpec, buttons: &ButtonIndex<'_>, view: &View<'_>, id_p
         .h(px(24.)).px(px(8.)).rounded(px(6.)).border_1()
         .text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD)
         .when(lead.mono, |d| d.font_family(theme::CODE_MONO))
-        .when(!lead.mono, |d| d.font_family(theme::SANS))
+        .when(!lead.mono, |d| d.font_family(theme::ui_font()))
         .when(expanded, |d| d.bg(theme::accent_dim()).border_color(theme::accent().alpha(0.45)).text_color(theme::accent_text()))
         .when(!expanded, |d| d.bg(theme::raised()).border_color(theme::border()).text_color(theme::text()))
         .child(chevron)

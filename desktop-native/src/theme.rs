@@ -1,6 +1,7 @@
 use gpui_kit::{component::{Theme, ThemeMode as KitMode}, *};
 use std::sync::{OnceLock, RwLock, atomic::{AtomicBool, Ordering}};
-use crate::appearance::{self, Background as Backdrop, BackgroundScope, DesktopText, Palette, Panels, Reading, SurfaceMaterial, Swatch, ThemeMode, Wallpaper};
+use crate::appearance::{self, Background as Backdrop, BackgroundScope, DesktopText, Panels, Reading, SurfaceMaterial, Swatch, ThemeMode, Wallpaper};
+use hangar_themes::ThemeFile;
 
 // Cores dos mocks aprovados (Task 12): o padrão é "Colados", opaco; "Caixa solta", ou colados sobre imagem ou área de
 // trabalho "em tudo", deixa passar o que está atrás nas medidas de Transparência e Solidez. O nome de cada função diz o
@@ -22,6 +23,12 @@ pub fn original_code_typography(cx: &App) -> (SharedString, Pixels) {
     }).clone()
 }
 
+/// Raios do kit antes de o tema mexer: voltar ao Clássico devolve os de sempre.
+fn original_radii(theme: &Theme) -> (Pixels, Pixels) {
+    static ORIGINAL: OnceLock<(Pixels, Pixels)> = OnceLock::new();
+    *ORIGINAL.get_or_init(|| (theme.radius, theme.radius_lg))
+}
+
 /// Um conjunto completo de cores: as quatro fixas (Clássico/Neutro × escuro/claro) e a do desktop.
 /// `float_*` são as superfícies da caixa solta, que ficam sobre o fundo transparente.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,21 +39,23 @@ pub struct Colors {
     text: u32, muted: u32, faint: u32, line: u32, line_strong: u32, accent: u32, on_accent: u32,
 }
 
-/// Clássico escuro: as cores aprovadas na R1.
+#[cfg(test)]
+/// Clássico escuro: as cores aprovadas na R1. Hoje moram em `classic.json`; ficam aqui para o teste de igualdade.
 const CLASSIC_DARK: Colors = Colors { dark: true,
     bg: 0x121013, chrome: 0x18151a, boxed: 0x1f1b20, inset: 0x0e0c0f, hover: 0x262127, bubble: 0x2a272c, selected: 0x2c262d, elevated: 0x2c262d, raised: 0x262127,
     float_bg: 0x0d0c12, float_chrome: 0x1a181d, float_boxed: 0x26242c, float_bubble: 0x343038,
     text: 0xe6e0e2, muted: 0xa39a9e, faint: 0x8a8186, line: 0xfff8f4, line_strong: 0xfff8f4, accent: 0x7c87e8, on_accent: 0xfdf8f9 };
-/// Clássico claro: papel quente do `[data-theme="light"]` do web.
+#[cfg(test)]
 const CLASSIC_LIGHT: Colors = Colors { dark: false,
     bg: 0xfffdfa, chrome: 0xf6f3ee, boxed: 0xfffefc, inset: 0xf0ebe3, hover: 0xebe5dc, bubble: 0xebe7e1, selected: 0xe6e0d6, elevated: 0xfffefc, raised: 0xf0ebe3,
     float_bg: 0xf8f6f2, float_chrome: 0xfffdfa, float_boxed: 0xfffefc, float_bubble: 0xe8e5e0,
     text: 0x221d1b, muted: 0x5f564f, faint: 0x6f6660, line: 0x322823, line_strong: 0x322823, accent: 0x5b6ad0, on_accent: 0xfffdfa };
-/// Neutro: cinzas sem matiz e destaque azul, do `[data-palette="neutro"]` do web.
+#[cfg(test)]
 const NEUTRAL_DARK: Colors = Colors { dark: true,
     bg: 0x171717, chrome: 0x1c1c1c, boxed: 0x222222, inset: 0x121212, hover: 0x272727, bubble: 0x262626, selected: 0x2a2a2a, elevated: 0x2a2a2a, raised: 0x242424,
     float_bg: 0x171717, float_chrome: 0x1c1c1c, float_boxed: 0x262626, float_bubble: 0x303030,
     text: 0xebebeb, muted: 0xa0a0a0, faint: 0x8a8a8a, line: 0xebebeb, line_strong: 0xebebeb, accent: 0x459bf7, on_accent: 0xffffff };
+#[cfg(test)]
 const NEUTRAL_LIGHT: Colors = Colors { dark: false,
     bg: 0xffffff, chrome: 0xf7f7f7, boxed: 0xffffff, inset: 0xf2f2f2, hover: 0xececec, bubble: 0xececec, selected: 0xe8e8e8, elevated: 0xffffff, raised: 0xefefef,
     float_bg: 0xf7f7f7, float_chrome: 0xffffff, float_boxed: 0xffffff, float_bubble: 0xe8e8e8,
@@ -76,12 +85,120 @@ pub fn set_desktop(colors: Option<Colors>) { *DESKTOP.write().unwrap_or_else(|e|
 
 fn desktop() -> Option<Colors> { *DESKTOP.read().unwrap_or_else(|e| e.into_inner()) }
 
-fn fixed(palette: Palette, dark: bool) -> Colors {
-    match (palette, dark) {
-        (Palette::Classic, true) => CLASSIC_DARK, (Palette::Classic, false) => CLASSIC_LIGHT,
-        (Palette::Neutral, true) => NEUTRAL_DARK, (Palette::Neutral, false) => NEUTRAL_LIGHT,
+/// Cor de estado do tema: ícone e ponto, texto sobre a pílula e o fundo da pílula (`0xrrggbbaa`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Semantic { color: u32, text: Option<u32>, fill: Option<u32> }
+
+/// O tema ativo resolvido para um modo e um destaque. Os campos opcionais vêm do arquivo do tema; ausentes (e sempre no
+/// Clássico e no Neutro, `legacy`), as funções abaixo calculam como antes dos temas.
+#[derive(Clone, Debug)]
+struct Look {
+    colors: Colors,
+    legacy: bool,
+    neutral: bool,
+    border: Option<u32>, border_strong: Option<u32>,
+    accent_soft: Option<u32>, accent_text: Option<u32>, link: Option<u32>,
+    code_background: Option<u32>, code_text: Option<u32>,
+    /// Sucesso, aviso, perigo e informação.
+    semantic: [Option<Semantic>; 4],
+    syntax: Vec<(&'static str, u32)>,
+    panel_radius: f32, control_radius: Option<f32>, pill: bool,
+    ui_font: &'static str, reading_font: Option<&'static str>,
+}
+
+/// Destaque da amostra escolhida em Aparência › Cor; `None` é o do tema.
+fn chosen_accent(a: &appearance::Appearance, dark: bool) -> Option<u32> {
+    match a.colors(dark).accent {
+        Swatch::Preset(0) => None,
+        Swatch::Preset(n) => (if dark { &ACCENTS[..] } else { &ACCENTS_LIGHT[..] }).get(n).copied(),
+        Swatch::Custom(hex) => Some(hex.0),
     }
 }
+
+fn intern(name: &str) -> &'static str { appearance::FontName::intern(name).0 }
+
+/// Monta o `Look`. `plain` (Desktop pintando) deixa só fontes e raios: as cores do tema foram medidas contra o fundo
+/// dele, não contra o do papel de parede.
+fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option<u32>, plain: bool) -> Look {
+    use hangar_themes::color::{on_accent as readable_on, over};
+    let (palette, palette_dark) = match (theme.palette(dark), theme.palette(!dark)) {
+        (Some(p), _) => (p, dark),
+        (None, Some(p)) => (p, !dark),
+        (None, None) => unreachable!("tema validado tem paleta"),
+    };
+    let base_accent = palette.accent.resolve(0) >> 8;
+    let system = system.filter(|_| theme.accent_source == hangar_themes::AccentSource::System);
+    let accent = swatch.or(system).unwrap_or(base_accent);
+    let bg = palette.background.resolve(accent) >> 8;
+    let solid = |c: &hangar_themes::Color| over(c.resolve(accent), bg);
+    let rgb_of = |c: &hangar_themes::Color| c.resolve(accent) >> 8;
+    let raw = |c: &hangar_themes::Color| c.resolve(accent);
+    // Token fixo foi medido com o destaque da paleta; com outra amostra, só o que acompanha o destaque continua valendo.
+    let follows = |c: &&hangar_themes::Color| c.uses_accent() || accent == base_accent;
+    let legacy = matches!(theme.id.as_str(), hangar_themes::builtin::CLASSIC | hangar_themes::builtin::NEUTRAL);
+    let (chrome, boxed, bubble) = (solid(&palette.sidebar), solid(&palette.surface), solid(&palette.user_bubble));
+    let line = palette.line.as_ref().map_or(rgb_of(&palette.text), rgb_of);
+    let on_accent = match &palette.on_accent {
+        Some(on) if accent == base_accent => solid(on),
+        // O Clássico e o Neutro de sempre: o texto da paleta, escuro só sobre destaque claro.
+        on if legacy => if luminance(accent) > 0.45 { 0x1a1718 } else { on.as_ref().map_or(0xffffff, solid) },
+        _ => readable_on(accent),
+    };
+    let colors = Colors { dark: palette_dark, bg, chrome, boxed, inset: solid(&palette.inset), hover: solid(&palette.hover), bubble,
+        selected: solid(&palette.selected), elevated: solid(&palette.popover), raised: solid(&palette.raised),
+        float_bg: palette.floating_background.as_ref().map_or(bg, solid),
+        float_chrome: palette.floating_sidebar.as_ref().map_or(chrome, solid),
+        float_boxed: palette.floating_surface.as_ref().map_or(boxed, solid),
+        float_bubble: palette.floating_bubble.as_ref().map_or(bubble, solid),
+        text: solid(&palette.text), muted: solid(&palette.text_muted), faint: solid(&palette.text_faint),
+        line, line_strong: palette.line_strong.as_ref().map_or(line, rgb_of), accent, on_accent };
+    let fonts = &theme.fonts;
+    let mut look = Look { colors, legacy, neutral: theme.id == hangar_themes::builtin::NEUTRAL,
+        border: None, border_strong: None, accent_soft: None, accent_text: None, link: None, code_background: None, code_text: None,
+        semantic: [None; 4], syntax: Vec::new(),
+        panel_radius: theme.radii.panel.unwrap_or(24.), control_radius: theme.radii.control, pill: theme.radii.pill,
+        ui_font: fonts.ui.as_deref().map_or(SANS, intern), reading_font: fonts.reading.as_deref().map(intern) };
+    if plain { return look; }
+    look.border = palette.border.as_ref().map(raw);
+    look.border_strong = palette.border_strong.as_ref().map(raw);
+    look.accent_soft = palette.accent_soft.as_ref().filter(follows).map(raw);
+    look.accent_text = palette.accent_text.as_ref().filter(follows).map(solid);
+    look.link = palette.link.as_ref().filter(follows).map(solid);
+    look.code_background = palette.code_background.as_ref().map(raw);
+    look.code_text = palette.code_text.as_ref().filter(follows).map(solid);
+    look.semantic = [&palette.success, &palette.warning, &palette.danger, &palette.info].map(|s| s.as_ref().map(|s| Semantic {
+        color: solid(&s.color), text: s.text.as_ref().map(solid), fill: s.background.as_ref().map(raw) }));
+    if let Some(syntax) = &palette.syntax {
+        look.syntax = syntax.entries().into_iter().filter_map(|(family, c)| Some((family, solid(c?)))).collect();
+    }
+    look
+}
+
+type LookKey = (u64, &'static str, bool, Option<u32>, Option<u32>, bool);
+
+/// O tema ativo resolvido; refeito só quando muda tema, pasta de temas, modo, destaque ou Desktop.
+fn look() -> std::sync::Arc<Look> {
+    let a = appearance::get();
+    let dark = is_dark();
+    look_for(&a, dark, chosen_accent(&a, dark), desktop_active().is_some())
+}
+
+fn look_for(a: &appearance::Appearance, dark: bool, swatch: Option<u32>, plain: bool) -> std::sync::Arc<Look> {
+    static CACHE: RwLock<Vec<(LookKey, std::sync::Arc<Look>)>> = RwLock::new(Vec::new());
+    let id = crate::themes::active_id(a);
+    let key: LookKey = (crate::themes::generation(), id, dark, swatch, crate::system_accent::get(), plain);
+    if let Some((_, hit)) = CACHE.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) { return hit.clone(); }
+    let theme = crate::themes::active();
+    let built = std::sync::Arc::new(build_look(&theme, dark, swatch, key.4, plain));
+    let mut cache = CACHE.write().unwrap_or_else(|e| e.into_inner());
+    // Poucas combinações vivas (modo, amostra, Desktop); a lista curta não cresce com o uso.
+    if cache.len() >= 8 { cache.remove(0); }
+    cache.push((key, built.clone()));
+    built
+}
+
+/// As cores do tema ativo num modo, com o destaque dele (amostras e miniaturas).
+fn theme_colors(dark: bool) -> Colors { look_for(&appearance::get(), dark, None, false).colors }
 
 /// Desktop sem paleta (fora do ar, outro servidor, sem rice) desenha como Automático.
 fn desktop_active() -> Option<Colors> {
@@ -89,7 +206,7 @@ fn desktop_active() -> Option<Colors> {
     if a.theme != ThemeMode::Desktop { return None; }
     let mut colors = desktop()?;
     if a.desktop_text == DesktopText::App {
-        let app = fixed(a.palette, colors.dark);
+        let app = theme_colors(colors.dark);
         (colors.text, colors.muted, colors.faint) = (app.text, app.muted, app.faint);
     }
     Some(colors)
@@ -106,6 +223,8 @@ pub fn is_dark() -> bool {
 
 /// Superfície, seleção, hover e divisória exclusivos da barra de conversas.
 pub fn conversation_sidebar() -> (Hsla, Hsla, Hsla, Hsla) {
+    // Os cinzas fixos são do Clássico e do Neutro; um tema pronto pinta a barra com as próprias superfícies.
+    if !look().legacy { return (chrome(), selected_row(), hover(), border()); }
     let dark = is_dark();
     let colors = if dark { [0x181818, 0x2f2f2f, 0x313131, 0x242424] }
         else { [0xf7f7f7, 0xe3e3e3, 0xeaeaea, 0xd9d9d9] };
@@ -121,6 +240,15 @@ pub fn conversation_sidebar() -> (Hsla, Hsla, Hsla, Hsla) {
 pub fn conversation_status(state: &str) -> Hsla {
     let dark = is_dark();
     if state == "idle" { return faint(); }
+    if !look().legacy {
+        return match state {
+            "input" => info(),
+            "failed" | "problem" | "dead" => danger_text(),
+            "queued" | "uncertain" => warning_text(),
+            "limited" => limited(),
+            _ => muted(),
+        };
+    }
     rgb(match state {
         "input" => if dark { 0x70b0ff } else { 0x155eae },
         "failed" | "problem" | "dead" => if dark { 0xff8585 } else { 0xb42323 },
@@ -133,13 +261,61 @@ pub fn conversation_status(state: &str) -> Hsla {
 /// O Desktop está pintando agora com a paleta do papel de parede (não caiu no Automático).
 pub fn desktop_painting() -> bool { desktop_active().is_some() }
 
-fn colors() -> Colors { desktop_active().unwrap_or_else(|| fixed(appearance::get().palette, is_dark())) }
+fn colors() -> Colors { desktop_active().unwrap_or_else(|| look().colors) }
 
 /// Cores das miniaturas da página de Aparência: (barra lateral, conversa, linhas de texto).
-pub fn thumbnail(palette: Palette, dark: bool) -> (Hsla, Hsla, Hsla) {
-    let c = fixed(palette, dark);
+pub fn thumbnail(dark: bool) -> (Hsla, Hsla, Hsla) {
+    let c = theme_colors(dark);
     (rgb(c.chrome).into(), rgb(c.bg).into(), hex(c.faint, 0.55))
 }
+
+/// Miniatura de um tema da galeria: fundo, barra, bolha, texto, apagado, destaque, texto sobre ele e o raio dos controles.
+pub struct ThemeSwatch { pub background: Hsla, pub sidebar: Hsla, pub bubble: Hsla, pub text: Hsla, pub faint: Hsla,
+    pub accent: Hsla, pub on_accent: Hsla, pub radius: f32 }
+
+pub fn theme_swatch(theme: &ThemeFile) -> ThemeSwatch {
+    let dark = theme.only_mode().unwrap_or_else(is_dark);
+    let look = build_look(theme, dark, None, crate::system_accent::get(), false);
+    let c = look.colors;
+    ThemeSwatch { background: rgb(c.bg).into(), sidebar: rgb(c.chrome).into(), bubble: rgb(c.bubble).into(), text: rgb(c.text).into(),
+        faint: hex(c.faint, 0.55), accent: rgb(c.accent).into(), on_accent: rgb(c.on_accent).into(),
+        radius: look.control_radius.unwrap_or(8.) }
+}
+
+/// Miniatura de um tema nas cores dele: barra lateral, bolha, linhas de texto e o botão de destaque. A galeria da
+/// Aparência e a novidade dos temas desenham a mesma peça.
+pub fn theme_art(s: &ThemeSwatch, height: f32) -> Div {
+    let bars = |color: Hsla, widths: &[f32]| div().flex().flex_col().gap(px(5.))
+        .children(widths.iter().map(|w| div().h(px(4.)).w(relative(*w)).rounded(px(2.)).bg(color)));
+    let corner = px(s.radius.min(6.));
+    div().h(px(height)).w_full().rounded(px(8.)).overflow_hidden().bg(s.background).flex()
+        .border_1().border_color(border())
+        .child(div().w(relative(0.24)).h_full().bg(s.sidebar).p(px(5.)).child(bars(s.faint, &[0.8, 0.6])))
+        .child(div().flex_1().min_w_0().p(px(6.)).flex().flex_col().gap(px(5.))
+            .child(div().flex().justify_end().child(div().w(relative(0.45)).h(px(9.)).rounded(corner).bg(s.bubble)))
+            .child(bars(s.text.alpha(0.75), &[0.85]))
+            .child(bars(s.faint, &[0.6]))
+            .child(div().flex().justify_end().child(div().px(px(6.)).h(px(13.)).rounded(corner).bg(s.accent).flex().items_center()
+                .text_size(px(8.5)).font_weight(FontWeight::SEMIBOLD).text_color(s.on_accent).child("Aa"))))
+}
+
+/// Fonte da interface: a do tema, ou a Geist embutida.
+pub fn ui_font() -> &'static str { look().ui_font }
+
+/// Fonte do texto das respostas: a escolhida em Aparência › Fonte; com "Sistema", a de leitura do tema (a serifa do
+/// Claude), ou a da interface.
+pub fn answer_font() -> &'static str {
+    match appearance::get().font {
+        appearance::Font::System => { let look = look(); look.reading_font.unwrap_or(look.ui_font) }
+        other => other.family(),
+    }
+}
+
+/// Raio dos controles (botão, campo, cartão) que o tema define; sem ele, o de cada peça.
+pub fn control_radius() -> Option<f32> { look().control_radius }
+
+/// Canto das abas e das faixas de abas: pílula quando o tema pede (Claude e Fiorde), senão o de cada peça.
+pub fn tab_radius(normal: f32, height: f32) -> f32 { if look().pill { height / 2. } else { normal } }
 
 /// Miniatura do Desktop: a paleta real quando já chegou; sem ela, um violeta de papel de parede genérico.
 pub fn desktop_thumbnail() -> (Hsla, Hsla, Hsla) {
@@ -330,9 +506,10 @@ pub enum Alert { Danger, Warning, Info }
 
 /// Fundo, borda e texto de um aviso no meio da página: a cor do estado em véu, com o texto clareado para ler.
 pub fn alert_surface(kind: Alert) -> (Hsla, Hsla, Hsla) {
-    let (base, ink) = match kind { Alert::Danger => (danger(), danger_text()), Alert::Warning => (warning(), warning_text()), Alert::Info => (accent(), accent_text()) };
+    let (state, ink) = match kind { Alert::Danger => (State::Danger, danger_text()), Alert::Warning => (State::Warning, warning_text()), Alert::Info => (State::Info, state_text(State::Info, 0.)) };
+    let base: Hsla = rgb(state_color(state)).into();
     let (fill, line) = if colors().dark { (0.14, 0.30) } else { (0.08, 0.25) };
-    (base.alpha(fill), base.alpha(line), ink)
+    (state_fill(state, fill), base.alpha(line), ink)
 }
 /// Fundo liso atrás da página HTML da conversa quando imagem ou desktop aparecem atrás: opaco, como a tela cheia.
 pub fn page_backdrop() -> Hsla { rgb(colors().inset).into() }
@@ -353,32 +530,37 @@ pub fn faint() -> Hsla { reading(colors().faint, 0.55) }
 
 /// Destaque do modo atual já resolvido, em hexadecimal.
 fn accent_hex() -> u32 {
-    let c = colors();
-    if desktop_painting() { return c.accent; }
-    let dark = c.dark;
-    match appearance::get().colors(dark).accent {
-        Swatch::Preset(0) => c.accent,
-        Swatch::Preset(n) => (if dark { &ACCENTS[..] } else { &ACCENTS_LIGHT[..] }).get(n).copied().unwrap_or(c.accent),
-        Swatch::Custom(hex) => hex.0,
-    }
+    if let Some(c) = desktop_active() { return c.accent; }
+    look().colors.accent
 }
 pub fn accent() -> Hsla { rgb(accent_hex()).into() }
-pub fn accent_dim() -> Hsla { accent().alpha(if colors().dark { 0.16 } else { 0.12 }) }
+pub fn accent_dim() -> Hsla {
+    match look().accent_soft { Some(soft) => rgba(soft).into(), None => accent().alpha(if colors().dark { 0.16 } else { 0.12 }) }
+}
 pub fn accent_press() -> Hsla { let a = accent(); hsla(a.h, a.s, (a.l - 0.06).max(0.), 1.) }
 pub fn accent_focus() -> Hsla { accent().alpha(0.45) }
 /// Texto sobre fundo de destaque suave: claro no escuro (`#c5cbf7` com o índigo), escuro no claro.
 pub fn accent_text() -> Hsla {
+    if let Some(text) = look().accent_text { return rgb(text).into(); }
     let a = accent();
     hsla(a.h, a.s.min(0.8), if colors().dark { 0.87 } else { 0.34 }, 1.)
 }
-/// Canto dos painéis soltos (barra, contexto, abas), o `--radius-xl` do web.
-pub const PANEL_RADIUS: f32 = 24.;
+/// Link nas respostas e nos documentos.
+pub fn link() -> Hsla { look().link.map_or_else(accent_text, |link| rgb(link).into()) }
+/// Código na linha (`assim`): texto e fundo.
+pub fn inline_code() -> (Hsla, Hsla) {
+    let look = look();
+    (look.code_text.map_or_else(accent_text, |c| rgb(c).into()), look.code_background.map_or_else(accent_dim, |c| rgba(c).into()))
+}
+/// Canto dos painéis soltos (barra, contexto, abas), o `--radius-xl` do web; o tema pode trocar.
+pub fn panel_radius() -> f32 { look().panel_radius }
 /// `--elev-3` do web: a sombra da caixa solta e o brilho de 1 px na borda de cima, que é o que faz o painel ler como
 /// vidro e não como recorte. Colado não tem nenhum dos dois, a borda separa.
 pub fn panel_shadow() -> Vec<BoxShadow> {
     let mut shadow = card_shadow();
     if shadow.is_empty() { return shadow; }
-    let rim = match (colors().dark, appearance::get().palette) { (false, _) => 0.95, (true, Palette::Neutral) => 0.18, (true, _) => 0.30 };
+    let look = look();
+    let rim = match (colors().dark, look.legacy && !look.neutral) { (false, _) => 0.95, (true, true) => 0.30, (true, false) => 0.18 };
     shadow.push(BoxShadow { color: hsla(0., 0., 1., rim), offset: point(px(0.), px(1.)), blur_radius: px(1.), spread_radius: px(0.), inset: true });
     shadow
 }
@@ -450,31 +632,68 @@ pub fn trim_group_prefix<'a>(name: &'a str, code: Option<&str>) -> &'a str {
     if !rest.starts_with(sep) { return name; }
     match rest.trim_start_matches(sep) { "" => name, trimmed => trimmed }
 }
-pub fn border() -> Hsla { hex(colors().line, if floating() { 0.09 } else { 0.08 }) }
-pub fn border_strong() -> Hsla { hex(colors().line_strong, if floating() { 0.16 } else { 0.14 }) }
+pub fn border() -> Hsla {
+    match look().border { Some(line) => rgba(line).into(), None => hex(colors().line, if floating() { 0.09 } else { 0.08 }) }
+}
+pub fn border_strong() -> Hsla {
+    match look().border_strong { Some(line) => rgba(line).into(), None => hex(colors().line_strong, if floating() { 0.16 } else { 0.14 }) }
+}
 pub fn glass_border() -> Hsla { border_strong() }
 // Estados: no claro os tons descem para o texto ler sobre papel.
-pub fn success() -> Hsla { rgb(if colors().dark { 0x34c759 } else { 0x1d8a3e }).into() }
-pub fn warning() -> Hsla { rgb(if colors().dark { 0xff9f0a } else { 0xb25e00 }).into() }
-pub fn danger() -> Hsla { rgb(if colors().dark { 0xff453a } else { 0xd12c21 }).into() }
-/// Texto sobre fundo tingido da mesma cor (marca, linha de estado, nome em destaque): clareado no escuro, o `--success-text` do web.
-pub fn success_text() -> Hsla { if colors().dark { rgb(mix(0x34c759, 0xffffff, 0.45)).into() } else { success() } }
-pub fn danger_text() -> Hsla { if colors().dark { rgb(mix(0xff453a, 0xffffff, 0.4)).into() } else { danger() } }
-pub fn warning_text() -> Hsla { if colors().dark { rgb(mix(0xff9f0a, 0xffffff, 0.4)).into() } else { warning() } }
+#[derive(Clone, Copy)]
+enum State { Success, Warning, Danger, Info }
+
+/// Cor do estado: a do tema ou a de sempre (no claro os tons descem para o texto ler sobre papel).
+fn state_color(state: State) -> u32 {
+    if let Some(s) = look().semantic[state as usize] { return s.color; }
+    let dark = colors().dark;
+    match state {
+        State::Success => if dark { 0x34c759 } else { 0x1d8a3e },
+        State::Warning => if dark { 0xff9f0a } else { 0xb25e00 },
+        State::Danger => if dark { 0xff453a } else { 0xd12c21 },
+        State::Info => accent_hex(),
+    }
+}
+/// Texto sobre fundo tingido da mesma cor (marca, linha de estado, nome em destaque): o do tema; sem ele, clareado no
+/// escuro, o `--success-text` do web.
+fn state_text(state: State, lift: f32) -> Hsla {
+    match look().semantic[state as usize] {
+        Some(s) => rgb(s.text.unwrap_or(s.color)).into(),
+        None if colors().dark && !matches!(state, State::Info) => rgb(mix(state_color(state), 0xffffff, lift)).into(),
+        None if matches!(state, State::Info) => accent_text(),
+        None => rgb(state_color(state)).into(),
+    }
+}
+/// Fundo da pílula do estado: o do tema ou a cor com alfa baixo.
+fn state_fill(state: State, alpha: f32) -> Hsla {
+    match look().semantic[state as usize].and_then(|s| s.fill) { Some(fill) => rgba(fill).into(), None => hex(state_color(state), alpha) }
+}
+pub fn success() -> Hsla { rgb(state_color(State::Success)).into() }
+pub fn warning() -> Hsla { rgb(state_color(State::Warning)).into() }
+pub fn danger() -> Hsla { rgb(state_color(State::Danger)).into() }
+/// Informação: o azul do tema; sem ele, o destaque.
+pub fn info() -> Hsla { rgb(state_color(State::Info)).into() }
+pub fn success_text() -> Hsla { state_text(State::Success, 0.45) }
+pub fn danger_text() -> Hsla { state_text(State::Danger, 0.4) }
+pub fn warning_text() -> Hsla { state_text(State::Warning, 0.4) }
 /// Texto (e ponto de seleção) sobre um botão de cor cheia e escura, como o Enviar âmbar e o Salvar índigo.
 pub fn on_press() -> Hsla { hsla(0., 0., 1., 1.) }
 /// Fundo do botão âmbar (Responder, Enviar) com texto branco: o âmbar escurecido em 25%.
-pub fn warning_press() -> Hsla { rgb(mix(if colors().dark { 0xff9f0a } else { 0xb25e00 }, 0x000000, 0.25)).into() }
+pub fn warning_press() -> Hsla { rgb(mix(state_color(State::Warning), 0x000000, 0.25)).into() }
 /// Moldura do pedido que espera a pessoa (pergunta do agente, seletor do terminal).
 pub fn ask_highlight() -> Hsla {
     match appearance::get().ask_highlight { appearance::AskHighlight::Accent => accent(), appearance::AskHighlight::Amber => warning() }
 }
 /// Vermelho das remoções no diff, mais claro que o de erro para ler em texto pequeno.
-pub fn removed() -> Hsla { rgb(if colors().dark { 0xff6b61 } else { 0xc0392b }).into() }
+pub fn removed() -> Hsla {
+    if look().semantic[State::Danger as usize].is_some() { return danger_text(); }
+    rgb(if colors().dark { 0xff6b61 } else { 0xc0392b }).into()
+}
 /// Texto sobre o destaque cheio; um destaque claro (amarelo, cor livre) pede texto escuro.
 pub fn on_accent() -> Hsla {
-    let c = colors();
-    rgb(if luminance(accent_hex()) > 0.45 { 0x1a1718 } else { c.on_accent }).into()
+    // O Desktop segue a regra de antes sobre o `onPrimary` do papel de parede; os temas já resolveram.
+    if let Some(c) = desktop_active() { return rgb(if luminance(c.accent) > 0.45 { 0x1a1718 } else { c.on_accent }).into(); }
+    rgb(look().colors.on_accent).into()
 }
 pub fn limited() -> Hsla { rgb(if colors().dark { 0xc98cff } else { 0x8a45c7 }).into() }
 /// Linha selecionada: cinza elevado no colado opaco, destaque suave quando o painel é translúcido.
@@ -489,13 +708,18 @@ pub fn waiting() -> Hsla { rgb(if is_dark() { 0x45c8dc } else { 0x0b7285 }).into
 pub fn pill(state: &str) -> (Hsla, Hsla) {
     match state {
         "working" => (accent_dim(), accent_text()),
-        "idle" => (success().alpha(0.12), success()),
-        "awaiting_input" => (warning().alpha(0.12), warning()),
-        "dead" => (danger().alpha(0.12), danger()),
+        "idle" => (state_fill(State::Success, 0.12), success_pill_text()),
+        "awaiting_input" => (state_fill(State::Warning, 0.12), warning_pill_text()),
+        "dead" => (state_fill(State::Danger, 0.12), danger_pill_text()),
         "limited" => (limited().alpha(0.14), limited()),
         _ => (raised(), muted()),
     }
 }
+/// Texto da pílula: o do tema sobre o fundo dele; sem tema, a própria cor, como antes.
+fn success_pill_text() -> Hsla { if look().semantic[0].is_some() { success_text() } else { success() } }
+fn warning_pill_text() -> Hsla { if look().semantic[1].is_some() { warning_text() } else { warning() } }
+fn danger_pill_text() -> Hsla { if look().semantic[2].is_some() { danger_text() } else { danger() } }
+
 /// Cor de marca de cada provider, como no `ProviderGlyph` do web.
 pub fn provider(name: &str) -> (Hsla, &'static str) {
     match name {
@@ -515,14 +739,14 @@ pub fn provider(name: &str) -> (Hsla, &'static str) {
 /// Amostras de destaque do modo: a primeira é o destaque da paleta.
 pub fn accent_swatches(dark: bool) -> [u32; 7] {
     let mut list = if dark { ACCENTS } else { ACCENTS_LIGHT };
-    list[0] = fixed(appearance::get().palette, dark).accent;
+    list[0] = theme_colors(dark).accent;
     list
 }
 
 /// Amostras de tinta do modo: a primeira é o fundo sem tinta.
 pub fn tint_swatches(dark: bool) -> [u32; 4] {
     let mut list = if dark { TINTS } else { TINTS_LIGHT };
-    list[0] = fixed(appearance::get().palette, dark).chrome;
+    list[0] = theme_colors(dark).chrome;
     list
 }
 
@@ -550,7 +774,7 @@ pub fn conversation_markdown(cx: &App) -> gpui_kit::base::TextViewStyle {
     let kit = Theme::global(cx);
     let radius = kit.semantic_tokens().radius.md;
     let key: Key = (crate::i18n::english(), kit.is_dark(),
-        [kit.foreground, kit.muted_foreground, kit.link, kit.selection, elevated(), border(), accent_text(), accent_dim()], radius);
+        [kit.foreground, kit.muted_foreground, kit.link, kit.selection, elevated(), border(), inline_code().0, inline_code().1], radius);
     CACHED.with_borrow_mut(|cached| match cached {
         Some((hit, style)) if *hit == key => style.clone(),
         _ => {
@@ -581,7 +805,7 @@ fn build_conversation_markdown(kit: &Theme, radius: Pixels) -> gpui_kit::base::T
         // Em relação ao texto da resposta, como os `em` do `.prose` do web; lido no desenho, o tamanho muda sem refazer o estilo.
         .with_heading(|level| StyleRefinement::default().text_size(px(17. * appearance::get().text_size as f32 / 100.
             * match level { 1 => 1.4, 2 => 1.25, 3 => 1.1, _ => 1. })))
-        .with_inline_code(HighlightStyle { color: Some(accent_text()), background_color: Some(accent_dim()), ..Default::default() })
+        .with_inline_code({ let (color, back) = inline_code(); HighlightStyle { color: Some(color), background_color: Some(back), ..Default::default() } })
         .with_code_block(code_block)
         .with_table(table)
         .with_table_head(StyleRefinement::default().bg(transparent_black()).font_weight(FontWeight::BOLD))
@@ -620,7 +844,7 @@ pub fn document_markdown(cx: &App, font_size: u8) -> gpui_kit::base::TextViewSty
     // Medidas do `markdown.css` do VS Code: H1 e H2 com fio embaixo, 24 px antes e 16 px depois de cada título. As margens
     // de lá se sobrepõem; aqui o espaço do parágrafo anterior soma, e o título só completa até os 24 px.
     conversation_markdown(cx)
-        .with_foreground(body).with_muted_foreground(muted()).with_link(accent_text())
+        .with_foreground(body).with_muted_foreground(muted()).with_link(link())
         .with_border(rule).with_code_background(inset())
         .with_paragraph_gap(rems(1.))
         .with_heading(move |level| {
@@ -653,14 +877,19 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     theme.tokens.primary_hover = theme.primary_hover.into();
     theme.tokens.primary_active = theme.primary_active.into();
     theme.ring = accent_focus();
-    theme.font_family = SANS.into();
+    theme.link = link();
+    theme.font_family = ui_font().into();
+    let (radius, radius_lg) = original_radii(theme);
+    let control = control_radius();
+    theme.radius = control.map_or(radius, px);
+    theme.radius_lg = control.map_or(radius_lg, |r| px(r + 2.));
     theme.mono_font_family = match appearance.code_font {
         appearance::CodeFont::JetBrainsMono => CODE_MONO.into(),
         appearance::CodeFont::System => original_font,
         appearance::CodeFont::Named(name) => name.0.into(),
     };
     theme.mono_font_size = px(appearance.code_size as f32 / 2.);
-    theme.highlight_theme = crate::code_theme::highlight_theme(dark);
+    theme.highlight_theme = crate::code_theme::themed(dark, &look().syntax);
     // Para de piscar após 10 s parado (mantendo o cursor visível) para não acordar a janela a 2 Hz ociosa.
     theme.cursor_blink = gpui_kit::base::input::CursorBlink::default().with_idle_timeout(std::time::Duration::from_secs(10));
     Theme::sync_base(cx);
@@ -680,6 +909,66 @@ mod tests {
         let colors = super::from_desktop(true, full).expect("all tokens present");
         assert_eq!((colors.accent, colors.bg), (0x8ab4f8, 0x202124));
         assert!(super::from_desktop(true, |name| (name != "outline").then_some(0x202124)).is_none());
+    }
+
+    #[test]
+    fn classic_and_neutral_files_keep_the_old_colors() {
+        use crate::appearance::{Appearance, Palette, ThemeMode, with_test_appearance};
+        for (palette, id, [dark, light]) in [(Palette::Classic, "classic", [super::CLASSIC_DARK, super::CLASSIC_LIGHT]),
+            (Palette::Neutral, "neutral", [super::NEUTRAL_DARK, super::NEUTRAL_LIGHT])] {
+            let theme = hangar_themes::builtin::get(id).unwrap();
+            for (expected, is_dark) in [(dark, true), (light, false)] {
+                assert_eq!(super::build_look(theme, is_dark, None, None, false).colors, expected, "{id} {is_dark}");
+            }
+            let a = Appearance { palette, theme: ThemeMode::Dark, ..Appearance::default() };
+            with_test_appearance(a, || {
+                assert_eq!(super::colors(), dark);
+                assert_eq!(super::panel_radius(), 24.);
+                assert_eq!(super::ui_font(), super::SANS);
+                assert_eq!(super::border(), super::hex(dark.line, 0.08));
+                assert_eq!(super::success(), gpui_kit::rgb(0x34c759).into());
+            });
+        }
+    }
+
+    #[test]
+    fn ready_themes_reach_the_app_with_their_own_tokens() {
+        use crate::appearance::{Appearance, with_test_appearance};
+        let claude = crate::themes::applied(hangar_themes::builtin::get("claude").unwrap(), Appearance::default());
+        with_test_appearance(claude, || {
+            assert_eq!(super::colors().bg, 0xfaf9f5);
+            assert!(!super::is_dark());
+            assert_eq!(super::ui_font(), "Instrument Sans");
+            assert_eq!(super::answer_font(), "Source Serif 4");
+            assert_eq!((super::panel_radius(), super::control_radius(), super::tab_radius(6., 30.)), (16., Some(10.), 15.));
+            assert_eq!(super::success(), gpui_kit::rgb(0x497534).into());
+            assert_eq!(super::on_accent(), gpui_kit::rgb(0xffffff).into());
+            assert_eq!(super::border(), gpui_kit::rgba(0xe7e4d9ff).into());
+        });
+        // Amostra trocada: o texto em destaque fixo da paleta sai, o calculado entra; o texto sobre ele segue o contraste.
+        let mut yellow = claude;
+        yellow.light.accent = crate::appearance::Swatch::Custom(crate::appearance::Hex(0xe9b93f));
+        with_test_appearance(yellow, || {
+            assert_eq!(super::accent_hex(), 0xe9b93f);
+            assert_eq!(super::on_accent(), gpui_kit::rgb(hangar_themes::color::DARK_ON_ACCENT).into());
+            assert_ne!(super::accent_text(), gpui_kit::rgb(0x9e4630).into());
+        });
+    }
+
+    #[test]
+    fn system_accent_theme_follows_the_accent_in_its_mixes() {
+        let vidro = hangar_themes::builtin::get("vidro").unwrap();
+        let blue = super::build_look(vidro, true, None, Some(0x3d8bfd), false);
+        let purple = super::build_look(vidro, true, None, Some(0x8b5cf6), false);
+        assert_eq!((blue.colors.accent, purple.colors.accent), (0x3d8bfd, 0x8b5cf6));
+        assert_eq!(blue.colors.on_accent, hangar_themes::color::on_accent(0x3d8bfd));
+        assert_ne!(blue.accent_text, purple.accent_text);
+        assert_eq!(blue.accent_soft, Some(0x3d8bfd33));
+        // Sem leitura do sistema, o destaque de reserva da paleta.
+        assert_eq!(super::build_look(vidro, true, None, None, false).colors.accent, 0x3d8bfd);
+        // O Noite não acompanha o sistema.
+        let noite = hangar_themes::builtin::get("noite").unwrap();
+        assert_eq!(super::build_look(noite, true, None, Some(0xff0000), false).colors.accent, 0x8b8cf8);
     }
 
     #[test]

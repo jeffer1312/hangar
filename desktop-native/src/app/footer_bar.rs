@@ -513,7 +513,7 @@ impl Hangar {
             .border_1()
             .border_color(theme::border())
             .bg(theme::boxed())
-            .font_family(theme::SANS)
+            .font_family(theme::ui_font())
             .text_size(px(12.5))
             .line_height(px(18.))
             .text_color(theme::text())

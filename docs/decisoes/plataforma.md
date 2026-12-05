@@ -6912,3 +6912,28 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
   merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
+
+## Temas do nativo como dado (05/12/2026)
+
+**Regra.** A aparência do app nativo vem de um arquivo de tema (`theme.json`, `format: 1`, crate `hangar-themes`):
+paleta por modo (todos os tokens de `theme::Colors`, os do modo flutuante, cores de ok/erro/aviso/info com texto e
+fundo, sintaxe de código), fontes (interface, leitura e código), raios (painel, controles, pílula), origem do destaque
+(fixo ou do sistema) e os ajustes de Aparência que o tema liga. Clássico e Neutro são temas embutidos com as cores
+exatas das constantes de antes (teste `classic_and_neutral_files_keep_the_old_colors`); Noite, Claro, Claude, Fiorde e
+Vidro vêm da referência aprovada. Pacote `.hangar-theme` = zip com `theme.json` e `fonts/`; importar aceita o
+`.json` puro.
+
+**Por que crate folha.** O `desktop-native` não depende do `hangar-core` (mesma razão do `hangar-connect-client`), e o
+formato, a validação, o pacote e a pasta precisam ser os mesmos no app e no servidor, que instala pelo MCP.
+
+**Aplicar ao vivo.** O servidor grava o tema na pasta do app (`<config do nativo>/themes/<id>/`) e deixa
+`apply-request.json`; o laço de 3 s da Aparência relê a pasta pelo mtime, carrega as fontes novas e aplica o pedido. A
+rota espera até 7 s e diz `applied: false` quando nenhum app aberto pegou (o pedido fica para quando abrir). Sem canal
+novo entre servidor e app: o laço já existia para o `appearance.json`.
+
+**Contraste.** A validação recusa `text` e `text_muted` abaixo de 4,5:1 sobre fundo, barra lateral e superfície (e
+`text` sobre o popover); `text_faint` abaixo de 3:1; o texto sobre o destaque do sistema é escolhido por luminância
+(branco quando dá 4,5:1, senão o de maior contraste entre branco e quase preto).
+
+**Cor do sistema.** Linux: `org.freedesktop.appearance accent-color` do portal; sem ela, `AccentColor` do
+`kdeglobals` e o `accent-color` do GNOME. Windows: `AccentColor` do DWM, depois `ColorizationColor`. Relida a cada 30 s.

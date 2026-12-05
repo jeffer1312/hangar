@@ -37,6 +37,7 @@ mod password_vault;
 mod placement_suggest;
 mod plugins;
 mod questions_panel;
+mod ready_themes;
 mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
@@ -169,6 +170,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
         "cartao-em-chips" => Some(context_chips::render),
+        "temas-prontos" => Some(ready_themes::render),
         _ => None,
     }
 }

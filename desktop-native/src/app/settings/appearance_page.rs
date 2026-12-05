@@ -3,7 +3,7 @@
 use super::*;
 
 /// Seções na ordem da página: a chave do título é também a âncora do atalho e o que a prévia acompanha.
-const SECTIONS: [&str; 7] = ["settings_theme_panels_group", "settings_color", "settings_background_group", "settings_reading_group",
+const SECTIONS: [&str; 8] = ["settings_themes_group", "settings_theme_panels_group", "settings_color", "settings_background_group", "settings_reading_group",
     "settings_text_group", "settings_conversation_group", "settings_sidebar_group"];
 
 fn bars(color: Hsla, widths: &[f32]) -> Div {
@@ -266,7 +266,7 @@ impl Hangar {
         let a = appearance::get();
         let compact = a == a.compact_style();
         let section = self.settings_ui.preview.unwrap_or(SECTIONS[0]);
-        let window_colors = if a.theme == ThemeMode::Desktop { theme::desktop_thumbnail() } else { theme::thumbnail(a.palette, theme::is_dark()) };
+        let window_colors = if a.theme == ThemeMode::Desktop { theme::desktop_thumbnail() } else { theme::thumbnail(theme::is_dark()) };
         let sample = match section {
             "settings_conversation_group" => self.tools_sample(&a, cx),
             "settings_reading_group" => div().flex().flex_col().gap(px(12.)).child(div().h(px(120.)).child(art_reading(a.reading))).child(self.conversation_sample()),
@@ -303,6 +303,7 @@ impl Hangar {
         // Na caixa ao vivo as miniaturas encolhem para caber quatro temas em 360px.
         let thumb = px(if live { 60. } else { 84. });
 
+        let themes_body = self.themes_body(&a, inset, live, cx);
         let themes = [ThemeMode::Auto, ThemeMode::Light, ThemeMode::Dark, ThemeMode::Desktop];
         let theme_cards = div().px(inset).flex().gap(px(if live { 6. } else { 12. })).children(themes.map(|mode| {
             let key = match mode { ThemeMode::Auto => "auto", ThemeMode::Light => "light", ThemeMode::Dark => "dark", ThemeMode::Desktop => "desktop" };
@@ -310,10 +311,10 @@ impl Hangar {
             let art = match mode {
                 // Automático é metade claro, metade escuro: é o sistema que decide.
                 ThemeMode::Auto => div().size_full().flex()
-                    .child(div().w(relative(0.5)).h_full().child(mini_window(theme::thumbnail(a.palette, false)).rounded_tr(px(0.)).rounded_br(px(0.))))
-                    .child(div().flex_1().h_full().child(mini_window(theme::thumbnail(a.palette, true)).rounded_tl(px(0.)).rounded_bl(px(0.)))),
-                ThemeMode::Light => div().size_full().child(mini_window(theme::thumbnail(a.palette, false))),
-                ThemeMode::Dark => div().size_full().child(mini_window(theme::thumbnail(a.palette, true))),
+                    .child(div().w(relative(0.5)).h_full().child(mini_window(theme::thumbnail(false)).rounded_tr(px(0.)).rounded_br(px(0.))))
+                    .child(div().flex_1().h_full().child(mini_window(theme::thumbnail(true)).rounded_tl(px(0.)).rounded_bl(px(0.)))),
+                ThemeMode::Light => div().size_full().child(mini_window(theme::thumbnail(false))),
+                ThemeMode::Dark => div().size_full().child(mini_window(theme::thumbnail(true))),
                 ThemeMode::Desktop => div().size_full().child(mini_window(theme::desktop_thumbnail())),
             };
             div().flex_1().min_w_0().flex().flex_col().items_center().gap_2()
@@ -428,9 +429,6 @@ impl Hangar {
                     this.sync_sliders(window, cx);
                 }))));
         let (mode_head, mode_body) = if live { (None, mode_note) } else { (mode_note.map(IntoElement::into_any_element), None) };
-        let palette = segmented("palette", &[tr("settings_palette_neutral"), tr("settings_palette_classic")],
-            if a.palette == Palette::Neutral { 0 } else { 1 }, !from_wallpaper,
-            |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.palette = if index == 0 { Palette::Neutral } else { Palette::Classic }; this.apply_appearance(next, true, cx); }, cx);
         let text_color = segmented("text-color", &[tr("settings_text_color_desktop"), tr("settings_text_color_app")],
             if a.desktop_text == DesktopText::App { 1 } else { 0 }, a.theme == ThemeMode::Desktop,
             |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.desktop_text = if index == 1 { DesktopText::App } else { DesktopText::Desktop }; this.apply_appearance(next, true, cx); }, cx);
@@ -441,7 +439,6 @@ impl Hangar {
                 .child(div().pt(px(1.)).flex_shrink_0().child(chrome::small_icon(IconName::Info, 15., theme::accent_text())))
                 .child(div().flex_1().min_w_0().whitespace_normal().child(tr("settings_color_desktop_note")))))
             .when_some(mode_body, |el, note| el.child(note.px(inset).pb(px(10.))))
-            .child(self.line("settings_palette", None, !from_wallpaper, palette, false))
             .child(self.line("settings_accent", None, !from_wallpaper, accents.into_any_element(), false))
             .child(self.line("settings_tint", (!from_wallpaper).then(|| tr("settings_tint_desc")), !from_wallpaper, tints.into_any_element(), false))
             // Sem tinta a força não muda nada; a linha fica visível e desligada.
@@ -710,13 +707,14 @@ impl Hangar {
             .children(style)
             .when(!wide && !live, |el| el.child(self.conversation_sample().mt(px(18.))))
             // Com a prévia ao lado, a primeira seção é a primeira coisa do corpo: sem margem acima dela.
-            .child(self.section(SECTIONS[0], IconName::Monitor, None, None, theme_body, cx).when(wide, |el| el.mt(px(0.))))
-            .child(self.section(SECTIONS[1], IconName::Palette, None, mode_head, color_body, cx))
-            .child(self.section(SECTIONS[2], IconName::Image, None, None, background_body, cx))
-            .child(self.section(SECTIONS[3], IconName::BookOpen, (!live).then(|| tr("settings_reading_desc")), None, reading_body, cx))
-            .child(self.section(SECTIONS[4], IconName::Type, None, None, text_body, cx))
-            .child(self.section(SECTIONS[5], IconName::MessageSquare, None, None, conversation_body, cx))
-            .child(self.section(SECTIONS[6], IconName::PanelLeft, None, None, sidebar_body, cx))
+            .child(self.section(SECTIONS[0], IconName::Layers, (!live).then(|| tr("settings_themes_desc")), None, themes_body, cx).when(wide, |el| el.mt(px(0.))))
+            .child(self.section(SECTIONS[1], IconName::Monitor, None, None, theme_body, cx))
+            .child(self.section(SECTIONS[2], IconName::Palette, None, mode_head, color_body, cx))
+            .child(self.section(SECTIONS[3], IconName::Image, None, None, background_body, cx))
+            .child(self.section(SECTIONS[4], IconName::BookOpen, (!live).then(|| tr("settings_reading_desc")), None, reading_body, cx))
+            .child(self.section(SECTIONS[5], IconName::Type, None, None, text_body, cx))
+            .child(self.section(SECTIONS[6], IconName::MessageSquare, None, None, conversation_body, cx))
+            .child(self.section(SECTIONS[7], IconName::PanelLeft, None, None, sidebar_body, cx))
             .child(div().mt(px(14.)).text_size(px(12.5)).text_color(theme::faint()).child(tr("settings_web_only")));
         SettingsPage::new(header, body)
     }

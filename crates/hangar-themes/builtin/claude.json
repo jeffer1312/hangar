@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "id": "claude",
+  "name": "Claude",
+  "description": "Papel creme, destaque terracota, Instrument Sans na interface e Source Serif 4 nas respostas.",
+  "author": "Hangar",
+  "light": {
+    "background": "#faf9f5",
+    "sidebar": "#ffffff",
+    "surface": "#ffffff",
+    "inset": "#f1efe7",
+    "hover": "#efede5",
+    "user_bubble": "#efece3",
+    "selected": "#f1e7df",
+    "popover": "#ffffff",
+    "raised": "#f4f2eb",
+    "text": "#2a2824",
+    "text_muted": "#55514a",
+    "text_faint": "#6e6a5e",
+    "accent": "#c96442",
+    "on_accent": "#ffffff",
+    "line": "#2a2824",
+    "border": "#e7e4d9",
+    "border_strong": "#d9d5c7",
+    "accent_soft": "#c964421f",
+    "accent_text": "#9e4630",
+    "link": "#b4553a",
+    "code_background": "#f0ede4",
+    "code_text": "#a2482e",
+    "success": {
+      "color": "#497534",
+      "background": "#ebf1e3"
+    },
+    "warning": {
+      "color": "#905d11",
+      "background": "#f6ecd8"
+    },
+    "danger": {
+      "color": "#b2392c",
+      "background": "#f7e7e2"
+    },
+    "info": {
+      "color": "#4a6a9a",
+      "background": "#e8edf4"
+    },
+    "syntax": {
+      "keyword": "#a2482e",
+      "function": "#3f638f",
+      "type": "#8c6a1c",
+      "string": "#4c7a36",
+      "comment": "#6f6a5f"
+    }
+  },
+  "fonts": {
+    "ui": "Instrument Sans",
+    "reading": "Source Serif 4",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "panel": 16,
+    "control": 10,
+    "pill": true
+  },
+  "settings": {
+    "panels": "attached",
+    "navigation": "bottom_tabs",
+    "background": "plain",
+    "tool_look": "claude_desktop",
+    "column": 100
+  }
+}

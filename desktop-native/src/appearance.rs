@@ -14,7 +14,7 @@ pub enum Font { System, Mono, Named(FontName) }
 
 impl Font {
     pub fn family(self) -> &'static str {
-        match self { Self::System => crate::theme::SANS, Self::Mono => crate::theme::MONO, Self::Named(name) => name.0 }
+        match self { Self::System => crate::theme::ui_font(), Self::Mono => crate::theme::MONO, Self::Named(name) => name.0 }
     }
 
     /// A fonte de uma das escolhas antigas volta a ser ela: o "Estilo compacto" compara por igualdade.
@@ -55,6 +55,22 @@ impl Serialize for FontName {
 }
 
 impl<'de> Deserialize<'de> for FontName {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> { Ok(Self::intern(&String::deserialize(d)?)) }
+}
+
+/// Id do tema em uso (`hangar-themes`). `&'static` pelo mesmo motivo do `FontName`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeId(pub &'static str);
+
+impl ThemeId {
+    pub fn intern(id: &str) -> Self { Self(FontName::intern(id).0) }
+}
+
+impl Serialize for ThemeId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(self.0) }
+}
+
+impl<'de> Deserialize<'de> for ThemeId {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> { Ok(Self::intern(&String::deserialize(d)?)) }
 }
 
@@ -208,6 +224,9 @@ pub struct Appearance {
     pub panels: Panels,
     pub theme: ThemeMode,
     pub palette: Palette,
+    /// Tema pronto ou do usuário em uso; ausente, vale a `palette` (Clássico ou Neutro), como antes dos temas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_id: Option<ThemeId>,
     pub desktop_text: DesktopText,
     /// Cores do modo escuro. Achatadas: o arquivo da versão anterior guardava `accent`/`tint` no topo.
     #[serde(flatten)]
@@ -312,7 +331,7 @@ pub struct Appearance {
     pub full_chrome: bool,
 }
 
-const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeMode::Dark, palette: Palette::Classic,
+const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeMode::Dark, palette: Palette::Classic, theme_id: None,
     desktop_text: DesktopText::Desktop, dark: MODE_COLORS, light: MODE_COLORS, transparency: 40, surface_material: SurfaceMaterial::Glass, solidity: 70,
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
     font: Font::System, text_size: 100, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
@@ -352,7 +371,7 @@ impl Appearance {
 
     /// "Voltar ao padrão" do web: não mexe em tema, fonte, fundo, painéis nem no jeito da conversa.
     pub fn reset_keeping_choices(self) -> Self {
-        Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, desktop_text: self.desktop_text,
+        Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, theme_id: self.theme_id, desktop_text: self.desktop_text,
             surface_material: self.surface_material,
             background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list, task_list_default_on: self.task_list_default_on,
             thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
@@ -447,13 +466,8 @@ pub fn with_test_appearance<T>(value: Appearance, build: impl FnOnce() -> T) -> 
 pub fn set(value: Appearance) { *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = value.clamped(); }
 
 /// Pasta das configurações deste app. No Windows não há `HOME`: sem o `APPDATA`, nada era gravado.
-pub(crate) fn dir() -> Option<PathBuf> {
-    let base = if cfg!(windows) { std::env::var_os("APPDATA").map(PathBuf::from) } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-    }?;
-    Some(base.join("hangar-native"))
-}
+/// A mesma do servidor (`hangar_themes::store`), que grava ali os temas instalados pelo agente.
+pub(crate) fn dir() -> Option<PathBuf> { hangar_themes::store::native_dir() }
 
 fn path() -> Option<PathBuf> { Some(dir()?.join("appearance.json")) }
 

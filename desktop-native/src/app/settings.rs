@@ -3,13 +3,14 @@
 //! As páginas de configuração usam a navegação lateral e mostram o conteúdo do servidor conectado.
 use super::*;
 use std::{cell::Cell, rc::Rc};
-use crate::appearance::{self, AnswerButtons, Appearance, AskHighlight, Background, BackgroundScope, CodeFont, DesktopText, Font, Hex, Navigation, Palette, Panels, Reading, SidebarHeight, SurfaceMaterial, Swatch,
+use crate::appearance::{self, AnswerButtons, Appearance, AskHighlight, Background, BackgroundScope, CodeFont, DesktopText, Font, Hex, Navigation, Panels, Reading, SidebarHeight, SurfaceMaterial, Swatch,
     ThemeMode, ToolLook, Wallpaper};
 use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState}, slider::{Slider, SliderEvent, SliderState}, tooltip::Tooltip,
     IndexPath, select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
 
 mod appearance_page;
+mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
 pub(crate) mod memory_dream;
@@ -85,7 +86,7 @@ impl Page {
 const APPEARANCE_ROWS: [(&str, Option<&str>); 42] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
-    ("settings_panels", Some("settings_panels_floating_desc")), ("settings_palette", Some("settings_palette_desc")),
+    ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
     ("settings_accent", None), ("settings_tint", Some("settings_tint_desc")), ("settings_tint_strength", None),
     ("settings_text_color", Some("settings_text_color_desc")), ("settings_background", None),
     ("settings_background_scope", None), ("settings_image", Some("settings_image_desc")),
@@ -425,13 +426,29 @@ pub(super) struct SettingsUi {
 
 /// Aparência gravada por fora com o app aberto (configuração compartilhada): sem reler, o próximo ajuste aqui
 /// gravaria por cima o valor antigo da memória.
+/// Na mesma volta: a pasta de temas (o agente instala por ela), o pedido de aplicar deixado pelo servidor e a cor de
+/// destaque do sistema, que o tema Vidro acompanha.
 fn watch_disk(window: &mut Window, cx: &mut Context<Hangar>) -> Task<()> {
     cx.spawn_in(window, async move |this, cx| {
+        let mut accent = crate::system_accent::get();
         loop {
             cx.background_executor().timer(Duration::from_secs(3)).await;
-            let read = cx.background_executor().spawn(async { appearance::changed_on_disk().then(appearance::load) }).await;
-            let Some(read) = read else { continue };
-            if this.update_in(cx, |this, window, cx| this.receive_disk_appearance(read, window, cx)).is_err() { break; }
+            let (read, themes_changed, request) = cx.background_executor().spawn(async {
+                let themes_changed = crate::themes::rescan(false);
+                (appearance::changed_on_disk().then(appearance::load), themes_changed, crate::themes::take_request())
+            }).await;
+            let accent_changed = std::mem::replace(&mut accent, crate::system_accent::get()) != accent;
+            if read.is_none() && !themes_changed && request.is_none() && !accent_changed { continue; }
+            let alive = this.update_in(cx, |this, window, cx| {
+                if themes_changed { crate::themes::load_fonts(cx); }
+                if let Some(read) = read { this.receive_disk_appearance(read, window, cx); }
+                match request {
+                    Some(id) => this.apply_theme(&id, window, cx),
+                    None if themes_changed || accent_changed => { theme::sync_kit(Some(window), cx); cx.notify(); }
+                    None => {}
+                }
+            });
+            if alive.is_err() { break; }
         }
     })
 }
@@ -975,7 +992,7 @@ impl Hangar {
             .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label);
         let server = self.render_server_picker(cx);
         let nav =div().w(px(284.)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::chrome())
-            .map(|el| if floating { el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
+            .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                 else { el.border_r_1().border_color(theme::border()) })
             .child(div().h(px(44.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
             // Setas escolhem o resultado antes do campo andar o cursor; Esc limpa ou fecha.
@@ -1060,10 +1077,10 @@ impl Hangar {
         let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().max_h(relative(0.3)).overflow_y_scroll().border_t_1().border_color(theme::border())
             .bg(theme::settings_header_bg()).child(column().py(px(12.)).child(footer)));
         // Com o material Vidro, os dois painéis desfocam o que está atrás, como a barra da conversa.
-        let radius = px(if floating { theme::PANEL_RADIUS } else { 0. });
+        let radius = px(if floating { theme::panel_radius() } else { 0. });
         // O conteúdo é o painel irmão da navegação: a mesma superfície, e na caixa solta o mesmo canto, borda e sombra.
         let panel = div().flex_1().min_w_0().h_full().flex().flex_col().bg(theme::settings_panel())
-            .when(floating, |el| el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
+            .when(floating, |el| el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
             .child(header).child(middle).children(footer);
         div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
     }
@@ -1434,7 +1451,7 @@ impl RenderOnce for Disclosure {
 
 /// Faixa de abas em pílula fora da rolagem: as seções da Aparência e as categorias do Manual.
 fn tab_strip(id: &'static str) -> Stateful<Div> {
-    div().id(id).max_w_full().flex().gap(px(4.)).p(px(3.)).rounded(px(10.)).border_1()
+    div().id(id).max_w_full().flex().gap(px(4.)).p(px(3.)).rounded(px(theme::tab_radius(10., 34.))).border_1()
         .border_color(theme::border()).bg(theme::inset()).overflow_x_scroll()
 }
 
@@ -1442,7 +1459,7 @@ fn strip_tab(id: impl Into<ElementId>, label: String, on: bool, cx: &App) -> But
     Button::new(id)
         .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
             .foreground(if on { theme::accent_text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-        .small().h(px(28.)).px(px(11.)).rounded(px(7.)).flex_shrink_0().label(label)
+        .small().h(px(28.)).px(px(11.)).rounded(px(theme::tab_radius(7., 28.))).flex_shrink_0().label(label)
         .when(on, |el| el.bg(theme::accent_dim()))
 }
 

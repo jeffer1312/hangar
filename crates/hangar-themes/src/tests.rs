@@ -1,0 +1,168 @@
+use super::*;
+use crate::color::contrast;
+
+fn noite() -> ThemeFile { builtin::get("noite").unwrap().clone() }
+
+#[test]
+fn every_builtin_theme_passes_its_own_validation() {
+    for theme in builtin::all() {
+        let report = validate(theme, &[]);
+        assert!(report.ok(), "{}: {:?}", theme.id, report.errors);
+    }
+    let ids: Vec<&str> = builtin::all().iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["classic", "neutral", "noite", "claro", "claude", "fiorde", "vidro"]);
+}
+
+#[test]
+fn the_five_ready_themes_keep_the_approved_text_contrast() {
+    // Os pares medidos na referência aprovada: texto, secundário e apagado sobre o fundo.
+    for (id, dark, pairs) in [
+        ("noite", true, [(0xecedf2, 0x0e0f13), (0xb3b6c3, 0x0e0f13), (0x8a8ea0, 0x0e0f13)]),
+        ("claro", false, [(0x12141a, 0xf6f7f9), (0x3e4350, 0xf6f7f9), (0x686e7e, 0xf6f7f9)]),
+        ("claude", false, [(0x2a2824, 0xfaf9f5), (0x55514a, 0xfaf9f5), (0x6e6a5e, 0xfaf9f5)]),
+        ("fiorde", true, [(0xe5edf6, 0x0e1520), (0xa7b6ca, 0x0e1520), (0x8596ad, 0x0e1520)]),
+        ("vidro", true, [(0xf2f3f7, 0x0e1016), (0xcdd1da, 0x0e1016), (0xb0b5c2, 0x0e1016)]),
+    ] {
+        let theme = builtin::get(id).unwrap();
+        assert_eq!(theme.only_mode(), Some(dark), "{id}");
+        let p = theme.palette(dark).unwrap();
+        for ((fg, bg), token) in pairs.into_iter().zip([&p.text, &p.text_muted, &p.text_faint]) {
+            assert_eq!((token.resolve(0) >> 8, p.background.resolve(0) >> 8), (fg, bg), "{id}");
+            assert!(contrast(fg, bg) >= 4.5, "{id} {fg:06x}");
+        }
+    }
+    assert_eq!(builtin::get("vidro").unwrap().accent_source, AccentSource::System);
+    assert_eq!(builtin::get("claude").unwrap().fonts.reading.as_deref(), Some("Source Serif 4"));
+}
+
+#[test]
+fn low_contrast_text_is_refused_with_the_measured_ratio() {
+    let mut theme = noite();
+    theme.dark.as_mut().unwrap().text_muted = Color::parse("#3a3d48").unwrap();
+    let report = validate(&theme, &[]);
+    assert!(!report.ok());
+    assert!(report.errors.iter().any(|e| e.starts_with("dark.text_muted sobre background: contraste")), "{:?}", report.errors);
+    // O apagado entre 3:1 e 4,5:1 passa com aviso.
+    let mut theme = noite();
+    theme.dark.as_mut().unwrap().text_faint = Color::parse("#6a6e80").unwrap();
+    let report = validate(&theme, &[]);
+    assert!(report.ok(), "{:?}", report.errors);
+    assert!(report.warnings.iter().any(|w| w.starts_with("dark.text_faint")), "{:?}", report.warnings);
+}
+
+#[test]
+fn schema_errors_are_refused() {
+    let mut theme = noite();
+    theme.id = "Tema Novo".into();
+    theme.format = 2;
+    theme.settings.insert("panels".into(), "loose".into());
+    theme.settings.insert("transparency".into(), 300.into());
+    theme.settings.insert("font".into(), "x".into());
+    theme.dark.as_mut().unwrap().background = Color::parse("#0e0f1380").unwrap();
+    let errors = validate(&theme, &[]).errors.join("\n");
+    for expected in ["format 2", "id \"Tema Novo\"", "settings.panels", "settings.transparency", "settings.font", "dark.background: precisa ser opaco"] {
+        assert!(errors.contains(expected), "{expected} em {errors}");
+    }
+    assert!(package::parse_theme(br##"{"format":1,"id":"x1","name":"X","dark":{"backgrund":"#000"}}"##).unwrap_err().contains("backgrund"));
+    let mut empty = noite();
+    empty.dark = None;
+    assert!(!validate(&empty, &[]).ok());
+}
+
+#[test]
+fn package_round_trips_with_fonts_and_plain_json_imports() {
+    let mut theme = noite();
+    theme.id = "com-fonte".into();
+    theme.fonts.ui = Some("Fonte Teste".into());
+    theme.fonts.files = vec!["fonts/Teste-Regular.ttf".into()];
+    let font = [&[0u8, 1, 0, 0][..], &[7u8; 64][..]].concat();
+    let bytes = package::write(&Package { theme: theme.clone(), fonts: vec![("fonts/Teste-Regular.ttf".into(), font.clone())] }).unwrap();
+    assert!(package::is_zip(&bytes));
+    let read = package::read(&bytes).unwrap();
+    assert_eq!((read.theme, read.fonts), (theme.clone(), vec![("fonts/Teste-Regular.ttf".to_owned(), font)]));
+    let plain = package::read(&serde_json::to_vec(&noite()).unwrap()).unwrap();
+    assert_eq!((plain.theme, plain.fonts.len()), (noite(), 0));
+    // JSON puro que lista fontes não tem de onde tirá-las.
+    assert!(package::read(&serde_json::to_vec(&theme).unwrap()).unwrap_err().contains(".hangar-theme"));
+    // Fonte listada que não veio no pacote é erro da validação.
+    let missing = Package { theme, fonts: Vec::new() };
+    assert!(validate(&missing.theme, &missing.font_paths()).errors.iter().any(|e| e.contains("não veio no pacote")));
+}
+
+#[test]
+fn package_refuses_what_is_not_a_font_or_has_no_theme() {
+    let mut theme = noite();
+    theme.id = "falsa".into();
+    theme.fonts.files = vec!["fonts/x.ttf".into()];
+    let bad = package::write(&Package { theme: theme.clone(), fonts: vec![("fonts/x.ttf".into(), b"<html>nada de fonte aqui</html>".to_vec())] }).unwrap();
+    assert!(package::read(&bad).unwrap_err().contains("não é uma fonte"));
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("leia.txt", zip::write::SimpleFileOptions::default()).unwrap();
+    let no_theme = zip.finish().unwrap().into_inner();
+    assert!(package::read(&no_theme).unwrap_err().contains("sem theme.json"));
+    for path in ["fonts/../x.ttf", "fonts/a/b.ttf", "fonts/x.woff2", "x.ttf", "fonts/.x.ttf"] {
+        assert!(!validate::valid_font_path(path), "{path}");
+    }
+}
+
+#[test]
+fn store_installs_lists_exports_and_removes_user_themes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut theme = noite();
+    theme.id = "meu-tema".into();
+    theme.name = "Meu tema".into();
+    theme.fonts.files = vec!["fonts/A.ttf".into()];
+    let font = [&[0u8, 1, 0, 0][..], &[1u8; 32][..]].concat();
+    let package = Package { theme: theme.clone(), fonts: vec![("fonts/A.ttf".into(), font.clone())] };
+    store::install(root.path(), &package).unwrap();
+    let (found, problems) = store::list(root.path());
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].theme, theme);
+    assert_eq!(std::fs::read(found[0].font_path("fonts/A.ttf")).unwrap(), font);
+    assert_eq!(store::package(root.path(), "meu-tema").unwrap(), package);
+    // Reinstalar troca o tema inteiro.
+    let mut renamed = package.clone();
+    renamed.theme.name = "Outro nome".into();
+    store::install(root.path(), &renamed).unwrap();
+    assert_eq!(store::list(root.path()).0[0].theme.name, "Outro nome");
+    store::remove(root.path(), "meu-tema").unwrap();
+    assert!(store::list(root.path()).0.is_empty());
+    // Embutido não se instala por cima nem se apaga.
+    let builtin = Package { theme: noite(), fonts: Vec::new() };
+    assert!(store::install(root.path(), &builtin).unwrap_err().errors.iter().any(|e| e.contains("embutido")));
+    assert!(store::remove(root.path(), "noite").is_err());
+}
+
+#[test]
+fn apply_request_is_read_once() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(store::take_apply_request(root.path()), None);
+    store::request_apply(root.path(), "claude").unwrap();
+    assert_eq!(store::take_apply_request(root.path()).as_deref(), Some("claude"));
+    assert_eq!(store::take_apply_request(root.path()), None);
+    std::fs::write(root.path().join("apply-request.json"), "{\"id\":\"../x\"}").unwrap();
+    assert_eq!(store::take_apply_request(root.path()), None);
+}
+
+#[test]
+fn schema_doc_lists_every_palette_field_and_its_example_validates() {
+    let doc = schema_doc();
+    let example: ThemeFile = serde_json::from_value(doc["example"].clone()).unwrap();
+    assert!(validate(&example, &[]).ok());
+    let props = doc["schema"]["$defs"]["palette"]["properties"].as_object().unwrap();
+    let full = serde_json::to_value(builtin::get("vidro").unwrap().dark.as_ref().unwrap()).unwrap();
+    for key in full.as_object().unwrap().keys() { assert!(props.contains_key(key), "{key} fora do esquema"); }
+    let settings = doc["schema"]["properties"]["settings"]["properties"].as_object().unwrap();
+    for (key, _) in settings::CHOICES { assert!(settings.contains_key(*key), "{key}"); }
+    for (key, ..) in settings::NUMBERS { assert!(settings.contains_key(*key), "{key}"); }
+}
+
+#[test]
+fn the_active_theme_falls_back_to_the_palette_of_before() {
+    use serde_json::json;
+    let active = |v| super::store::active_in(&v);
+    assert_eq!(active(json!({"theme_id": "fiorde", "palette": "classic"})).as_deref(), Some("fiorde"));
+    assert_eq!(active(json!({"palette": "neutral"})).as_deref(), Some("neutral"));
+    assert_eq!(active(json!({})).as_deref(), Some("classic"));
+}
