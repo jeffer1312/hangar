@@ -240,10 +240,10 @@ impl QuotaCache {
     /// As leituras boas da janela de 7 dias: `(id, ts, pct, reset_ts)`.
     fn week_readings(&self) -> Vec<(String, f64, f64, f64)> {
         self.entries.iter().filter_map(|(id, entry)| {
-            let cota = &entry["cota"];
-            if cota["estado"] != "lida" { return None; }
-            let (pct, reset_ts) = hangar_quota_history::week_window(cota)?;
-            Some((id.clone(), cota["ts"].as_f64()?, pct, reset_ts))
+            let quota = &entry["cota"];
+            if quota["estado"] != "lida" { return None; }
+            let (pct, reset_ts) = hangar_quota_history::week_window(quota)?;
+            Some((id.clone(), quota["ts"].as_f64()?, pct, reset_ts))
         }).collect()
     }
 }

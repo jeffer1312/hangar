@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub const WEEK_SECS: f64 = 7.0 * 86400.0;
-/// Uma leitura a cada 5 min durante a semana inteira.
+/// Uma leitura por intervalo do cache de cotas durante a semana inteira.
 const MAX_POINTS: usize = 2016;
 /// O `reset_ts` do Codex sai de "segundos até renovar" e varia alguns segundos entre leituras da mesma janela.
 const SAME_WINDOW_SECS: f64 = 3600.0;

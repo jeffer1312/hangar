@@ -1,8 +1,7 @@
 import { View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
-import { localeAtual, type CostsWeekAccount } from '@hangar/core';
+import { DAY, cashFormatter, localeAtual, type CostsWeekAccount } from '@hangar/core';
 import { WeekSpend, WeekSummary } from '../usage/WeekLimit';
-import { DAY, cashFormatter } from '../usage/week-model';
 import { useScriptStep } from './scriptStep';
 import * as m from '../../paraglide/messages';
 import { SPACE } from '../../theme/scale';
@@ -14,7 +13,7 @@ const STEPS = MOMENTS.map((moment) => moment.at).filter(Boolean);
 // Movimento reduzido: o quadro final, o do mock aprovado.
 const STILL = 4;
 
-// Números do mock aprovado (70% da cota), em USD; os outros momentos escalam pela porcentagem.
+// Números do protótipo aprovado, em USD; os outros momentos escalam pela porcentagem.
 function sample(days: number, pct: number, now: number): CostsWeekAccount {
   const start = now - days * DAY;
   const k = pct / 70;

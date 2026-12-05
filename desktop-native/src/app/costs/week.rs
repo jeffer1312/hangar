@@ -141,18 +141,24 @@ fn weekday(at: &chrono::DateTime<chrono::Local>) -> String {
     tr("status_weekdays").split(',').nth(at.weekday().num_days_from_sunday() as usize).unwrap_or_default().trim().to_owned()
 }
 
-/// "sáb 05/12".
+/// Dia da semana curto e dd/mm.
 fn day(ts: f64) -> String { let at = local(ts); format!("{} {}", weekday(&at), at.format("%d/%m")) }
 
-/// "qua 09/12 às 04:00".
+/// Dia da semana, dd/mm e hora.
 fn day_time(ts: f64) -> String { web_with("custos_limite_dia_hora", &[("dia", day(ts)), ("hora", local(ts).format("%H:%M").to_string())]) }
 
-/// "amanhã, ~22h": hoje e amanhã pelo nome, a hora cheia mais perto.
+/// Hoje e amanhã pelo nome. A hora já vem decidida por quem chama: cheia sai sem minutos, fora dela com os minutos.
 fn when(ts: f64, now: f64) -> String {
-    let (at, today) = (local(ts + 1800.), local(now).date_naive());
-    let dia = match (at.date_naive() - today).num_days() { 0 => web("custos_limite_hoje"), 1 => web("custos_limite_amanha"), _ => day(ts + 1800.) };
-    let hora = if crate::i18n::english() { at.format("%-I %p").to_string() } else { at.format("%-Hh").to_string() };
-    web_with("custos_limite_quando", &[("dia", dia), ("hora", hora)])
+    let (at, today) = (local(ts), local(now).date_naive());
+    let day_label = match (at.date_naive() - today).num_days() { 0 => web("custos_limite_hoje"), 1 => web("custos_limite_amanha"), _ => day(ts) };
+    let whole = ts % 3600. == 0.;
+    let hour = match (crate::i18n::english(), whole) {
+        (true, true) => at.format("%-I %p"),
+        (true, false) => at.format("%-I:%M %p"),
+        (false, true) => at.format("%-Hh"),
+        (false, false) => at.format("%H:%M"),
+    }.to_string();
+    web_with("custos_limite_quando", &[("dia", day_label), ("hora", hour)])
 }
 
 // ── Peças ───────────────────────────────────────────────────────────────────
@@ -222,7 +228,7 @@ fn overview(w: &Week, a: &Value, machines: usize, motion: Option<u64>) -> Div {
         None => tile().child(icon_box(IconName::Hourglass, theme::muted()))
             .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(web("custos_limite_ritmo_cedo"))),
         Some(Pace { per_day, full: Some(full), .. }) => {
-            // Dia e hora saem do mesmo horário arredondado: 23h40 de sábado vira "dom, ~0h", nunca "sáb, ~0h".
+            // Dia e hora saem do mesmo instante; o arredondamento à hora cheia nunca passa da renovação.
             let rounded = (full / 3600.).round() * 3600.;
             let full = if rounded >= w.reset { full } else { rounded };
             tile().bg(theme::danger().alpha(0.10)).border_1().border_color(theme::danger().alpha(0.35))
@@ -447,16 +453,16 @@ mod tests {
     #[test]
     fn the_pace_says_when_it_runs_out_or_where_it_ends() {
         let day = 86400.;
-        // 70% em 2,6 dias: ~27%/dia chega a 100% ~1,1 dia depois, antes da renovação.
+        // Ritmo alto: acaba antes da renovação.
         let p = pace(70., 0., 2.6 * day, 2.6 * day, 7. * day).unwrap();
         assert!((p.per_day - 26.9).abs() < 0.1);
         assert!(p.full.is_some_and(|t| (t / day - 3.71).abs() < 0.01));
-        // 20% em 3 dias não chega a 100%: termina perto de 47%.
+        // Ritmo baixo: não acaba, termina abaixo de 100%.
         let p = pace(20., 0., 3. * day, 3. * day, 7. * day).unwrap();
         assert_eq!((p.full, p.at_reset), (None, 47.));
         assert_eq!(pace(0., 0., 3. * day, 3. * day, 7. * day), None);
         assert_eq!(pace(10., 0., 1800., 1800., 7. * day), None);
-        // Leitura de 2 dias com a previsão já vencida: nunca antes de agora.
+        // Leitura velha com a previsão já vencida: nunca antes de agora.
         assert_eq!(pace(90., 0., 3. * day, 5. * day, 7. * day).and_then(|p| p.full), Some(5. * day));
     }
 }

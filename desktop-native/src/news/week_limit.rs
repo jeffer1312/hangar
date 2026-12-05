@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::{app, theme};
 
 const CYCLE: f32 = 6.;
-/// Os três momentos da semana: dias desde a renovação e a % lida da conta, no ritmo do exemplo (~27% por dia).
+/// Os três momentos da semana: dias desde a renovação e a % lida da conta, num ritmo constante.
 const MOMENTS: [(f32, f64, f64); 3] = [(0., 1., 27.), (2., 1.8, 49.), (4., 2.6, 70.)];
 /// Cotação do exemplo: os valores do protótipo aprovado estão em reais.
 const RATE: f64 = 5.33;
@@ -16,7 +16,7 @@ fn moment(t: f32) -> usize { MOMENTS.iter().rposition(|m| t >= m.0).unwrap_or(0)
 
 fn until_next_step(t: f32) -> f32 { MOMENTS.iter().map(|m| m.0).filter(|b| *b > t).fold(CYCLE, f32::min) - t }
 
-/// A conta do protótipo (70% com R$ 9.755 em preço de API), com o uso proporcional à %: cada 1% vale o mesmo a semana toda.
+/// A conta do protótipo aprovado, com o uso proporcional à %: cada 1% vale o mesmo a semana toda.
 fn sample(days: f64, pct: f64, now: f64) -> Value {
     let start = now - days * 86400.;
     let k = pct / 70.;

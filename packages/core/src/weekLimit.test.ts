@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { configureLocale, localeAtual, type CostsWeekAccount } from '@hangar/core';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
-import { DAY, cashFormatter, friendlyCount, shareText, spendRows, tokensText, weekPace, weekSeries } from './week-model';
+import { configureLocale, localeAtual } from './i18n';
+import type { CostsWeekAccount } from './types';
+import { getLocale, overwriteGetLocale } from './paraglide/runtime';
+import { DAY, cashFormatter, friendlyCount, shareText, spendRows, tokensText, weekPace, weekSeries } from './weekLimit';
 
 const previous = [localeAtual(), getLocale()] as const;
 beforeEach(() => { configureLocale({ getLocale: () => 'pt' }); overwriteGetLocale(() => 'pt'); });
@@ -40,10 +41,10 @@ describe('limite semanal', () => {
     expect(slow).toMatchObject({ full: null, final: Math.round(10 + 4 * 4.5) });
     expect(weekPace(account({ inicio_ts: now - 1800 }), now).rate).toBeNull();
     expect(weekPace(account({ pct: 0 }), now).rate).toBeNull();
-    // Leitura de 6 h atrás: a data sai da leitura, não de agora.
+    // Leitura velha: a data sai da leitura, não de agora.
     const stale = weekPace(account({ lido_ts: now - 0.25 * DAY, inicio_ts: now - 2.75 * DAY }), now);
     expect(stale.full! - (now - 0.25 * DAY)).toBeCloseTo(30 / 28 * DAY);
-    // Leitura de 2 dias com a previsão já vencida: nunca antes de agora.
+    // Leitura velha com a previsão já vencida: nunca antes de agora.
     expect(weekPace(account({ pct: 90, lido_ts: now - 2 * DAY, inicio_ts: now - 5 * DAY }), now).full).toBe(now);
   });
   it('curva começa em 0 no início da semana e termina no ponto atual', () => {

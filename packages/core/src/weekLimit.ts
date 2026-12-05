@@ -1,5 +1,6 @@
-import { intlLocale, type CostsWeekAccount, type CostsWeekSpent } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import { intlLocale } from './i18n';
+import type { CostsWeekAccount, CostsWeekSpent } from './types';
+import * as m from './paraglide/messages';
 
 export const DAY = 86400;
 

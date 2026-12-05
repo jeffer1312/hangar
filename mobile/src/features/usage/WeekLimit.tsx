@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Rect, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
-import { Aquecendo, fetchCostsWeekForServer, intlLocale, motivoDoServidor, type CostsWeek, type CostsWeekAccount, type Server } from '@hangar/core';
+import { Aquecendo, DAY, cashFormatter, fetchCostsWeekForServer, friendlyCount, intlLocale, motivoDoServidor, shareText, spendRows, tokensText, weekPace, weekSeries, type CostsWeek, type CostsWeekAccount, type Server, type SpendKind } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -11,7 +11,6 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { useTourAnchor } from '../tour/TourAnchor';
 import { GrowFill, Panel, Ring } from './CostsVisuals';
 import { Action, Copy, number } from './ReportUI';
-import { DAY, cashFormatter, friendlyCount, shareText, spendRows, tokensText, weekPace, weekSeries, type SpendKind } from './week-model';
 
 type Load = { status: 'loading' } | { status: 'warming' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek };
 type Cash = (usd: number) => string;
@@ -26,9 +25,10 @@ const weekday = (secs: number) => date(secs).toLocaleDateString(intlLocale(), { 
 const dayMonth = (secs: number) => `${weekday(secs)} ${date(secs).toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })}`;
 const clock = (secs: number) => date(secs).toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' });
 const dayAndTime = (secs: number) => m.custos_limite_dia_hora({ dia: dayMonth(secs), hora: clock(secs) });
-// "~22h" no pt, "~10 PM" no en: a hora cheia mais próxima.
+// Hora já decidida por quem chama: cheia vira "~22h" ("~10 PM"); fora da hora cheia, com os minutos.
 function roughHour(secs: number): string {
-  const text = date(Math.round(secs / 3600) * 3600).toLocaleTimeString(intlLocale(), { hour: 'numeric' });
+  if (secs % 3600 !== 0) return clock(secs);
+  const text = date(secs).toLocaleTimeString(intlLocale(), { hour: 'numeric' });
   return /^\d+$/.test(text) ? `${text}h` : text;
 }
 function relativeDay(secs: number, now: number): string {
@@ -138,7 +138,7 @@ export function WeekSummary({ account, now, machines }: { account: CostsWeekAcco
   const pace = weekPace(account, now);
   const source = sourceName(account.provedor);
   const rate = pace.rate === null ? '' : number(pace.rate);
-  // Dia e hora saem do mesmo horário arredondado: 23h40 de sábado vira "dom, ~00h", nunca "sáb, ~00h".
+  // Dia e hora saem do mesmo instante; o arredondamento à hora cheia nunca passa da renovação.
   const rounded = pace.full === null ? 0 : Math.round(pace.full / 3600) * 3600;
   const fullAt = pace.full !== null && rounded >= account.reset_ts ? pace.full : rounded;
   return <Panel title={m.custos_limite_conta({ conta: account.label || source })} icon="Gauge">

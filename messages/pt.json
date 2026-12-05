@@ -5297,7 +5297,7 @@
   "custos_limite_col_cada_1": "cada 1%",
   "custos_limite_col_semana": "semana inteira",
   "custos_limite_como_titulo": "Como essa conta é feita",
-  "custos_limite_como": "A porcentagem ({pct}%) é a que o provedor informa para a conta. Os tokens vêm das conversas gravadas nas máquinas ligadas ao Hangar. Dividimos o que foi usado pela porcentagem para saber quanto vale 1%. Uso fora do Hangar (site, app, outra máquina) também gasta a cota, então a cota real pode valer menos que isso. Os valores usam o preço da API, não o que você paga na assinatura.",
+  "custos_limite_como": "A porcentagem ({pct}%) é a que o provedor informa para a conta. Os tokens vêm das conversas gravadas nas máquinas ligadas ao Hangar. Dividimos o que foi usado pela porcentagem para saber quanto vale 1%. Uso fora do Hangar (site, app, outra máquina) também gasta a cota sem aparecer aqui, então o valor real de cada 1% é maior que esta estimativa. Os valores usam o preço da API, não o que você paga na assinatura.",
   "custos_limite_acabou_titulo": "A cota desta semana",
   "custos_limite_acabou": "acabou",
   "custos_limite_acabou_pe": "volta quando renovar",
