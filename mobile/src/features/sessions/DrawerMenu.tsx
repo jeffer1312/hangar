@@ -21,6 +21,8 @@ import { HeadlessSignal } from './HeadlessSignal';
 import { SessionAvatar } from './SessionAvatar';
 
 const RECENT = 5;
+// Uma leitura do e-mail por vez: abrir e fechar a gaveta rápido não repete o pedido.
+let emailReading = false;
 const NO_ROWS: AggSession[] = [];
 const NO_BUCKETS: ServerBucket[] = [];
 
@@ -49,7 +51,9 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
     void (state.ready ? Promise.resolve() : state.load()).then(() => {
       const now = useConnect.getState();
       // `email` nulo = ainda não lido (conta sem e-mail volta como objeto); falha deixa nulo e a próxima abertura tenta de novo.
-      if (now.account && now.email === null && now.emailSupported) void now.refreshEmail();
+      if (!now.account || now.email !== null || !now.emailSupported || emailReading) return;
+      emailReading = true;
+      void now.refreshEmail().finally(() => { emailReading = false; });
     });
   }, [open]);
   const todayCost = useTodayCost(open);
@@ -148,20 +152,26 @@ function useReviewAttention(open: boolean): number {
   const servers = useServers((s) => (open ? s.servers : NO_SERVERS));
   const own = useMemo(() => servers.filter((s) => !s.invite && !s.ephemeral && !s.removed && !s.disabled), [servers]);
   const key = JSON.stringify(own.map((s) => [s.id, s.baseUrl, s.token]));
+  const ownRef = useRef(own);
+  ownRef.current = own;
   const [count, setCount] = useState(() => (attentionCache?.key === key ? attentionCache.count : 0));
+  // Só a chave das máquinas relança: outro campo do servidor mudando não cancela a leitura em curso.
   useEffect(() => {
-    if (!open || !own.length) return;
-    if (attentionCache?.key === key && Date.now() - attentionCache.at < 60_000) { setCount(attentionCache.count); return; }
+    if (!open) return;
+    const cached = attentionCache?.key === key ? attentionCache : null;
+    setCount(cached?.count ?? 0);
+    if (!ownRef.current.length || cached && Date.now() - cached.at < 60_000) return;
     const controller = new AbortController();
-    void readReviewSources(own, { signal: controller.signal }).then((sources) => {
+    void readReviewSources(ownRef.current, { signal: controller.signal }).then((sources) => {
       if (controller.signal.aborted) return;
       const rows = mergeReviewLocations(sources.flatMap((source) => source.listing?.reviews.map((review) => ({ review })) ?? []));
       const n = rows.filter((row) => reviewNeedsAttention(row.review)).length;
-      attentionCache = { key, at: Date.now(), count: n };
+      // Máquina que falhou deixaria o número baixo por um minuto: parcial aparece, mas não fica guardado.
+      if (sources.every((source) => !source.error)) attentionCache = { key, at: Date.now(), count: n };
       setCount(n);
-    }).catch(() => {});
+    }, () => { /* leitura cancelada ao fechar a gaveta */ });
     return () => controller.abort();
-  }, [open, key, own]);
+  }, [open, key]);
   return count;
 }
 
