@@ -955,6 +955,45 @@
   }
  },
  {
+  "name": "visual_check",
+  "description": "Prints de antes e depois de uma tela do navegador desta sessão, com a diferença de pixels. `estado` `antes`: antes de mudar o front, tira o print da página aberta (ou abre `url` e tira); chame uma vez por tela. `estado` `depois`: com a mudança feita, recarrega cada tela do antes (ou só `url`), tira o print no mesmo tamanho e rolagem e devolve quanto da tela mudou e a imagem da diferença (rosa = pixels mudados, caixas = regiões) para conferir se mudou só onde devia. Os pares aparecem na conversa e no painel do app. Em sessão Claude o par sai sozinho no turno que edita com página local aberta; use esta tool sem navegador aberto, para várias telas ou em outros agentes. `sessao`: só para a assistente de voz, que não é sessão: a sessão em nome de quem agir; quem é sessão age sempre como ela mesma.",
+  "inputSchema": {
+   "properties": {
+    "estado": {
+     "title": "Estado",
+     "type": "string"
+    },
+    "url": {
+     "default": null,
+     "title": "Url",
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "sessao": {
+     "default": "",
+     "title": "Sessao",
+     "type": "string"
+    }
+   },
+   "required": [
+    "estado"
+   ],
+   "title": "visual_checkArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "visual_checkDictOutput",
+   "type": "object"
+  }
+ },
+ {
   "name": "request_secret",
   "description": "Pede ao dono uma senha que ainda não está no cofre, por um cartão no celular dele: o valor digitado nunca passa pelo chat nem por esta sessão. Use sempre que precisar de uma senha, token ou chave que o usuário teria de colar. Espera a resposta (até 10 min). `saved` devolve o nome da `entry` no cofre para usar com vault_exec ou vault_file; `temporary: true` = só para esta sessão, por 24 h. `label`: o que é (\"token do Cloudflare\"); `reason`: para que; `placeholder`: dica do formato.",
   "inputSchema": {

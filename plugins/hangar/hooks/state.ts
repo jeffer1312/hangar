@@ -1,6 +1,7 @@
 import type { EngineInterface, On } from "claude-code";
 import { agentDone, bridge, setLastState } from "./bridge";
 import { parseNotifications } from "./verificarParse";
+import { visualTurnStart } from "./visual";
 
 const MEASURE_TIMEOUT_MS = 2_000;
 
@@ -115,7 +116,10 @@ export function registerState(on: On) {
 
   on("turn.start", async ($, e, next) => {
     // Turno de subagente (o de outro plugin, os de fundo) roda com a sessão parada: o fim dele já não conta.
-    if (!e.agentId) await send($, "working");
+    if (!e.agentId) {
+      visualTurnStart();
+      await send($, "working");
+    }
     return next(e);
   });
 

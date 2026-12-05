@@ -117,6 +117,7 @@ hangar-auto-continue.workspace = true
 hangar-telemetry.workspace = true
 hangar-ticket-actions.workspace = true
 hangar-work-review.workspace = true
+hangar-visual.workspace = true
 hangar-workflows.workspace = true
 hangar-http-file.workspace = true
 hangar-desktop-theme.workspace = true

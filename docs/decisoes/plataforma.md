@@ -6862,3 +6862,31 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
   merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
+
+## Prints de antes e depois da tela (05/12/2026)
+
+Issue #771. Quando a sessão muda um front, o Hangar guarda um print de antes e um de depois da página aberta no
+navegador da sessão e mostra a diferença na conversa (cartão no fim do turno), no Contexto › Repositório do nativo
+e na Revisão do celular.
+
+- **Quem tira o print é o app que tem o navegador** (nativo ou o de outra máquina pelo `browser-host`); o servidor
+  só pede os verbos `url`, `eval`, `reload`/`goto` e `shot`. Sem app aberto não há print automático: o hook
+  segue calado e a tool `visual_check` devolve o motivo.
+- **Gatilho do Claude pelo plugin, não por hook de `settings.json`.** O `tool.call` de Edit, Write, MultiEdit e
+  NotebookEdit chama `/api/plugin/visual` antes da primeira edição do turno, com prazo de 12 s (sem resposta, a
+  edição segue). O `classic.Stop` chama o depois, com prazo de 60 s, e devolve o relatório como `block`: o modelo
+  continua o mesmo turno, lê a imagem da diferença e confere. O Stop que volta desse bloqueio (`stop_hook_active`)
+  não pede de novo, e o servidor já consumiu o antes. O `turn.start` descarta o antes de um turno interrompido.
+- **Página local** é `localhost`, `*.localhost`, loopback ou `0.0.0.0`, ou uma porta em que um processo da sessão
+  escuta (aba Portas). Outra página não é fotografada sozinha.
+- **Diferença falsa.** Antes de cada print o servidor injeta um estilo que desliga animação, transição e cursor
+  piscando (o app não emula `prefers-reduced-motion`; seria um verbo novo no nativo). Depois do `reload` espera
+  as fontes, dois quadros e 400 ms, e volta à rolagem do antes. Canal que difere até 24 (de 255) conta como igual;
+  pixels mudados se juntam em células de 8 px, regiões a menos de 16 px viram uma, e região com menos de 16 pixels
+  é ruído. Máscaras (retângulos em pixels do print) tiram áreas da conta; mudar as máscaras refaz `diff.png`.
+- **Registro:** `~/.hangar/visual/<sessão>/<id>/` com `before.png`, `after.png`, `diff.png` e `pair.json`; 30 pares
+  por sessão. Interruptor geral em `~/.hangar/visual/settings.json` (ausente = ligado) e o da conversa em
+  `settings.json` da pasta da sessão (ausente = segue o geral). Rotas só do dono; o evento `visual` do chat só avisa
+  que a lista mudou.
+- **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; edição por Bash ou pelo Code Mode
+  não dispara o antes; o desktop nativo como tela a fotografar fica para outra etapa.

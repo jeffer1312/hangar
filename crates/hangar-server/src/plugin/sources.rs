@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::interactions::InteractionBinding;
 use crate::routes::AppState;
 use crate::terminal_input::{CommandRequest, ProcessIo, TerminalBinding, TerminalIo};
-use super::routes::{Discovery, Identity, MeasuredContext, SourceFuture, Sources, Unowned};
+use super::routes::{Discovery, Identity, MeasuredContext, SourceFuture, Sources, Unowned, VisualMoment};
 use super::{PermissionGate, ServiceError};
 
 /// Medidas exatas de uma vida: as últimas chamadas (tokens, segundos, fim no relógio de parede) e a
@@ -216,6 +216,32 @@ impl Sources for NativeSources {
             Ok(adopted)
         })
     }
+    fn visual<'a>(&'a self, identity: &'a Identity, moment: VisualMoment) -> SourceFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let state = self.state()?;
+            let name = &identity.name;
+            Ok(match moment {
+                VisualMoment::Start => { state.visual.reset(name); None }
+                VisualMoment::Before => {
+                    // Sem print de antes o turno segue igual: a falha vai ao diário, nunca à edição.
+                    if let Err(error) = state.visual.before(&state, name, crate::visual::Origin::Auto, None).await {
+                        tracing::warn!(session = %name, %error, "print de antes falhou");
+                        state.diag.report("visual.before", name, "visual_before_failed", "o print de antes da tela falhou");
+                    }
+                    None
+                }
+                VisualMoment::After => {
+                    let pairs = state.visual.after(&state, name, None).await;
+                    for error in pairs.iter().filter_map(|p| p.as_ref().err()) {
+                        tracing::warn!(session = %name, %error, "print de depois falhou");
+                        state.diag.report("visual.after", name, "visual_after_failed", "o print de depois da tela falhou");
+                    }
+                    state.visual.report(name, &pairs)
+                }
+            })
+        })
+    }
+
     fn unowned<'a>(&'a self, key: &'a str) -> SourceFuture<'a, Unowned> {
         Box::pin(async move {
             let state = self.state()?;

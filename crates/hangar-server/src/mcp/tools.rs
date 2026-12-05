@@ -433,6 +433,9 @@ struct HtmlRender { title: String, html: Option<String>, url: Option<String>, he
 struct Browser { verbo: String, args: Option<Value>, aba: Option<i64>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
+struct VisualCheck { estado: String, url: Option<String>, #[serde(default)] sessao: String }
+
+#[derive(Deserialize)]
 struct Batch { #[serde(deserialize_with = "steps")] passos: Vec<Map<String, Value>>, #[serde(default)] sessao: String }
 
 /// `passos` em lista ou no texto JSON dela, como alguns modelos mandam.
@@ -697,6 +700,7 @@ impl Tools {
             "browser_batch" => match args(name, raw) { Ok(a) => self.browser_batch(headers, a).await, Err(e) => Err(e) },
             "browser_goal" => match args(name, raw) { Ok(a) => self.browser_goal(headers, a).await, Err(e) => Err(e) },
             "browser_check" => match args(name, raw) { Ok(a) => self.browser_check(headers, a).await, Err(e) => Err(e) },
+            "visual_check" => match args(name, raw) { Ok(a) => self.visual_check(headers, a).await, Err(e) => Err(e) },
             "request_secret" => match args(name, raw) { Ok(a) => self.request_secret(headers, a).await, Err(e) => Err(e) },
             "mission" => match args(name, raw) { Ok(a) => self.mission(headers, a).await, Err(e) => Err(e) },
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
@@ -1537,6 +1541,49 @@ impl Tools {
         Ok(result)
     }
 
+    /// `antes`: print da tela (abre `url` se o navegador ainda não existe); `depois`: print, diferença e a imagem dela.
+    async fn visual_check(&self, headers: &HeaderMap, a: VisualCheck) -> Outcome {
+        let me = self.me(headers, &a.sessao).await?;
+        let url = a.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        match a.estado.as_str() {
+            "antes" => {
+                let first = {
+                    let lock = self.nav_lock(&me);
+                    let _held = lock.lock().await;
+                    self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, url).await
+                };
+                let taken = match (first, url) {
+                    (Ok(taken), _) => taken,
+                    // Sem navegador ainda: abre na `url` e tenta de novo.
+                    (Err(_), Some(url)) => {
+                        self.browser_open(headers, BrowserOpen { url: url.to_owned(), sessao: a.sessao.clone() }).await?;
+                        let lock = self.nav_lock(&me);
+                        let _held = lock.lock().await;
+                        self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, None).await?
+                    }
+                    (Err(e), None) => return Err(e),
+                };
+                let page = taken.ok_or("nenhuma página para fotografar")?;
+                Ok(text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com estado depois.")))
+            }
+            "depois" => {
+                let pairs = {
+                    let lock = self.nav_lock(&me);
+                    let _held = lock.lock().await;
+                    self.st.visual.after(&self.st, &me, url).await
+                };
+                let report = self.st.visual.report(&me, &pairs)
+                    .ok_or("não há print de antes desta tela: chame visual_check com estado antes, antes da mudança")?;
+                let mut blocks = vec![ContentBlock::text(report)];
+                for pair in pairs.iter().flatten() {
+                    if let Ok(path) = self.st.visual.store.file(&me, &pair.id, "diff") && let Some(shot) = image(&path) { blocks.push(shot); }
+                }
+                Ok(CallToolResult::success(blocks))
+            }
+            _ => { fail("invalid_verb_args"); Err("estado precisa ser antes ou depois".into()) }
+        }
+    }
+
     async fn browser_check(&self, headers: &HeaderMap, a: Check) -> Outcome {
         let (code, output) = self.jev_cli(headers, &a.sessao, vec!["confere".into(), a.estado], Duration::from_secs(60)).await?;
         let confidence = regex::Regex::new(r"confere: ([0-9.]+)").ok()
@@ -1891,7 +1938,7 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 21] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "request_secret",
+        const OWNER_ONLY: [&str; 22] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call"];
         for name in super::super::tool_names() {

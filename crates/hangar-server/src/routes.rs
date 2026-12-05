@@ -174,6 +174,8 @@ pub struct AppState {
     pub status: Arc<crate::status::Status>,
     /// Revisão do trabalho (`work_review/v1`) das sessões ligadas a um ticket.
     pub work_review: Arc<hangar_work_review::Engine>,
+    /// Prints de antes e depois da página aberta no navegador da sessão (`~/.hangar/visual`).
+    pub visual: Arc<crate::visual::Visual>,
     /// Telemetria anônima; só a subida real (`main.rs`) liga, e `None` quando o estado não se lê.
     pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,
     /// Pasta → máquina das aberturas balanceadas dos últimos 30 s.
@@ -359,6 +361,7 @@ impl AppState {
             auto_continue: Default::default(),
             status: Arc::default(),
             work_review,
+            visual: Arc::new(crate::visual::Visual::new(hangar_dir.join("visual"))),
             telemetry: None,
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),
@@ -1118,6 +1121,11 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/rename-suggestion", axum::routing::post(crate::dictation::rename_suggestion::route).delete(crate::dictation::rename_suggestion::route))
         // Descrição da sessão no cabeçalho: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route).post(crate::session_description::route))
+        // Prints de antes e depois da tela: só o dono, nunca repassados (o Python não tem as rotas).
+        .route("/api/sessions/{name}/visual", get(crate::visual::session_route).put(crate::visual::session_route))
+        .route("/api/sessions/{name}/visual/{id}/masks", axum::routing::put(crate::visual::masks_route))
+        .route("/api/sessions/{name}/visual/{id}/{file}", get(crate::visual::image_route))
+        .route("/api/visual/settings", get(crate::visual::settings_route).put(crate::visual::settings_route))
         // Continuar sozinho depois de queda: interruptor e Cancelar, só do dono (o Python não tem a rota).
         .route("/api/sessions/{name}/auto-continue", axum::routing::put(crate::auto_continue::route).delete(crate::auto_continue::route))
         .route("/api/peers", axum::routing::any(crate::machine_peers::handle))

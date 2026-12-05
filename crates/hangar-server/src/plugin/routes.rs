@@ -52,6 +52,16 @@ pub trait Sources: Send + Sync {
     fn adopt<'a>(&'a self, name: &'a str, key: &'a str, conversation: &'a str) -> SourceFuture<'a, bool>;
     /// De quem é a chave `key` de um `/pull` só de subagentes que não achou sessão.
     fn unowned<'a>(&'a self, key: &'a str) -> SourceFuture<'a, Unowned>;
+    /// Prints de antes e depois da página da sessão. No depois, o texto que volta ao agente (o bloqueio do Stop).
+    fn visual<'a>(&'a self, identity: &'a Identity, moment: VisualMoment) -> SourceFuture<'a, Option<String>>;
+}
+
+/// Momento do turno em que o plugin avisa: começo, antes da primeira edição, fim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisualMoment {
+    Start,
+    Before,
+    After,
 }
 
 /// O dono da chave de um `/pull` só de subagentes sem sessão.
@@ -95,6 +105,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(state: Arc<RouteState>) -> Route
         .route("/api/plugin/rate", post(rate))
         .route("/api/plugin/agent", post(agent))
         .route("/api/plugin/agent-sent", post(agent_sent))
+        .route("/api/plugin/visual", post(visual))
         .layer(DefaultBodyLimit::disable())
         .with_state(state)
 }
@@ -138,6 +149,8 @@ struct AgentEvent { agent_id: String, estado: AgentState, at: Option<i64> }
 struct AgentSent { id: String, is_delivered: bool, reason: Option<String>, attempted_at: Option<i64> }
 #[derive(Deserialize)]
 struct Rate { tokens: u64, seconds: f64, session_id: String }
+#[derive(Deserialize)]
+struct Visual { momento: String }
 
 /// O workspace não liga a feature `json` do axum; corpo que não desserializa é `plugin_body_invalid`.
 struct Json<T>(T);
@@ -416,7 +429,12 @@ async fn state_event(State(st): State<Arc<RouteState>>, Json(body): Json<Envelop
     if body.context.as_ref().is_some_and(|c| c.used == 0 || c.window == 0) { return fail(ServiceError("plugin_body_invalid")); }
     // Todo fim de turno confere o limite: o aviso de limite semanal não chega com motivo `error`.
     let turn_end = body.estado == "idle";
+    let turn_start = body.estado == "working";
     if let Err(error) = st.store.record_state(&identity.binding, body.estado, body.motivo, Instant::now()) { return fail(error); }
+    // O antes que sobrou de um turno interrompido não vale para o turno que começa.
+    if turn_start && let Err(error) = st.sources.visual(&identity, VisualMoment::Start).await {
+        tracing::warn!(session = %identity.name, code = error.0, "começo de turno: o antes pendente não foi descartado");
+    }
     // O estado já valeu; a leitura do limite que falha não muda a resposta ao plugin.
     if turn_end && let Err(error) = st.sources.turn_error(&identity).await {
         tracing::warn!(session = %identity.name, code = error.0, "fim de turno: o limite de uso não foi conferido");
@@ -439,6 +457,20 @@ async fn suggest(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<Su
     match st.store.suggest(&identity.binding, body.body.texto, body.body.mostrada) { Ok(()) => ok(), Err(error) => fail(error) }
 }
 /// Sinal de ciclo de vida de um subagente (`agent.spawn`, fim do turno dele, retomada).
+/// `antes`: print de antes na primeira edição do turno; `depois`: print de depois no Stop, e o texto que volta ao agente.
+async fn visual(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<Visual>>) -> Response {
+    let identity = match admit(&st, &body).await { Ok(identity) => identity, Err(error) => return fail(error) };
+    let moment = match body.body.momento.as_str() {
+        "antes" => VisualMoment::Before,
+        "depois" => VisualMoment::After,
+        _ => return fail(ServiceError("plugin_body_invalid")),
+    };
+    match st.sources.visual(&identity, moment).await {
+        Ok(report) => Json(json!({"ok": true, "bloquear": report})).into_response(),
+        Err(error) => fail(error),
+    }
+}
+
 async fn agent(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<AgentEvent>>) -> Response {
     let identity = match admit(&st, &body).await { Ok(identity) => identity, Err(error) => return fail(error) };
     let AgentEvent { agent_id, estado, at } = body.body;

@@ -230,7 +230,7 @@ async fn stopping_allows_a_restart_on_the_same_public_and_bridge_port() {
 mod held_routes {
     use super::*;
     use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
-    use hangar_server::{auth::TrustedHosts, interactions::{InteractionBinding, InteractionStore}, plugin::{self, routes::{Discovery, Identity, MeasuredContext, RouteState, SourceFuture, Sources, Unowned, Whoami}, PermissionGate, ServiceError}};
+    use hangar_server::{auth::TrustedHosts, interactions::{InteractionBinding, InteractionStore}, plugin::{self, routes::{Discovery, Identity, MeasuredContext, RouteState, SourceFuture, Sources, Unowned, VisualMoment, Whoami}, PermissionGate, ServiceError}};
     use hangar_server::mods::bridge::{machine_key, mint_keyed};
 
     struct Facts {
@@ -270,6 +270,7 @@ mod held_routes {
         fn adopt<'a>(&'a self, name: &'a str, key: &'a str, conversation: &'a str) -> SourceFuture<'a, bool> {
             Box::pin(async move { self.adoptions.lock().unwrap().push((name.into(), key.into(), conversation.into())); Ok(false) })
         }
+        fn visual<'a>(&'a self, _: &'a Identity, _: VisualMoment) -> SourceFuture<'a, Option<String>> { Box::pin(async { Ok(None) }) }
         fn unowned<'a>(&'a self, key: &'a str) -> SourceFuture<'a, Unowned> {
             Box::pin(async move {
                 if self.reserve.lock().unwrap().as_deref() != Some(key) { return Ok(Unowned::Unknown); }
