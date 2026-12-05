@@ -1213,7 +1213,8 @@ impl Hangar {
         });
         let sponsor_row = self.row_with(IconName::Heart, "settings_about_sponsored_by", div().child(SPONSOR_URL.trim_start_matches("https://")), true,
             svg().path(crate::SPONSOR_LOGO).w(px(82.)).h(px(22.)).flex_shrink_0().text_color(theme::muted()).into_any_element())
-            .id("about-sponsor").cursor_pointer()
+            .id("about-sponsor").cursor_pointer().focusable().tab_stop(true).role(Role::Button)
+            .aria_label(format!("{} {}", tr("settings_about_sponsored_by"), SPONSOR_URL.trim_start_matches("https://")))
             .on_click(|_, window, cx| super::links::open_link(SPONSOR_URL, true, window, cx));
         let server = self.server_label(cx);
         let body = div().flex().flex_col()

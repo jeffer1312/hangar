@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Linking, Switch, Text } from 'react-native';
+import { Linking, Pressable, Switch, Text } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import Constants from 'expo-constants';
@@ -86,7 +86,12 @@ export default function Sobre() {
       </SectionCard>
       <SectionCard icon="Heart" title={m.native_settings_about_sponsor_group()}>
         <SettingsRow title={m.native_settings_about_sponsored_by()} description={SPONSOR_URL.replace('https://', '')}
-          onPress={() => abrirLink(SPONSOR_URL)} right={<SponsorLogo color={c.muted} />} />
+          onPress={() => abrirLink(SPONSOR_URL)}
+          right={(
+            <Pressable onPress={() => abrirLink(SPONSOR_URL)} accessibilityRole="link" hitSlop={12}>
+              <SponsorLogo color={c.muted} />
+            </Pressable>
+          )} />
       </SectionCard>
     </Pagina>
   );
