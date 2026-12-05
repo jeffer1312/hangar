@@ -13815,5 +13815,8 @@
   "handoff_schedule_confirm": "Agendar troca para o fim do turno",
   "handoff_waiting_agent": "Troca para {agent} agendada ao fim do turno",
   "news_limit_switch_limit_hit": "Limite atingido",
-  "news_limit_switch_same_session": "Conversa mantida na mesma sessão"
+  "news_limit_switch_same_session": "Conversa mantida na mesma sessão",
+  "native_settings_ui_text": "Texto da interface",
+  "native_settings_ui_text_desc": "Aumenta todo o texto do app: abas, rodapé, status e conversa.",
+  "native_settings_ui_text_normal": "Normal"
 }

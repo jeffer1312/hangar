@@ -11,6 +11,8 @@ impl Hangar {
         };
         let next = themes::applied(&theme, appearance::get());
         self.apply_appearance(next, true, cx);
+        themes::remember_applied(appearance::get());
+        cx.background_spawn(async { let _ = themes::save_applied(); }).detach();
         self.sync_sliders(window, cx);
         // O tema pode ligar o fundo Desktop (Vidro): a imagem do papel de parede é lida agora.
         self.refresh_backdrop(window, cx);

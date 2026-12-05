@@ -13815,5 +13815,8 @@
   "handoff_schedule_confirm": "Schedule switch for end of turn",
   "handoff_waiting_agent": "Switch to {agent} scheduled when the turn ends",
   "news_limit_switch_limit_hit": "Limit reached",
-  "news_limit_switch_same_session": "Conversation kept in the same session"
+  "news_limit_switch_same_session": "Conversation kept in the same session",
+  "native_settings_ui_text": "Interface text",
+  "native_settings_ui_text_desc": "Makes all app text larger: tabs, footer, status and conversation.",
+  "native_settings_ui_text_normal": "Normal"
 }

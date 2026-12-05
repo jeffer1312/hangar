@@ -881,8 +881,9 @@ impl Hangar {
         let el = match look {
             None => {
                 let bar = if waiting { theme::warning() } else { theme::accent() };
-                el.when(member, |el| el.ml(px(8.)).child(if pill { arc(bar) }
-                    else { div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(bar) }))
+                // Na pílula o destaque fica só com a aba aberta: a faixa aparece só para quem espera resposta.
+                el.when(member, |el| el.ml(px(8.)).when(!pill || waiting, |el| el.child(if pill { arc(bar) }
+                    else { div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(bar) })))
             }
             Some(look) => {
                 let strip = if pill { arc(look.hsla()) } else {

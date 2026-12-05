@@ -198,6 +198,12 @@
           "minimum": 50,
           "maximum": 150
         },
+        "ui_text_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4,
+          "description": "Pixels somados a todo texto do app (abas, rodapé, status e conversa)."
+        },
         "sidebar_compact": {
           "type": "boolean"
         },
@@ -379,6 +385,10 @@
         },
         "accent_text": {
           "$ref": "#/$defs/color"
+        },
+        "glow": {
+          "$ref": "#/$defs/color",
+          "description": "Luz do fundo Luz; sem ela, o destaque translúcido."
         },
         "link": {
           "$ref": "#/$defs/color"

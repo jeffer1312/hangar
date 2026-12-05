@@ -21,6 +21,7 @@ pub const CHOICES: &[(&str, &[&str])] = &[
 pub const NUMBERS: &[(&str, u16, u16)] = &[
     ("transparency", 0, 100), ("solidity", 0, 100), ("sheet_solidity", 0, 100), ("text_contrast", 0, 100),
     ("text_size", 50, 150), ("line_height", 50, 150), ("column", 50, 150),
+    ("ui_text_offset", 0, 4),
 ];
 
 pub const FLAGS: &[&str] = &["sidebar_compact", "tabs_full"];

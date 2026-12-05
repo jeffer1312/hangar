@@ -116,9 +116,42 @@ pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
     serde_json::from_value(value).unwrap_or(a)
 }
 
-/// Algum ajuste que o tema em uso controla foi mexido depois de aplicá-lo.
+/// Algum ajuste da Aparência foi mexido depois de aplicar o tema.
 pub fn customized(a: &Appearance) -> bool {
-    find(active_id(a)).is_some_and(|theme| applied(&theme, *a) != *a)
+    customized_since(a, APPLIED.lock().unwrap_or_else(|e| e.into_inner()).as_ref())
+}
+
+/// Com o retrato do mesmo tema, qualquer diferença conta; sem ele (aplicado por versão antiga ou trocado por fora),
+/// só os ajustes que o tema define.
+pub(crate) fn customized_since(a: &Appearance, base: Option<&Appearance>) -> bool {
+    match base.filter(|base| active_id(base) == active_id(a)) {
+        Some(base) => base != a,
+        None => find(active_id(a)).is_some_and(|theme| applied(&theme, *a) != *a),
+    }
+}
+
+/// A Aparência logo depois do último tema aplicado.
+static APPLIED: Mutex<Option<Appearance>> = Mutex::new(None);
+
+fn applied_path() -> Option<PathBuf> { Some(dir()?.join("applied.json")) }
+
+/// Bloqueante. Lê o retrato gravado na última aplicação de tema.
+pub fn load_applied() {
+    let base = applied_path().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = base;
+}
+
+/// Guarda o retrato da Aparência recém-aplicada; `save_applied` grava em disco.
+pub fn remember_applied(a: Appearance) { *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(a); }
+
+/// Bloqueante.
+pub fn save_applied() -> std::io::Result<()> {
+    let Some(base) = *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) else { return Ok(()) };
+    let path = applied_path().ok_or_else(|| std::io::Error::other("sem pasta de configuração"))?;
+    std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&base).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, &path)
 }
 
 /// Bloqueante. Pedido de aplicar deixado pelo servidor (tool `theme` do MCP).
@@ -194,14 +227,24 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_theme_setting_marks_the_theme_as_customized() {
+    fn without_a_snapshot_only_a_theme_setting_marks_the_theme_as_customized() {
         let noite = applied(builtin::get("noite").unwrap(), Appearance::default());
         assert_eq!(active_id(&noite), "noite");
-        assert!(!customized(&noite));
-        assert!(!customized(&Appearance { text_size: 130, ..noite }), "ajuste fora do tema não conta");
-        assert!(customized(&Appearance { panels: appearance::Panels::Floating, ..noite }));
+        assert!(!customized_since(&noite, None));
+        assert!(!customized_since(&Appearance { text_size: 130, ..noite }, None));
+        assert!(customized_since(&Appearance { panels: appearance::Panels::Floating, ..noite }, None));
         let mut accent = noite;
         accent.dark.accent = Swatch::Preset(2);
-        assert!(customized(&accent));
+        assert!(customized_since(&accent, None));
+    }
+
+    #[test]
+    fn any_change_after_applying_marks_the_theme_as_customized() {
+        let noite = applied(builtin::get("noite").unwrap(), Appearance::default());
+        assert!(!customized_since(&noite, Some(&noite)));
+        assert!(customized_since(&Appearance { text_size: 130, ..noite }, Some(&noite)), "ajuste fora do tema também conta");
+        // Retrato de outro tema (troca vinda de fora) não vale: volta a regra dos ajustes do tema.
+        let claro = applied(builtin::get("claro").unwrap(), Appearance::default());
+        assert!(!customized_since(&Appearance { text_size: 130, ..noite }, Some(&claro)));
     }
 }

@@ -83,7 +83,7 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 42] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 43] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
     ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
@@ -94,7 +94,7 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 42] = [
     ("settings_transparency", Some("settings_transparency_desc")), ("settings_surface_material", Some("settings_surface_material_desc")), ("settings_solidity", None),
     ("settings_blur", Some("settings_blur_hint")), ("settings_wallpaper", Some("settings_wallpaper_desc")),
     ("settings_reading", Some("settings_reading_desc")), ("settings_sheet_solidity", None), ("settings_contrast", None),
-    ("settings_font", Some("settings_font_desc")), ("settings_text_size", None), ("settings_code_font", Some("settings_code_font_desc")),
+    ("settings_font", Some("settings_font_desc")), ("settings_text_size", None), ("settings_ui_text", Some("settings_ui_text_desc")), ("settings_code_font", Some("settings_code_font_desc")),
     ("settings_code_size", None), ("settings_terminal_font", Some("settings_terminal_font_desc")),
     ("settings_terminal_size", None), ("settings_line_height", None), ("settings_column", None),
     ("settings_tool_calls", None), ("settings_task_list", None), ("settings_thinking_collapsed", Some("settings_thinking_collapsed_hint")), ("settings_table_chart", None),

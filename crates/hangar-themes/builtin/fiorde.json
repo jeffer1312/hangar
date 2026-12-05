@@ -15,19 +15,20 @@
     "popover": "#1f2631",
     "raised": "#19202a",
     "text": "#e5edf6",
-    "text_muted": "#a7b6ca",
-    "text_faint": "#8596ad",
+    "text_muted": "#b5c7da",
+    "text_faint": "#9babbf",
     "accent": "#7cc6e6",
     "on_accent": "#08131c",
     "line": "#96b4d7",
     "border": "#96b4d71f",
-    "border_strong": "#96b4d738",
+    "border_strong": "#96b4d78c",
     "floating_background": "#0c121b",
     "floating_sidebar": "#101824",
     "floating_surface": "#1a212b",
     "floating_bubble": "#1b2a38",
     "accent_soft": "#7cc6e626",
     "accent_text": "#9cd6ee",
+    "glow": "#7cc6e62a",
     "link": "#9cd6ee",
     "code_background": "#ffffff0f",
     "code_text": "#b9ddf0",
@@ -70,6 +71,7 @@
     "background": "light",
     "solidity": 55,
     "tool_look": "terminal",
-    "column": 100
+    "column": 100,
+    "ui_text_offset": 2
   }
 }

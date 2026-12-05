@@ -577,6 +577,11 @@ impl Hangar {
         };
         let text_body = div().pb(px(4.))
             .child(type_row(Area::Text, "settings_font", "settings_font_desc", "settings_text_size"))
+            .child(self.mark(self.line("settings_ui_text", Some(tr("settings_ui_text_desc")), true,
+                segmented("ui-text", &(0..=4u8).map(|n| if n == 0 { tr("settings_ui_text_normal") } else { format!("+{n}") }).collect::<Vec<_>>(),
+                    usize::from(a.ui_text_offset), true,
+                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.ui_text_offset = index as u8; this.apply_appearance(next, true, cx); }, cx),
+                true), "settings_ui_text"))
             .child(type_row(Area::Code, "settings_code_font", "settings_code_font_desc", "settings_code_size"))
             .child(type_row(Area::Terminal, "settings_terminal_font", "settings_terminal_font_desc", "settings_terminal_size"))
             .child(self.slider_line("settings_line_height", None, Knob::Line, true, &a, false, cx))

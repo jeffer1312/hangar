@@ -96,6 +96,9 @@ pub struct Palette {
     pub accent_soft: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_text: Option<Color>,
+    /// Luz do fundo "Luz"; sem ela, o destaque translúcido.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Color>,
     /// Código na linha (`assim`).

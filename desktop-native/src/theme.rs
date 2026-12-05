@@ -97,7 +97,7 @@ struct Look {
     legacy: bool,
     neutral: bool,
     border: Option<u32>, border_strong: Option<u32>,
-    accent_soft: Option<u32>, accent_text: Option<u32>, link: Option<u32>,
+    accent_soft: Option<u32>, accent_text: Option<u32>, link: Option<u32>, glow: Option<u32>,
     code_background: Option<u32>, code_text: Option<u32>,
     /// Sucesso, aviso, perigo e informação.
     semantic: [Option<Semantic>; 4],
@@ -154,7 +154,7 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
         line, line_strong: palette.line_strong.as_ref().map_or(line, rgb_of), accent, on_accent };
     let fonts = &theme.fonts;
     let mut look = Look { colors, legacy, neutral: theme.id == hangar_themes::builtin::NEUTRAL,
-        border: None, border_strong: None, accent_soft: None, accent_text: None, link: None, code_background: None, code_text: None,
+        border: None, border_strong: None, accent_soft: None, accent_text: None, link: None, glow: None, code_background: None, code_text: None,
         semantic: [None; 4], syntax: Vec::new(),
         panel_radius: theme.radii.panel.unwrap_or(24.), control_radius: theme.radii.control, pill: theme.radii.pill,
         ui_font: fonts.ui.as_deref().map_or(SANS, intern), reading_font: fonts.reading.as_deref().map(intern) };
@@ -164,6 +164,7 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     look.accent_soft = palette.accent_soft.as_ref().filter(follows).map(raw);
     look.accent_text = palette.accent_text.as_ref().filter(follows).map(solid);
     look.link = palette.link.as_ref().filter(follows).map(solid);
+    look.glow = palette.glow.as_ref().filter(follows).map(raw);
     look.code_background = palette.code_background.as_ref().map(raw);
     look.code_text = palette.code_text.as_ref().filter(follows).map(solid);
     look.semantic = [&palette.success, &palette.warning, &palette.danger, &palette.info].map(|s| s.as_ref().map(|s| Semantic {
@@ -448,7 +449,9 @@ pub fn veil() -> Hsla {
 pub fn grain_opacity() -> f32 { if colors().dark { 0.05 } else { 0.03 } }
 
 /// Luz fria da Luz, no alto à esquerda.
-pub fn glow() -> Hsla { accent().alpha(if colors().dark { 0.30 } else { 0.20 }) }
+pub fn glow() -> Hsla {
+    match look().glow { Some(glow) => rgba(glow).into(), None => accent().alpha(if colors().dark { 0.30 } else { 0.20 }) }
+}
 
 /// Folha atrás da conversa na Leitura Folha: a Solidez diz quanto ela tapa o fundo.
 pub fn sheet() -> Hsla { hex(colors().elevated, appearance::get().sheet_solidity as f32 / 100.) }
@@ -538,7 +541,8 @@ pub fn accent_dim() -> Hsla {
     match look().accent_soft { Some(soft) => rgba(soft).into(), None => accent().alpha(if colors().dark { 0.16 } else { 0.12 }) }
 }
 pub fn accent_press() -> Hsla { let a = accent(); hsla(a.h, a.s, (a.l - 0.06).max(0.), 1.) }
-pub fn accent_focus() -> Hsla { accent().alpha(0.45) }
+/// Nos temas novos o anel chega a 3:1 sobre o fundo; Clássico e Neutro ficam como eram.
+pub fn accent_focus() -> Hsla { accent().alpha(if look().legacy { 0.45 } else { 0.55 }) }
 /// Texto sobre fundo de destaque suave: claro no escuro (`#c5cbf7` com o índigo), escuro no claro.
 pub fn accent_text() -> Hsla {
     if let Some(text) = look().accent_text { return rgb(text).into(); }
@@ -878,6 +882,8 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     theme.tokens.primary_active = theme.primary_active.into();
     theme.ring = accent_focus();
     theme.link = link();
+    // Texto e placeholder dos campos do kit vêm do tema; Clássico e Neutro ficam com os do kit.
+    if !look().legacy { theme.foreground = text(); theme.muted_foreground = faint(); }
     theme.font_family = ui_font().into();
     let (radius, radius_lg) = original_radii(theme);
     let control = control_radius();

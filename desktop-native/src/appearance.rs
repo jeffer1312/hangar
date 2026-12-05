@@ -250,6 +250,8 @@ pub struct Appearance {
     /// Tamanho, entrelinha e largura da coluna da conversa, em % do padrão (50–150).
     /// `u16` para que um valor fora da escala no arquivo seja limitado, não recusado na leitura.
     pub text_size: u16,
+    /// Pixels somados a todo texto do app, interface e conversa (0–4).
+    pub ui_text_offset: u8,
     pub line_height: u16,
     pub column: u16,
     pub sidebar_height: SidebarHeight,
@@ -334,7 +336,7 @@ pub struct Appearance {
 const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeMode::Dark, palette: Palette::Classic, theme_id: None,
     desktop_text: DesktopText::Desktop, dark: MODE_COLORS, light: MODE_COLORS, transparency: 40, surface_material: SurfaceMaterial::Glass, solidity: 70,
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
-    font: Font::System, text_size: 100, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
+    font: Font::System, text_size: 100, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, sidebar_compact: false, tabs_full: false, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent,
@@ -429,6 +431,7 @@ impl Appearance {
         for colors in [&mut self.dark, &mut self.light] { colors.tint_strength = colors.tint_strength.clamp(5, 100); }
         for v in [&mut self.text_size, &mut self.line_height, &mut self.column] { *v = (*v).clamp(50, 150); }
         self.code_size = self.code_size.clamp(16, 48);
+        self.ui_text_offset = self.ui_text_offset.min(4);
         self.terminal_size = self.terminal_size.clamp(8, 24);
         // O limite de cima depende da janela e é aplicado ao desenhar; aqui só o que nunca vale.
         for v in &mut self.live_corner { *v = if v.is_finite() { v.max(0.) } else { 16. }; }
@@ -463,7 +466,11 @@ pub fn with_test_appearance<T>(value: Appearance, build: impl FnOnce() -> T) -> 
     result
 }
 
-pub fn set(value: Appearance) { *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = value.clamped(); }
+pub fn set(value: Appearance) {
+    let value = value.clamped();
+    gpui_kit::set_text_offset(f32::from(value.ui_text_offset));
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = value;
+}
 
 /// Pasta das configurações deste app. No Windows não há `HOME`: sem o `APPDATA`, nada era gravado.
 /// A mesma do servidor (`hangar_themes::store`), que grava ali os temas instalados pelo agente.

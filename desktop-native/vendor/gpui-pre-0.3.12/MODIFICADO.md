@@ -52,3 +52,7 @@ ligado. O clique pela acessibilidade só acontece se o elemento do nó estiver s
 
 `PaintSurface::texture` e `Window::paint_surface(bounds, texture)` valem também no Windows (`scene.rs`, `window.rs`,
 teste em `scene_damage.rs`): lá a textura é a `SurfaceTexture` do gpui-pre-windows.
+
+Texto maior em todo o app: `set_text_offset(px)` (`src/window.rs`) guarda um deslocamento global, e `Window::text_style`
+soma esse valor ao tamanho da fonte e à entrelinha fixa de todo texto da janela. Ajuste "Texto da interface" da Aparência
+(`ui_text_offset`), que um tema pode ligar.

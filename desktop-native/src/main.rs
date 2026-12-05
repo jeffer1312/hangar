@@ -357,6 +357,7 @@ fn main() {
             eprintln!("fonte embutida recusada: {error}");
         }
         themes::rescan(true);
+        themes::load_applied();
         themes::load_fonts(cx);
         system_accent::start();
         theme::sync_kit(None, cx);
