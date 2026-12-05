@@ -55,7 +55,7 @@ import { KeyringNotice } from './KeyringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
 import { IntegrationRequests } from '../integrations/IntegrationRequests';
 import { OutboxRequests } from '../whatsapp/OutboxRequests';
-import { CompanyInvitesBanner } from '../company/CompanyInvites';
+import { CompanyInvitesBanner } from '../company/CompanyInvitesBanner';
 import { useNoticeClock } from './useNoticeClock';
 import { RenameSheet } from './RenameSheet';
 import { WorktreeSheet } from '../worktrees/WorktreeSheet';

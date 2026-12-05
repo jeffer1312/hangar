@@ -131,11 +131,11 @@ const styles = StyleSheet.create((theme) => ({
   title: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
   meta: { fontSize: theme.base.text.xxs },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[1.5] },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[2], paddingVertical: 3 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1] },
   dot: { width: 6, height: 6, borderRadius: theme.base.radius.full },
   chipText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   outcome: { minHeight: 38, justifyContent: 'center' },
   banner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2] },
-  pill: { borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[2], paddingVertical: 2 },
+  pill: { borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5] },
   pillText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
 }));

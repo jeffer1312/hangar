@@ -12,7 +12,7 @@ import { useIdentities } from '../pair/identities';
 import { VaultRequestsButton } from '../vault/VaultRequests';
 import { IntegrationRequestsButton } from '../integrations/IntegrationRequests';
 import { OutboxRequestsButton } from '../whatsapp/OutboxRequests';
-import { CompanyInvitesButton } from '../company/CompanyInvites';
+import { CompanyInvitesButton } from '../company/CompanyInvitesBanner';
 import { SessionRow } from '../sessions/SessionRow';
 import { SessionAvatar } from '../sessions/SessionAvatar';
 import { useNoticeClock } from '../sessions/useNoticeClock';

@@ -61,6 +61,7 @@ vi.mock('./AutoContinueAnimation', () => ({ AutoContinueAnimation: () => null })
 vi.mock('./LinkedChildrenAnimation', () => ({ LinkedChildrenAnimation: () => null }));
 vi.mock('./resource-catalog-animation', () => ({ ResourceCatalogAnimation: () => null }));
 vi.mock('./TourAnimation', () => ({ TourAnimation: () => null }));
+vi.mock('./EmpresaConnectAnimation', () => ({ EmpresaConnectAnimation: () => null }));
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));

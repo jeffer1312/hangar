@@ -24,7 +24,7 @@ vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: new M
 vi.mock('../vault/VaultRequests', () => ({ VaultRequestsButton: () => null }));
 vi.mock('../integrations/IntegrationRequests', () => ({ IntegrationRequestsButton: () => null }));
 vi.mock('../whatsapp/OutboxRequests', () => ({ OutboxRequestsButton: () => null }));
-vi.mock('../company/CompanyInvites', () => ({ CompanyInvitesButton: () => null }));
+vi.mock('../company/CompanyInvitesBanner', () => ({ CompanyInvitesButton: () => null }));
 vi.mock('react-native-keyboard-controller', () => ({
   useKeyboardState: (selector: (s: { isVisible: boolean }) => unknown) => selector({ isVisible: state.keyboardVisible }),
 }));
