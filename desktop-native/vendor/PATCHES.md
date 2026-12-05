@@ -75,6 +75,7 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 | Ajuste | Onde | Por quê |
 |---|---|---|
 | `read()` do CLIPBOARD devolve `ExternalPaths` + texto quando a oferta tem `text/uri-list` | gpui-pre-linux `platform.rs`, `wayland/clipboard.rs`, `x11/clipboard.rs` (`Inner::read` dividido em `targets` + `read_from`) | o upstream no Linux só lê texto e imagem; arquivo copiado no gerenciador não chegava ao composer. Terminal e navegador seguem pelo texto (`ClipboardItem::text` ignora os caminhos quando há texto) |
+| `write_to_clipboard` oferece e entrega `ClipboardEntry::Image` | gpui-pre-linux `wayland/client.rs`, `wayland/clipboard.rs` (`O_NONBLOCK` em `send_bytes`), `x11/client.rs`, `x11/clipboard.rs` (`set_image`) | o upstream no Linux só gravava texto na área de transferência; copiar imagem do visor só funcionava no Windows e no macOS |
 
 ## Tecla física
 

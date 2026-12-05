@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-linux-0.3.12/MODIFICADO.md gpui-pre-linux-0.3.12/MODIFICADO.md
 --- gpui-pre-linux-0.3.12/MODIFICADO.md
 +++ gpui-pre-linux-0.3.12/MODIFICADO.md
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,32 @@
 +# Cópia modificada do gpui-pre-linux 0.3.12
 +
 +Origem: crate `gpui-pre-linux` 0.3.12 do crates.io, checksum `54bab418d0b7c027af9495f278619b46887362b3bd6446e246c87c5b0fa167df`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -29,6 +29,11 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +
 +Tecla física: `physical_digit(keycode)` (`src/linux/platform.rs`) mapeia os códigos xkb 10 a 19 da fileira de números
 +para `KeyDownEvent::physical_digit`, no Wayland (tecla e repetição) e no X11. O commit do IME passa `None`.
++
++Copiar imagem: `write_to_clipboard` oferece e envia `ClipboardEntry::Image` pelo MIME real no Wayland
++(`src/linux/wayland/client.rs` e `clipboard.rs`, com `O_NONBLOCK` no pipe para não travar em imagens grandes) e pelo
++`set_image` no X11 (`src/linux/x11/client.rs` e `clipboard.rs`, usando o átomo do formato da imagem em vez de fixar
++PNG), alinhando o Linux ao que Windows e macOS já fazem.
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-linux-0.3.12/src/linux/platform.rs gpui-pre-linux-0.3.12/src/linux/platform.rs
 --- gpui-pre-linux-0.3.12/src/linux/platform.rs
 +++ gpui-pre-linux-0.3.12/src/linux/platform.rs
@@ -242,7 +247,37 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      wayland::{
          clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
          cursor::Cursor,
-@@ -2184,8 +2185,7 @@
+@@ -1468,6 +1469,15 @@
+             return;
+         };
+         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
++            let has_text = item.text().is_some();
++            let image_mimes: Vec<&'static str> = item
++                .entries()
++                .iter()
++                .filter_map(|entry| match entry {
++                    gpui::ClipboardEntry::Image(image) => Some(image.format.mime_type()),
++                    _ => None,
++                })
++                .collect();
+             state.clipboard.set(item);
+             let Some(serial) = state.serial_tracker.selection_serial() else {
+                 log::warn!(
+@@ -1477,7 +1487,12 @@
+             };
+             let data_source = data_device_manager
+                 .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
+-            for mime_type in TEXT_MIME_TYPES {
++            if has_text || image_mimes.is_empty() {
++                for mime_type in TEXT_MIME_TYPES {
++                    data_source.offer(mime_type.to_string());
++                }
++            }
++            for mime_type in image_mimes {
+                 data_source.offer(mime_type.to_string());
+             }
+             data_source.offer(state.clipboard.self_mime());
+@@ -2184,8 +2199,7 @@
                          let mut keystroke =
                              keystroke_from_xkb(keymap_state, state.modifiers, keycode);
                          if let Some(mut compose) = state.compose_state.take() {
@@ -252,7 +287,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                  xkb::Status::Composing => {
                                      keystroke.key_char = None;
                                      state.pre_edit_text =
-@@ -2219,7 +2219,13 @@
+@@ -2219,7 +2233,13 @@
                                      compose.feed(keysym);
                                      state = client.borrow_mut();
                                  }
@@ -267,7 +302,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                              }
                              state.compose_state = Some(compose);
                          }
-@@ -2227,6 +2233,7 @@
+@@ -2227,6 +2247,7 @@
                              keystroke: keystroke.clone(),
                              is_held: false,
                              prefer_character_input: false,
@@ -275,7 +310,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                          });
  
                          state.repeat.current_id += 1;
-@@ -2242,6 +2249,7 @@
+@@ -2242,6 +2263,7 @@
                                      keystroke,
                                      is_held: true,
                                      prefer_character_input: false,
@@ -283,7 +318,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                  });
                                  let this = this.clone();
                                  move |event_timestamp, _metadata, _| {
-@@ -2331,6 +2339,7 @@
+@@ -2331,6 +2353,7 @@
                              },
                              is_held: false,
                              prefer_character_input: false,
@@ -326,7 +361,28 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  }
  
  impl Clipboard {
-@@ -201,7 +217,8 @@
+@@ -174,8 +190,18 @@
+         self.self_mime.clone()
+     }
+ 
+-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
+-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
++    pub fn send(&self, mime_type: String, fd: OwnedFd) {
++        let Some(contents) = self.contents.as_ref() else {
++            return;
++        };
++        if let Some(image) = contents.entries().iter().find_map(|entry| match entry {
++            ClipboardEntry::Image(image) if image.format.mime_type() == mime_type => Some(image),
++            _ => None,
++        }) {
++            self.send_bytes(fd, image.bytes().to_owned());
++            return;
++        }
++        if let Some(text) = contents.text() {
+             self.send_bytes(fd, text.as_bytes().to_owned());
+         }
+     }
+@@ -201,7 +227,8 @@
          }
  
          let item = offer
@@ -336,6 +392,33 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              .or_else(|| offer.read_image(&self.connection))?;
  
          self.cached_read = Some(item.clone());
+@@ -227,6 +254,16 @@
+     }
+ 
+     pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {
++        // Pipe recebido em WlDataSource::Send pode vir bloqueante: uma imagem PNG grande bloquearia o laço de eventos.
++        let raw = fd.as_raw_fd();
++        // SAFETY: `raw` é um descritor de arquivo válido pertencente ao `OwnedFd` local desta função;
++        // ler/definir `O_NONBLOCK` via `fcntl` não invalida o descritor nem viola segurança de memória.
++        unsafe {
++            let flags = libc::fcntl(raw, libc::F_GETFL);
++            if flags != -1 {
++                libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK);
++            }
++        }
+         let mut written = 0;
+         self.loop_handle
+             .insert_source(
+@@ -243,7 +280,9 @@
+                                 written += n;
+                                 break Ok(PostAction::Remove);
+                             }
++                            Ok(0) => break Ok(PostAction::Remove),
+                             Ok(n) => written += n,
++                            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                             Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                                 break Ok(PostAction::Continue);
+                             }
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-linux-0.3.12/src/linux/wayland/window.rs gpui-pre-linux-0.3.12/src/linux/wayland/window.rs
 --- gpui-pre-linux-0.3.12/src/linux/wayland/window.rs
 +++ gpui-pre-linux-0.3.12/src/linux/wayland/window.rs
@@ -676,10 +759,69 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }));
              }
              Event::KeyRelease(event) => {
+@@ -1840,13 +1848,23 @@
+ 
+     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
+         let mut state = self.0.borrow_mut();
+-        state
+-            .clipboard
+-            .set_text(
+-                std::borrow::Cow::Owned(item.text().unwrap_or_default()),
++        let image = item.entries().iter().find_map(|entry| match entry {
++            gpui::ClipboardEntry::Image(image) => Some(image.clone()),
++            _ => None,
++        });
++        let result = match (item.text(), image) {
++            (None, Some(image)) => state.clipboard.set_image(
++                image,
+                 clipboard::ClipboardKind::Clipboard,
+                 clipboard::WaitConfig::None,
+-            )
++            ),
++            (text, _) => state.clipboard.set_text(
++                std::borrow::Cow::Owned(text.unwrap_or_default()),
++                clipboard::ClipboardKind::Clipboard,
++                clipboard::WaitConfig::None,
++            ),
++        };
++        result
+             .context("X11: Failed to write to clipboard (clipboard)")
+             .log_with_level(log::Level::Debug);
+         state.clipboard_item.replace(item);
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-linux-0.3.12/src/linux/x11/clipboard.rs gpui-pre-linux-0.3.12/src/linux/x11/clipboard.rs
 --- gpui-pre-linux-0.3.12/src/linux/x11/clipboard.rs
 +++ gpui-pre-linux-0.3.12/src/linux/x11/clipboard.rs
-@@ -49,6 +49,7 @@
+@@ -22,9 +22,10 @@
+     borrow::Cow,
+     cell::RefCell,
+     collections::{HashMap, hash_map::Entry},
++    os::fd::AsRawFd,
+     sync::{
+         Arc,
+-        atomic::{AtomicBool, Ordering},
++        atomic::{AtomicBool, AtomicU64, Ordering},
+     },
+     thread::JoinHandle,
+     thread_local,
+@@ -34,13 +35,13 @@
+ use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
+ use x11rb::{
+     COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, NONE,
+-    connection::Connection,
++    connection::{Connection, RequestConnection},
+     protocol::{
+         Event,
+         xproto::{
+-            Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
+-            PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
+-            SelectionRequestEvent, Time, WindowClass,
++            Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux,
++            EventMask, PropMode, Property, PropertyNotifyEvent, SELECTION_NOTIFY_EVENT,
++            SelectionNotifyEvent, SelectionRequestEvent, Time, Window, WindowClass,
+         },
+     },
+     rust_connection::RustConnection,
+@@ -49,6 +50,7 @@
  
  use gpui::{ClipboardItem, Image, ImageFormat, hash};
  use strum::IntoEnumIterator;
@@ -687,7 +829,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
  type Result<T, E = Error> = std::result::Result<T, E>;
  
-@@ -78,7 +79,7 @@
+@@ -78,7 +80,7 @@
          TEXT_MIME_UNKNOWN: b"text/plain",
  
          // HTML: b"text/html",
@@ -696,7 +838,70 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
          JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
-@@ -301,31 +302,43 @@
+@@ -103,11 +105,18 @@
+ // `SelectionNotify`. Multiple seconds long.
+ const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
+ const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
++const INCR_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
++const INCR_POLL_SLICE: Duration = Duration::from_millis(25);
++const HANDOVER_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
+ 
+ #[derive(Debug, PartialEq, Eq)]
+ enum ManagerHandoverState {
+     Idle,
+-    InProgress,
++    InProgress {
++        last_activity: Instant,
++        active_incr: usize,
++        generation: u64,
++    },
+     Finished,
+ }
+ 
+@@ -138,6 +147,7 @@
+     handover_state: Mutex<ManagerHandoverState>,
+     handover_cv: Condvar,
+ 
++    generation: AtomicU64,
+     serve_stopped: AtomicBool,
+ }
+ 
+@@ -195,6 +205,16 @@
+     data_changed: Condvar,
+ }
+ 
++struct IncrTransfer {
++    target: Atom,
++    bytes: Vec<u8>,
++    offset: usize,
++    chunk_size: usize,
++    last_progress: Instant,
++    for_handover: bool,
++    generation: u64,
++}
++
+ #[derive(Debug, Clone)]
+ struct ClipboardData {
+     bytes: Vec<u8>,
+@@ -226,6 +246,7 @@
+             secondary: Selection::default(),
+             handover_state: Mutex::new(ManagerHandoverState::Idle),
+             handover_cv: Condvar::new(),
++            generation: AtomicU64::new(0),
+             serve_stopped: AtomicBool::new(false),
+         })
+     }
+@@ -254,6 +275,9 @@
+         self.server.conn.flush().map_err(into_unknown)?;
+ 
+         // Just setting the data, and the `serve_requests` will take care of the rest.
++        if matches!(selection, ClipboardKind::Clipboard) {
++            self.generation.fetch_add(1, Ordering::AcqRel);
++        }
+         let selection = self.selection_of(selection);
+         let mut data_guard = selection.data.write();
+         *data_guard = Some(data);
+@@ -301,31 +325,43 @@
              return Err(Error::ContentNotAvailable);
          }
          let reader = XContext::new(&self.display)?;
@@ -760,7 +965,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              if !formats.contains(&data.format) {
                  // This shouldn't happen since the format is from the TARGETS list.
                  log::trace!(
-@@ -340,7 +353,7 @@
+@@ -340,7 +376,7 @@
  
          log::trace!("Falling back on attempting to convert clipboard to each format.");
          for format in formats {
@@ -769,7 +974,536 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  Ok(data) => {
                      if formats.contains(&data.format) {
                          return Ok(data);
-@@ -1043,7 +1056,23 @@
+@@ -668,17 +704,24 @@
+         Ok(false)
+     }
+ 
+-    fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<()> {
++    fn handle_selection_request(
++        &self,
++        event: SelectionRequestEvent,
++        for_handover: bool,
++        generation: u64,
++        incr_transfers: &mut HashMap<(Window, Atom), IncrTransfer>,
++    ) -> Result<bool> {
+         let selection = match self.kind_of(event.selection) {
+             Some(kind) => kind,
+             None => {
+                 log::warn!(
+                     "Received a selection request to a selection other than the CLIPBOARD, PRIMARY or SECONDARY. This is unexpected."
+                 );
+-                return Ok(());
++                return Ok(false);
+             }
+         };
+ 
++        let mut started_incr = false;
+         let success;
+         // we are asked for a list of supported conversion targets
+         if event.target == self.atoms.TARGETS {
+@@ -720,7 +763,55 @@
+             if let Some(data_list) = &*data {
+                 success = match data_list.iter().find(|d| d.format == event.target) {
+                     Some(data) => {
+-                        self.server
++                        let max_request = self
++                            .server
++                            .conn
++                            .maximum_request_bytes()
++                            .saturating_sub(256)
++                            .max(1);
++                        if data.bytes.len() > max_request {
++                            let chunk_size = max_request.min(256 * 1024);
++                            let now = Instant::now();
++                            incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
++                            let size = data.bytes.len().min(u32::MAX as usize) as u32;
++                            let started = self
++                                .server
++                                .conn
++                                .change_window_attributes(
++                                    event.requestor,
++                                    &ChangeWindowAttributesAux::new()
++                                        .event_mask(EventMask::PROPERTY_CHANGE),
++                                )
++                                .and_then(|_| {
++                                    self.server.conn.change_property32(
++                                        PropMode::REPLACE,
++                                        event.requestor,
++                                        event.property,
++                                        self.atoms.INCR,
++                                        &[size],
++                                    )
++                                })
++                                .and_then(|_| self.server.conn.flush());
++                            if started.is_ok() {
++                                incr_transfers.insert(
++                                    (event.requestor, event.property),
++                                    IncrTransfer {
++                                        target: event.target,
++                                        bytes: data.bytes.clone(),
++                                        offset: 0,
++                                        chunk_size,
++                                        last_progress: now,
++                                        for_handover,
++                                        generation,
++                                    },
++                                );
++                                started_incr = true;
++                                true
++                            } else {
++                                false
++                            }
++                        } else if self
++                            .server
+                             .conn
+                             .change_property8(
+                                 PropMode::REPLACE,
+@@ -729,9 +820,13 @@
+                                 event.target,
+                                 &data.bytes,
+                             )
+-                            .map_err(into_unknown)?;
+-                        self.server.conn.flush().map_err(into_unknown)?;
+-                        true
++                            .and_then(|_| self.server.conn.flush())
++                            .is_ok()
++                        {
++                            true
++                        } else {
++                            false
++                        }
+                     }
+                     None => false,
+                 };
+@@ -767,7 +862,8 @@
+             )
+             .map_err(into_unknown)?;
+ 
+-        self.server.conn.flush().map_err(into_unknown)
++        self.server.conn.flush().map_err(into_unknown)?;
++        Ok(started_incr)
+     }
+ 
+     fn ask_clipboard_manager_to_request_our_data(&self) -> Result<()> {
+@@ -791,6 +887,18 @@
+             return Ok(());
+         }
+ 
++        let manager_window = self
++            .server
++            .conn
++            .get_selection_owner(self.atoms.CLIPBOARD_MANAGER)
++            .map_err(into_unknown)?
++            .reply()
++            .map_err(into_unknown)?
++            .owner;
++        if manager_window == NONE {
++            return Ok(());
++        }
++
+         // It's important that we lock the state before sending the request
+         // because we don't want the request server thread to lock the state
+         // after the request but before we can lock it here.
+@@ -809,29 +917,82 @@
+             .map_err(into_unknown)?;
+         self.server.conn.flush().map_err(into_unknown)?;
+ 
+-        *handover_state = ManagerHandoverState::InProgress;
+-        let max_handover_duration = Duration::from_millis(100);
+-
+-        // Note that we are using a parking_lot condvar here, which doesn't wake up
+-        // spuriously
+-        let result = self
+-            .handover_cv
+-            .wait_for(&mut handover_state, max_handover_duration);
++        let started = Instant::now();
++        let generation = self.generation.load(Ordering::Acquire);
++        *handover_state = ManagerHandoverState::InProgress {
++            last_activity: started,
++            active_incr: 0,
++            generation,
++        };
+ 
+-        if *handover_state == ManagerHandoverState::Finished {
+-            return Ok(());
+-        }
+-        if result.timed_out() {
+-            log::warn!(
+-                "Could not hand the clipboard contents over to the clipboard manager. The request timed out."
+-            );
+-            return Ok(());
++        // Mantém o handover vivo enquanto blocos INCR avançam; encerra apenas por inatividade do destinatário.
++        loop {
++            match *handover_state {
++                ManagerHandoverState::Finished => return Ok(()),
++                ManagerHandoverState::InProgress {
++                    last_activity,
++                    active_incr,
++                    ..
++                } => {
++                    let idle_limit = if active_incr > 0 {
++                        HANDOVER_IDLE_TIMEOUT
++                    } else {
++                        Duration::from_millis(100)
++                    };
++                    let wait = idle_limit.saturating_sub(last_activity.elapsed());
++                    if wait.is_zero() {
++                        log::warn!(
++                            "Could not hand the clipboard contents over to the clipboard manager. The request timed out."
++                        );
++                        return Ok(());
++                    }
++                    let _ = self.handover_cv.wait_for(&mut handover_state, wait);
++                }
++                ManagerHandoverState::Idle => {
++                    return Err(Error::unknown(
++                        "The handover returned to idle unexpectedly while waiting.",
++                    ));
++                }
++            }
+         }
++    }
++}
+ 
+-        Err(Error::unknown(
+-            "The handover was not finished and the condvar didn't time out, yet the condvar wait ended. This should be unreachable.",
+-        ))
++/// Aguarda o próximo evento X11 sem prender indefinidamente quando há transferências INCR pendentes,
++/// limitando cada fatia de `poll` a `INCR_POLL_SLICE` para rechecar a fila interna do `RustConnection`
++/// caso outra thread (ex.: `is_owner`) tenha drenado eventos junto com uma resposta síncrona.
++fn next_server_event(
++    conn: &RustConnection,
++    incr_transfers: &HashMap<(Window, Atom), IncrTransfer>,
++) -> Result<Option<Event>> {
++    if incr_transfers.is_empty() {
++        return conn.wait_for_event().map(Some).map_err(into_unknown);
++    }
++    if let Some(event) = conn.poll_for_event().map_err(into_unknown)? {
++        return Ok(Some(event));
++    }
++    let now = Instant::now();
++    let next_expiry = incr_transfers
++        .values()
++        .map(|t| INCR_IDLE_TIMEOUT.saturating_sub(now.duration_since(t.last_progress)))
++        .min()
++        .unwrap_or(Duration::ZERO);
++    if next_expiry.is_zero() {
++        return Ok(None);
++    }
++    let slice = next_expiry.min(INCR_POLL_SLICE);
++    let timeout_ms = slice.as_millis().clamp(1, i32::MAX as u128) as i32;
++    let mut pfd = libc::pollfd {
++        fd: conn.stream().as_raw_fd(),
++        events: libc::POLLIN,
++        revents: 0,
++    };
++    // SAFETY: `pfd` aponta para uma struct válida na pilha com o descritor vivo da conexão X11; `nfds == 1`.
++    let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
++    if ready <= 0 {
++        return Ok(None);
+     }
++    conn.poll_for_event().map_err(into_unknown)
+ }
+ 
+ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>> {
+@@ -853,9 +1014,46 @@
+ 
+     let mut written = false;
+     let mut notified = false;
++    let mut incr_transfers: HashMap<(Window, Atom), IncrTransfer> = HashMap::new();
++
++    let prune_expired = |incr_transfers: &mut HashMap<(Window, Atom), IncrTransfer>,
++                         written: bool,
++                         notified: bool| {
++        if incr_transfers.is_empty() {
++            return;
++        }
++        let now = Instant::now();
++        let before = incr_transfers.len();
++        incr_transfers.retain(|_, t| now.duration_since(t.last_progress) < INCR_IDLE_TIMEOUT);
++        if incr_transfers.len() != before {
++            let mut handover_state = context.handover_state.lock();
++            if let ManagerHandoverState::InProgress {
++                active_incr,
++                generation,
++                ..
++            } = &mut *handover_state
++            {
++                let handover_active = incr_transfers
++                    .values()
++                    .filter(|t| t.for_handover && t.generation == *generation)
++                    .count();
++                *active_incr = handover_active;
++                if written && notified && handover_active == 0 {
++                    handover_finished(&context, handover_state);
++                } else {
++                    drop(handover_state);
++                    context.handover_cv.notify_all();
++                }
++            }
++        }
++    };
+ 
+     loop {
+-        match context.server.conn.wait_for_event().map_err(into_unknown)? {
++        let Some(event) = next_server_event(&context.server.conn, &incr_transfers)? else {
++            prune_expired(&mut incr_transfers, written, notified);
++            continue;
++        };
++        match event {
+             Event::DestroyNotify(_) => {
+                 // This window is being destroyed.
+                 log::trace!("Clipboard server window is being destroyed x_x");
+@@ -887,23 +1085,59 @@
+                     context.atom_name(event.selection),
+                     context.atom_name(event.target),
+                 );
++                let current_gen = context.generation.load(Ordering::Acquire);
++                // Gerenciadores de clipboard podem usar janela auxiliar distinta da dona de CLIPBOARD_MANAGER;
++                // escopamos o repasse por seleção CLIPBOARD + geração atual durante o handover.
++                let is_handover_request = event.selection == context.atoms.CLIPBOARD && {
++                    let handover_state = context.handover_state.lock();
++                    matches!(
++                        *handover_state,
++                        ManagerHandoverState::InProgress { generation, .. } if current_gen == generation
++                    )
++                };
+                 // Someone is requesting the clipboard content from us.
+-                context
+-                    .handle_selection_request(event)
+-                    .map_err(into_unknown)?;
+-
+-                // if we are in the progress of saving to the clipboard manager
+-                // make sure we save that we have finished writing
+-                let handover_state = context.handover_state.lock();
+-                if *handover_state == ManagerHandoverState::InProgress {
+-                    // Only set written, when the actual contents were written,
+-                    // not just a response to what TARGETS we have.
+-                    if event.target != context.atoms.TARGETS {
+-                        log::trace!("The contents were written to the clipboard manager.");
+-                        written = true;
+-                        // if we have written and notified, make sure to notify that we are done
+-                        if notified {
+-                            handover_finished(&context, handover_state);
++                let started_incr = match context.handle_selection_request(
++                    event,
++                    is_handover_request,
++                    current_gen,
++                    &mut incr_transfers,
++                ) {
++                    Ok(started_incr) => started_incr,
++                    Err(err) => {
++                        log::warn!("X11 clipboard selection request failed: {err}");
++                        prune_expired(&mut incr_transfers, written, notified);
++                        continue;
++                    }
++                };
++
++                // Só entrega real de dados (ou início de INCR) na geração atual renova ou conclui o handover;
++                // consultas TARGETS não renovam o prazo de 100 ms.
++                if is_handover_request && (started_incr || event.target != context.atoms.TARGETS) {
++                    let mut handover_state = context.handover_state.lock();
++                    if let ManagerHandoverState::InProgress {
++                        last_activity,
++                        active_incr,
++                        generation,
++                    } = &mut *handover_state
++                    {
++                        let handover_active = incr_transfers
++                            .values()
++                            .filter(|t| t.for_handover && t.generation == *generation)
++                            .count();
++                        *last_activity = Instant::now();
++                        *active_incr = handover_active;
++                        if started_incr {
++                            drop(handover_state);
++                            context.handover_cv.notify_all();
++                        } else {
++                            log::trace!("The contents were written to the clipboard manager.");
++                            written = true;
++                            if notified && handover_active == 0 {
++                                handover_finished(&context, handover_state);
++                            } else {
++                                drop(handover_state);
++                                context.handover_cv.notify_all();
++                            }
+                         }
+                     }
+                 }
+@@ -917,16 +1151,29 @@
+                     log::error!(
+                         "Received a `SelectionNotify` from a selection other than the CLIPBOARD_MANAGER. This is unexpected in this thread."
+                     );
++                    prune_expired(&mut incr_transfers, written, notified);
+                     continue;
+                 }
+-                let handover_state = context.handover_state.lock();
+-                if *handover_state == ManagerHandoverState::InProgress {
++                let mut handover_state = context.handover_state.lock();
++                if let ManagerHandoverState::InProgress {
++                    last_activity,
++                    active_incr,
++                    generation,
++                    ..
++                } = &mut *handover_state
++                {
+                     // Note that some clipboard managers send a selection notify
+                     // before even sending a request for the actual contents.
+                     // (That's why we use the "notified" & "written" flags)
+                     log::trace!(
+                         "The clipboard manager indicated that it's done requesting the contents from us."
+                     );
++                    let handover_active = incr_transfers
++                        .values()
++                        .filter(|t| t.for_handover && t.generation == *generation)
++                        .count();
++                    *last_activity = Instant::now();
++                    *active_incr = handover_active;
+                     notified = true;
+ 
+                     // One would think that we could also finish if the property
+@@ -935,8 +1182,114 @@
+                     // immediately get a SelectionNotify with property set to 0,
+                     // but following that, we also get a valid SelectionRequest
+                     // from the clipboard manager.
+-                    if written {
++                    if written && handover_active == 0 {
+                         handover_finished(&context, handover_state);
++                    } else {
++                        drop(handover_state);
++                        context.handover_cv.notify_all();
++                    }
++                }
++            }
++            Event::PropertyNotify(event) if event.state == Property::DELETE => {
++                let key = (event.window, event.atom);
++                let transfer_meta = incr_transfers
++                    .get(&key)
++                    .map(|t| (t.for_handover, t.generation));
++                // Publica a atividade no handover antes de enviar o bloco, evitando expirar na janela entre envio e lock.
++                if let Some((true, t_gen)) = transfer_meta {
++                    let mut handover_state = context.handover_state.lock();
++                    if let ManagerHandoverState::InProgress {
++                        last_activity,
++                        generation,
++                        ..
++                    } = &mut *handover_state
++                    {
++                        if t_gen == *generation {
++                            *last_activity = Instant::now();
++                            drop(handover_state);
++                            context.handover_cv.notify_all();
++                        }
++                    }
++                }
++                let mut completed_incr = false;
++                let mut progressed_incr = false;
++                let finished = if let Some(transfer) = incr_transfers.get_mut(&key) {
++                    if transfer.offset < transfer.bytes.len() {
++                        let end = (transfer.offset + transfer.chunk_size).min(transfer.bytes.len());
++                        let chunk = &transfer.bytes[transfer.offset..end];
++                        let sent = context
++                            .server
++                            .conn
++                            .change_property8(
++                                PropMode::REPLACE,
++                                event.window,
++                                event.atom,
++                                transfer.target,
++                                chunk,
++                            )
++                            .and_then(|_| context.server.conn.flush());
++                        if sent.is_ok() {
++                            transfer.offset = end;
++                            transfer.last_progress = Instant::now();
++                            progressed_incr = true;
++                            false
++                        } else {
++                            true
++                        }
++                    } else {
++                        // Verifica o cookie do terminador vazio para detectar erro assíncrono (ex.: Alloc) do X11.
++                        let checked = context
++                            .server
++                            .conn
++                            .change_property8(
++                                PropMode::REPLACE,
++                                event.window,
++                                event.atom,
++                                transfer.target,
++                                &[],
++                            )
++                            .map_err(into_unknown)
++                            .and_then(|cookie| {
++                                context.server.conn.flush().map_err(into_unknown)?;
++                                cookie.check().map_err(into_unknown)
++                            });
++                        completed_incr = checked.is_ok();
++                        true
++                    }
++                } else {
++                    false
++                };
++                if finished {
++                    incr_transfers.remove(&key);
++                }
++                if let Some((true, t_gen)) = transfer_meta {
++                    if progressed_incr || finished {
++                        let mut handover_state = context.handover_state.lock();
++                        if let ManagerHandoverState::InProgress {
++                            last_activity,
++                            active_incr,
++                            generation,
++                            ..
++                        } = &mut *handover_state
++                        {
++                            if t_gen == *generation {
++                                let handover_active = incr_transfers
++                                    .values()
++                                    .filter(|t| t.for_handover && t.generation == *generation)
++                                    .count();
++                                *last_activity = Instant::now();
++                                *active_incr = handover_active;
++                                if completed_incr {
++                                    written = true;
++                                }
++                                if written && notified && handover_active == 0 {
++                                    handover_finished(&context, handover_state);
++                                } else {
++                                    drop(handover_state);
++                                    context.handover_cv.notify_all();
++                                }
++                            }
++                        }
+                     }
+                 }
+             }
+@@ -945,6 +1298,7 @@
+                 //log::trace!("Received unwanted event: {:?}", event);
+             }
+         }
++        prune_expired(&mut incr_transfers, written, notified);
+     }
+ }
+ 
+@@ -1008,7 +1362,6 @@
+         }
+     }
+ 
+-    #[allow(unused)]
+     pub(crate) fn set_image(
+         &self,
+         image: Image,
+@@ -1018,7 +1371,7 @@
+         let format = self.image_format_atom(image.format);
+         let data = vec![ClipboardData {
+             bytes: image.bytes,
+-            format: self.inner.atoms.PNG__MIME,
++            format,
+         }];
+         self.inner.write(data, selection, wait)
+     }
+@@ -1043,7 +1396,23 @@
          format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
          format_atoms.extend_from_slice(text_format_atoms);
  
@@ -794,7 +1528,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          log::trace!(
              "read clipboard as format {:?}",
-@@ -1062,14 +1091,34 @@
+@@ -1062,14 +1431,34 @@
              }
          }
  
