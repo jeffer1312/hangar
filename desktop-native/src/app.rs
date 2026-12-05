@@ -1030,6 +1030,8 @@ pub struct Hangar {
     plugin_context_cards: Vec<crate::plugin_ui::ContextCardSpec>,
     /// Tela grande do cartão de contexto aberta (`plugin_expanded.rs`).
     plugin_expanded: Option<plugin_expanded::PluginExpanded>,
+    /// Última árvore desenhada dos painéis que a tela grande do cartão mostra (`expand_panes`), por id do painel.
+    plugin_pane_trees: HashMap<String, Value>,
     /// Painéis que os mods abriram e o terminal desenhou, do mesmo SSE.
     plugin_panes: Vec<Value>,
     /// Painel na frente segundo o servidor (`shown_id`); `None` quando o servidor não manda.
@@ -1512,7 +1514,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -2053,6 +2055,7 @@ impl Hangar {
         self.plugin_tasks.clear();
         self.plugin_context_cards.clear();
         self.plugin_expanded = None;
+        self.plugin_pane_trees.clear();
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -3363,6 +3366,7 @@ impl Hangar {
         self.plugin_tasks.clear();
         self.plugin_context_cards.clear();
         self.plugin_expanded = None;
+        self.plugin_pane_trees.clear();
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -3561,6 +3565,8 @@ impl Hangar {
                 let cards_changed = self.plugin_context_cards != s.context_cards;
                 self.plugin_context_cards = s.context_cards;
                 self.plugin_panes = s.panes;
+                let expand_ids: Vec<String> = self.plugin_context_cards.iter().flat_map(|card| card.expand_panes.iter().cloned()).collect();
+                crate::plugin_ui::keep_drawn_trees(&mut self.plugin_pane_trees, &self.plugin_panes, &expand_ids);
                 if let Some(key) = self.selected_key() {
                     let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
                     let scrolls = self.plugin_body_scrolls.entry(key.clone()).or_default();
@@ -3825,7 +3831,8 @@ impl Hangar {
                 self.footer_dock_hash = 0;
                 let had_cards = !self.plugin_context_cards.is_empty();
                 self.plugin_context_cards.clear();
-        self.plugin_expanded = None;
+                self.plugin_expanded = None;
+                self.plugin_pane_trees.clear();
                 if had_cards && !self.in_tab_preview {
                     self.redraw(panes::Area::Side, cx);
                 }

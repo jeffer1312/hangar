@@ -234,6 +234,37 @@ pub fn shown_band<'a>(tree: &'a Value, promote_tasks: bool, replaced: &[String])
 /// Faixa sem nada para mostrar: ninguém desenhou, ou só o marcador do próprio engine.
 pub fn is_empty(tree: &Value) -> bool { !tree.is_object() || tree["type"] == "engine" }
 
+/// Guarda a última árvore desenhada dos painéis `ids`: o motor só desenha o painel que está na frente, e um painel que
+/// ainda não veio à frente chega só com o marcador do engine.
+pub fn keep_drawn_trees(kept: &mut HashMap<String, Value>, panes: &[Value], ids: &[String]) {
+    kept.retain(|id, _| ids.contains(id));
+    for pane in panes {
+        let Some(id) = pane["id"].as_str() else { continue };
+        if !ids.iter().any(|wanted| wanted == id) || is_empty(&pane["tree"]) { continue; }
+        if kept.get(id) != Some(&pane["tree"]) { kept.insert(id.to_owned(), pane["tree"].clone()); }
+    }
+}
+
+/// O painel como a tela grande o desenha: sem árvore publicada, a última guardada.
+pub fn with_kept_tree<'a>(pane: &'a Value, kept: &HashMap<String, Value>) -> Cow<'a, Value> {
+    match pane["id"].as_str().and_then(|id| kept.get(id)) {
+        Some(tree) if is_empty(&pane["tree"]) => {
+            let mut pane = pane.clone();
+            pane["tree"] = tree.clone();
+            Cow::Owned(pane)
+        }
+        _ => Cow::Borrowed(pane),
+    }
+}
+
+/// Dos painéis da tela grande, os que nunca foram desenhados (sem árvore publicada nem guardada), na ordem do cartão.
+/// Painel do canal externo fica de fora: ele chega desenhado e não passa pela troca de aba do terminal.
+pub fn undrawn_panes(targets: &[String], panes: &[Value], kept: &HashMap<String, Value>) -> Vec<String> {
+    targets.iter().filter(|id| !kept.contains_key(id.as_str()) && panes.iter().any(|pane| {
+        pane["id"].as_str() == Some(id.as_str()) && pane["external"].as_bool() != Some(true) && is_empty(&pane["tree"])
+    })).cloned().collect()
+}
+
 /// Clique num botão de mod: (site, botão). O site é `above-prompt` ou o id do painel.
 pub type Press = Rc<dyn Fn(&str, &Control, &mut Window, &mut App)>;
 
@@ -2084,6 +2115,30 @@ mod tests {
         assert_eq!(input_kind(&InputEvent::PressEnter { secondary: false, shift: false }), Some("submit"));
         assert_eq!(input_kind(&InputEvent::Focus), None);
         assert_eq!(input_kind(&InputEvent::Blur), None);
+    }
+
+    #[test]
+    fn expanded_panes_keep_the_last_drawn_tree_and_ask_only_for_the_undrawn() {
+        use std::collections::HashMap;
+        let marker = json!({"type": "engine", "ref": 0});
+        let drawn = json!({"type": "Box", "props": {"key": "painel-mr"}, "children": []});
+        let ids = vec!["pm-pm".to_owned(), "pm-mr".to_owned(), "pm-jenkins".to_owned()];
+        let mut kept = HashMap::new();
+        // Só o painel da frente chega desenhado: os outros dois precisam vir à frente, na ordem do cartão.
+        let first = vec![json!({"id": "pm-pm", "tree": {"type": "Box"}}), json!({"id": "pm-mr", "tree": marker}),
+            json!({"id": "pm-jenkins", "tree": marker}), json!({"id": "fora", "tree": {"type": "Box"}})];
+        super::keep_drawn_trees(&mut kept, &first, &ids);
+        assert_eq!(kept.keys().count(), 1, "só guarda painéis do cartão");
+        assert_eq!(super::undrawn_panes(&ids, &first, &kept), vec!["pm-mr", "pm-jenkins"]);
+        // Desenhado uma vez, o painel fica guardado e volta no lugar do marcador.
+        let later = vec![json!({"id": "pm-mr", "tree": drawn})];
+        super::keep_drawn_trees(&mut kept, &later, &ids);
+        let again = json!({"id": "pm-mr", "tree": marker});
+        assert_eq!(super::with_kept_tree(&again, &kept)["tree"], drawn);
+        assert_eq!(super::undrawn_panes(&ids, &[again], &kept), Vec::<String>::new());
+        // Painel do canal externo não passa pela troca de aba.
+        let external = vec![json!({"id": "pm-jenkins", "external": true, "tree": marker})];
+        assert!(super::undrawn_panes(&ids, &external, &HashMap::new()).is_empty());
     }
 
     #[test]

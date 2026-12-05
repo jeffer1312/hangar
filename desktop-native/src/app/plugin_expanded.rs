@@ -25,8 +25,29 @@ impl Hangar {
         }
         let Some(key) = self.selected_key() else { return };
         let focus = pane.filter(|pane| targets.contains(pane));
+        let undrawn = crate::plugin_ui::undrawn_panes(&targets, &self.plugin_panes, &self.plugin_pane_trees);
         self.plugin_expanded = Some(PluginExpanded { key, plugin: plugin.to_owned(), focus });
+        self.draw_expand_panes(undrawn);
         cx.notify();
+    }
+
+    /// O motor só desenha o painel que está na frente: traz cada painel ainda não desenhado à frente, um de cada vez, e
+    /// devolve a frente ao que estava. A árvore de cada um fica guardada em `plugin_pane_trees` quando chega.
+    fn draw_expand_panes(&self, undrawn: Vec<String>) {
+        if undrawn.is_empty() || self.plugin_source == Some(crate::plugin_ui::UiSource::External)
+            || self.selected.as_ref().is_some_and(|s| s.read_only()) { return; }
+        let (Some(api), Some(session)) = (self.session_api(), self.selected.clone()) else { return };
+        let back = self.plugin_shown.clone().flatten().filter(|id| !undrawn.contains(id));
+        let (connection, selection, tx) = (self.connection, self.selection, self.tx.clone());
+        self.runtime.spawn(async move {
+            let mut outcome = Ok(Value::Null);
+            for site in undrawn.into_iter().chain(back) {
+                let result = api.act(&session.name, &["plugin", "show"], Some(json!({"site": site})), false, 10).await;
+                // Uma recusa (servidor antigo, diálogo aberto) vale para todos: para e avisa uma vez.
+                if result.is_err() { outcome = result; break; }
+            }
+            let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::PluginShown(outcome) }).await;
+        });
     }
 
     pub(super) fn close_plugin_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -45,12 +66,13 @@ impl Hangar {
     }
 
     /// O cartão e os painéis da tela grande, quando ela pertence à sessão aberta e o cartão ainda tem painel publicado.
-    fn plugin_expanded_parts(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, Vec<&Value>, Option<&str>)> {
+    fn plugin_expanded_parts(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, Vec<std::borrow::Cow<'_, Value>>, Option<&str>)> {
         let open = self.plugin_expanded.as_ref()?;
         if self.selected_key().as_ref() != Some(&open.key) || !(self.settings.is_none() || self.settings_live()) { return None; }
         let card = self.plugin_context_cards.iter().find(|card| card.plugin == open.plugin)?;
-        let panes: Vec<&Value> = card.expand_panes.iter()
+        let panes: Vec<std::borrow::Cow<'_, Value>> = card.expand_panes.iter()
             .filter_map(|id| self.plugin_panes.iter().find(|pane| pane["id"].as_str() == Some(id.as_str())))
+            .map(|pane| crate::plugin_ui::with_kept_tree(pane, &self.plugin_pane_trees))
             .collect();
         (!panes.is_empty()).then_some((card, panes, open.focus.as_deref()))
     }
