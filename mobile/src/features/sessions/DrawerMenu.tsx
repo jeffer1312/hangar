@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { isFallenSession, mergeReports, mergeReviewLocations, readReviewSources, reviewNeedsAttention, rotuloEstado, type AggSession, type Server, type ServerBucket } from '@hangar/core';
+import { isFallenSession, mergeReports, mergeReviewLocations, readReviewSources, registrarDiag, reviewNeedsAttention, rotuloEstado, type AggSession, type Server, type ServerBucket } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
@@ -159,17 +159,22 @@ function useReviewAttention(open: boolean): number {
   useEffect(() => {
     if (!open) return;
     const cached = attentionCache?.key === key ? attentionCache : null;
-    setCount(cached?.count ?? 0);
-    if (!ownRef.current.length || cached && Date.now() - cached.at < 60_000) return;
+    if (!ownRef.current.length) { setCount(0); return; }
+    // Enquanto relê, fica o último número da mesma chave (não pisca para zero).
+    if (cached) setCount(cached.count);
+    if (cached && Date.now() - cached.at < 60_000) return;
     const controller = new AbortController();
     void readReviewSources(ownRef.current, { signal: controller.signal }).then((sources) => {
       if (controller.signal.aborted) return;
       const rows = mergeReviewLocations(sources.flatMap((source) => source.listing?.reviews.map((review) => ({ review })) ?? []));
       const n = rows.filter((row) => reviewNeedsAttention(row.review)).length;
-      // Máquina que falhou deixaria o número baixo por um minuto: parcial aparece, mas não fica guardado.
-      if (sources.every((source) => !source.error)) attentionCache = { key, at: Date.now(), count: n };
+      // Guarda também o parcial (máquina desligada): sem isso, cada abertura relia todas as máquinas.
+      attentionCache = { key, at: Date.now(), count: n };
       setCount(n);
-    }, () => { /* leitura cancelada ao fechar a gaveta */ });
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      registrarDiag({ evento: 'gaveta.revisoes_falhou', nivel: 'aviso', tela: 'gaveta', detalhe: error instanceof Error ? error.message : String(error) });
+    });
     return () => controller.abort();
   }, [open, key]);
   return count;
@@ -182,9 +187,12 @@ const NO_SERVERS: Server[] = [];
 function useTodayCost(open: boolean): string {
   const servers = useServers((s) => (open ? s.servers : NO_SERVERS));
   const load = useReports('costs', servers, '1d', NO_FILTERS, open, true);
-  // Soma parcial pareceria o dia inteiro: só mostra com todas as máquinas lidas.
-  const complete = load.accepted && load.parts.every((part) => !part.pending && !part.error);
-  return complete ? m.drawer_cost_today({ valor: dollars(mergeReports(load.parts, '1d').report.totals.cost) }) : '';
+  if (!load.accepted || load.parts.some((part) => part.pending)) return '';
+  const valor = dollars(mergeReports(load.parts, '1d').report.totals.cost);
+  // Máquina desligada é o caso comum: a soma aparece dizendo quantas entraram.
+  const summed = load.parts.filter((part) => part.report && !part.error).length;
+  return summed === load.parts.length ? m.drawer_cost_today({ valor })
+    : m.drawer_cost_today_partial({ valor, n: String(summed), total: String(load.parts.length) });
 }
 
 const styles = StyleSheet.create((theme) => ({

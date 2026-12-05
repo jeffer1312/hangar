@@ -38,7 +38,7 @@ export function ConnectFooter({ name, email, onPress }: { name: string | null; e
       style={({ pressed }) => [styles.account, pressed && styles.pressed]}>
       <View style={[styles.avatar, { borderColor: name ? theme.tokens.accent.base : theme.tokens.border.subtle }]}>
         <View style={[styles.avatarFill, { backgroundColor: name ? theme.tokens.accent.dim : 'transparent' }]}>
-          {name ? <Text style={styles.avatarText} maxFontSizeMultiplier={1.2}>{initials(name)}</Text> : <Icon name="CircleUser" size={22} color={theme.tokens.text.primary} />}
+          {name && initials(name) ? <Text style={styles.avatarText} maxFontSizeMultiplier={1.2}>{initials(name)}</Text> : <Icon name="CircleUser" size={22} color={theme.tokens.text.primary} />}
         </View>
       </View>
       <View style={styles.itemText}>

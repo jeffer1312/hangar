@@ -7,7 +7,8 @@ export type ReportKind = 'costs' | 'usage';
 type Reports = { costs: CostReport; usage: UsoReport };
 export interface ReportPart<R> { id: string; label: string; report: Partial<R> | null; pending: boolean; error?: string; warming?: { read: number; total: number } }
 // A Home desmonta ao abrir o teclado; o resumo conserva também os avisos de leitura parcial.
-let summaryCache: { key: string; at: number; parts: ReportPart<CostReport>[] } | undefined;
+// Um resultado por pedido: a gaveta (hoje) e a Home (período escolhido) não apagam o cache uma da outra.
+const summaryCache = new Map<string, { at: number; parts: ReportPart<CostReport>[] }>();
 
 export function useReports<K extends ReportKind>(kind: K, servers: Server[], period: string, filters: UsoFiltros, active: boolean, summary = false) {
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
@@ -29,8 +30,9 @@ export function useReports<K extends ReportKind>(kind: K, servers: Server[], per
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const force = fresh.current;
     fresh.current = false;
-    if (kind === 'costs' && summary && !force && summaryCache?.key === key && Date.now() - summaryCache.at < 60_000) {
-      setState({ key: requestKey, parts: summaryCache.parts as ReportPart<Reports[K]>[] });
+    const cached = summaryCache.get(key);
+    if (kind === 'costs' && summary && !force && cached && Date.now() - cached.at < 60_000) {
+      setState({ key: requestKey, parts: cached.parts as ReportPart<Reports[K]>[] });
       return;
     }
     setState({ key: requestKey, parts: chosen.map((s) => ({ id: s.id, label: s.label, report: null, pending: true })) });
@@ -39,7 +41,7 @@ export function useReports<K extends ReportKind>(kind: K, servers: Server[], per
         if (previous.key !== requestKey) return previous;
         const parts = previous.parts.map((part) => part.id === server.id ? { ...part, ...patch } : part);
         if (kind === 'costs' && summary && parts.every((part) => !part.pending) && parts.some((part) => part.report && !part.error)) {
-          summaryCache = { key, at: Date.now(), parts: parts as ReportPart<CostReport>[] };
+          summaryCache.set(key, { at: Date.now(), parts: parts as ReportPart<CostReport>[] });
         }
         return { key: requestKey, parts };
       });

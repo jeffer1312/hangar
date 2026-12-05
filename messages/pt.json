@@ -6713,6 +6713,7 @@
   "drawer_voice": "Conversa por voz",
   "drawer_see_all": "Ver todas",
   "drawer_status_connected": "conectado",
+  "drawer_cost_today_partial": "hoje {valor} · {n} de {total} máquinas",
   "drawer_cost_today": "hoje {valor}",
   "drawer_servers_online": "{n} de {total} ligadas",
   "native_sidebar_awaiting": "Aguardando você",
