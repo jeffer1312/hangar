@@ -47,6 +47,14 @@ fn option_letter(line: &str) -> Option<char> {
     strip_bold(after).chars().next().is_none_or(char::is_whitespace).then_some(letter)
 }
 
+/// A linha depois do passo não é uma opção que recomeça as letras (`1. Prazo?` seguido de `- A) hoje` é pergunta).
+fn continues_option(letters: &[char], next: Option<&&str>) -> bool {
+    match next.and_then(|line| option_letter(line.trim_start())) {
+        None => true,
+        Some(next) => letters.last().is_some_and(|last| next as u32 == *last as u32 + 1),
+    }
+}
+
 fn strip_bold(text: &str) -> &str {
     text.strip_prefix("**").or_else(|| text.strip_prefix("__")).unwrap_or(text)
 }
@@ -67,9 +75,13 @@ fn inline_letters(after_number: &str) -> Vec<char> {
         if !after.strip_prefix("**").unwrap_or(after).chars().next().is_some_and(char::is_whitespace) { continue; }
         let before = &tail[..at];
         let before = before.strip_suffix("**").unwrap_or(before);
-        if before.chars().next_back().is_none_or(|c| c.is_whitespace() || [';', ',', '·', '—', '–'].contains(&c)) {
-            letters.push(letter);
-        }
+        if !before.chars().next_back().is_none_or(|c| c.is_whitespace() || [';', ',', '·', '—', '–'].contains(&c)) { continue; }
+        // Entre uma opção e a seguinte vem separador de lista ou "ou"; "A) login e B) logout" é relato.
+        let before = before.trim_end();
+        let joined = before.ends_with([';', ',', '·', '—', '–'])
+            || ["ou", "or"].into_iter().any(|word| before.strip_suffix(word).is_some_and(|rest| rest.is_empty() || rest.ends_with(char::is_whitespace)));
+        if !letters.is_empty() && !joined { break; }
+        letters.push(letter);
     }
     if letters.first() == Some(&'A') { letters } else { Vec::new() }
 }
@@ -93,7 +105,8 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
     // Recuo da última opção: a linha mais recuada que ela é um item dela ("  - A) detalhe"), não outra opção.
     let mut option_indent = 0;
     let mut at = 0;
-    for raw in markdown.split_inclusive('\n') {
+    let mut lines = markdown.split_inclusive('\n').peekable();
+    while let Some(raw) = lines.next() {
         let end = at + raw.len();
         at = end;
         let line = raw.trim_start();
@@ -107,7 +120,8 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
         }
         let mut question = question_number(line);
         // O passo continua a opção pelo mesmo caminho de qualquer linha que a continua.
-        if let Some((number, _)) = question && open && groups.last().is_some_and(|g| g.number.is_none()) && (number == 1 || sublist) {
+        if let Some((number, _)) = question && open && (number == 1 || sublist)
+            && groups.last().is_some_and(|g| g.number.is_none() && continues_option(&g.letters, lines.peek())) {
             sublist = true;
             question = None;
         }
@@ -131,9 +145,11 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
     }
     // Letras seguidas a partir da primeira, seja qual for (A-B, C-D); uma letra solta não é escolha.
     let mut out: Vec<(usize, LetteredQuestion)> = groups.into_iter().zip(ends).zip(inline).filter_map(|((mut group, mut ends), own)| {
-        if let Some((letters, end)) = own.filter(|_| group.letters.is_empty()) {
-            ends = vec![end; letters.len()];
-            group.letters = letters;
+        // As letras da linha da pergunta valem sozinhas ou quando as de baixo continuam a sequência delas.
+        let joins = |own: &Vec<char>| own.last().is_some_and(|last| group.letters.first().is_none_or(|first| *first as u32 == *last as u32 + 1));
+        if let Some((letters, end)) = own.filter(|(letters, _)| joins(letters)) {
+            ends.splice(0..0, std::iter::repeat_n(end, letters.len()));
+            group.letters.splice(0..0, letters);
         }
         let first = group.letters.first().copied().unwrap_or('A');
         let run = group.letters.iter().zip(first..).take_while(|(l, want)| *l == want).count();

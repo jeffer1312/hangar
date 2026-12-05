@@ -53,7 +53,6 @@ type ListProps = {
   ref?: Ref<ListHandle>;
   data: { id: string }[];
   renderItem: (row: { item: unknown }) => ReactNode;
-  extraData?: unknown;
   ListFooterComponent?: ReactNode;
   alignItemsAtEnd?: boolean;
   maintainScrollAtEnd?: boolean;
@@ -72,10 +71,9 @@ type ListProps = {
 const list = vi.hoisted(() => ({ memoRows: false, render: vi.fn(), data: vi.fn(), alignment: vi.fn(), props: vi.fn<(props: ListProps) => void>(),
   scrollToEnd: vi.fn<LegendListRef['scrollToEnd']>(), geometry: {} as Partial<ReturnType<LegendListRef['getState']>> }));
 vi.mock('@legendapp/list/react-native', () => {
-  // Como o real, com `list.memoRows`: a linha só é redesenhada quando o item ou o extraData mudam.
-  type RowProps = { item: { id: string }; renderItem: ListProps['renderItem']; extraData?: unknown };
-  const Row = memo(({ item, renderItem }: RowProps) => renderItem({ item }),
-    (a, b) => a.item === b.item && a.extraData === b.extraData);
+  // Como o real, com `list.memoRows`: a linha só é redesenhada quando o item muda.
+  type RowProps = { item: { id: string }; renderItem: ListProps['renderItem'] };
+  const Row = memo(({ item, renderItem }: RowProps) => renderItem({ item }), (a, b) => a.item === b.item);
   return { LegendList: (props: ListProps) => {
     const { data, renderItem, ListFooterComponent, alignItemsAtEnd, ref } = props;
     useImperativeHandle(ref, () => ({ scrollToEnd: list.scrollToEnd, getState: () => list.geometry }));
@@ -85,7 +83,7 @@ vi.mock('@legendapp/list/react-native', () => {
     list.alignment(alignItemsAtEnd);
     return createElement('div', null,
       ...data.map((item) => createElement('div', { key: item.id, 'data-row': item.id },
-        list.memoRows ? createElement(Row, { item, renderItem, extraData: props.extraData }) : renderItem({ item }))),
+        list.memoRows ? createElement(Row, { item, renderItem }) : renderItem({ item }))),
       ListFooterComponent);
   } };
 });

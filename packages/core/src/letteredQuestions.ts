@@ -48,8 +48,22 @@ function inlineLetters(afterNumber: string): string[] {
   if (close >= 0) labelEnds.push(close + 2);
   if (!labelEnds.length) return [];
   const tail = rest.slice(Math.min(...labelEnds));
-  const letters = [...tail.matchAll(/(?:^|[\s;,·—–])(?:\*\*)?([A-F])\)(?:\*\*)?(?=\s)/g)].map((m) => m[1]);
+  const letters: string[] = [];
+  for (const m of tail.matchAll(/(?:^|[\s;,·—–])(?:\*\*)?([A-F])\)(?:\*\*)?(?=\s)/g)) {
+    const before = tail.slice(0, (m.index ?? 0) + m[0].lastIndexOf(`${m[1]})`)).replace(/\*\*$/, '').trimEnd();
+    // Entre uma opção e a seguinte vem separador de lista ou "ou"; "A) login e B) logout" é relato.
+    if (letters.length && !/(?:[;,·—–]|(?:^|\s)(?:ou|or))$/.test(before)) break;
+    letters.push(m[1]);
+  }
   return letters[0] === 'A' ? letters : [];
+}
+
+/** A linha depois do passo não é uma opção que recomeça as letras (`1. Prazo?` seguido de `- A) hoje` é pergunta). */
+function continuesOption(letters: readonly string[], markdown: string, from: number): boolean {
+  const nl = markdown.indexOf('\n', from);
+  const next = optionLetter(markdown.slice(from, nl < 0 ? markdown.length : nl + 1).trimStart());
+  const last = letters[letters.length - 1];
+  return next === null || (last !== undefined && next.charCodeAt(0) === last.charCodeAt(0) + 1);
 }
 
 export function parseLettered(markdown: string): LetteredQuestion[] {
@@ -86,7 +100,8 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
     if (fence !== null) { open = false; continue; }
     let question = questionNumber(line);
     // O passo continua a opção pelo mesmo caminho de qualquer linha que a continua.
-    if (question && open && groups[groups.length - 1]?.number === null && (question[0] === 1 || sublist)) {
+    if (question && open && groups[groups.length - 1]?.number === null && (question[0] === 1 || sublist)
+      && continuesOption(groups[groups.length - 1].letters, markdown, end)) {
       sublist = true;
       question = null;
     }
@@ -117,9 +132,10 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
   const out: [number, LetteredQuestion][] = [];
   groups.forEach((group, i) => {
     const own = inline[i];
-    if (!group.letters.length && own) {
-      group.letters = own[0];
-      ends[i] = own[0].map(() => own[1]);
+    // As letras da linha da pergunta valem sozinhas ou quando as de baixo continuam a sequência delas.
+    if (own && (!group.letters.length || group.letters[0].charCodeAt(0) === own[0][own[0].length - 1].charCodeAt(0) + 1)) {
+      group.letters = [...own[0], ...group.letters];
+      ends[i] = [...own[0].map(() => own[1]), ...ends[i]];
     }
     const first = group.letters[0]?.charCodeAt(0) ?? 0;
     let run = 0;

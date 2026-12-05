@@ -368,6 +368,72 @@
       "name": "a single em dash option is ignored",
       "text": "Antes:\n**A — só esta**\nE depois nada.\n",
       "expected": []
+    },
+    {
+      "name": "a numbered question right after the options of an unnumbered one stays a question",
+      "text": "Qual caminho?\n- A) Um\n- B) Dois\n1. Prazo?\n- A) hoje\n- B) amanhã\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a numbered step right before the next option continues the option",
+      "text": "Qual?\n**A) Você faz**\n1. Arraste.\n2. Compartilhe.\n**B) Eu faço**\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a numbered report with a colon is not a question",
+      "text": "1. Testei os dois: A) login e B) logout.\n2. Passou.\n",
+      "expected": []
+    },
+    {
+      "name": "inline options joined by \"ou\"",
+      "text": "1. **Reproduzir:** A) usuário de teste ➡️, B) o Hangar da VM, ou C) só o teste.\n2. **Compilar:** posso?\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the first option on the question line joins the ones below",
+      "text": "1. Qual? A) manter\nB) trocar\nC) apagar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
     }
   ],
   "merges": [

@@ -523,8 +523,6 @@ export function MessageList({
       data={data}
       keyExtractor={keyOf}
       renderItem={renderItem}
-      // O que muda pouco (aparência, largura) refaz as linhas visíveis; o que muda a cada turno vai pelo contexto.
-      extraData={renderRow}
       recycleItems={false}
       estimatedItemSize={72}
       alignItemsAtEnd={alignItemsAtEnd}
