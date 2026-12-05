@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/MODIFICADO.md gpui-base-0.9.1/MODIFICADO.md
 --- gpui-base-0.9.1/MODIFICADO.md
 +++ gpui-base-0.9.1/MODIFICADO.md
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,64 @@
 +# Cópia modificada do gpui-base 0.9.1
 +
 +Origem: crate `gpui-base` 0.9.1 do crates.io (repositório `longbridge/gpui-kit`), checksum `f3e9ae5237737cfd110d0ff513fcd9c20f97d98ebabd0a73164068177f0aca4f`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -64,6 +64,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +mudança real de largura (>= 1 pixel físico) ou de escala e desvio de altura voltam a montar todos; diferenças menores
 +que 1 pixel físico entre a largura crua do Taffy e a largura arredondada dos bounds não marcam a coluna como `stale`
 +nem reescalam a altura.
++
++- `src/text/inline_flow.rs` e `src/text/inline_object.rs`: o tamanho e a entrelinha medidos (que já trazem o deslocamento global do texto do `gpui-pre`, `text_offset`) voltam ao estilo sem ele, por `gpui::without_text_offset`. Sem isso o deslocamento entrava duas vezes: o trecho era pintado maior que a medida, e o código na linha ficava por cima do texto vizinho.
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/button.rs gpui-base-0.9.1/src/button.rs
 --- gpui-base-0.9.1/src/button.rs
 +++ gpui-base-0.9.1/src/button.rs
@@ -892,6 +894,37 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let typography = request_layout.typography.clone();
          let text_style = &typography.text_style;
          let mut elements = Vec::with_capacity(layout.fragments.len());
+@@ -659,9 +670,12 @@
+                     // fragment's size, on one line. Fragments are already
+                     // wrapped, so this leaf must not wrap independently.
+                     let mut fragment_style = text_style.clone();
+-                    fragment_style.font_size = font_size.into();
+-                    fragment_style.line_height =
+-                        (fragment_size.height - insets.top - insets.bottom).into();
++                    // Hangar: medida já com o deslocamento do texto; o `with_text_style` abaixo o soma de novo.
++                    fragment_style.font_size = gpui::without_text_offset(font_size).into();
++                    fragment_style.line_height = gpui::without_text_offset(
++                        fragment_size.height - insets.top - insets.bottom,
++                    )
++                    .into();
+                     fragment_style.white_space = WhiteSpace::Nowrap;
+                     let element = Inline::new(
+                         state,
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/inline_object.rs gpui-base-0.9.1/src/text/inline_object.rs
+--- gpui-base-0.9.1/src/text/inline_object.rs
++++ gpui-base-0.9.1/src/text/inline_object.rs
+@@ -137,8 +137,9 @@
+             div()
+                 .w(self.metrics.size.width)
+                 .h(self.metrics.size.height)
+-                .text_size(self.font_size)
+-                .line_height(self.metrics.size.height)
++                // Hangar: medida já com o deslocamento do texto, que a pintura soma de novo.
++                .text_size(gpui::without_text_offset(self.font_size))
++                .line_height(gpui::without_text_offset(self.metrics.size.height))
+                 .whitespace_nowrap()
+                 .overflow_hidden()
+                 .child(text)
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/mod.rs gpui-base-0.9.1/src/text/mod.rs
 --- gpui-base-0.9.1/src/text/mod.rs
 +++ gpui-base-0.9.1/src/text/mod.rs

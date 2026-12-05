@@ -56,3 +56,5 @@ teste em `scene_damage.rs`): lá a textura é a `SurfaceTexture` do gpui-pre-win
 Texto maior em todo o app: `set_text_offset(px)` (`src/window.rs`) guarda um deslocamento global, e `Window::text_style`
 soma esse valor ao tamanho da fonte e à entrelinha fixa de todo texto da janela. Ajuste "Texto da interface" da Aparência
 (`ui_text_offset`), que um tema pode ligar.
+
+- `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).

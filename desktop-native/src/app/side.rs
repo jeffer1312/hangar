@@ -1241,7 +1241,7 @@ impl Hangar {
             let tone = match live.state { hangar_live::TileState::Running => Some((theme::success(), 0.45)), hangar_live::TileState::Asking => Some((theme::warning(), 0.55)), _ => None };
             let fill = tone.map_or_else(|| theme::raised().opacity(0.5), |(color, _)| color.opacity(0.08));
             let text_tone = match live.state { hangar_live::TileState::Running => Some(theme::success_text()), hangar_live::TileState::Asking => Some(theme::warning_text()), _ => None };
-            let edge = tone.map_or_else(theme::border, |(color, alpha)| color.opacity(alpha));
+            let edge = tone.map_or_else(theme::control_border, |(color, alpha)| color.opacity(alpha));
             let accessible = if live.line.is_empty() { label.clone() } else { format!("{label} · {}", live.line) };
             if beta {
                 let icon = match &shortcut {

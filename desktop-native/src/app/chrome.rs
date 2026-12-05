@@ -645,6 +645,8 @@ pub fn pill_button(id: impl Into<ElementId>, cx: &App) -> Button {
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text())
         .hover(theme::hover()).active(theme::hover()))
         .bg(fill).h(px(26.)).px(px(8.)).rounded(px(6.)).text_size(px(12.5))
+        // Nos temas novos o seletor tem contorno a 3:1, como os outros controles.
+        .when(!theme::legacy(), |el| el.border_1().border_color(theme::control_border()))
 }
 
 /// Tecla de atalho mostrada ao lado de uma ação.

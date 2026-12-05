@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/MODIFICADO.md gpui-pre-0.3.12/MODIFICADO.md
 --- gpui-pre-0.3.12/MODIFICADO.md
 +++ gpui-pre-0.3.12/MODIFICADO.md
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,60 @@
 +# Cópia modificada do gpui-pre 0.3.12
 +
 +Origem: crate `gpui-pre` 0.3.12 do crates.io, checksum `29db89613527079737f53752eab27fb65c9a7dd94979256c65a0e590c9fd34d8`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -60,6 +60,8 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +Texto maior em todo o app: `set_text_offset(px)` (`src/window.rs`) guarda um deslocamento global, e `Window::text_style`
 +soma esse valor ao tamanho da fonte e à entrelinha fixa de todo texto da janela. Ajuste "Texto da interface" da Aparência
 +(`ui_text_offset`), que um tema pode ligar.
++
++- `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/src/element.rs gpui-pre-0.3.12/src/element.rs
 --- gpui-pre-0.3.12/src/element.rs
 +++ gpui-pre-0.3.12/src/element.rs
@@ -3075,7 +3077,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }),
                  cx,
              );
-@@ -10678,3 +10939,12 @@
+@@ -10678,3 +10939,16 @@
          .expect("closed inspector has no bookkeeping and no style overrides");
      }
  }
@@ -3088,3 +3090,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +
 +/// O deslocamento em uso.
 +pub fn text_offset() -> f32 { f32::from_bits(TEXT_OFFSET.load(std::sync::atomic::Ordering::Relaxed)) }
++
++/// Um tamanho lido de `text_style()` (já com o deslocamento) devolvido a `with_text_style`/`text_size`: sem tirar o
++/// deslocamento, a próxima leitura o soma de novo e o texto fica maior que a medida feita com ele.
++pub fn without_text_offset(size: Pixels) -> Pixels { size - px(text_offset()) }

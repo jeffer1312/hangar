@@ -60,3 +60,5 @@ blocos, monta só os que estão dentro da máscara de conteúdo. Seleção, reve
 mudança real de largura (>= 1 pixel físico) ou de escala e desvio de altura voltam a montar todos; diferenças menores
 que 1 pixel físico entre a largura crua do Taffy e a largura arredondada dos bounds não marcam a coluna como `stale`
 nem reescalam a altura.
+
+- `src/text/inline_flow.rs` e `src/text/inline_object.rs`: o tamanho e a entrelinha medidos (que já trazem o deslocamento global do texto do `gpui-pre`, `text_offset`) voltam ao estilo sem ele, por `gpui::without_text_offset`. Sem isso o deslocamento entrava duas vezes: o trecho era pintado maior que a medida, e o código na linha ficava por cima do texto vizinho.

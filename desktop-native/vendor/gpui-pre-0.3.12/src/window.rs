@@ -10948,3 +10948,7 @@ pub fn set_text_offset(offset: f32) { TEXT_OFFSET.store(offset.to_bits(), std::s
 
 /// O deslocamento em uso.
 pub fn text_offset() -> f32 { f32::from_bits(TEXT_OFFSET.load(std::sync::atomic::Ordering::Relaxed)) }
+
+/// Um tamanho lido de `text_style()` (já com o deslocamento) devolvido a `with_text_style`/`text_size`: sem tirar o
+/// deslocamento, a próxima leitura o soma de novo e o texto fica maior que a medida feita com ele.
+pub fn without_text_offset(size: Pixels) -> Pixels { size - px(text_offset()) }

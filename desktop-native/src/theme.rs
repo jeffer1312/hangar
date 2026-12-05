@@ -648,6 +648,9 @@ pub fn border_strong() -> Hsla {
 }
 pub fn glass_border() -> Hsla { border_strong() }
 /// Contorno de campo (busca, entrada): nos temas novos é a borda forte, que chega a 3:1; Clássico e Neutro ficam como eram.
+/// Clássico ou Neutro: o desenho de antes, sem os ajustes dos temas novos.
+pub fn legacy() -> bool { look().legacy }
+
 pub fn control_border() -> Hsla { if look().legacy { border() } else { border_strong() } }
 // Estados: no claro os tons descem para o texto ler sobre papel.
 #[derive(Clone, Copy)]
