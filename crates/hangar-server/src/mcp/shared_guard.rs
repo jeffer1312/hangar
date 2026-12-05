@@ -23,7 +23,7 @@ const ROUTE_BODY_LIMIT: usize = 16 << 20;
 
 /// Mensagens de recusa parametrizadas por consumidor (WhatsApp vs Integrações MCP).
 #[derive(Clone, Copy)]
-pub(super) struct GuardMessages {
+pub(crate) struct GuardMessages {
     pub shared_refusal: &'static str,
     pub check_failed_prefix: &'static str,
     pub check_failed_suffix: &'static str,
@@ -47,6 +47,12 @@ pub(super) const INTEGRATIONS: GuardMessages = GuardMessages {
 com login que a vê, par externo, ou membro de outra máquina ou de fora no grupo) e não acessa integrações externas; use uma sessão só sua",
     check_failed_prefix: "integration_shared_session",
     check_failed_suffix: "; a sessão não acessa integrações externas sem saber se é compartilhada",
+};
+
+pub(crate) const ORGS: GuardMessages = GuardMessages {
+    shared_refusal: "org_shared_session: esta sessão tem convidado ou par de fora e não acessa a empresa nem envia pedidos de par da empresa; use uma sessão só sua",
+    check_failed_prefix: "org_shared_session",
+    check_failed_suffix: "; a sessão não acessa a empresa sem saber se é compartilhada",
 };
 
 /// A própria sessão e os membros do grupo dela nesta máquina; `srv::nome` é de outra máquina ou de fora.
@@ -120,6 +126,57 @@ pub(super) async fn ensure_unshared(
         owner_record_unshared(st, api, link.clone(), messages),
     );
     guests.and(record)?;
+    if let Some(groups) = &st.groups {
+        let current_link = groups
+            .link_strict(me)
+            .await
+            .map_err(|_| messages.failed("grupo da sessão ilegível"))?;
+        if current_link != link {
+            return Err(messages.failed("estado do grupo alterado durante verificação"));
+        }
+    }
+    Ok(())
+}
+
+/// Variante para rotas HTTP fora do MCP (ex.: `/api/sessions/{name}/org-pair-request` chamada via
+/// `hangar-send`): executa as mesmas checagens fail-closed de grupo, convites 8766, pares externos e
+/// convidados com login.
+pub(crate) async fn ensure_unshared_http(
+    st: &AppState,
+    me: &str,
+    messages: GuardMessages,
+) -> Result<(), String> {
+    let link = async {
+        match &st.groups {
+            Some(groups) => groups.link_strict(me).await.map_err(|_| messages.failed("grupo da sessão ilegível")),
+            None => Ok(None),
+        }
+    };
+    let (link, life) = tokio::join!(link, session_life(st, me));
+    let link = link?;
+    if has_remote_member(link.as_ref()) {
+        return Err(messages.shared_refusal.into());
+    }
+    // Se o sidecar tem federação de outra máquina, fail-closed: não conseguimos ler o registro remoto sem roteador.
+    if link.as_ref().and_then(|l| l.fed.as_ref()).is_some() {
+        return Err(messages.shared_refusal.into());
+    }
+    let others: Vec<String> = local_members(me, link.as_ref()).into_iter().skip(1).map(str::to_owned).collect();
+    let other_lives = futures_util::future::join_all(others.iter().map(|m| session_life(st, m))).await;
+    let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life))
+        .chain(others.into_iter().zip(other_lives))
+        .collect();
+    match &st.share {
+        None if st.share_unavailable => return Err(messages.failed("estado de compartilhamento indisponível")),
+        None => {}
+        Some(share) if share.store.unreadable() => return Err(messages.failed("arquivo de convites ilegível")),
+        Some(share) if share.pairs.unreadable() => return Err(messages.failed("arquivo de pares externos ilegível")),
+        Some(share) if shared_here(&share.store, &share.pairs, me, link.as_ref()) => {
+            return Err(messages.shared_refusal.into());
+        }
+        Some(_) => {}
+    }
+    guest_unseen(st, members, messages).await?;
     if let Some(groups) = &st.groups {
         let current_link = groups
             .link_strict(me)

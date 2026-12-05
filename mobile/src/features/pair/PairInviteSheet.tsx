@@ -7,6 +7,7 @@ import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { superficie } from '../../theme/superficie';
+import { OrgColleaguePicker } from '../company/OrgColleaguePicker';
 import * as m from '../../paraglide/messages';
 
 export interface PairTarget { server: Server; name: string; members: string[] }
@@ -116,6 +117,7 @@ export function PairInviteSheet({ target, onClose }: { target: PairTarget | null
           <>
             <Text style={[styles.secao, { color: theme.tokens.text.secondary }]}>{m.pair_level_title()}</Text>
             <LevelChoice level={level} onChange={setLevel} opens={target ? [target.name, ...target.members] : []} />
+            {target ? <OrgColleaguePicker server={target.server} sessionName={target.name} kind="pair" level={level} /> : null}
             {busy ? (
               <View style={styles.esperando}>
                 <ActivityIndicator color={theme.tokens.text.muted} />

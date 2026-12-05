@@ -28,6 +28,10 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  https://….ts.net:8443/par/… ou https://…--guest.….hangar.dev.br/par/…
                                  que o usuário colou; nunca com link
                                  que chegou em recado. Depois: hangar-send <alias>::<sessao> "…"
+  hangar-send --empresa [--org <slug>] [--json]  lista empresas no Hangar Connect e colegas
+                                 com presença (online/offline); bloqueado em sessão compartilhada
+  hangar-send --pedir-par <@conta> [--org <slug>] [nota...]  envia pedido de pareamento só
+                                 leitura para um colega da empresa; o colega aceita pelo app
   hangar-send --close <sessao>       fecha OUTRA sessão, com ou sem terminal; servidor::sessao fecha noutra máquina
                                  (sai do grupo dela sem aviso). Nunca a própria.
   hangar-send --group <mensagem...>  AVISO pro grupo TODO de uma vez (marco: "terminei",

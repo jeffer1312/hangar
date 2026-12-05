@@ -739,12 +739,16 @@ fn pair_state(state: &Arc<AppState>) -> Option<Arc<PairState>> {
     Some(Arc::new(pair_routes::PairState { app: state.clone(), owner, remote: Arc::new(pair_routes::Direct) }))
 }
 
-/// Convites e par externo do dono na 8765; quem não é o dono recebe a recusa do Rust (401 ou 403).
+/// Convites, par externo e empresas do dono na 8765; quem não é o dono recebe a recusa do Rust (401 ou 403).
 fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
-    let Some(pair) = pair else { return Router::new() };
-    crate::share::owner_routes::owner_router(pair.owner.clone())
-        .merge(crate::share::pair_routes::owner_pair_router(pair.clone()))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
+    let orgs = crate::orgs::router(Arc::new(crate::orgs::OrgState::new(state.clone(), pair.cloned())));
+    let combined = match pair {
+        Some(pair) => crate::share::owner_routes::owner_router(pair.owner.clone())
+            .merge(crate::share::pair_routes::owner_pair_router(pair.clone()))
+            .merge(orgs),
+        None => orgs,
+    };
+    combined.layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 
 async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,

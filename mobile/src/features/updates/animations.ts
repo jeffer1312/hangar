@@ -57,6 +57,7 @@ import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
+import { EmpresaConnectAnimation } from './EmpresaConnectAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -118,6 +119,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
   'ordem-manual': SessionOrderAnimation,
+  'empresa-connect': EmpresaConnectAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

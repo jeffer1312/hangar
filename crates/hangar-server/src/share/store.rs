@@ -139,20 +139,30 @@ impl ShareStore {
     }
 
     pub fn create(&self, session: &str, life: Option<String>, kind: Kind, local: bool) -> io::Result<(Share, String)> {
-        self.create_with(session, life, kind, local, None)
+        self.create_with(session, life, kind, local, None, CODE_TTL)
+    }
+
+    /// Convite de compartilhamento com prazo próprio (ex.: 30 min para caixa da empresa).
+    pub fn create_with_ttl(&self, session: &str, life: Option<String>, kind: Kind, local: bool, ttl: f64) -> io::Result<(Share, String)> {
+        self.create_with(session, life, kind, local, None, ttl)
     }
 
     /// Convite de par com o nível que o resgate dará.
     pub fn create_pair_invite(&self, session: &str, life: Option<String>, level: Kind) -> io::Result<(Share, String)> {
-        self.create_with(session, life, Kind::Pair, false, Some(level))
+        self.create_with(session, life, Kind::Pair, false, Some(level), CODE_TTL)
     }
 
-    fn create_with(&self, session: &str, life: Option<String>, kind: Kind, local: bool, level: Option<Kind>) -> io::Result<(Share, String)> {
+    /// Convite de par com prazo próprio (ex.: 30 min para caixa da empresa).
+    pub fn create_pair_invite_with_ttl(&self, session: &str, life: Option<String>, level: Kind, ttl: f64) -> io::Result<(Share, String)> {
+        self.create_with(session, life, Kind::Pair, false, Some(level), ttl)
+    }
+
+    fn create_with(&self, session: &str, life: Option<String>, kind: Kind, local: bool, level: Option<Kind>, ttl: f64) -> io::Result<(Share, String)> {
         let now = self.now();
         let code = new_code();
         let share = Share {
             id: new_id(), session: session.into(), life, created_at: now,
-            code_expires_at: now + CODE_TTL, code_hash: hash(&code), token_hash: None, device: None,
+            code_expires_at: now + ttl, code_hash: hash(&code), token_hash: None, device: None,
             redeemed_at: None, revoked_at: None, local, kind, parent_id: None, level,
         };
         self.insert(share.clone())?;

@@ -1694,5 +1694,78 @@
    "title": "integration_callArguments",
    "type": "object"
   }
+ },
+ {
+  "name": "org_members",
+  "description": "Lista as empresas no Hangar Connect das quais esta conta faz parte e os colegas de cada empresa (nome de exibição, @conta, papel e presença online/offline). Só funciona em sessões privadas do dono (recusa sessões compartilhadas).",
+  "inputSchema": {
+   "properties": {
+    "org": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Org"
+    }
+   },
+   "title": "org_membersArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "org_membersDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "org_pair_request",
+  "description": "Envia um pedido de par desta sessão para um colega da empresa pelo Hangar Connect. Agentes sempre pedem no nível `view` (Ver e recado) e nunca aceitam convites recebidos; o colega decide na interface dele qual sessão entra e qual nível devolve.",
+  "inputSchema": {
+   "properties": {
+    "member": {
+     "title": "Member",
+     "type": "string"
+    },
+    "org": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Org"
+    },
+    "note": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Note"
+    }
+   },
+   "required": [
+    "member"
+   ],
+   "title": "org_pair_requestArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "org_pair_requestDictOutput",
+   "type": "object"
+  }
  }
 ]

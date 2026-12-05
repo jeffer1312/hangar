@@ -740,6 +740,58 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     }
 }
 
+/// Valida um pedido de abertura local sem criar a sessão (recusa `machine` remota ou `"auto"`,
+/// usando `st.current_server_id()` para máquinas identificadas pelo Connect).
+pub(crate) fn parse_local_open_request(st: &AppState, raw: &[u8]) -> Result<SessionOpenRequest, Response> {
+    let normalized = match serde_json::from_slice::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Object(mut obj)) => {
+            let needs_cwd = obj.get("cwd").and_then(serde_json::Value::as_str).is_none_or(|s| s.trim().is_empty());
+            if needs_cwd {
+                obj.insert("cwd".into(), serde_json::Value::String(st.accounts.env.home.to_string_lossy().into_owned()));
+            }
+            serde_json::to_vec(&obj).unwrap_or_else(|_| raw.to_vec())
+        }
+        _ => raw.to_vec(),
+    };
+    let Ok(request) = SessionOpenRequest::parse(&normalized) else {
+        return Err(crate::session_write::json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"detail": {"code": "erro_corpo_invalido", "params": {}, "msg": "corpo inválido"}}),
+        ));
+    };
+    let my_id = st.current_server_id();
+    if let Some(m) = request.machine.as_deref().map(str::trim).filter(|m| !m.is_empty())
+        && (m.eq_ignore_ascii_case("auto") || m != my_id.as_str())
+    {
+        return Err(crate::session_write::json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"detail": {"code": "erro_org_accept_maquina_remota", "params": {}, "msg": "para abrir nova sessão no aceite de par, envie o pedido à máquina de destino sem machine remota/auto"}}),
+        ));
+    }
+    Ok(request)
+}
+
+/// Abre uma sessão **localmente** a partir de um pedido já validado por [`parse_local_open_request`].
+pub(crate) async fn open_parsed_local_for_owner(st: &Arc<AppState>, request: SessionOpenRequest) -> Result<String, Response> {
+    let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
+    match decide_detached(st, request, OpenCaller::Owner, None, None).await {
+        Decision::Opened(opened) => opened
+            .body
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| reply(&OpenError::new(500, "erro_criacao_sessao", "sessão aberta sem nome"))),
+        Decision::Refused(error) => Err(reply(&error)),
+        Decision::NotOurs => Err(reply(&OpenError::new(400, "erro_orq_headless_provider", "sem terminal só vale para claude ou codex"))),
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn open_local_for_owner(st: &Arc<AppState>, raw: &[u8]) -> Result<String, Response> {
+    let request = parse_local_open_request(st, raw)?;
+    open_parsed_local_for_owner(st, request).await
+}
+
 /// `GET /api/sessions/creation-progress?name=`: o passo da criação em curso, do dono e do convidado com
 /// login (as duas pontas que criam). O resto segue ao Python, que recusa.
 pub async fn creation_progress(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {

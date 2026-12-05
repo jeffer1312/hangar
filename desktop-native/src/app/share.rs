@@ -3,6 +3,7 @@
 use super::*;
 use super::device::Remote;
 use crate::api::{PairLevel, ShareCreated, ShareEntry, ShareFailure, SharePrereqs};
+use crate::api::orgs::{OrgInviteSent, OrgSummary, org_failure_text};
 
 const WATCH_EVERY: Duration = Duration::from_secs(3);
 const WATCH_FOR: Duration = Duration::from_secs(5 * 60);
@@ -143,6 +144,16 @@ pub(super) struct ShareDialog {
     choosing_level: bool,
     /// A sessão e os membros locais do grupo dela, que o acesso completo já abre.
     group: Vec<String>,
+    /// Empresas e colegas disponíveis para envio direto pelo Hangar Connect.
+    orgs: Vec<OrgSummary>,
+    org_tab_pair: bool,
+    org_selected_slug: Option<String>,
+    org_selected_member: Option<String>,
+    org_pair_level: PairLevel,
+    org_note: Entity<InputState>,
+    org_sending: bool,
+    org_sent: Option<(String, OrgInviteSent)>,
+    org_error: Option<String>,
 }
 
 impl ShareDialog {
@@ -154,6 +165,139 @@ impl ShareDialog {
             move |d: &mut ShareDialog| { d.list.finish(seq, result); }
         }, cx);
         cx.notify();
+    }
+
+    fn load_orgs(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move { let _ = done.send(api.orgs_list().await); });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(overview)) = result.await else { return };
+            let _ = this.update(cx, |d, cx| {
+                d.orgs = overview.orgs;
+                if d.org_selected_slug.is_none() {
+                    d.org_selected_slug = d.orgs.first().map(|o| o.slug.clone());
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn send_to_colleague(&mut self, cx: &mut Context<Self>) {
+        if self.org_sending { return; }
+        let (Some(org_slug), Some(member)) = (self.org_selected_slug.clone(), self.org_selected_member.clone()) else { return };
+        let note_raw = self.org_note.read(cx).value().trim().to_owned();
+        let note = (!note_raw.is_empty()).then_some(note_raw);
+        let pair = self.org_tab_pair;
+        let level = self.org_pair_level;
+        let name = self.name.clone();
+        let member_label = self.orgs.iter().find(|o| o.slug == org_slug)
+            .and_then(|o| o.members.iter().find(|m| m.account == member))
+            .map(|m| m.label())
+            .unwrap_or_else(|| format!("@{member}"));
+        self.org_sending = true;
+        self.org_error = None;
+        self.org_sent = None;
+        self.call(move |api| async move {
+            let res = if pair {
+                api.org_send_pair(&name, &org_slug, &member, level, note.as_deref()).await
+            } else {
+                api.org_send_share(&name, &org_slug, &member, note.as_deref()).await
+            };
+            move |d: &mut ShareDialog| {
+                d.org_sending = false;
+                match res {
+                    Ok(sent) => d.org_sent = Some((member_label, sent)),
+                    Err(e) => d.org_error = Some(org_failure_text(&e)),
+                }
+            }
+        }, cx);
+        cx.notify();
+    }
+
+    fn cancel_org_sent(&mut self, cx: &mut Context<Self>) {
+        let Some((_, sent)) = self.org_sent.clone() else { return };
+        if self.org_sending { return; }
+        self.org_sending = true;
+        self.org_error = None;
+        let id = sent.id;
+        self.call(move |api| async move {
+            let res = api.org_invite_cancel(&id).await;
+            move |d: &mut ShareDialog| {
+                d.org_sending = false;
+                match res {
+                    Ok(_) => d.org_sent = None,
+                    Err(e) => d.org_error = Some(org_failure_text(&e)),
+                }
+            }
+        }, cx);
+        cx.notify();
+    }
+
+    fn render_org_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.orgs.is_empty() { return None; }
+        let org = self.org_selected_slug.as_deref()
+            .and_then(|s| self.orgs.iter().find(|o| o.slug == s))
+            .or_else(|| self.orgs.first())?;
+        let colleagues: Vec<_> = org.members.iter().filter(|m| !m.is_self).collect();
+        let mut box_el = div().p_3().rounded_md().border_1().border_color(theme::border()).flex().flex_col().gap_2()
+            .child(div().flex().items_center().justify_between().gap_2()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("company_share_colleagues", &[])))
+                .child(div().flex().gap_1()
+                    .child(Button::new("org-share-tab-pair").xsmall().when(self.org_tab_pair, |b| b.primary())
+                        .label(tr_shared("company_share_tab_pair", &[])).disabled(self.org_sending)
+                        .on_click(cx.listener(|d, _, _, cx| { d.org_tab_pair = true; cx.notify(); })))
+                    .child(Button::new("org-share-tab-share").xsmall().when(!self.org_tab_pair, |b| b.primary())
+                        .label(tr_shared("company_share_tab_share", &[])).disabled(self.org_sending)
+                        .on_click(cx.listener(|d, _, _, cx| { d.org_tab_pair = false; cx.notify(); })))));
+
+        if self.orgs.len() > 1 {
+            box_el = box_el.child(div().flex().flex_wrap().gap_1().children(self.orgs.iter().enumerate().map(|(i, o)| {
+                let slug = o.slug.clone();
+                let picked = slug == org.slug;
+                Button::new(("org-share-org", i)).xsmall().when(picked, |b| b.primary()).label(o.name.clone())
+                    .on_click(cx.listener(move |d, _, _, cx| {
+                        d.org_selected_slug = Some(slug.clone());
+                        d.org_selected_member = None;
+                        cx.notify();
+                    }))
+            })));
+        }
+
+        if let Some((who, _)) = self.org_sent.as_ref() {
+            box_el = box_el
+                .child(div().text_sm().text_color(theme::success()).whitespace_normal()
+                    .child(tr_shared("company_share_sent", &[("who", who)])))
+                .child(div().child(Button::new("org-share-cancel").ghost().xsmall()
+                    .label(tr_shared("company_share_cancel_btn", &[])).disabled(self.org_sending)
+                    .on_click(cx.listener(|d, _, _, cx| d.cancel_org_sent(cx)))));
+        } else if colleagues.is_empty() {
+            box_el = box_el.child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_share_no_colleagues", &[])));
+        } else {
+            box_el = box_el.child(div().flex().flex_wrap().gap_1().children(colleagues.into_iter().enumerate().map(|(i, m)| {
+                let account = m.account.clone();
+                let picked = self.org_selected_member.as_deref() == Some(account.as_str());
+                let status = if m.online { "● " } else { "○ " };
+                Button::new(("org-share-member", i)).small().when(picked, |b| b.primary())
+                    .label(format!("{status}{}", m.label())).disabled(self.org_sending)
+                    .on_click(cx.listener(move |d, _, _, cx| { d.org_selected_member = Some(account.clone()); cx.notify(); }))
+            })));
+            if self.org_tab_pair {
+                box_el = box_el.child(level_choice("org-share-pair-level", tr_shared("pair_level_title", &[]), &self.group,
+                    Some(self.org_pair_level), self.org_sending, |d: &mut ShareDialog, lv, cx| { d.org_pair_level = lv; cx.notify(); }, cx));
+            }
+            box_el = box_el
+                .child(Input::new(&self.org_note).disabled(self.org_sending))
+                .child(div().flex().justify_end().child(Button::new("org-share-send").primary().small()
+                    .label(tr_shared(if self.org_sending { "company_share_sending" } else { "company_share_send_btn" }, &[]))
+                    .disabled(self.org_sending || self.org_selected_member.is_none())
+                    .on_click(cx.listener(|d, _, _, cx| d.send_to_colleague(cx)))));
+        }
+
+        if let Some(err) = self.org_error.clone() {
+            box_el = box_el.child(div().text_xs().text_color(theme::danger()).whitespace_normal().child(err));
+        }
+        Some(box_el.into_any_element())
     }
 
     /// `pair` gera o convite de par com o nível dado em vez do de compartilhamento: mesma rota de túnel, mesmos pré-requisitos.
@@ -335,6 +479,8 @@ impl Render for ShareDialog {
             |d: &mut ShareDialog, level, cx| d.create(Some(level), cx), cx));
         div().flex().flex_col().gap_3()
             .child(div().p_2().rounded_md().bg(theme::accent_dim()).text_sm().whitespace_normal().child(tr_shared("compartilhar_aviso_confianca", &[])))
+            .children(self.render_org_section(cx))
+            .when(!self.orgs.is_empty(), |el| el.child(chrome::section_label(tr_shared("company_share_manual_link", &[]))))
             .children(self.render_created(cx))
             .children(choice)
             .when(!link_shown && !choosing, |el| el.child(div().flex().flex_wrap().gap_2()
@@ -368,10 +514,12 @@ impl Hangar {
         };
         let group = self.local_group(&target);
         let (runtime, name) = (self.runtime.handle().clone(), target.name);
+        let org_note = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("company_share_note_placeholder", &[])));
         let dialog = cx.new(|_| ShareDialog { api, runtime, name: name.clone(), list: Remote::default(), created: None,
             revoke_error: None, copied: false, busy: false, watch: None, watching: false, authorizing: false, authorize_error: None,
-            choosing_level: false, group });
-        dialog.update(cx, |d, cx| d.reload(cx));
+            choosing_level: false, group, orgs: Vec::new(), org_tab_pair: true, org_selected_slug: None, org_selected_member: None,
+            org_pair_level: PairLevel::View, org_note, org_sending: false, org_sent: None, org_error: None });
+        dialog.update(cx, |d, cx| { d.reload(cx); d.load_orgs(cx); });
         let title = tr_shared("compartilhar_titulo", &[("nome", &name)]);
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).w(px(560.)).title(title.clone()).child(dialog.clone()));
     }

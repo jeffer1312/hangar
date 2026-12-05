@@ -866,6 +866,15 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   derivação só em todo caminho. Nome de convidado tem `.` ou `@`. Aparelho é liberado uma vez para a
   conta toda. `sync-vault.json` e `/api/sync/guests` ficam como estão. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
+- **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
+  mostra só pessoas (`account`, `display_name`, `role`, `online`/`offline`), nunca máquinas nem
+  sessões antes do convite. Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` ficam em
+  `crates/hangar-server/src/orgs/mod.rs` sob `owner_only` (fora da `8766`); regras puras em
+  `crates/hangar-org`. Agentes (`org_members` / `org_pair_request`, `--empresa` / `--pedir-par`)
+  são bloqueados em sessão compartilhada (`shared_guard::ORGS`), só podem pedir par em nível `view`
+  (`403 erro_org_agente_so_view`) e nunca aceitam convites; o aceite é manual no desktop nativo e
+  no mobile. Evidência em
+  [plataforma.md](docs/decisoes/plataforma.md#empresa-no-hangar-connect-05122026).
 - **Prévia de porta pelo Connect: `127.0.0.1:8769` é um listener próprio (`hangar-connect/src/preview.rs`),
   fora de `hangar_auth`.** O link de uso único abre uma página com botão, e só o `POST` dela o gasta
   e vira cookie `__Host-` por 303, com sessão de 8 h. O projeto nunca vê credencial do Hangar e guarda

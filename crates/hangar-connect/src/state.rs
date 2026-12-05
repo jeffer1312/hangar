@@ -181,7 +181,7 @@ pub(super) fn service_base(raw: &str) -> Result<reqwest::Url, ConnectError> {
 
 /// Um `reqwest` para todos os pedidos desta máquina ao serviço, que guarda as conexões abertas. Sem seguir
 /// redirecionamento: a senha da conta e a chave da máquina iriam junto para outro endereço. `None`: TLS indisponível.
-pub(super) fn service_client(timeout: Duration) -> Option<ConnectClient<ReqwestTransport>> {
+pub fn service_client(timeout: Duration) -> Option<ConnectClient<ReqwestTransport>> {
     static TRANSPORT: OnceLock<Option<ReqwestTransport>> = OnceLock::new();
     let transport = TRANSPORT.get_or_init(|| {
         ReqwestTransport::new(hangar_core::net::http_client()).ok().map(|transport| transport.with_max_body(SERVICE_MAX_BODY))
@@ -190,7 +190,7 @@ pub(super) fn service_client(timeout: Duration) -> Option<ConnectClient<ReqwestT
 }
 
 /// Base do serviço já conferida por [`service_base`], com a chave desta máquina no lugar da sessão da conta.
-pub(super) fn machine_session(linked: &Linked) -> Result<AccountSession, ConnectError> {
+pub fn machine_session(linked: &Linked) -> Result<AccountSession, ConnectError> {
     let base = service_base(&linked.service_url)?;
     Ok(AccountSession { service_url: base.as_str().trim_end_matches('/').to_owned(), token: linked.machine_key.clone(), device: None })
 }

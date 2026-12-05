@@ -22,6 +22,7 @@ mod connect_devices;
 mod connect_email;
 mod connect_remove_computer;
 mod connect_sign_in;
+mod empresa_connect;
 mod conversation_gallery;
 mod desktop_tool_look;
 mod dictation_pill;
@@ -167,6 +168,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
+        "empresa-connect" => Some(empresa_connect::render),
         _ => None,
     }
 }

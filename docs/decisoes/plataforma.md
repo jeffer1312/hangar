@@ -3,6 +3,30 @@
 Decisões medidas, com data e número. O `CLAUDE.md` carrega a regra;
 a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 
+## Empresa no Hangar Connect (05/12/2026)
+
+- **Regra.** A empresa reúne contas do Hangar Connect com visibilidade mínima: o diretório exibe
+  apenas pessoas (`account`, `display_name` opcional, `role` e presença `online`/`offline`), nunca
+  máquinas, IPs ou sessões antes do convite. Toda entrega de sessão reaproveita a porta `8766`
+  (`Share` e `Pair` existentes) através de uma caixa efêmera no `hangar-connect` (TTL de 30 min,
+  posse estrita do link `<máquina>--guest.<from_account>.<domain>/(convite|par)/<código>`).
+- **Por quê sem mexer no Traefik nem em nova porta.** O Traefik da VPS só roteia `/v1` para a API
+  do `hangar-connect`. Convites de entrada usam `hangar://org/ORG-...` (código normalizado sem
+  diferenciar maiúsculas) e o compartilhamento/pareamento reaproveita integralmente o caminho já
+  auditado da porta `8766` com revogação local quando o remetente cancela.
+- **Rotas e isolamento.** Todas as rotas `/api/orgs*`, `/api/sessions/{name}/org-share`,
+  `/api/sessions/{name}/org-pair` e `/api/sessions/{name}/org-pair-request` moram em
+  `crates/hangar-server/src/orgs/mod.rs` sob `owner_only` (fora da porta `8766`; convidado nunca
+  enxerga). O cliente compartilhado fica em `crates/hangar-connect-client/src/orgs.rs`, as regras
+  puras em `crates/hangar-org` e os helpers TS em `packages/core/src/orgs.ts`.
+- **Agentes (MCP e `hangar-send`).** `org_members` / `hangar-send --empresa` listam colegas;
+  `org_pair_request` / `hangar-send --pedir-par` batem em `/api/sessions/{name}/org-pair-request`,
+  que trava `level = "view"` na borda HTTP (recusando `full` com `403 erro_org_agente_so_view`) e
+  passa por `shared_guard::ensure_unshared(..., ORGS)` (fail-closed em sessão compartilhada ou com
+  par externo). O aceite é sempre manual na UI (Desktop Nativo e Mobile Expo), com escolha de sessão
+  aberta de qualquer máquina própria ou abertura de nova sessão local (`open_local_for_owner` recusa
+  `machine` remota ou `"auto"`).
+
 ## Etiqueta do grupo (30/11/2026)
 
 - **Regra.** A etiqueta do grupo (`GroupTag { label, color }`: texto de até 12 caracteres Unicode, sem controle, e

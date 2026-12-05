@@ -66,6 +66,22 @@ impl ShareState {
             Err(error) => Err(tunnel::TunnelError::plain(error.to_string())),
         }
     }
+
+    /// Abre sempre a entrada `--guest` do Connect (mesmo com Tailscale ativo): usado pelos convites de empresa,
+    /// onde o serviço do Connect confere posse do host da própria conta.
+    pub async fn open_connect_guest_url(&self) -> Result<String, tunnel::TunnelError> {
+        let Some(supervisor) = self.connect.clone() else {
+            return Err(tunnel::TunnelError::plain("esta máquina não está ligada ao Connect"));
+        };
+        let Some(linked) = supervisor.linked().await else {
+            return Err(tunnel::TunnelError::plain("esta máquina não está ligada ao Connect"));
+        };
+        match tokio::spawn(async move { supervisor.publish_guest().await }).await {
+            Ok(Ok(())) => Ok(format!("https://{}", linked.guest_host)),
+            Ok(Err(error)) => Err(tunnel::TunnelError::plain(error.msg)),
+            Err(error) => Err(tunnel::TunnelError::plain(error.to_string())),
+        }
+    }
 }
 
 /// Nome desta máquina para o outro lado: o id de servidor, senão o nome do sistema.

@@ -28,6 +28,14 @@ pub enum Code {
     ConnectEmailUnavailable,
     /// Código do e-mail errado ou vencido.
     ConnectCodeMismatch,
+    /// Já existe uma empresa com esse identificador.
+    ConnectOrgTaken,
+    /// A empresa precisa manter pelo menos um administrador.
+    ConnectLastAdmin,
+    /// Esta conta já faz parte da empresa.
+    ConnectAlreadyMember,
+    /// O convite expirou ou atingiu o limite de usos.
+    ConnectInviteExpired,
     SyncInsecure,
     SyncUnavailable,
     SyncRequestFailed,
@@ -64,6 +72,10 @@ impl Code {
             Self::ConnectEmailInvalid => "connect_email_invalid",
             Self::ConnectEmailUnavailable => "connect_email_unavailable",
             Self::ConnectCodeMismatch => "connect_code_mismatch",
+            Self::ConnectOrgTaken => "connect_org_taken",
+            Self::ConnectLastAdmin => "connect_last_admin",
+            Self::ConnectAlreadyMember => "connect_already_member",
+            Self::ConnectInviteExpired => "connect_invite_expired",
             Self::SyncInsecure => "sync_insecure",
             Self::SyncUnavailable => "sync_unavailable",
             Self::SyncRequestFailed => "sync_request_failed",

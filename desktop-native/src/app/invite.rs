@@ -62,7 +62,7 @@ fn place_invite(list: &mut Vec<servers::ServerEntry>, entry: servers::ServerEntr
 
 /// 404, 410 e 503 têm frase própria: código errado, convite gasto e túnel do dono fora do ar pedem coisas diferentes de quem
 /// recebeu (só o último vale tentar de novo, com o mesmo código).
-fn redeem_failure(error: &Failure) -> String {
+pub(super) fn redeem_failure(error: &Failure) -> String {
     match error.status {
         // O servidor manda o código (usado, vencido, revogado, inexistente) e o texto sai no idioma da tela, como no web.
         Some(404 | 410) if error.detail.starts_with("erro_convite_") => tr_shared(&error.detail, &[]),
@@ -157,7 +157,7 @@ impl Hangar {
     }
 
     /// O convite vira um servidor a mais e a sessão compartilhada abre na hora, como a de qualquer outra máquina.
-    fn add_invite_server(&mut self, redeemed: api::Redeemed, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn add_invite_server(&mut self, redeemed: api::Redeemed, window: &mut Window, cx: &mut Context<Self>) {
         let key = servers::norm(&redeemed.address);
         self.invite_ended.remove(&key);
         let entry = servers::ServerEntry { id: servers::new_id(), label: tr_shared("convite_rotulo", &[("dono", &redeemed.owner)]),

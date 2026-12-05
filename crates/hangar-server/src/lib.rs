@@ -46,6 +46,7 @@ pub mod mcp;
 pub mod mermaid;
 pub mod mods;
 pub mod ext_channel;
+pub mod orgs;
 pub mod nav_requests;
 pub mod owned_routes;
 pub mod pages;

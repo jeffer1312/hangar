@@ -423,6 +423,45 @@ async fn pair_invite(State(st): St, Path(name): Path<String>, bytes: Bytes) -> R
     json_response(StatusCode::OK, json!({"id": s.id, "link": format!("{base}/par/{code}"), "expires_at": s.code_expires_at}))
 }
 
+/// Convite de par forçando a entrada `--guest` do Connect (para a caixa da empresa).
+pub(crate) async fn create_connect_pair_invite(st: &PairState, name: &str, level: Kind, ttl: f64) -> Result<(String, String, f64), Response> {
+    let share = &st.owner.share;
+    let Some(life) = share.lives.life(name, true).await else {
+        return Err(detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({})));
+    };
+    if st.owner.owner_port == GUEST_PORT {
+        let msg = format!("o app roda na porta do convite ({GUEST_PORT}): troque CP_PORT no backend/.env e reinicie");
+        return Err(detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", &msg, json!({"port": GUEST_PORT})));
+    }
+    let base = share.open_connect_guest_url().await.map_err(prereq_error)?;
+    let (s, code) = share.store.create_pair_invite_with_ttl(name, Some(life), level, ttl).map_err(io_failed)?;
+    if let Some(refusal) = reach_or_revoke(&st.owner, &base, format!("/par/{code}"), &s.id).await {
+        return Err(refusal);
+    }
+    Ok((s.id, format!("{base}/par/{code}"), s.code_expires_at))
+}
+
+/// Valida pré-requisitos locais do aceite de par antes de ler/consumir o convite no Connect.
+/// Valida porta e entrada pública do Hangar Connect para aceite de par da empresa (uma única chamada).
+pub(crate) async fn check_connect_pair_prereqs(st: &PairState) -> Result<String, Response> {
+    if st.owner.owner_port == GUEST_PORT {
+        return Err(detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", "porta do convite", json!({"port": GUEST_PORT})));
+    }
+    st.owner.share.open_connect_guest_url().await.map_err(prereq_error)
+}
+
+/// Valida que a sessão local existe e pode entrar num par externo.
+pub(crate) async fn check_pair_session_eligible(st: &PairState, name: &str) -> Result<(), Response> {
+    let (app, share) = (&*st.app, &*st.owner.share);
+    if share.lives.life(name, true).await.is_none() {
+        return Err(detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({})));
+    }
+    if let Err(r) = link_refusal(app, name).await {
+        return Err(respond(r));
+    }
+    Ok(())
+}
+
 /// Desfaz o lado de lá com o token que ele entregou; `false` = o outro lado pode seguir pareado.
 async fn undo_remote(remote: &dyn Remote, address: &str, token: &str, session: &str) -> bool {
     match remote.call(address, Some(token), reqwest::Method::DELETE, &leave_path(session), None).await {
@@ -437,7 +476,17 @@ async fn undo_remote(remote: &dyn Remote, address: &str, token: &str, session: &
 async fn pair_accept(State(st): St, Path(name): Path<String>, bytes: Bytes) -> Response {
     let (vals, body) = match fields(&bytes, &[("link", true, None)], false) { Ok(v) => v, Err(r) => return r };
     let level = match level_in(&body) { Ok(l) => l, Err(r) => return r };
-    let parsed = pairs::parse_pair_link(&vals[0])
+    execute_pair_accept_with_base(&st, name, &vals[0], level, None).await
+}
+
+pub(crate) async fn execute_pair_accept_with_base(
+    st: &PairState,
+    name: String,
+    link: &str,
+    level: Kind,
+    prechecked_base: Option<String>,
+) -> Response {
+    let parsed = pairs::parse_pair_link(link)
         .filter(|(_, code)| (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric()));
     let Some((address, code)) = parsed else {
         return detail(StatusCode::BAD_REQUEST, "erro_par_link_invalido", "link de par inválido", json!({}));
@@ -451,7 +500,10 @@ async fn pair_accept(State(st): St, Path(name): Path<String>, bytes: Bytes) -> R
     if st.owner.owner_port == GUEST_PORT {
         return detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", "porta do convite", json!({"port": GUEST_PORT}));
     }
-    let my_base = match share.open_guest_url().await { Ok(b) => b, Err(e) => return prereq_error(e) };
+    let my_base = match prechecked_base {
+        Some(base) => base,
+        None => match share.open_guest_url().await { Ok(b) => b, Err(e) => return prereq_error(e) },
+    };
     // Vale antes do resgate: recado do outro lado pode chegar antes de este lado terminar.
     let (mine, my_token) = match share.store.create_redeemed(&name, Some(life), Kind::Pair) { Ok(v) => v, Err(e) => return io_failed(e) };
     let ask = json!({"code": code, "session": name, "address": my_base, "token": my_token, "owner": my_owner(app),
