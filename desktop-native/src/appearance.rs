@@ -261,6 +261,10 @@ pub struct Appearance {
     pub tool_look: ToolLook,
     /// Lista de tarefas do agente (TaskCreate/TaskUpdate) como um bloco de progresso na conversa.
     pub task_list: bool,
+    /// A lista de tarefas já foi ligada uma vez para quem a tinha desligada, quando o padrão virou ligado. Ausente no
+    /// arquivo de versão anterior: a leitura liga a opção e marca; desligar depois disso fica gravado.
+    #[serde(default)]
+    pub task_list_default_on: bool,
     pub thinking_tools: ThinkingTools,
     /// O bloco de pensamento do turno nasce recolhido numa linha e abre no clique.
     pub thinking_collapsed: bool,
@@ -314,7 +318,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     font: Font::System, text_size: 100, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, sidebar_compact: false, tabs_full: false, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
-    tool_look: ToolLook::Classic, task_list: false, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent,
+    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
     terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false };
 
@@ -350,7 +354,7 @@ impl Appearance {
     pub fn reset_keeping_choices(self) -> Self {
         Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, desktop_text: self.desktop_text,
             surface_material: self.surface_material,
-            background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list,
+            background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list, task_list_default_on: self.task_list_default_on,
             thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
             side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height,
             language: self.language, currency: self.currency, hands_free: self.hands_free, skip_chat_confirmations: self.skip_chat_confirmations,
@@ -639,8 +643,19 @@ pub fn load() -> Result<Appearance, String> {
     match std::fs::read(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Appearance::default()),
         Err(e) => Err(e.to_string()),
-        Ok(bytes) => serde_json::from_slice::<Appearance>(&bytes).map(Appearance::clamped).map_err(|e| e.to_string()),
+        Ok(bytes) => parse(&bytes),
     }
+}
+
+/// Lê o arquivo gravado: corta os valores fora da faixa e liga a lista de tarefas uma vez para quem a tinha desligada
+/// antes de ela nascer ligada.
+fn parse(bytes: &[u8]) -> Result<Appearance, String> {
+    let mut appearance = serde_json::from_slice::<Appearance>(bytes).map(Appearance::clamped).map_err(|e| e.to_string())?;
+    if !appearance.task_list_default_on {
+        appearance.task_list = true;
+        appearance.task_list_default_on = true;
+    }
+    Ok(appearance)
 }
 
 /// Bloqueante: chamar fora da thread da janela. Grava o valor atual lido dentro da trava, não o do clique:
@@ -924,12 +939,28 @@ mod tests {
     }
 
     #[test]
+    fn task_list_turns_on_once_for_who_had_it_off_and_then_keeps_the_choice() {
+        // Gravado pela versão anterior, desligado: a primeira leitura liga e marca.
+        let old = parse(br#"{"task_list":false}"#).unwrap();
+        assert!(old.task_list && old.task_list_default_on);
+        // Desligado depois da virada: continua desligado, também ao voltar ao padrão.
+        let saved = serde_json::to_vec(&Appearance { task_list: false, ..old }).unwrap();
+        let reloaded = parse(&saved).unwrap();
+        assert!(!reloaded.task_list);
+        assert!(!reloaded.reset_keeping_choices().task_list);
+        // Arquivo sem a opção e instalação nova nascem ligados.
+        assert!(parse(b"{}").unwrap().task_list);
+        assert!(Appearance::default().task_list);
+    }
+
+    #[test]
     fn conversation_choices_default_like_the_web_and_survive_reset() {
         let a = Appearance::default();
-        assert_eq!((a.tool_look, a.task_list, a.thinking_tools, a.table_chart), (ToolLook::Classic, false, ThinkingTools::Search, false));
-        let custom = Appearance { tool_look: ToolLook::Chips, task_list: true, thinking_tools: ThinkingTools::All, table_chart: true, ..a };
+        // A lista de tarefas é a exceção: no app do PC ela nasce ligada.
+        assert_eq!((a.tool_look, a.thinking_tools, a.table_chart), (ToolLook::Classic, ThinkingTools::Search, false));
+        let custom = Appearance { tool_look: ToolLook::Chips, task_list: false, thinking_tools: ThinkingTools::All, table_chart: true, ..a };
         let reset = custom.reset_keeping_choices();
-        assert_eq!((reset.tool_look, reset.task_list, reset.thinking_tools, reset.table_chart), (ToolLook::Chips, true, ThinkingTools::All, true));
+        assert_eq!((reset.tool_look, reset.task_list, reset.thinking_tools, reset.table_chart), (ToolLook::Chips, false, ThinkingTools::All, true));
         let parsed: Appearance = serde_json::from_str(r#"{"tool_look":"chips","thinking_tools":"none"}"#).unwrap();
         assert_eq!((parsed.tool_look, parsed.thinking_tools), (ToolLook::Chips, ThinkingTools::None));
         let terminal: Appearance = serde_json::from_str(r#"{"tool_look":"terminal"}"#).unwrap();
