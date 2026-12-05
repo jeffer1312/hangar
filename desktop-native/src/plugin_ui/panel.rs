@@ -228,8 +228,9 @@ const CARD_COLUMNS: usize = 4;
 /// Coluna ao lado da leitura: mais estreita que isso, ela fica numa coluna só.
 const SIDE_MIN: f32 = 420.;
 const GAP: f32 = 18.;
-/// Coluna de leitura: perto de 80 caracteres por linha na escala da tela grande.
-const READING_WIDTH: f32 = 660.;
+/// Coluna de leitura: de perto de 110 a perto de 140 caracteres por linha na escala da tela grande.
+const READING_MIN: f32 = 660.;
+const READING_MAX: f32 = 850.;
 /// Texto corrido a partir deste tamanho é leitura (descrição), não rótulo.
 const READING_CHARS: usize = 280;
 
@@ -262,6 +263,10 @@ pub(super) fn units(blocks: &[PanelBlock]) -> Vec<Vec<usize>> {
             PanelBlock::Section(_) => { out.push(vec![i]); open = false; }
             PanelBlock::Header(_) => { out.push(vec![i]); open = true; }
             _ if open => out.last_mut().expect("unidade aberta").push(i),
+            // Ações logo depois dos campos são desenhadas na mesma faixa deles.
+            PanelBlock::Actions(_) if i > 0 && matches!(blocks[i - 1], PanelBlock::Kv(_)) => {
+                out.last_mut().expect("os campos abriram a unidade").push(i)
+            }
             _ => out.push(vec![i]),
         }
     }
@@ -304,6 +309,23 @@ fn spread(blocks: &[PanelBlock], units: &[Vec<usize>], list: &[usize], cols: usi
         columns[shortest].push(u);
     }
     columns
+}
+
+/// A leitura cresce com a tela até o teto de caracteres por linha, deixando ao menos uma coluna ao lado.
+pub(super) fn reading_width(width: f32) -> f32 { (width - SIDE_MIN - GAP - 10.).clamp(READING_MIN, READING_MAX) }
+
+/// Os blocos de `list` na ordem, cada `kv` com as `actions` que vêm logo depois dele, para a mesma faixa.
+pub(super) fn with_trailing_actions(blocks: &[PanelBlock], list: &[usize]) -> Vec<(usize, Option<usize>)> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < list.len() {
+        let i = list[k];
+        let next = list.get(k + 1).copied()
+            .filter(|&j| j == i + 1 && matches!(blocks[i], PanelBlock::Kv(_)) && matches!(blocks[j], PanelBlock::Actions(_)));
+        out.push((i, next));
+        k += if next.is_some() { 2 } else { 1 };
+    }
+    out
 }
 
 fn card_columns(width: f32) -> usize { (((width + GAP) / (CARD_MIN + GAP)) as usize).clamp(1, CARD_COLUMNS) }
@@ -353,20 +375,19 @@ pub(super) fn render_wide(spec: &PanelSpec, site: &str, tree: &Value, plugin: Op
         if boxed && starts_with_header(blocks, &units[u]) {
             return render_card(blocks, &units[u], site, &buttons, view, &prefix);
         }
-        div().w_full().min_w_0().flex().flex_col().gap(px(10.))
-            .children(units[u].iter().map(|&i| render_block(&blocks[i], site, &buttons, view, &format!("{prefix}-{i}"))))
-            .into_any_element()
+        render_indices(blocks, &units[u], site, &buttons, view, &prefix)
     };
     let column = |list: &[usize], boxed: bool| div().flex().flex_col().gap(px(GAP)).min_w_0()
         .children(list.iter().map(|&u| unit(u, boxed)));
     match arrangement {
         Arrangement::Split { lead, reading, side } => {
-            let side_width = width - READING_WIDTH - GAP - 10.;
+            let reading_w = reading_width(width);
+            let side_width = width - reading_w - GAP - 10.;
             let side_cols = if side_width >= 2. * SIDE_MIN + GAP { 2 } else { 1 };
             div().w_full().flex().flex_col().gap(px(GAP))
                 .children((!lead.is_empty()).then(|| column(&lead, false)))
                 .child(div().w_full().flex().flex_row().items_start().gap(px(GAP + 10.))
-                    .child(column(&reading, false).flex_shrink_0().w(px(READING_WIDTH)).line_height(px(22.)))
+                    .child(column(&reading, false).flex_shrink_0().w(px(reading_w)).line_height(px(22.)))
                     // O lado fica com o resto da largura: com espaço para dois registros, em duas colunas.
                     .child(div().flex_1().min_w_0().flex().flex_row().items_start().gap(px(GAP))
                         .children(spread(blocks, &units, &side, side_cols).into_iter()
@@ -395,12 +416,17 @@ fn render_card(blocks: &[PanelBlock], unit: &[usize], site: &str, buttons: &Butt
         _ => theme::border(),
     };
     div().w_full().min_w_0().flex().flex_col().gap(px(10.)).p(px(14.)).rounded(px(10.)).border_1().border_color(border).bg(theme::boxed())
-        .children(unit.iter().map(|&i| {
+        .children(with_trailing_actions(blocks, unit).into_iter().map(|(i, actions)| {
             let id = format!("{prefix}-{i}");
-            match &blocks[i] {
-                PanelBlock::Header(h) => render_card_header(h, site, buttons, view, &id),
-                PanelBlock::Kv(items) => render_facts(items, site, buttons, view, &id),
-                block => render_block(block, site, buttons, view, &id),
+            match (&blocks[i], actions.map(|j| &blocks[j])) {
+                (PanelBlock::Header(h), _) => render_card_header(h, site, buttons, view, &id),
+                (PanelBlock::Kv(items), Some(PanelBlock::Actions(acts))) => {
+                    with_actions(render_facts(items, site, buttons, view, &id).into_any_element(), acts, site, buttons, view, &format!("{prefix}-{}", i + 1))
+                        .pt(px(8.)).border_t_1().border_color(theme::border()).into_any_element()
+                }
+                (PanelBlock::Kv(items), _) => render_facts(items, site, buttons, view, &id)
+                    .pt(px(8.)).border_t_1().border_color(theme::border()).into_any_element(),
+                (block, _) => render_block(block, site, buttons, view, &id),
             }
         }))
         .into_any_element()
@@ -429,9 +455,8 @@ fn render_card_header(h: &HeaderBlock, site: &str, buttons: &ButtonIndex<'_>, vi
 }
 
 /// Campos do registro numa linha compacta de fatos, sem a caixa própria: o cartão já é a caixa.
-fn render_facts(items: &[KvItem], site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, id: &str) -> AnyElement {
-    div().w_full().min_w_0().flex().flex_row().flex_wrap().gap_x(px(16.)).gap_y(px(6.)).pt(px(8.))
-        .border_t_1().border_color(theme::border())
+fn render_facts(items: &[KvItem], site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, id: &str) -> Div {
+    div().w_full().min_w_0().flex().flex_row().flex_wrap().gap_x(px(16.)).gap_y(px(6.))
         .children(items.iter().enumerate().map(|(i, item)| {
             div().min_w_0().flex().flex_row().flex_wrap().items_center().gap(px(6.))
                 .child(div().text_size(px(11.)).line_height(px(14.)).text_color(theme::muted()).child(item.label.clone()))
@@ -444,7 +469,6 @@ fn render_facts(items: &[KvItem], site: &str, buttons: &ButtonIndex<'_>, view: &
                         .text_color(theme::text()).when(item.mono, |el| el.font_family(theme::CODE_MONO)).child(val))
                 })
         }))
-        .into_any_element()
 }
 
 fn find_marker_json(node: &Value) -> Option<&str> {
@@ -625,11 +649,35 @@ fn render_blocks(
     view: &View<'_>,
     prefix: &str,
 ) -> AnyElement {
+    render_indices(blocks, &(0..blocks.len()).collect::<Vec<_>>(), site, buttons, view, prefix)
+}
+
+/// Os blocos `list` em coluna; um `kv` seguido de `actions` vira uma faixa só, com os botões no fim dela.
+fn render_indices(blocks: &[PanelBlock], list: &[usize], site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, prefix: &str) -> AnyElement {
     div().flex().flex_col().gap(px(10.)).w_full().min_w_0()
-        .children(blocks.iter().enumerate().map(|(i, block)| {
-            render_block(block, site, buttons, view, &format!("{prefix}-{i}"))
+        .children(with_trailing_actions(blocks, list).into_iter().map(|(i, actions)| {
+            let id = format!("{prefix}-{i}");
+            match (&blocks[i], actions.map(|j| &blocks[j])) {
+                (PanelBlock::Kv(items), Some(PanelBlock::Actions(acts))) => {
+                    with_actions(render_kv_fields(items, site, buttons, view, &id, false).into_any_element(), acts, site, buttons, view, &format!("{prefix}-{}", i + 1))
+                        .px(px(12.)).py(px(10.)).rounded(px(9.)).border_1().border_color(theme::border()).bg(theme::boxed())
+                        .into_any_element()
+                }
+                (block, _) => render_block(block, site, buttons, view, &id),
+            }
         }))
         .into_any_element()
+}
+
+/// Campos à esquerda e os botões no fim da mesma faixa; sem espaço, os botões descem para a linha de baixo.
+fn with_actions(fields: AnyElement, acts: &[ActionSpec], site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, id: &str) -> Div {
+    div().w_full().min_w_0().flex().flex_row().flex_wrap().items_center().gap_x(px(16.)).gap_y(px(8.))
+        .child(div().flex_1().min_w_0().child(fields))
+        .child(div().flex_shrink_0().ml_auto().flex().flex_row().flex_wrap().items_center().gap(px(6.))
+            .children(acts.iter().enumerate().map(|(k, act)| {
+                let click = resolve_click(site, act.pane_id.as_deref(), act.button_key.as_deref(), buttons, view);
+                render_action_button(format!("{id}-act-{k}"), act, false, click)
+            })))
 }
 
 fn render_block(
@@ -709,10 +757,17 @@ fn render_kv(
     view: &View<'_>,
     id: &str,
 ) -> AnyElement {
-    div().w_full().min_w_0().flex().flex_row().flex_wrap().gap_x(px(16.)).gap_y(px(8.))
+    render_kv_fields(items, site, buttons, view, id, true)
         .px(px(12.)).py(px(10.)).rounded(px(9.)).border_1().border_color(theme::border()).bg(theme::boxed())
+        .into_any_element()
+}
+
+/// Os campos do `kv`. `spread`: dividem a largura toda em colunas iguais; sem ele (há botões na faixa), ficam juntos
+/// à esquerda com o espaçamento normal.
+fn render_kv_fields(items: &[KvItem], site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, id: &str, spread: bool) -> Div {
+    div().w_full().min_w_0().flex().flex_row().flex_wrap().gap_x(px(if spread { 16. } else { 28. })).gap_y(px(8.))
         .children(items.iter().enumerate().map(|(i, item)| {
-            div().flex_1().min_w(px(120.)).flex().flex_col().gap(px(3.))
+            div().when(spread, |d| d.flex_1().min_w(px(120.))).min_w_0().flex().flex_col().gap(px(3.))
                 .child(div().text_size(px(11.)).line_height(px(14.)).text_color(theme::muted()).child(item.label.clone()))
                 .child(div().flex().flex_row().flex_wrap().items_center().gap(px(5.)).min_w_0()
                     .when_some(item.badge.as_ref(), |d, b| {
@@ -726,7 +781,6 @@ fn render_kv(
                             .child(val))
                     }))
         }))
-        .into_any_element()
 }
 
 fn render_section(
@@ -1052,8 +1106,36 @@ fn render_steps_list(items: &[StepItem], id: &str) -> AnyElement {
 #[cfg(test)]
 mod tests {
     // Sem `super::*`: ele traz o `test` do gpui por cima do atributo padrão.
-    use super::{parse_block, parse_step_item, steps_summary, PanelBlock, SectionFilter, StepItem, Tone};
+    use super::{parse_block, parse_step_item, reading_width, steps_summary, units, with_trailing_actions, PanelBlock, SectionFilter, StepItem, Tone};
     use serde_json::{json, Value};
+
+    #[test]
+    fn actions_right_after_the_fields_share_their_strip() {
+        let blocks: Vec<PanelBlock> = [
+            json!({"type": "header", "id": "PM-1", "title": "Título"}),
+            json!({"type": "kv", "items": [{"label": "Responsável", "value": "Ana"}, {"label": "Versão", "value": "1.2"}]}),
+            json!({"type": "actions", "items": [{"label": "Abrir no help", "button_key": "abrir"}]}),
+            json!({"type": "divider"}),
+            json!({"type": "kv", "items": [{"label": "Solto", "value": "x"}]}),
+            json!({"type": "actions", "items": [{"label": "Copiar link", "button_key": "copiar"}]}),
+            json!({"type": "text", "text": "fim"}),
+            json!({"type": "actions", "items": [{"label": "Outra", "button_key": "outra"}]}),
+        ].iter().map(|v| parse_block(v, 0).expect("bloco válido")).collect();
+        // Fora de um cabeçalho, as ações depois dos campos entram na unidade deles; depois de texto, não.
+        assert_eq!(units(&blocks), vec![vec![0, 1, 2], vec![4, 5], vec![6], vec![7]]);
+        let all: Vec<usize> = (0..blocks.len()).collect();
+        assert_eq!(with_trailing_actions(&blocks, &all),
+            vec![(0, None), (1, Some(2)), (3, None), (4, Some(5)), (6, None), (7, None)]);
+        // Só o vizinho imediato: com o bloco do meio fora da lista, nada se junta.
+        assert_eq!(with_trailing_actions(&blocks, &[1, 5]), vec![(1, None), (5, None)]);
+    }
+
+    #[test]
+    fn the_reading_column_grows_with_the_screen_up_to_its_cap() {
+        assert_eq!(reading_width(1100.), 660.);
+        assert_eq!(reading_width(1200.), 1200. - 420. - 18. - 10.);
+        assert_eq!(reading_width(2400.), 850.);
+    }
 
     #[test]
     fn list_chips_dim_and_section_filters_are_read_and_old_panels_stay_as_they_were() {
