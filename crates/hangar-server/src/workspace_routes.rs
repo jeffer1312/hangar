@@ -567,6 +567,10 @@ fn map_operation(
         };
     }
     let cwd = ctx["session"]["cwd"].as_str()?;
+    // Os repositórios alterados: a worktree do agente primeiro, o cwd e os que o transcript escreveu.
+    if tail == "git/repos" {
+        return operation("altered_repos", json!({"dirs":[git_cwd(ctx)?, cwd],"jsonl":ctx["session"]["jsonl"]}));
+    }
     // O git segue o agente até a worktree; arquivos e citações continuam na pasta de abertura.
     let git = tail == "branches" || tail == "checkout" || tail == "git" || tail.starts_with("git/");
     a.insert("cwd".into(), json!(if git { git_cwd(ctx)? } else { cwd }));
@@ -896,6 +900,7 @@ mod tests {
         let q = HashMap::new();
         let op = |tail: &str| format!("{:?}", map_operation(tail, &Method::GET, &q, &json!({}), &ctx).unwrap());
         assert!(op("git/files").contains("\"/repo-x\""));
+        assert!(op("git/repos").contains("dirs: [\"/repo-x\", \"/repo\"], jsonl: Some(\"/repo/s.jsonl\")"), "{}", op("git/repos"));
         assert!(op("branches").contains("\"/repo-x\""));
         assert!(op("files/list").contains("cwd: \"/repo\""));
     }

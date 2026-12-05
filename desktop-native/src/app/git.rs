@@ -1320,12 +1320,6 @@ impl Hangar {
         self.open_git_dialog(Pane::Changes, None, window, cx);
     }
 
-    /// O arquivo alterado clicado no painel Contexto: a janela de Git abre nas alterações, com ele aberto e à vista.
-    pub(super) fn open_git_at(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_read_only() { return; }
-        self.open_git_dialog(Pane::Changes, Some(path), window, cx);
-    }
-
     /// O chip da revisão na faixa abre o mesmo diálogo, na aba dela.
     pub(super) fn open_git_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_git_dialog(Pane::Review, None, window, cx);
