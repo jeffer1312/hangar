@@ -1417,6 +1417,8 @@ impl Hangar {
         if self.plugin_context_cards.is_empty() {
             return None;
         }
+        // A dica da tela grande aponta o primeiro cartão que a abre.
+        let anchor_at = self.plugin_context_cards.iter().position(|card| !card.expand_panes.is_empty());
         let cards: Vec<AnyElement> = self
             .plugin_context_cards
             .iter()
@@ -1428,7 +1430,10 @@ impl Hangar {
                     std::rc::Rc::new(move |pane_id, window, cx| {
                         let _ = view.update(cx, |this, cx| this.open_context_card(&plugin, pane_id, window, cx));
                     });
-                crate::plugin_ui::render_context_card(card, &format!("ctx-card-{idx}"), on_open)
+                let element = crate::plugin_ui::render_context_card(card, &format!("ctx-card-{idx}"), on_open);
+                if anchor_at == Some(idx) {
+                    popup::anchor(div().relative().w_full().min_w_0(), crate::tour::anchors::CONTEXT_CARD).child(element).into_any_element()
+                } else { element }
             })
             .collect();
         Some(div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(cards).into_any_element())
