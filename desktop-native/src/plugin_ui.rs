@@ -17,7 +17,7 @@ mod panel;
 mod strip;
 mod style;
 
-pub use context_card::{ContextCardSpec, render_card as render_context_card};
+pub use context_card::{ContextCardSpec, render_card as render_context_card, replaced_strips};
 
 pub mod presentation;
 
@@ -202,6 +202,33 @@ pub fn visible_band(tree: &Value, promote_tasks: bool) -> Option<Cow<'_, Value>>
     if is_empty(tree) { return None; }
     if !promote_tasks || !contains_tasks_marker(tree) { return Some(Cow::Borrowed(tree)); }
     strip_task_hosts(tree).map(Cow::Owned)
+}
+
+/// A faixa desenhada com os cartões de contexto da sessão: `visible_band` sem as linhas de `hangar:strip:v1` que um
+/// cartão substitui por inteiro (`replaced`, os `replaces_strip`). Sobrando nada, a faixa não aparece.
+pub fn shown_band<'a>(tree: &'a Value, promote_tasks: bool, replaced: &[String]) -> Option<Cow<'a, Value>> {
+    fn gone(node: &Value, replaced: &[String]) -> bool {
+        strip::parse_direct(node).is_some_and(|spec| strip::yield_to_cards(spec, replaced).is_none())
+    }
+    fn touches(node: &Value, replaced: &[String]) -> bool {
+        node.is_object() && (gone(node, replaced) || children(node).iter().any(|kid| touches(kid, replaced)))
+    }
+    fn prune(node: &Value, replaced: &[String]) -> Option<Value> {
+        if !node.is_object() { return Some(node.clone()); }
+        if gone(node, replaced) { return None; }
+        let kids = children(node);
+        if node["type"] != "Box" || kids.is_empty() { return Some(node.clone()); }
+        let kept: Vec<Value> = kids.iter().filter_map(|kid| prune(kid, replaced)).collect();
+        // O marcador do engine e o nó oculto não desenham nada: só eles não seguram a faixa na tela.
+        let visible = kept.iter().any(|kid| !(kid.is_object() && (kid["type"] == "engine" || kid["props"]["display"] == "none")));
+        if !visible { return None; }
+        let mut next = node.clone();
+        next["children"] = Value::Array(kept);
+        Some(next)
+    }
+    let band = visible_band(tree, promote_tasks)?;
+    if replaced.is_empty() || !touches(&band, replaced) { return Some(band); }
+    prune(&band, replaced).filter(|tree| !is_empty(tree)).map(Cow::Owned)
 }
 
 /// Faixa sem nada para mostrar: ninguém desenhou, ou só o marcador do próprio engine.
@@ -406,6 +433,8 @@ pub struct View<'a> {
     pub fields: &'a HashMap<String, Field>,
     /// Presente só quando a sessão aceita digitação pelo app (fonte superfície e fora do só leitura).
     pub submit: Option<Submit>,
+    /// `lead.pane_prefix` das linhas da faixa que um cartão de contexto da sessão substitui (`replaces_strip`).
+    pub replaced_strips: Vec<String>,
 }
 
 /// Onde a árvore está desenhada e o que o app oferece. `links` numera os links na ordem da árvore: o mesmo endereço
@@ -727,7 +756,7 @@ pub fn band(tree: &Value, view: &View, max_height: f32, promote_tasks: bool) -> 
 
 /// Conteúdo interno da faixa `above-prompt` sem a moldura externa, para embutir na barra única do rodapé.
 pub fn band_content(tree: &Value, view: &View, promote_tasks: bool) -> Option<AnyElement> {
-    let cleaned = visible_band(tree, promote_tasks)?;
+    let cleaned = shown_band(tree, promote_tasks, &view.replaced_strips)?;
     let c = Ctx { site: BAND_SITE, view, place: view.columns, links: Default::default() };
     Some(node(&cleaned, &c, &Spot::root()))
 }
@@ -782,23 +811,11 @@ pub fn panes(panes: &[Value], active: Option<&str>, view: &View, max_h: f32) -> 
     }
     let parsed_panel = panel::parse(&pane["tree"]);
     let header = if panes.len() > 1 { tabs(panes, &id, view) } else {
-        let fallback_meta = parsed_panel.is_none().then(|| panel::tab_meta(&pane["tree"])).flatten();
-        let meta = parsed_panel.as_ref().map(|spec| &spec.tab).or(fallback_meta.as_ref());
-        let title = meta.and_then(|m| m.label.clone())
-            .or_else(|| pane["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
-            .unwrap_or_else(|| id.clone());
-        let badge = meta.and_then(|m| m.badge.as_ref()).map(panel::render_tab_badge);
         div().h(px(44.)).flex_shrink_0().px_3().border_b_1().border_color(theme::border()).flex().items_center().justify_between().gap_2()
-            .child(div().min_w_0().flex().flex_row().items_center().gap(px(6.))
-                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
-                .children(badge))
+            .child(pane_heading(pane, parsed_panel.as_ref(), &id))
             .children(minimize_control(&id, view)).into_any_element()
     };
-    let c = Ctx { site: &id, view, place: pane["columns"].as_f64(), links: Default::default() };
-    let body = match &parsed_panel {
-        Some(spec) => panel::render(spec, &id, &pane["tree"], pane["plugin"].as_str(), view),
-        None => node(&pane["tree"], &c, &Spot::root()),
-    };
+    let body = pane_body(pane, parsed_panel.as_ref(), &id, view);
     // Recorta o que passa da largura: no gpui, filho maior que a coluna desenha por cima do vizinho.
     Some(div().font_family(theme::SANS).text_size(px(13.)).line_height(px(20.)).text_color(theme::text())
         .rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::inset())
@@ -808,6 +825,53 @@ pub fn panes(panes: &[Value], active: Option<&str>, view: &View, max_h: f32) -> 
             .when_some(view.body_scrolls.and_then(|scrolls| scrolls.get(&id)), |el, scroll| el.track_scroll(scroll))
             .child(body))
         .into_any_element())
+}
+
+/// Título e selo de um painel: os do contrato `hangar:panel:v1` ou da aba, senão o `title` publicado, senão o id.
+fn pane_heading(pane: &Value, parsed: Option<&panel::PanelSpec>, id: &str) -> AnyElement {
+    let fallback_meta = parsed.is_none().then(|| panel::tab_meta(&pane["tree"])).flatten();
+    let meta = parsed.map(|spec| &spec.tab).or(fallback_meta.as_ref());
+    let title = meta.and_then(|m| m.label.clone())
+        .or_else(|| pane["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
+        .unwrap_or_else(|| id.to_owned());
+    let badge = meta.and_then(|m| m.badge.as_ref()).map(panel::render_tab_badge);
+    div().min_w_0().flex().flex_row().items_center().gap(px(6.))
+        .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+        .children(badge).into_any_element()
+}
+
+/// O conteúdo do painel: o desenho nativo do contrato `hangar:panel:v1` ou a árvore do mod.
+fn pane_body(pane: &Value, parsed: Option<&panel::PanelSpec>, id: &str, view: &View) -> AnyElement {
+    match parsed {
+        Some(spec) => panel::render(spec, id, &pane["tree"], pane["plugin"].as_str(), view),
+        None => {
+            let c = Ctx { site: id, view, place: pane["columns"].as_f64(), links: Default::default() };
+            node(&pane["tree"], &c, &Spot::root())
+        }
+    }
+}
+
+/// Um painel numa coluna da tela grande do cartão de contexto: cabeçalho com o título e corpo com rolagem própria, na
+/// altura toda do lugar. O corpo é o mesmo do painel acima do prompt, e os botões apertam o mesmo lugar (`site` = id).
+/// `focused` realça a coluna que o chip clicado pediu.
+pub fn pane_column(pane: &Value, view: &View, focused: bool) -> AnyElement {
+    let id = pane["id"].as_str().unwrap_or("").to_owned();
+    let parsed = panel::parse(&pane["tree"]);
+    let heading = pane_heading(pane, parsed.as_ref(), &id);
+    // Painel publicado sem conteúdo (só o marcador do engine): diz isso, em vez de uma coluna em branco.
+    let body = if parsed.is_none() && is_empty(&pane["tree"]) {
+        div().text_color(theme::muted()).child(crate::i18n::tr("plugin_pane_empty")).into_any_element()
+    } else { pane_body(pane, parsed.as_ref(), &id, view) };
+    div().id(SharedString::from(format!("plg-col-{id}"))).flex_1().flex_basis(px(0.)).min_w(px(280.)).h_full().min_h_0()
+        .font_family(theme::SANS).text_size(px(13.)).line_height(px(20.)).text_color(theme::text())
+        .rounded(px(10.)).border_1().bg(theme::inset()).overflow_hidden().flex().flex_col()
+        .map(|el| if focused { el.border_color(theme::accent()) } else { el.border_color(theme::border()) })
+        .child(div().h(px(44.)).flex_shrink_0().px_3().border_b_1().border_color(theme::border()).flex().items_center()
+            .when(focused, |el| el.bg(theme::accent_dim()))
+            .child(heading))
+        .child(div().id(SharedString::from(format!("plg-xbody-{id}"))).relative().flex_1().min_h_0().p_4().overflow_y_scroll()
+            .child(body))
+        .into_any_element()
 }
 
 fn node(v: &Value, c: &Ctx, at: &Spot) -> AnyElement {
@@ -1060,7 +1124,10 @@ fn box_background(p: &Value, place: Hsla) -> Option<Hsla> {
 fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     if p["display"] == "none" { return div().into_any_element(); }
     if c.site == BAND_SITE && let Some(spec) = strip::parse_direct(v) {
-        return strip::render(&spec, v, c.view, &c.spot(at));
+        return match strip::yield_to_cards(spec, &c.view.replaced_strips) {
+            Some(spec) => strip::render(&spec, v, c.view, &c.spot(at)),
+            None => div().into_any_element(),
+        };
     }
     let kids = children(v);
     let has_raster = raster_row(v).is_some();
@@ -2017,6 +2084,57 @@ mod tests {
         assert_eq!(input_kind(&InputEvent::PressEnter { secondary: false, shift: false }), Some("submit"));
         assert_eq!(input_kind(&InputEvent::Focus), None);
         assert_eq!(input_kind(&InputEvent::Blur), None);
+    }
+
+    #[test]
+    fn strip_row_yields_to_the_context_card_that_replaces_it() {
+        let marker = |payload: Value| json!({
+            "type": "Box",
+            "props": {},
+            "children": [{ "type": "Box", "props": { "key": format!("{}{}", super::strip::STRIP_META_PREFIX, payload), "display": "none" } }]
+        });
+        let row = marker(json!({
+            "lead": { "label": "PM-20465", "pane_prefix": "pm-" },
+            "groups": [{ "label": "repo", "badges": [{ "text": "2 threads", "tone": "warn" }] }],
+            "badges": [{ "text": "1 build", "tone": "warn" }],
+            "note": "dados salvos",
+            "alert": { "tone": "warn", "title": "Conflito" },
+            "actions": [
+                { "label": "Comp. 2", "button_key": "pm-comp" },
+                { "label": "Configuração", "icon": "settings", "icon_only": true, "button_key": "pm-settings" },
+                { "label": "Novidade", "icon": "sparkle", "button_key": "pm-news" }
+            ]
+        }));
+        let spec = super::strip::parse_direct(&row).expect("marcador válido");
+        let replaced = vec!["pm-".to_owned()];
+
+        let kept = super::strip::yield_to_cards(spec.clone(), &replaced).expect("alerta e ações com rótulo ficam");
+        assert!(kept.lead.is_none() && kept.groups.is_empty() && kept.badges.is_empty() && kept.note.is_none());
+        assert_eq!(kept.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Comp. 2", "Novidade"]);
+        assert!(kept.alert.is_some());
+        assert_eq!(kept.alert, spec.alert);
+
+        // Sem cartão que a substitua, ou com outro prefixo, a linha volta inteira.
+        assert_eq!(super::strip::yield_to_cards(spec.clone(), &[]), Some(spec.clone()));
+        assert_eq!(super::strip::yield_to_cards(spec.clone(), &["outro-".to_owned()]), Some(spec));
+
+        // Só abridor, selos e ações de ícone: nada sobra e a linha some.
+        let only_lead = marker(json!({
+            "lead": { "label": "PM-1", "pane_prefix": "pm-" },
+            "badges": [{ "text": "ok", "tone": "ok" }],
+            "actions": [{ "label": "Configuração", "icon": "settings", "icon_only": true, "button_key": "pm-settings" }]
+        }));
+        let spec = super::strip::parse_direct(&only_lead).expect("marcador válido");
+        assert_eq!(super::strip::yield_to_cards(spec, &replaced), None);
+
+        // A faixa só com essa linha some; com outro mod ao lado, fica o outro.
+        let band = json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": [only_lead.clone(), { "type": "engine", "ref": 3 }] });
+        assert!(super::shown_band(&band, false, &replaced).is_none());
+        assert!(super::shown_band(&band, false, &[]).is_some());
+        let other = json!({ "type": "Text", "props": {}, "children": ["outro mod"] });
+        let mixed = json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": [only_lead, other.clone()] });
+        let shown = super::shown_band(&mixed, false, &replaced).expect("o outro mod fica");
+        assert_eq!(shown["children"].as_array().map(Vec::as_slice), Some(&[other][..]));
     }
 
     #[test]

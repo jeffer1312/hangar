@@ -1583,6 +1583,7 @@
   "plugin_copiado": "Copied",
   "plugin_painel_fechar": "Close pane",
   "native_plugin_minimize": "Minimize",
+  "native_plugin_pane_empty": "Nothing published in this panel yet.",
   "native_plugin_restore": "Open",
   "native_plugin_minimized": "Mods minimized",
   "plugin_painel_label": "Plugin pane: {titulo}",

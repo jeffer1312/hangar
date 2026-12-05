@@ -85,6 +85,7 @@ mod rows;
 mod run;
 mod share;
 mod files;
+mod plugin_expanded;
 mod settings;
 mod mention;
 mod server_config;
@@ -1027,6 +1028,8 @@ pub struct Hangar {
     /// Listas de tarefas extraídas da faixa via contrato genérico `hangar:tasks:v1:`.
     plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
     plugin_context_cards: Vec<crate::plugin_ui::ContextCardSpec>,
+    /// Tela grande do cartão de contexto aberta (`plugin_expanded.rs`).
+    plugin_expanded: Option<plugin_expanded::PluginExpanded>,
     /// Painéis que os mods abriram e o terminal desenhou, do mesmo SSE.
     plugin_panes: Vec<Value>,
     /// Painel na frente segundo o servidor (`shown_id`); `None` quando o servidor não manda.
@@ -1509,7 +1512,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -2049,6 +2052,7 @@ impl Hangar {
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
         self.plugin_context_cards.clear();
+        self.plugin_expanded = None;
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -3358,6 +3362,7 @@ impl Hangar {
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
         self.plugin_context_cards.clear();
+        self.plugin_expanded = None;
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -3820,6 +3825,7 @@ impl Hangar {
                 self.footer_dock_hash = 0;
                 let had_cards = !self.plugin_context_cards.is_empty();
                 self.plugin_context_cards.clear();
+        self.plugin_expanded = None;
                 if had_cards && !self.in_tab_preview {
                     self.redraw(panes::Area::Side, cx);
                 }
@@ -10120,7 +10126,8 @@ impl Hangar {
             .is_some_and(|view| view.reserves_panel(!ids.is_empty()));
         crate::plugin_ui::View { press: self.plugin_press(cx), panes: &self.plugin_panes, minimize: (!self.plugin_panes.is_empty()).then(|| self.plugin_minimize(cx)).flatten(), show, toggle, active, expanded, tabs_scroll: &self.plugin_tabs_scroll, columns: self.plugin_columns,
             body_scrolls: self.selected_key().as_ref().and_then(|key| self.plugin_body_scrolls.get(key)),
-            hover: Some(self.plugin_hover(cx)), hovered: &self.plugin_hovered, fields: &self.plugin_fields, submit }
+            hover: Some(self.plugin_hover(cx)), hovered: &self.plugin_hovered, fields: &self.plugin_fields, submit,
+            replaced_strips: crate::plugin_ui::replaced_strips(&self.plugin_context_cards) }
     }
 
     fn active_plugin_pane(&self, ids: &[String]) -> Option<String> {
@@ -10860,12 +10867,13 @@ impl Render for Hangar {
             .when(page.is_none() && !self.new_chat_screen(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
             .children(self.render_terminal(window, cx))
             .children(self.render_file_view(window, cx))
+            .children(self.render_plugin_expanded(cx))
             .children(vault_float)
             .children(integration_float)
             // Depois das áreas: lê onde elas desenharam o campo, a linha da fila e a bolha.
             .children(self.render_send_flight(window, cx));
-        // Visor de arquivos expandido: sem a lista de sessões e sem o painel direito.
-        let files_expanded = self.files_expanded();
+        // Visor de arquivos ou cartão de contexto expandido: sem a lista de sessões e sem o painel direito.
+        let files_expanded = self.main_expanded();
         let list_hidden = page.is_some() || costs_page || tool_page || files_expanded;
         // Lista fora da tela (página, abas, trilho, outro agrupamento): as posições guardadas envelhecem, e na volta ela
         // deslizaria do lugar antigo. Esquecidas, ela volta parada.
@@ -11099,6 +11107,7 @@ impl Render for Hangar {
                     return;
                 }
                 if this.side_menu_escape(cx) { cx.stop_propagation(); return; }
+                if this.plugin_expanded_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.files_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.terminal.is_some() && (this.settings.is_none() || this.settings_live()) {
                     this.close_terminal(true, window, cx);
