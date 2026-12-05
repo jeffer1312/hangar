@@ -40,7 +40,7 @@ pub struct Options {
 }
 
 impl Default for Options {
-    fn default() -> Self { Self { threshold: 24, cell: 8, gap: 16, min_pixels: 16 } }
+    fn default() -> Self { Self { threshold: 24, cell: 8, gap: 40, min_pixels: 16 } }
 }
 
 pub struct Comparison {

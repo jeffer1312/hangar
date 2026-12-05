@@ -6882,7 +6882,8 @@ e na Revisão do celular.
 - **Diferença falsa.** Antes de cada print o servidor injeta um estilo que desliga animação, transição e cursor
   piscando (o app não emula `prefers-reduced-motion`; seria um verbo novo no nativo). Depois do `reload` espera
   as fontes, dois quadros e 400 ms, e volta à rolagem do antes. Canal que difere até 24 (de 255) conta como igual;
-  pixels mudados se juntam em células de 8 px, regiões a menos de 16 px viram uma, e região com menos de 16 pixels
+  pixels mudados se juntam em células de 8 px, regiões a menos de 40 px viram uma (com 16 ou 32 px, uma tabela que só desceu
+  virava uma caixa por palavra), e região com menos de 16 pixels
   é ruído. Máscaras (retângulos em pixels do print) tiram áreas da conta; mudar as máscaras refaz `diff.png`.
 - **Registro:** `~/.hangar/visual/<sessão>/<id>/` com `before.png`, `after.png`, `diff.png` e `pair.json`; 30 pares
   por sessão. Interruptor geral em `~/.hangar/visual/settings.json` (ausente = ligado) e o da conversa em

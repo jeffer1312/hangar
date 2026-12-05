@@ -18,7 +18,8 @@ const THUMB_SIDE: u32 = 320;
 /// Teto da imagem decodificada do diálogo, a mesma da cortina da revisão.
 const FULL_SIDE: u32 = 4096;
 /// Largura das miniaturas da seção Telas e do cartão da conversa, como no desenho.
-const SIDE_THUMB_W: f32 = 92.;
+// O painel do Contexto tem uns 270 px úteis: com 64 px por miniatura, o "x% mudou" cabe numa linha ao lado.
+const SIDE_THUMB_W: f32 = 64.;
 const CARD_THUMB_W: f32 = 64.;
 /// Linha do fim da conversa com os pares de um turno sem mensagem do agente.
 pub(super) const VISUAL_TAIL: &str = "__visual__";
@@ -376,7 +377,7 @@ impl Hangar {
                 .child(thumb(after, SIDE_THUMB_W, pair))
                 .child(div().ml(px(6.)).flex_1().min_w_0().flex().flex_col().gap(px(3.)).text_size(px(12.5))
                     .child(div().min_w_0().truncate().font_family(theme::MONO).child(model::url_path(&pair.url)))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed)))
+                    .child(div().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed)))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_visual_compare(&ids, n, window, cx)))
         }).collect::<Vec<_>>();
         Some(body.child(div().mt(px(6.)).flex().flex_col().children(rows)))
