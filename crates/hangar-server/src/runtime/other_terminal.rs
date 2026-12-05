@@ -1134,7 +1134,22 @@ impl OtherHandle {
                                 confirm(&target, &queue, &receipt, &snapshots, frame.as_deref()).await
                             }
                             "drain" => {
-                                let frame = frames.borrow().clone();
+                                let held = options
+                                    .registry
+                                    .as_ref()
+                                    .and_then(std::sync::Weak::upgrade)
+                                    .is_some_and(|registry| registry.queue_held(&target.name));
+                                let mut frame = frames.borrow().clone();
+                                if !held {
+                                    dismiss_agy_feedback_for_input(
+                                        &target,
+                                        &io,
+                                        &frames,
+                                        &mut frame,
+                                        &mut feedback_dismiss_attempts,
+                                    )
+                                    .await;
+                                }
                                 dispatch::drain(
                                     &target,
                                     &queue,

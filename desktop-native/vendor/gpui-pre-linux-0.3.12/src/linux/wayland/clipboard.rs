@@ -190,8 +190,18 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        let Some(contents) = self.contents.as_ref() else {
+            return;
+        };
+        if let Some(image) = contents.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) if image.format.mime_type() == mime_type => Some(image),
+            _ => None,
+        }) {
+            self.send_bytes(fd, image.bytes().to_owned());
+            return;
+        }
+        if let Some(text) = contents.text() {
             self.send_bytes(fd, text.as_bytes().to_owned());
         }
     }
@@ -244,6 +254,16 @@ impl Clipboard {
     }
 
     pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {
+        // Pipe recebido em WlDataSource::Send pode vir bloqueante: uma imagem PNG grande bloquearia o laço de eventos.
+        let raw = fd.as_raw_fd();
+        // SAFETY: `raw` é um descritor de arquivo válido pertencente ao `OwnedFd` local desta função;
+        // ler/definir `O_NONBLOCK` via `fcntl` não invalida o descritor nem viola segurança de memória.
+        unsafe {
+            let flags = libc::fcntl(raw, libc::F_GETFL);
+            if flags != -1 {
+                libc::fcntl(raw, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+        }
         let mut written = 0;
         self.loop_handle
             .insert_source(
@@ -260,7 +280,9 @@ impl Clipboard {
                                 written += n;
                                 break Ok(PostAction::Remove);
                             }
+                            Ok(0) => break Ok(PostAction::Remove),
                             Ok(n) => written += n,
+                            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                             Err(err) if err.kind() == ErrorKind::WouldBlock => {
                                 break Ok(PostAction::Continue);
                             }

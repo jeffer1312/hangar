@@ -585,24 +585,15 @@ impl Hangar {
             .child(self.slider_line("settings_line_height", None, Knob::Line, true, &a, false, cx))
             .child(self.slider_line("settings_column", None, Knob::Column, true, &a, false, cx));
 
-        const THINKING: [ThinkingTools; 3] = [ThinkingTools::None, ThinkingTools::Search, ThinkingTools::All];
         const LOOKS: [ToolLook; 5] = [ToolLook::Classic, ToolLook::Chips, ToolLook::Tree, ToolLook::Terminal, ToolLook::ClaudeDesktop];
-        // Na Árvore o raciocínio já entra no grupo com todas as chamadas: a escolha do pensamento fica sem efeito.
-        let thinking_on = a.tool_look != ToolLook::Tree;
-        let terminal_look = a.tool_look == ToolLook::Terminal;
         let tool_calls = tiles("tool-calls", &[tr("settings_tool_calls_classic"), tr("settings_tool_calls_chips"), tr("settings_tool_calls_tree"), tr("settings_tool_calls_terminal"),
             tr("settings_tool_calls_claude_desktop")],
             Vec::from(LOOKS.map(art_tools)), LOOKS.iter().position(|l| *l == a.tool_look).unwrap_or(0), LOOKS.len(), false, tr("settings_next_version"), live,
             |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tool_look = LOOKS[index]; this.apply_appearance(next, true, cx); }, cx);
         let conversation_body = div().pb(px(4.))
             .child(self.sublabel("settings_tool_calls")).child(tool_calls)
-            .child(self.line("settings_thinking", (!thinking_on).then(|| tr("settings_thinking_tree")), thinking_on,
-                segmented("thinking", &[tr("settings_thinking_none"), tr("settings_thinking_search"), tr("settings_thinking_all")],
-                    THINKING.iter().position(|t| *t == a.thinking_tools).unwrap_or(1), thinking_on,
-                    |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.thinking_tools = THINKING[index]; this.apply_appearance(next, true, cx); }, cx),
-                true))
-            .child(self.line("settings_thinking_collapsed", Some(tr("settings_thinking_collapsed_hint")), terminal_look,
-                segmented("thinking-collapsed", &[tr("settings_thinking_open"), tr("settings_thinking_folded")], a.thinking_collapsed as usize, terminal_look,
+            .child(self.line("settings_thinking_collapsed", Some(tr("settings_thinking_collapsed_hint")), true,
+                segmented("thinking-collapsed", &[tr("settings_thinking_open"), tr("settings_thinking_folded")], a.thinking_collapsed as usize, true,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.thinking_collapsed = index == 1; this.apply_appearance(next, true, cx); }, cx),
                 true))
             .child(self.line("settings_task_list", None, true,

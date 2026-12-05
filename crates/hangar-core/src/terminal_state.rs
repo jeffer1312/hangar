@@ -644,7 +644,16 @@ pub fn agy_analyze(pane: &str) -> PaneAnalysis {
     let lines = lines(pane);
     let mut result = PaneAnalysis { preview: other_pane_preview("antigravity", pane), ..Default::default() };
     let onboarding = agy_onboarding_list(pane).map(|(title, options, _)| TerminalQuestion { question: Some(title), options });
-    if let Some(menu) = agy_terms_question(&lines).or(onboarding).or_else(|| agy_menu(&lines)) {
+    if let Some(menu) = agy_terms_question(&lines)
+        .or(onboarding)
+        .or_else(|| {
+            agy_inline_feedback_survey(pane).map(|survey| TerminalQuestion {
+                question: Some(survey.question),
+                options: survey.options.into_iter().map(|(_, label)| label).collect(),
+            })
+        })
+        .or_else(|| agy_menu(&lines))
+    {
         result.state = "awaiting_input".into();
         result.question = menu.question;
         result.options = Some(menu.options);
@@ -891,11 +900,204 @@ fn agy_option_block(lines: &[&str], end: usize) -> (usize, Vec<String>) {
     (start, items)
 }
 
+/// Pesquisa de feedback inline do `agy` (`ProactiveFeedbackModel`), renderizada no lugar do composer
+/// com atalhos entre colchetes (`[1] Good  [2] Fine  [3] Bad  [0] Skip`) e sem rodapé `↑/↓ navigate`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgyInlineFeedback {
+    pub question: String,
+    pub options: Vec<(char, String)>,
+}
+
+fn agy_is_idle_status_footer(line: &str) -> bool {
+    let t = trim(line);
+    !t.starts_with("esc to cancel")
+        && (t.starts_with("? for shortcuts")
+            || t.ends_with("· /tasks")
+            || agy_footer(t).is_some()
+            || t.strip_suffix(" ·").is_some_and(|head| agy_footer(head).is_some()))
+}
+
+/// Extrai opções inline no formato `[1] Good  [2] Fine  [3] Bad  [0] Skip`.
+/// Só casa quando a linha inteira é composta por itens `[<dígito>] <rótulo>`.
+fn agy_inline_option_line(line: &str) -> Option<Vec<(char, String)>> {
+    static KEY: LazyLock<Regex> = LazyLock::new(|| terminal_regex(r"\[([0-9])\]\s+"));
+    let t = trim(line);
+    if t.is_empty() {
+        return None;
+    }
+    let matches: Vec<_> = KEY.captures_iter(t).collect();
+    if matches.is_empty() || matches[0].get(0)?.start() != 0 {
+        return None;
+    }
+    let mut items = Vec::with_capacity(matches.len());
+    for (idx, cap) in matches.iter().enumerate() {
+        let full = cap.get(0)?;
+        if idx > 0 && !t[..full.start()].chars().next_back().is_some_and(whitespace) {
+            return None;
+        }
+        let next_start = matches.get(idx + 1).and_then(|c| c.get(0)).map_or(t.len(), |m| m.start());
+        let label = trim(&t[full.end()..next_start]);
+        if label.is_empty()
+            || label.chars().count() > 40
+            || label.contains(['[', ']', '>', '●'])
+        {
+            return None;
+        }
+        let digit = cap[1].chars().next()?;
+        items.push((digit, label.to_owned()));
+    }
+    Some(items)
+}
+
+/// Detecta a pesquisa de feedback inline do `agy` (`How's the CLI experience so far?` + `[1] Good  [2] Fine  [3] Bad  [0] Skip`)
+/// apenas na região ativa do fim da tela, nunca sobre composer (inclusive rascunho multilinha),
+/// turno em andamento (`esc to cancel`) ou histórico antigo.
+pub fn agy_inline_feedback_survey(pane: &str) -> Option<AgyInlineFeedback> {
+    let lines = lines(pane);
+    if agy_terms_question(&lines).is_some() || agy_onboarding_list(pane).is_some() {
+        return None;
+    }
+    let mut end = lines.len();
+    while end > 0 && trim(lines[end - 1]).is_empty() {
+        end -= 1;
+    }
+    let mut status_lines = 0usize;
+    while end > 0 && status_lines < 3 && agy_is_idle_status_footer(lines[end - 1]) {
+        status_lines += 1;
+        end -= 1;
+    }
+    if status_lines == 0 {
+        return None;
+    }
+    while end > 0 && trim(lines[end - 1]).is_empty() {
+        end -= 1;
+    }
+    // Só descarta separadores horizontais quando emoldurarem uma faixa real de tarefas de fundo;
+    // uma régua solta logo acima do rodapé pertence à caixa do composer (`draft.txt`).
+    let mut saw_bg_task = false;
+    let mut probe = end;
+    if probe > 0 && agy_is_separator(lines[probe - 1]) {
+        probe -= 1;
+        while probe > 0 && trim(lines[probe - 1]).is_empty() {
+            probe -= 1;
+        }
+    }
+    let bg_bottom = probe;
+    while probe > 0 && agy_is_bg_task_line(lines[probe - 1]) {
+        probe -= 1;
+    }
+    if probe < bg_bottom {
+        saw_bg_task = true;
+        end = probe;
+        while end > 0 && trim(lines[end - 1]).is_empty() {
+            end -= 1;
+        }
+        if end > 0 && agy_is_separator(lines[end - 1]) {
+            end -= 1;
+            while end > 0 && trim(lines[end - 1]).is_empty() {
+                end -= 1;
+            }
+        }
+    }
+    let mut start = end;
+    let mut option_rows: Vec<Vec<(char, String)>> = Vec::new();
+    while start > 0 && end - start < 4 {
+        let Some(row) = agy_inline_option_line(lines[start - 1]) else {
+            break;
+        };
+        option_rows.push(row);
+        start -= 1;
+    }
+    option_rows.reverse();
+    let options: Vec<(char, String)> = option_rows.into_iter().flatten().collect();
+    if options.len() < 2 {
+        return None;
+    }
+    let mut header_end = start;
+    if header_end > 0 && trim(lines[header_end - 1]).is_empty() {
+        header_end -= 1;
+    }
+    let mut header_start = header_end;
+    while header_start > 0 && header_end - header_start < 4 {
+        let t = trim(lines[header_start - 1]);
+        if t.is_empty()
+            || agy_is_separator(t)
+            || t == ">"
+            || t.starts_with("> ")
+            || t == "Requesting permission for:"
+            || agy_is_nav_footer(t)
+            || agy_is_bg_task_line(t)
+            || t.starts_with("● ")
+            || t.starts_with("• ")
+        {
+            break;
+        }
+        header_start -= 1;
+    }
+    // Linha de prompt `>` imediatamente colada acima do cabeçalho indica continuação de rascunho no composer.
+    if header_start > 0 {
+        let prev = trim(lines[header_start - 1]);
+        if prev == ">" || prev.starts_with("> ") {
+            return None;
+        }
+    }
+    // Com tarefas de fundo, a régua inferior do composer é compartilhada com o topo do painel de tarefas:
+    // rejeita quando estamos dentro de uma caixa `────\n> rascunho…\n────` sem resposta de turno no meio.
+    // No `agy`, respostas em prosa não levam `● `, mas vêm separadas por linha em branco do prompt `>`
+    // e da pesquisa, enquanto a pesquisa real renderiza na coluna 0 (nunca indentada como continuação do composer).
+    if saw_bg_task
+        && let Some(sep) = lines[..header_start].iter().rposition(|l| agy_is_separator(l))
+    {
+        let between = &lines[sep + 1..header_start];
+        if let Some(prompt_at) = between
+            .iter()
+            .position(|l| !trim(l).is_empty())
+            .filter(|&at| {
+                let t = trim(between[at]);
+                t == ">" || t.starts_with("> ")
+            })
+        {
+            let after_prompt = &between[prompt_at + 1..];
+            let has_tool_bullet = after_prompt
+                .iter()
+                .map(|l| trim(l))
+                .any(|l| l.starts_with("● ") || l.starts_with("○ ") || l.starts_with("◯ "));
+            let first_blank = after_prompt.iter().position(|l| trim(l).is_empty());
+            let ends_with_blank = after_prompt.last().is_some_and(|l| trim(l).is_empty());
+            let has_prose_reply = first_blank.is_some_and(|blank| {
+                ends_with_blank
+                    && after_prompt
+                        .get(blank + 1..after_prompt.len().saturating_sub(1))
+                        .is_some_and(|middle| middle.iter().any(|l| !trim(l).is_empty()))
+            });
+            let survey_at_col0 = !lines[header_start].starts_with(whitespace)
+                && !lines[start].starts_with(whitespace);
+            if !has_tool_bullet && !(has_prose_reply && survey_at_col0) {
+                return None;
+            }
+        }
+    }
+    let header = lines[header_start..header_end]
+        .iter()
+        .map(|l| trim(l))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let at = header.find("How's the CLI experience so far?")?;
+    Some(AgyInlineFeedback {
+        question: header[at..].to_owned(),
+        options,
+    })
+}
+
 /// Detecta a pesquisa de feedback proativa do `agy` (`ProactiveFeedbackModel`),
-/// que pede avaliação da experiência da CLI e oferece `esc dismiss` no rodapé.
-/// Restringe a leitura ao bloco ativo no fim da tela para não casar com histórico,
-/// permissões, Termos ou perguntas `ask_question`.
+/// tanto no layout inline (`[1] Good  [2] Fine  [3] Bad  [0] Skip`) quanto no menu vertical
+/// com `esc dismiss` no rodapé. Restringe a leitura ao bloco ativo no fim da tela para não
+/// casar com histórico, permissões, Termos ou perguntas `ask_question`.
 pub fn agy_feedback_survey(pane: &str) -> bool {
+    if agy_inline_feedback_survey(pane).is_some() {
+        return true;
+    }
     let lines = lines(pane);
     if agy_terms_question(&lines).is_some() || agy_onboarding_list(pane).is_some() {
         return false;
@@ -926,6 +1128,7 @@ pub fn agy_feedback_survey(pane: &str) -> bool {
     if tail.iter().any(|l| {
         *l == ">"
             || l.starts_with("> ")
+            || l.starts_with("esc to cancel")
             || agy_option(l).is_some()
             || *l == "Requesting permission for:"
             || agy_is_nav_footer(l)

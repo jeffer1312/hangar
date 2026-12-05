@@ -7,14 +7,14 @@ use gpui_kit::component::{chart::BarChart, progress::ProgressCircle};
 /// Os grupos pequenos nascem abertos no modo Chips, como no web; nos maiores, a pessoa abre.
 const CHIPS_OPEN_UP_TO: usize = 5;
 
-fn family_icon(family: Family) -> IconName {
+pub(super) fn family_icon(family: Family) -> IconName {
     match family {
         Family::Read => IconName::FileText, Family::Search => IconName::Search, Family::Edit => IconName::SquarePen,
         Family::Create => IconName::FilePlus, Family::Run => IconName::SquareTerminal, Family::Other => IconName::Wrench,
     }
 }
 
-fn verb(name: Option<&str>) -> String {
+pub(super) fn verb(name: Option<&str>) -> String {
     match conversation::family(name) {
         Family::Read => tr("chip_read"), Family::Search => tr("chip_search"), Family::Edit => tr("chip_edit"),
         Family::Create => tr("chip_create"), Family::Run => tr("chip_run"),

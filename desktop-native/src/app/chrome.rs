@@ -415,9 +415,12 @@ pub fn thinking_focus_layout(origin: Point<Pixels>) -> (Bounds<Pixels>, Point<Pi
 /// O brilho do "Pensando" como no T3: a linha acesa por cima da apagada, vista só pela faixa que anda em degraus.
 /// Pintada direto, sem elementos: as 24 cópias não entram na árvore de acessibilidade, e a linha da área continua
 /// sendo a única que o leitor de tela lê.
+// Mantido para compatibilidade com o cálculo `thinking_focus_layout` coberto pelos testes unitários de `chrome`.
+#[allow(dead_code)]
 #[derive(IntoElement)]
 pub struct ThinkingFocus { key: ElementId, label: SharedString }
 
+#[allow(dead_code)]
 impl ThinkingFocus {
     pub fn new(key: impl Into<ElementId>, label: SharedString) -> Self { Self { key: key.into(), label } }
 }
@@ -460,6 +463,80 @@ impl Render for LiveLabel<ThinkingFocus> {
 
 impl RenderOnce for ThinkingFocus {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<ThinkingFocus>(self.key, self.label, window, cx) }
+}
+
+/// Período da animação "Pulso + Halo" do cérebro na cápsula ao vivo.
+const BRAIN_PULSE_PERIOD: f32 = 1.85;
+
+/// Badge do cérebro (`IconName::Brain`) em alto contraste: parado quando concluído, ou recebe o slot animado
+/// (`Floating::BrainPulse`) enquanto o turno pensa ao vivo.
+pub fn brain_badge(size_px: f32, icon_size: f32, live: Option<AnyElement>) -> Div {
+    let base = div().flex_none().size(px(size_px)).rounded(px(7.)).flex().items_center().justify_center();
+    match live {
+        Some(slot) => base.child(slot),
+        None => base.bg(theme::accent().alpha(0.16)).border_1().border_color(theme::accent().alpha(0.24))
+            .child(small_icon(IconName::Brain, icon_size, theme::accent_text())),
+    }
+}
+
+/// Cérebro animado ("Pulso + Halo"): anel suave expandindo ao redor do badge enquanto o fundo e o `IconName::Brain`
+/// respiram em brilho. Só pede quadros enquanto visível na tela; com movimento reduzido fica parado em alto contraste.
+#[derive(IntoElement)]
+pub struct BrainPulse { key: ElementId, icon_size: f32 }
+
+impl BrainPulse {
+    pub fn new(key: impl Into<ElementId>, icon_size: f32) -> Self { Self { key: key.into(), icon_size } }
+}
+
+struct BrainPulseView { icon_size: f32, born: Instant, visible: Rc<Cell<bool>> }
+
+impl Render for BrainPulseView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (visible, icon_size, born) = (self.visible.clone(), self.icon_size, self.born);
+        canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)),
+            move |bounds, _, window, cx| {
+                let accent = theme::accent();
+                let accent_ink = theme::accent_text();
+                let reduced = cx.reduce_motion();
+                let (bg_alpha, border_alpha, ink) = if reduced {
+                    (0.16, 0.24, accent_ink)
+                } else {
+                    let phase = (born.elapsed().as_secs_f32() / BRAIN_PULSE_PERIOD).fract();
+                    let wave = crate::motion::pulse_wave(phase);
+                    if phase < 0.72 {
+                        let t = crate::motion::ease_out(phase / 0.72);
+                        let expand = -0.5 + 3.2 * t;
+                        let ring = Bounds {
+                            origin: point(bounds.origin.x - px(expand), bounds.origin.y - px(expand)),
+                            size: size(bounds.size.width + px(expand * 2.), bounds.size.height + px(expand * 2.)),
+                        };
+                        window.paint_quad(outline(ring, accent_ink.alpha(0.55 * (1. - t)), BorderStyle::Solid)
+                            .border_widths(px(1.5)).corner_radii(px(7. + expand.max(0.))));
+                    }
+                    let ink = accent_ink.blend(theme::text().alpha(0.55 * wave));
+                    (0.14 + 0.12 * wave, 0.24 + 0.14 * wave, ink)
+                };
+                window.paint_quad(fill(bounds, accent.alpha(bg_alpha)).corner_radii(px(7.)));
+                window.paint_quad(outline(bounds, accent.alpha(border_alpha), BorderStyle::Solid)
+                    .border_widths(px(1.)).corner_radii(px(7.)));
+                let center = bounds.center();
+                let half = px(icon_size / 2.);
+                let icon_bounds = Bounds { origin: point(center.x - half, center.y - half), size: size(px(icon_size), px(icon_size)) };
+                let _ = window.paint_svg(icon_bounds, IconName::Brain.path(), None, TransformationMatrix::unit(), ink, cx);
+            }).size_full()
+    }
+}
+
+impl RenderOnce for BrainPulse {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let icon_size = self.icon_size;
+        let view = keyed_view(self.key, window, cx, |cx| {
+            pulse(Duration::ZERO, |view: &BrainPulseView| view.visible.get(), cx);
+            BrainPulseView { icon_size, born: Instant::now(), visible: Rc::new(Cell::new(true)) }
+        });
+        view.update(cx, |view, cx| if (view.icon_size - icon_size).abs() > 0.01 { view.icon_size = icon_size; cx.notify(); });
+        view.cached(StyleRefinement::default().size_full())
+    }
 }
 
 pub fn format_elapsed(elapsed: Duration) -> String {
