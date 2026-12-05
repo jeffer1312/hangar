@@ -12,10 +12,13 @@ use serde_json::Value;
 
 use super::style::{
     non_empty_str, parse_action, parse_alert, parse_badge, parse_tone, render_action_button,
-    render_alert_banner, render_badge, resolve_click, tone_colors, ActionSpec, AlertSpec, BadgeSpec,
-    ButtonIndex, Tone,
+    render_alert_banner, render_badge, render_badge_icon, resolve_click, tone_colors, ActionSpec, AlertSpec, BadgeSpec,
+    ButtonIndex, Click, Tone,
 };
 use super::{children, chrome_chevron, View};
+use crate::i18n::tr;
+use gpui_kit::component::tooltip::Tooltip;
+use std::time::Duration;
 use crate::app::chrome;
 use crate::theme;
 
@@ -93,6 +96,25 @@ pub(super) struct SectionBlock {
     open: bool,
     button_key: Option<String>,
     pub(super) blocks: Vec<PanelBlock>,
+    /// Botões segmentados à direita do título (ex. "Desta PM" | "Todos"); cada um manda o press do seu `button_key`.
+    filters: Vec<SectionFilter>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SectionFilter {
+    label: String,
+    button_key: String,
+    selected: bool,
+}
+
+/// Pílula de um item de lista (ex. um build): texto, selo, tempo e o press do `button_key`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ListChip {
+    text: String,
+    badge: Option<BadgeSpec>,
+    meta: Option<String>,
+    meta_mono: bool,
+    button_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +128,12 @@ pub(super) struct ListItem {
     details: Vec<String>,
     error: Option<String>,
     action: Option<ActionSpec>,
+    /// Com `chips` (mesmo vazio) a linha vira três colunas e os `details` ficam só para o Hangar antigo.
+    chips: Option<Vec<ListChip>>,
+    /// Texto no lugar das pílulas quando `chips` vem vazio.
+    chips_empty: Option<String>,
+    /// Linha apagada (ex. acompanhamento concluído).
+    dim: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,7 +222,11 @@ pub(super) fn render(spec: &PanelSpec, site: &str, tree: &Value, plugin: Option<
 
 /// Largura a partir da qual a tela grande põe a leitura ao lado do resto, e a de uma coluna de registros.
 const SPLIT_MIN: f32 = 1100.;
-const CARD_MIN: f32 = 480.;
+/// Largura mínima de um cartão de registro na grade (como `auto-fill minmax(330px, 1fr)`) e o teto de colunas.
+const CARD_MIN: f32 = 330.;
+const CARD_COLUMNS: usize = 4;
+/// Coluna ao lado da leitura: mais estreita que isso, ela fica numa coluna só.
+const SIDE_MIN: f32 = 420.;
 const GAP: f32 = 18.;
 /// Coluna de leitura: perto de 80 caracteres por linha na escala da tela grande.
 const READING_WIDTH: f32 = 660.;
@@ -208,8 +240,15 @@ pub(super) enum Arrangement {
     Single,
     /// O topo na largura toda; embaixo, a leitura à esquerda e o resto numa coluna ao lado.
     Split { lead: Vec<usize>, reading: Vec<usize>, side: Vec<usize> },
-    /// Registros distribuídos em colunas, cada um na coluna mais curta.
-    Columns(Vec<Vec<usize>>),
+    /// Na ordem do painel: unidades na largura toda e grades de cartões (registros puxados por cabeçalho).
+    Flow(Vec<Run>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Run {
+    Full(usize),
+    /// Colunas de cartões, cada cartão na coluna mais curta; coluna vazia guarda o lugar, como no `auto-fill`.
+    Cards(Vec<Vec<usize>>),
 }
 
 /// Agrupa os blocos em unidades: um cabeçalho junta o que vem depois dele até o próximo cabeçalho, seção ou divisor
@@ -245,7 +284,8 @@ fn weight(block: &PanelBlock) -> usize {
         PanelBlock::Header(_) => 2,
         PanelBlock::Kv(items) => 2 + items.len() / 3,
         PanelBlock::List(items) => 1 + items.len() * 2,
-        PanelBlock::Steps(items) => items.len(),
+        // A trilha tem a mesma altura com qualquer número de etapas.
+        PanelBlock::Steps(_) => 2,
         PanelBlock::Text { text, .. } => 1 + text.chars().count() / 90,
         PanelBlock::Thread(_) => 4,
         PanelBlock::Section(sec) => 1 + if sec.open { sec.blocks.iter().map(weight).sum() } else { 0 },
@@ -254,8 +294,8 @@ fn weight(block: &PanelBlock) -> usize {
 }
 
 /// Distribui as unidades `list` em até `max` colunas que cabem em `width`, cada uma na coluna mais curta.
-fn spread(blocks: &[PanelBlock], units: &[Vec<usize>], list: &[usize], width: f32, max: usize) -> Vec<Vec<usize>> {
-    let cols = (((width + GAP) / (CARD_MIN + GAP)) as usize).clamp(1, max).min(list.len().max(1));
+fn spread(blocks: &[PanelBlock], units: &[Vec<usize>], list: &[usize], cols: usize) -> Vec<Vec<usize>> {
+    let cols = cols.max(1);
     let mut columns: Vec<Vec<usize>> = vec![Vec::new(); cols];
     let mut heights = vec![0usize; cols];
     for &u in list {
@@ -265,6 +305,8 @@ fn spread(blocks: &[PanelBlock], units: &[Vec<usize>], list: &[usize], width: f3
     }
     columns
 }
+
+fn card_columns(width: f32) -> usize { (((width + GAP) / (CARD_MIN + GAP)) as usize).clamp(1, CARD_COLUMNS) }
 
 /// Decide o desenho pela largura disponível (em pixels da tela, antes da escala) e pelos tipos de bloco: com texto
 /// corrido longo e largura, leitura ao lado do resto; sem ele, registros em colunas; estreito, uma coluna.
@@ -282,10 +324,18 @@ pub(super) fn arrange(blocks: &[PanelBlock], width: f32) -> Arrangement {
         side.extend(rest);
         return Arrangement::Split { lead, reading, side };
     }
-    let all: Vec<usize> = (0..units.len()).collect();
-    let columns = spread(blocks, &units, &all, width, 3);
-    if columns.len() < 2 { return Arrangement::Single; }
-    Arrangement::Columns(columns)
+    let cols = card_columns(width);
+    let cards: Vec<bool> = units.iter().map(|u| starts_with_header(blocks, u)).collect();
+    if cols < 2 || !cards.contains(&true) { return Arrangement::Single; }
+    let mut runs = Vec::new();
+    let mut u = 0;
+    while u < units.len() {
+        if !cards[u] { runs.push(Run::Full(u)); u += 1; continue; }
+        let start = u;
+        while u < units.len() && cards[u] { u += 1; }
+        runs.push(Run::Cards(spread(blocks, &units, &(start..u).collect::<Vec<_>>(), cols)));
+    }
+    Arrangement::Flow(runs)
 }
 
 /// O painel na tela grande: o mesmo desenho dos blocos, arrumado pela largura `width` (pixels da tela). Os ids dos
@@ -300,30 +350,101 @@ pub(super) fn render_wide(spec: &PanelSpec, site: &str, tree: &Value, plugin: Op
     let blocks = &spec.blocks;
     let units = units(blocks);
     let unit = |u: usize, boxed: bool| -> AnyElement {
-        let inner = div().w_full().min_w_0().flex().flex_col().gap(px(10.))
-            .children(units[u].iter().map(|&i| render_block(&blocks[i], site, &buttons, view, &format!("{prefix}-{i}"))));
-        // Registro puxado por cabeçalho (um MR, um build) ganha moldura própria; seção já tem a dela.
         if boxed && starts_with_header(blocks, &units[u]) {
-            inner.p(px(14.)).rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::boxed()).into_any_element()
-        } else { inner.into_any_element() }
+            return render_card(blocks, &units[u], site, &buttons, view, &prefix);
+        }
+        div().w_full().min_w_0().flex().flex_col().gap(px(10.))
+            .children(units[u].iter().map(|&i| render_block(&blocks[i], site, &buttons, view, &format!("{prefix}-{i}"))))
+            .into_any_element()
     };
     let column = |list: &[usize], boxed: bool| div().flex().flex_col().gap(px(GAP)).min_w_0()
         .children(list.iter().map(|&u| unit(u, boxed)));
     match arrangement {
-        Arrangement::Split { lead, reading, side } => div().w_full().flex().flex_col().gap(px(GAP))
-            .children((!lead.is_empty()).then(|| column(&lead, false)))
-            .child(div().w_full().flex().flex_row().items_start().gap(px(GAP + 10.))
-                .child(column(&reading, false).flex_shrink_0().w(px(READING_WIDTH)).line_height(px(22.)))
-                // O lado fica com o resto da largura: com espaço para dois registros, em duas colunas.
-                .child(div().flex_1().min_w_0().flex().flex_row().items_start().gap(px(GAP))
-                    .children(spread(blocks, &units, &side, width - READING_WIDTH - GAP - 10., 2).into_iter()
-                        .map(|list| column(&list, false).flex_1().flex_basis(px(0.))))))
-            .into_any_element(),
-        Arrangement::Columns(columns) => div().w_full().flex().flex_row().items_start().gap(px(GAP))
-            .children(columns.iter().map(|list| column(list, true).flex_1().flex_basis(px(0.))))
+        Arrangement::Split { lead, reading, side } => {
+            let side_width = width - READING_WIDTH - GAP - 10.;
+            let side_cols = if side_width >= 2. * SIDE_MIN + GAP { 2 } else { 1 };
+            div().w_full().flex().flex_col().gap(px(GAP))
+                .children((!lead.is_empty()).then(|| column(&lead, false)))
+                .child(div().w_full().flex().flex_row().items_start().gap(px(GAP + 10.))
+                    .child(column(&reading, false).flex_shrink_0().w(px(READING_WIDTH)).line_height(px(22.)))
+                    // O lado fica com o resto da largura: com espaço para dois registros, em duas colunas.
+                    .child(div().flex_1().min_w_0().flex().flex_row().items_start().gap(px(GAP))
+                        .children(spread(blocks, &units, &side, side_cols).into_iter()
+                            .map(|list| column(&list, false).flex_1().flex_basis(px(0.))))))
+                .into_any_element()
+        }
+        Arrangement::Flow(runs) => div().w_full().flex().flex_col().gap(px(GAP))
+            .children(runs.into_iter().map(|run| match run {
+                Run::Full(u) => unit(u, false),
+                Run::Cards(columns) => div().w_full().flex().flex_row().items_start().gap(px(GAP))
+                    .children(columns.iter().map(|list| column(list, true).flex_1().flex_basis(px(0.))))
+                    .into_any_element(),
+            }))
             .into_any_element(),
         Arrangement::Single => unreachable!("tratado acima"),
     }
+}
+
+/// Um registro (um build, um MR) como cartão: a borda leva o tom do selo do cabeçalho quando ele pede atenção.
+fn render_card(blocks: &[PanelBlock], unit: &[usize], site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, prefix: &str) -> AnyElement {
+    let tone = match &blocks[unit[0]] { PanelBlock::Header(h) => h.badge.as_ref().map(|b| b.tone), _ => None };
+    let border = match tone {
+        Some(Tone::Err) => theme::danger().alpha(0.6),
+        Some(Tone::Warn) => theme::warning().alpha(0.6),
+        Some(Tone::Info) => theme::accent().alpha(0.6),
+        _ => theme::border(),
+    };
+    div().w_full().min_w_0().flex().flex_col().gap(px(10.)).p(px(14.)).rounded(px(10.)).border_1().border_color(border).bg(theme::boxed())
+        .children(unit.iter().map(|&i| {
+            let id = format!("{prefix}-{i}");
+            match &blocks[i] {
+                PanelBlock::Header(h) => render_card_header(h, site, buttons, view, &id),
+                PanelBlock::Kv(items) => render_facts(items, site, buttons, view, &id),
+                block => render_block(block, site, buttons, view, &id),
+            }
+        }))
+        .into_any_element()
+}
+
+/// Cabeçalho do cartão: o nome do registro em negrito com o selo à direita e, embaixo, o tipo em mono.
+fn render_card_header(h: &HeaderBlock, site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, id: &str) -> AnyElement {
+    let name = h.id.clone().or_else(|| h.title.clone());
+    let title = if h.id.is_some() { h.title.clone() } else { None };
+    div().w_full().min_w_0().flex().flex_col().gap(px(3.))
+        .child(div().w_full().flex().flex_row().items_start().justify_between().gap(px(8.))
+            .children(name.map(|text| div().min_w_0().whitespace_normal().text_size(px(14.)).line_height(px(19.))
+                .font_weight(FontWeight::BOLD).text_color(theme::text())
+                .when(h.id_mono, |el| el.font_family(theme::CODE_MONO)).child(text)))
+            .children(h.badge.as_ref().map(|badge| {
+                let click = resolve_click(site, badge.pane_id.as_deref(), badge.button_key.as_deref(), buttons, view);
+                render_badge(format!("{id}-hb"), badge, click)
+            })))
+        .children(h.kind.clone().map(|kind| div().min_w_0().truncate().font_family(theme::CODE_MONO)
+            .text_size(px(11.5)).line_height(px(15.)).text_color(theme::muted()).child(kind)))
+        .children(title.map(|t| div().pt(px(3.)).min_w_0().whitespace_normal().text_size(px(13.)).line_height(px(18.))
+            .font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(t)))
+        .children(h.subtitle.clone().map(|sub| div().min_w_0().whitespace_normal().text_size(px(11.5)).line_height(px(16.))
+            .text_color(theme::muted()).when(h.subtitle_mono, |el| el.font_family(theme::CODE_MONO)).child(sub)))
+        .into_any_element()
+}
+
+/// Campos do registro numa linha compacta de fatos, sem a caixa própria: o cartão já é a caixa.
+fn render_facts(items: &[KvItem], site: &str, buttons: &ButtonIndex<'_>, view: &View<'_>, id: &str) -> AnyElement {
+    div().w_full().min_w_0().flex().flex_row().flex_wrap().gap_x(px(16.)).gap_y(px(6.)).pt(px(8.))
+        .border_t_1().border_color(theme::border())
+        .children(items.iter().enumerate().map(|(i, item)| {
+            div().min_w_0().flex().flex_row().flex_wrap().items_center().gap(px(6.))
+                .child(div().text_size(px(11.)).line_height(px(14.)).text_color(theme::muted()).child(item.label.clone()))
+                .when_some(item.badge.as_ref(), |d, b| {
+                    let click = resolve_click(site, b.pane_id.as_deref(), b.button_key.as_deref(), buttons, view);
+                    d.child(render_badge(format!("{id}-kvb-{i}"), b, click))
+                })
+                .when_some(item.value.clone(), |d, val| {
+                    d.child(div().min_w_0().text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text()).when(item.mono, |el| el.font_family(theme::CODE_MONO)).child(val))
+                })
+        }))
+        .into_any_element()
 }
 
 fn find_marker_json(node: &Value) -> Option<&str> {
@@ -375,7 +496,10 @@ fn parse_block(value: &Value, depth: usize) -> Option<PanelBlock> {
             let blocks = value.get("blocks").and_then(Value::as_array)
                 .map(|arr| arr.iter().filter_map(|v| parse_block(v, depth + 1)).collect())
                 .unwrap_or_default();
-            Some(PanelBlock::Section(SectionBlock { title, open, button_key, blocks }))
+            let filters = value.get("filters").and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(parse_filter).collect())
+                .unwrap_or_default();
+            Some(PanelBlock::Section(SectionBlock { title, open, button_key, blocks, filters }))
         }
         "list" => {
             let items: Vec<ListItem> = value.get("items").and_then(Value::as_array)?
@@ -449,6 +573,27 @@ fn parse_list_item(value: &Value) -> Option<ListItem> {
         details,
         error: non_empty_str(value, "error"),
         action: value.get("action").and_then(parse_action),
+        chips: value.get("chips").and_then(Value::as_array).map(|arr| arr.iter().filter_map(parse_list_chip).collect()),
+        chips_empty: non_empty_str(value, "chips_empty"),
+        dim: value.get("dim").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+fn parse_list_chip(value: &Value) -> Option<ListChip> {
+    Some(ListChip {
+        text: non_empty_str(value, "text")?,
+        badge: value.get("badge").and_then(parse_badge),
+        meta: non_empty_str(value, "meta"),
+        meta_mono: value.get("meta_mono").and_then(Value::as_bool).unwrap_or(false),
+        button_key: non_empty_str(value, "button_key"),
+    })
+}
+
+fn parse_filter(value: &Value) -> Option<SectionFilter> {
+    Some(SectionFilter {
+        label: non_empty_str(value, "label")?,
+        button_key: non_empty_str(value, "button_key")?,
+        selected: value.get("selected").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
@@ -505,7 +650,7 @@ fn render_block(
             .child(text.clone())
             .into_any_element(),
         PanelBlock::Thread(th) => render_thread(th, site, buttons, view, id),
-        PanelBlock::Steps(items) => render_steps(items, id),
+        PanelBlock::Steps(items) => render_steps(items, view, id),
         PanelBlock::Alert(alert) => render_alert_banner(id, alert, buttons, site, view),
         PanelBlock::Actions(items) => div().w_full().flex().flex_row().flex_wrap().items_center().gap(px(6.)).pt(px(2.))
             .children(items.iter().enumerate().map(|(i, act)| {
@@ -598,13 +743,32 @@ fn render_section(
         .child(chrome_chevron(sec.open, theme::muted()))
         .child(div().min_w_0().truncate().child(sec.title.clone()));
 
-    let header_el = match click {
-        Some(on_click) => head.id(SharedString::from(format!("{id}-hd"))).cursor_pointer()
+    let toggle_el = match click {
+        Some(on_click) => head.flex_1().id(SharedString::from(format!("{id}-hd"))).cursor_pointer()
             .hover(|d| d.bg(theme::hover()))
             .on_click(move |_, window, cx| on_click(window, cx))
             .into_any_element(),
-        None => head.into_any_element(),
+        None => head.flex_1().into_any_element(),
     };
+    // Os filtros ficam fora da área que abre e fecha a seção.
+    let filters = (!sec.filters.is_empty()).then(|| {
+        div().flex_shrink_0().mr(px(8.)).flex().flex_row().items_center().gap(px(2.)).p(px(2.))
+            .rounded(px(7.)).border_1().border_color(theme::border())
+            .children(sec.filters.iter().enumerate().map(|(i, f)| {
+                let click = resolve_click(site, None, Some(&f.button_key), buttons, view);
+                let el = div().id(SharedString::from(format!("{id}-flt-{i}"))).h(px(22.)).px(px(9.)).flex().items_center()
+                    .rounded(px(5.)).text_size(px(11.5)).line_height(px(15.))
+                    .when(f.selected, |d| d.bg(theme::accent_dim()).text_color(theme::accent_text()).font_weight(FontWeight::SEMIBOLD))
+                    .when(!f.selected, |d| d.text_color(theme::muted()))
+                    .child(f.label.clone());
+                match click {
+                    Some(on_click) if !f.selected => el.cursor_pointer().hover(|d| d.bg(theme::hover()).text_color(theme::text()))
+                        .on_click(move |_, window, cx| on_click(window, cx)).into_any_element(),
+                    _ => el.into_any_element(),
+                }
+            }))
+    });
+    let header_el = div().w_full().flex().flex_row().items_center().child(toggle_el).children(filters);
 
     let body_el = (sec.open && !sec.blocks.is_empty()).then(|| {
         div().w_full().min_w_0().px(px(11.)).py(px(9.)).border_t_1().border_color(theme::border())
@@ -656,9 +820,28 @@ fn render_list(
                     })
             });
 
-            div().w_full().min_w_0().flex().flex_col().gap(px(4.))
+            let row = div().w_full().min_w_0().flex().flex_col().gap(px(4.))
                 .px(px(9.)).py(px(7.)).rounded(px(7.)).border_1().border_color(theme::border()).bg(theme::raised())
-                .child(div().w_full().min_w_0().flex().flex_row().flex_wrap().items_center().justify_between().gap(px(8.))
+                .when(item.dim, |d| d.opacity(0.55));
+            if let Some(chips) = &item.chips {
+                // Três colunas de proporção fixa: as linhas da lista se alinham entre si.
+                let middle = div().flex_grow(1.).flex_basis(px(180.)).min_w_0().flex().flex_row().flex_wrap().items_center().gap(px(5.))
+                    .when(chips.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(theme::faint())
+                        .child(item.chips_empty.clone().unwrap_or_else(|| tr("plugin_list_no_chips")))))
+                    .children(chips.iter().enumerate().map(|(c, chip)| {
+                        let click = resolve_click(site, None, chip.button_key.as_deref(), buttons, view);
+                        render_list_chip(format!("{id}-lc-{i}-{c}"), chip, click)
+                    }));
+                return row.child(div().w_full().min_w_0().flex().flex_row().flex_wrap().items_center().gap(px(10.))
+                        .child(left.flex_grow(0.).w(relative(0.36)).min_w(px(160.)))
+                        .child(middle)
+                        .children(right))
+                    .when_some(item.error.clone(), |d, err| {
+                        d.child(div().min_w_0().text_size(px(11.5)).line_height(px(16.))
+                            .text_color(theme::danger_text()).whitespace_normal().child(err))
+                    });
+            }
+            row.child(div().w_full().min_w_0().flex().flex_row().flex_wrap().items_center().justify_between().gap(px(8.))
                     .child(left)
                     .children(right))
                 .children(item.details.iter().map(|det| {
@@ -672,6 +855,23 @@ fn render_list(
                 })
         }))
         .into_any_element()
+}
+
+/// Pílula de um item: o texto em mono, o selo no tom dele e o tempo; clicável quando o mod deu `button_key`.
+fn render_list_chip(id: String, chip: &ListChip, click: Option<Click>) -> AnyElement {
+    let tone = chip.badge.as_ref().map_or(Tone::Neutral, |b| b.tone);
+    let (bg, border, fg) = tone_colors(tone);
+    let el = div().id(SharedString::from(id.clone())).h(px(22.)).px(px(8.)).flex().flex_row().items_center().gap(px(6.))
+        .rounded_full().border_1().border_color(border).bg(bg).text_size(px(11.)).line_height(px(14.))
+        .child(div().font_family(theme::CODE_MONO).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(chip.text.clone()))
+        .children(chip.badge.as_ref().map(|b| div().flex().flex_row().items_center().gap(px(3.)).text_color(fg)
+            .children(render_badge_icon(&id, b.icon, fg)).child(b.text.clone())))
+        .children(chip.meta.clone().map(|m| div().text_color(theme::muted()).when(chip.meta_mono, |d| d.font_family(theme::CODE_MONO)).child(m)));
+    match click {
+        Some(on_click) => el.cursor_pointer().hover(move |d| d.border_color(fg.alpha(0.7)))
+            .on_click(move |_, window, cx| on_click(window, cx)).into_any_element(),
+        None => el.into_any_element(),
+    }
 }
 
 fn render_thread(
@@ -732,7 +932,70 @@ fn render_thread(
     card.into_any_element()
 }
 
-fn render_steps(items: &[StepItem], id: &str) -> AnyElement {
+/// Resumo da trilha: a etapa que falhou, a que roda agora ou quantas terminaram.
+pub(super) fn steps_summary(items: &[StepItem]) -> (String, Option<String>) {
+    if let Some(step) = items.iter().find(|s| s.state == StepState::Failed) {
+        return (tr("plugin_steps_stopped_at"), Some(step.label.clone()));
+    }
+    if let Some(step) = items.iter().find(|s| s.state == StepState::Running) {
+        return (tr("plugin_steps_now_at"), Some(step.label.clone()));
+    }
+    let done = items.iter().filter(|s| s.state == StepState::Ok).count();
+    let text = match (done, items.len()) {
+        (1, 1) => tr("plugin_steps_done_one"),
+        (d, t) if d == t => tr("plugin_steps_done").replace("{n}", &d.to_string()),
+        (d, t) => tr("plugin_steps_partial").replace("{done}", &d.to_string()).replace("{total}", &t.to_string()),
+    };
+    (text, None)
+}
+
+/// Etapas como trilha horizontal, um segmento por etapa (nome no hover), e a legenda; o link "etapas" abre a lista.
+fn render_steps(items: &[StepItem], view: &View<'_>, id: &str) -> AnyElement {
+    let open = view.open_steps.contains(id);
+    let segments = div().w_full().flex().flex_row().gap(px(3.))
+        .children(items.iter().enumerate().map(|(i, step)| {
+            let color = match step.state {
+                StepState::Ok => theme::success(),
+                StepState::Running => theme::accent(),
+                StepState::Failed => theme::danger(),
+                StepState::Pending => theme::faint().alpha(0.5),
+            };
+            let bar = div().w_full().h(px(6.)).rounded(px(3.)).bg(color);
+            let bar = if step.state == StepState::Running && !view.still {
+                bar.with_animation(SharedString::from(format!("{id}-pulse-{i}")),
+                    Animation::new(Duration::from_millis(1400)).repeat().with_easing(pulsating_between(0.35, 1.)),
+                    |el, delta| el.opacity(delta)).into_any_element()
+            } else { bar.into_any_element() };
+            let tip = match &step.duration { Some(d) => format!("{} · {d}", step.label), None => step.label.clone() };
+            // A faixa de toque é mais alta que a barra: 6 px era pouco para o hover achar.
+            div().id(SharedString::from(format!("{id}-seg-{i}"))).flex_1().min_w(px(6.)).h(px(14.)).flex().items_center()
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(bar)
+        }));
+    let (lead, step) = steps_summary(items);
+    let failed = items.iter().any(|s| s.state == StepState::Failed);
+    let legend = div().w_full().flex().flex_row().items_center().justify_between().gap(px(8.))
+        .text_size(px(11.5)).line_height(px(15.))
+        .child(div().flex_1().min_w_0().flex().flex_row().gap(px(4.)).overflow_hidden().text_color(theme::muted())
+            .child(div().flex_shrink_0().child(lead))
+            .children(step.map(|label| div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD)
+                .text_color(if failed { theme::danger_text() } else { theme::text() }).child(label))))
+        .children(view.toggle_steps.clone().map(|toggle| {
+            let key = id.to_owned();
+            div().id(SharedString::from(format!("{id}-toggle"))).flex_shrink_0().flex().flex_row().items_center().gap(px(3.))
+                .cursor_pointer().text_color(theme::accent_text()).hover(|d| d.opacity(0.8))
+                .child(tr("plugin_steps_toggle"))
+                .child(chrome_chevron(open, theme::accent_text()))
+                .on_click(move |_, window, cx| toggle(&key, !open, window, cx))
+        }));
+    div().w_full().min_w_0().flex().flex_col().gap(px(4.))
+        .child(segments)
+        .child(legend)
+        .children(open.then(|| div().pt(px(4.)).child(render_steps_list(items, id))))
+        .into_any_element()
+}
+
+fn render_steps_list(items: &[StepItem], id: &str) -> AnyElement {
     div().w_full().min_w_0().flex().flex_col().gap(px(4.))
         .children(items.iter().enumerate().map(|(i, step)| {
             let (bg, border, icon_el, label_color, bold) = match step.state {
@@ -784,4 +1047,59 @@ fn render_steps(items: &[StepItem], id: &str) -> AnyElement {
                 })
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    // Sem `super::*`: ele traz o `test` do gpui por cima do atributo padrão.
+    use super::{parse_block, parse_step_item, steps_summary, PanelBlock, SectionFilter, StepItem, Tone};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn list_chips_dim_and_section_filters_are_read_and_old_panels_stay_as_they_were() {
+        // Texto cru: o `json!` deste tamanho passa do limite de recursão das macros.
+        let raw: Value = serde_json::from_str(r#"{ "type": "section", "title": "Acompanhamentos", "filters": [
+                { "label": "Desta PM", "button_key": "pm-acomp-pm", "selected": true },
+                { "label": "Todos", "button_key": "pm-acomp-todos" },
+                { "label": "Sem botão" }
+            ], "blocks": [{ "type": "list", "items": [
+                { "title": "Push · pserver", "details": ["pdesk#240"], "dim": true, "chips": [
+                    { "text": "pdesk#240", "badge": { "text": "ok", "tone": "ok" }, "meta": "5m 17s", "meta_mono": true, "button_key": "b-240" },
+                    { "badge": { "text": "sem texto" } }
+                ] },
+                { "title": "Sem build", "chips": [], "chips_empty": "sem build ainda" },
+                { "title": "Antigo", "details": ["linha"] }
+            ] }] }"#).expect("JSON do teste");
+        let section = parse_block(&raw, 0);
+        let Some(PanelBlock::Section(sec)) = section else { panic!("seção esperada") };
+        assert_eq!(sec.filters, vec![
+            SectionFilter { label: "Desta PM".into(), button_key: "pm-acomp-pm".into(), selected: true },
+            SectionFilter { label: "Todos".into(), button_key: "pm-acomp-todos".into(), selected: false },
+        ]);
+        let PanelBlock::List(items) = &sec.blocks[0] else { panic!("lista esperada") };
+        let chips = items[0].chips.as_ref().expect("pílulas presentes");
+        assert_eq!(chips.len(), 1, "pílula sem texto fica de fora");
+        assert_eq!(chips[0].text, "pdesk#240");
+        assert_eq!(chips[0].badge.as_ref().map(|b| b.tone), Some(Tone::Ok));
+        assert_eq!((chips[0].meta.as_deref(), chips[0].meta_mono, chips[0].button_key.as_deref()), (Some("5m 17s"), true, Some("b-240")));
+        assert!(items[0].dim);
+        assert_eq!(items[1].chips.as_deref(), Some(&[][..]), "lista vazia é diferente de ausente");
+        assert_eq!(items[1].chips_empty.as_deref(), Some("sem build ainda"));
+        assert_eq!((items[2].chips.is_none(), items[2].dim, items[2].details.len()), (true, false, 1));
+    }
+
+    #[test]
+    fn steps_summary_names_the_failed_then_the_running_step_or_counts_the_done() {
+        let steps = |states: &[(&str, &str)]| -> Vec<StepItem> {
+            states.iter().filter_map(|(l, s)| parse_step_item(&json!({ "label": l, "state": s }))).collect()
+        };
+        let summary = |items: &[StepItem]| steps_summary(items).1;
+        assert_eq!(summary(&steps(&[("Build", "ok"), ("Testes", "failed"), ("Deploy", "running")])), Some("Testes".into()));
+        assert_eq!(summary(&steps(&[("Build", "ok"), ("Testes", "running"), ("Deploy", "pending")])), Some("Testes".into()));
+        let (text, step) = steps_summary(&steps(&[("Build", "ok"), ("Deploy", "ok")]));
+        assert_eq!(step, None);
+        assert!(text.contains('2'), "conta as etapas concluídas: {text}");
+        let (text, _) = steps_summary(&steps(&[("Build", "ok"), ("Deploy", "pending")]));
+        assert!(text.contains('1') && text.contains('2'), "parcial diz quantas de quantas: {text}");
+    }
 }

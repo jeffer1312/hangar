@@ -440,7 +440,7 @@ fn parse_action_variant(raw: Option<&str>) -> ActionVariant {
     }
 }
 
-fn render_badge_icon(id: &str, icon: BadgeIcon, fg: Hsla) -> Option<AnyElement> {
+pub(super) fn render_badge_icon(id: &str, icon: BadgeIcon, fg: Hsla) -> Option<AnyElement> {
     match icon {
         BadgeIcon::None => None,
         BadgeIcon::Dot => Some(div().size(px(5.5)).rounded_full().flex_shrink_0().bg(fg).into_any_element()),

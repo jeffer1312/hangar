@@ -459,6 +459,11 @@ pub struct View<'a> {
     pub submit: Option<Submit>,
     /// `lead.pane_prefix` das linhas da faixa que um cartão de contexto da sessão substitui (`replaces_strip`).
     pub replaced_strips: Vec<String>,
+    /// Movimento reduzido ou janela sem foco: nada pulsa.
+    pub still: bool,
+    /// Listas de etapas abertas pelo link "etapas" da trilha, pelo id do bloco; estado só do app, sem ida ao mod.
+    pub open_steps: &'a HashSet<String>,
+    pub toggle_steps: Option<Hover>,
 }
 
 /// Onde a árvore está desenhada e o que o app oferece. `links` numera os links na ordem da árvore: o mesmo endereço
@@ -2131,7 +2136,7 @@ mod tests {
 
     #[test]
     fn wide_page_arranges_blocks_by_kind_and_falls_back_to_one_column() {
-        use super::panel::{arrange, parse, Arrangement, PANEL_META_PREFIX};
+        use super::panel::{arrange, parse, Arrangement, Run, PANEL_META_PREFIX};
         let spec = |blocks: serde_json::Value| {
             let payload = json!({ "tab": { "label": "x" }, "blocks": blocks });
             let tree = json!({ "type": "Box", "children": [
@@ -2154,9 +2159,18 @@ mod tests {
             { "type": "header", "title": "MR 2" }, { "type": "kv", "items": [{ "label": "Review", "value": "ok" }] }, { "type": "divider" },
             { "type": "header", "title": "MR 3" }, { "type": "kv", "items": [{ "label": "Review", "value": "ok" }] }
         ]));
-        assert_eq!(arrange(&mrs, 2000.), Arrangement::Columns(vec![vec![0], vec![1], vec![2]]));
-        assert_eq!(arrange(&mrs, 1100.), Arrangement::Columns(vec![vec![0, 2], vec![1]]));
-        assert_eq!(arrange(&mrs, 700.), Arrangement::Single);
+        // Como `auto-fill`: coluna sem cartão guarda o lugar, e o cartão não estica na largura toda.
+        assert_eq!(arrange(&mrs, 2000.), Arrangement::Flow(vec![Run::Cards(vec![vec![0], vec![1], vec![2], vec![]])]));
+        assert_eq!(arrange(&mrs, 1100.), Arrangement::Flow(vec![Run::Cards(vec![vec![0], vec![1], vec![2]])]));
+        assert_eq!(arrange(&mrs, 700.), Arrangement::Flow(vec![Run::Cards(vec![vec![0, 2], vec![1]])]));
+        assert_eq!(arrange(&mrs, 600.), Arrangement::Single);
+        // Seção fica na largura toda, na ordem do painel; só os registros vão para a grade.
+        let builds = spec(json!([
+            { "type": "section", "title": "Acompanhamentos", "open": true, "blocks": [{ "type": "text", "text": "x" }] },
+            { "type": "header", "id": "pdesk" }, { "type": "steps", "items": [{ "label": "Build", "state": "ok" }] },
+            { "type": "header", "id": "ms_pdesk" }, { "type": "steps", "items": [{ "label": "Build", "state": "failed" }] }
+        ]));
+        assert_eq!(arrange(&builds, 1100.), Arrangement::Flow(vec![Run::Full(0), Run::Cards(vec![vec![1], vec![2], vec![]])]));
     }
 
     #[test]

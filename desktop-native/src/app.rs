@@ -1067,6 +1067,7 @@ pub struct Hangar {
     plugin_tabs_waits: u8,
     /// Trechos dos mods (escopo de hover ou cartão absoluto) com o ponteiro em cima: lugar e caminho na árvore.
     plugin_hovered: HashSet<String>,
+    plugin_open_steps: HashSet<String>,
     /// Campos (`Input`) dos mods, por `plugin_ui::field_id`: nascem quando a árvore os traz e saem com ela.
     plugin_fields: HashMap<String, crate::plugin_ui::Field>,
     /// Quantos eventos `plugin_ui` chegaram: separa o desenho novo do mod do redesenho do app, para os campos.
@@ -1514,7 +1515,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -10020,6 +10021,19 @@ impl Hangar {
     }
 
     /// Hover dos mods: o app guarda os trechos com o ponteiro e redesenha só a área de baixo quando muda.
+    fn plugin_toggle_steps(&self, cx: &mut Context<Self>) -> crate::plugin_ui::Hover {
+        let view = cx.entity().downgrade();
+        std::rc::Rc::new(move |id: &str, open: bool, _: &mut Window, cx: &mut App| {
+            let id = id.to_owned();
+            let _ = view.update(cx, |this, cx| {
+                if open { this.plugin_open_steps.insert(id); } else { this.plugin_open_steps.remove(&id); }
+                // A trilha mora no painel de baixo e na tela grande, que é da raiz.
+                this.redraw(panes::Area::Bottom, cx);
+                cx.notify();
+            });
+        })
+    }
+
     fn plugin_hover(&self, cx: &mut Context<Self>) -> crate::plugin_ui::Hover {
         let view = cx.entity().downgrade();
         std::rc::Rc::new(move |id: &str, on: bool, _: &mut Window, cx: &mut App| {
@@ -10134,7 +10148,9 @@ impl Hangar {
         crate::plugin_ui::View { press: self.plugin_press(cx), panes: &self.plugin_panes, minimize: (!self.plugin_panes.is_empty()).then(|| self.plugin_minimize(cx)).flatten(), show, toggle, active, expanded, tabs_scroll: &self.plugin_tabs_scroll, columns: self.plugin_columns,
             body_scrolls: self.selected_key().as_ref().and_then(|key| self.plugin_body_scrolls.get(key)),
             hover: Some(self.plugin_hover(cx)), hovered: &self.plugin_hovered, fields: &self.plugin_fields, submit,
-            replaced_strips: crate::plugin_ui::replaced_strips(&self.plugin_context_cards) }
+            replaced_strips: crate::plugin_ui::replaced_strips(&self.plugin_context_cards),
+            still: cx.reduce_motion() || !chrome::window_active(), open_steps: &self.plugin_open_steps,
+            toggle_steps: Some(self.plugin_toggle_steps(cx)) }
     }
 
     fn active_plugin_pane(&self, ids: &[String]) -> Option<String> {
