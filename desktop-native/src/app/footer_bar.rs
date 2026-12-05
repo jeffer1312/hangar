@@ -162,9 +162,14 @@ impl Hangar {
         );
 
         let mut out = Vec::with_capacity(2);
+        // Só a lista aberta e nada mais na barra: a barra vazia seria uma moldura sem nada dentro.
+        let bar_empty = running_agents.is_empty() && !has_band
+            && !shows_steps_pill(!task_lists.is_empty(), active_drawer)
+            && !shows_working_in_bar(working_live, active_drawer);
         if let Some(drawer) = drawer {
             out.push(in_column_with(drawer, true).into_any_element());
         }
+        if bar_empty { return out; }
         out.push(
             in_column_with(bar, true)
                 .min_h(px(BAND_MIN_HEIGHT))
@@ -274,6 +279,8 @@ impl Hangar {
                     .accessibility_label(format!("{done}/{}", list.tasks.len())),
             )
             .child(heading)
+            // Com a lista aberta o tempo do turno sai da barra e fica aqui, antes do minimizar.
+            .when_some((idx == 0).then(|| self.drawer_elapsed()).flatten(), |el, elapsed| el.child(elapsed))
             .when(idx == 0, |el| el.child(self.drawer_minimize_button(cx)))
             .into_any_element()
     }
@@ -477,10 +484,10 @@ impl Hangar {
     }
 
     fn render_status_bar(&self, view: StatusBarView<'_>, cx: &mut Context<Self>) -> AnyElement {
-        let working_el = view.working_live.then(|| self.render_bar_working());
-        let steps_pill = summarize_steps(view.task_lists).map(|summary| {
-            self.render_steps_pill(summary, view.active_drawer == FooterDrawer::Steps, cx)
-        });
+        let working_el = shows_working_in_bar(view.working_live, view.active_drawer).then(|| self.render_bar_working());
+        let steps_pill = summarize_steps(view.task_lists)
+            .filter(|_| shows_steps_pill(true, view.active_drawer))
+            .map(|summary| self.render_steps_pill(summary, false, cx));
         let agents_pill = (!view.running_agents.is_empty()).then(|| {
             self.render_agents_pill(
                 view.running_agents.len(),
@@ -666,6 +673,15 @@ impl Hangar {
                         icon_color,
                     )),
             )
+    }
+
+    fn drawer_elapsed(&self) -> Option<AnyElement> {
+        if self.in_tab_preview || self.chat.state.state != "working" { return None; }
+        let since = self.turn_start()?;
+        Some(div().flex_shrink_0().h(px(18.)).flex().items_center().font_family(theme::MONO).text_size(px(11.5))
+            .text_color(theme::muted())
+            .child(self.elapsed_slot(panes::Area::Bottom, "footer-drawer-elapsed", since, None))
+            .into_any_element())
     }
 
     fn drawer_minimize_button(&self, cx: &mut Context<Self>) -> Button {
@@ -887,6 +903,13 @@ fn toggle_drawer(current: FooterDrawer, target: FooterDrawer) -> FooterDrawer {
 fn working_absorbed(has_steps: bool, has_agents: bool, working_live: bool, has_band: bool) -> bool {
     working_live && should_show_bar(has_steps, has_agents, working_live, has_band)
 }
+
+/// A cápsula da tarefa atual some com a lista de etapas aberta: o passo em andamento já gira dentro dela, e a lista
+/// tem o próprio botão de minimizar.
+fn shows_steps_pill(has_steps: bool, drawer: FooterDrawer) -> bool { has_steps && drawer != FooterDrawer::Steps }
+
+/// O tempo do turno fica na barra só com a lista fechada; aberta, ele vai para o cabeçalho dela.
+fn shows_working_in_bar(working_live: bool, drawer: FooterDrawer) -> bool { working_live && drawer != FooterDrawer::Steps }
 
 fn should_show_bar(has_steps: bool, has_agents: bool, working_live: bool, has_band: bool) -> bool {
     has_steps || has_agents || (working_live && has_band)
@@ -1134,6 +1157,18 @@ mod tests {
             effective_drawer(FooterDrawer::None, true, true),
             FooterDrawer::None
         );
+    }
+
+    #[test]
+    fn steps_pill_and_turn_time_leave_the_bar_while_the_steps_list_is_open() {
+        assert!(shows_steps_pill(true, FooterDrawer::None));
+        assert!(shows_steps_pill(true, FooterDrawer::Agents), "com a gaveta dos agentes a lista está fechada");
+        assert!(!shows_steps_pill(true, FooterDrawer::Steps));
+        assert!(!shows_steps_pill(false, FooterDrawer::None));
+        assert!(shows_working_in_bar(true, FooterDrawer::None));
+        assert!(shows_working_in_bar(true, FooterDrawer::Agents));
+        assert!(!shows_working_in_bar(true, FooterDrawer::Steps), "aberta, o tempo vai para o cabeçalho da lista");
+        assert!(!shows_working_in_bar(false, FooterDrawer::None));
     }
 
     #[test]
