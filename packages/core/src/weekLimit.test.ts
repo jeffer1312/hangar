@@ -1,0 +1,55 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { configureLocale, localeAtual } from './i18n';
+import type { CostsWeekAccount } from './types';
+import { getLocale, overwriteGetLocale } from './paraglide/runtime';
+import { DAY, cashFormatter, friendlyCount, shareText, spendRows, tokensText, weekPace, weekSeries } from './weekLimit';
+
+const previous = [localeAtual(), getLocale()] as const;
+beforeEach(() => { configureLocale({ getLocale: () => 'pt' }); overwriteGetLocale(() => 'pt'); });
+afterEach(() => { configureLocale({ getLocale: () => previous[0] }); overwriteGetLocale(() => previous[1]); });
+
+const now = 1_000 * DAY;
+const account = (patch: Partial<CostsWeekAccount> = {}): CostsWeekAccount => ({ id: 'a', label: '', provedor: 'claude', pct: 70, inicio_ts: now - 2.5 * DAY, reset_ts: now + 4.5 * DAY, lido_ts: now,
+  uso: { input: 30e3, output: 12.9e6, cache_write: 123.7e6, cache_read: 3.1e9, cost_input: 0.2, cost_output: 264, cost_cache_write: 921, cost_cache_read: 655 }, ...patch });
+
+describe('limite semanal', () => {
+  it('escreve contagens por extenso, com "de tokens" só em milhão e bilhão', () => {
+    expect(friendlyCount(430).text).toBe('430');
+    expect(tokensText(30_000)).toBe('30 mil tokens');
+    expect(friendlyCount(1.8e6).text).toBe('1,8 milhão');
+    expect(tokensText(123.7e6)).toBe('123,7 milhões de tokens');
+    expect(friendlyCount(3.1e9).text).toBe('3,1 bilhões');
+    expect(friendlyCount(999_700).text).toBe('1 milhão');
+  });
+  it('reais sem centavos a partir de 100 e parte menor que 1% por extenso', () => {
+    expect(cashFormatter(5)(1000).replace(/\s/g, ' ')).toBe('R$ 5.000');
+    expect(cashFormatter(null)(1.5)).toBe('US$ 1,50');
+    expect(shareText(0.004)).toBe('menos de 1%');
+    expect(shareText(0)).toBe('0%');
+  });
+  it('separa os quatro tipos, tira o vazio e ordena pelo custo', () => {
+    const { total, rows } = spendRows({ ...account().uso, input: 0, cost_input: 0 });
+    expect(total).toBe(264 + 921 + 655);
+    expect(rows.map((row) => row.kind)).toEqual(['cache_write', 'cache_read', 'output']);
+  });
+  it('prevê quando acaba antes de renovar, ou o % na renovação', () => {
+    const fast = weekPace(account(), now);
+    expect(fast.rate).toBeCloseTo(28);
+    expect(fast.full! - now).toBeCloseTo(30 / 28 * DAY);
+    expect(fast.final).toBeNull();
+    const slow = weekPace(account({ pct: 10 }), now);
+    expect(slow).toMatchObject({ full: null, final: Math.round(10 + 4 * 4.5) });
+    expect(weekPace(account({ inicio_ts: now - 1800 }), now).rate).toBeNull();
+    expect(weekPace(account({ pct: 0 }), now).rate).toBeNull();
+    // Leitura velha: a data sai da leitura, não de agora.
+    const stale = weekPace(account({ lido_ts: now - 0.25 * DAY, inicio_ts: now - 2.75 * DAY }), now);
+    expect(stale.full! - (now - 0.25 * DAY)).toBeCloseTo(30 / 28 * DAY);
+    // Leitura velha com a previsão já vencida: nunca antes de agora.
+    expect(weekPace(account({ pct: 90, lido_ts: now - 2 * DAY, inicio_ts: now - 5 * DAY }), now).full).toBe(now);
+  });
+  it('curva começa em 0 no início da semana e termina no ponto atual', () => {
+    const start = now - 2.5 * DAY;
+    expect(weekSeries(account({ history: [[start + DAY, 30]] }), now)).toEqual({ sparse: true, points: [[start, 0], [now, 70]] });
+    expect(weekSeries(account({ history: [[start + DAY, 30], [start + 2 * DAY, 50], [now + 10, 99]] }), now).points).toEqual([[start, 0], [start + DAY, 30], [start + 2 * DAY, 50], [now, 70]]);
+  });
+});

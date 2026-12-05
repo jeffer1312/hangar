@@ -10,6 +10,7 @@ import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { RowLayoutButton } from '../rowLayout/RowLayoutButton';
+import { HealthIcon } from '../status/HealthIcon';
 import { SessionsBar } from './SessionsBar';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
@@ -61,6 +62,7 @@ export function TabletShell({ selected, children, active = true }: Props) {
           <HangarMark size={24} color={theme.tokens.accent.base} />
           <Text style={styles.brandName}>{m.native_brand()}</Text>
         </Pressable>
+        <HealthIcon tour />
         <View style={styles.spacer} />
         <Pressable onPress={() => router.push('/search')} accessibilityRole="button" accessibilityLabel={m.lista_buscar()} style={styles.search}>
           <Icon name="Search" size={20} color={theme.tokens.text.secondary} />

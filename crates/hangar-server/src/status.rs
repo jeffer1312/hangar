@@ -2,7 +2,9 @@
 //! As leituras e a lista de atenção são do crate `hangar-status`; aqui ficam as rotas, o hub e a coleta
 //! das fontes que só o servidor tem (lista, registro, peers, presença, atualização).
 //!
-//! O hub segue o `ListHub`: um produtor por servidor, ligado só enquanto há tela aberta. Servidor e
+//! O hub segue o `ListHub`: um produtor por servidor, ligado enquanto há assinante (a tela ou o ícone de saúde) e por
+//! `STOP_GRACE` depois do último, para quem volta logo manter as séries. Com `?light=1`
+//! (quem não mostra a tela) o retrato sai sem as séries longas das faixas e das partes. Servidor e
 //! máquina a cada 5 s, processos e sessões a cada 15 s, peers e atualização a cada 30 s; diário e
 //! pastas pelos caches do crate. O amostrador do processo roda sempre (`spawn_sampler`). Bloco que
 //! falha sai ausente e vai ao diário uma vez por episódio (`rust.status_bloco_falhou`), nunca à tela.
@@ -24,9 +26,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
 use hangar_api::status::{
-    ConnectState, ExitsBlock, HostBlock, LeftoversBlock, Machine, MachineState, OutsideBlock, ServerBlock, SessionsBlock,
-    SlowBlock, StatusSnapshot, UpdateBlock, UpdateResult,
+    BandPoint, ConnectState, ExitsBlock, HostBlock, LeftoversBlock, Machine, MachineState, NamedUse, OutsideBlock, Part, PcBlock,
+    ServerBlock, SessionsBlock, SlowBlock, StatusSnapshot, UpdateBlock, UpdateResult,
 };
+use hangar_status::history::{BAND_POINTS, Ring, SESSION_POINTS, Series};
 use hangar_status::leftovers::MuxSession;
 use hangar_status::process::ProcessSampler;
 use hangar_status::sessions::{Children, ProcessGroup, QueueWait, Root};
@@ -45,6 +48,9 @@ const PING_EVERY: Duration = Duration::from_secs(10);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
 /// Envio preso por 30 s fecha a conexão, como na lista.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Sem assinante, o produtor espera isto antes de parar: a troca leve↔completo e o `GET` seguido do SSE soltam
+/// e reassinam em seguida, e parar ali zeraria as séries.
+const STOP_GRACE: Duration = Duration::from_secs(30);
 /// Quanto o `GET` espera o primeiro retrato quando o produtor estava parado (peers levam até 3 s).
 const FIRST_WAIT: Duration = Duration::from_secs(20);
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -83,6 +89,12 @@ pub(crate) struct Reading {
     pub host: Option<Block<HostBlock>>,
     pub outside: Option<Block<OutsideBlock>>,
     pub leftovers: Option<Block<LeftoversBlock>>,
+    /// Programas de fora do Hangar que mais gastam, da mesma leitura de processos das sessões.
+    pub rest_top: Vec<NamedUse>,
+    /// O que o Hangar abriu fora das sessões, da mesma leitura.
+    pub helpers: Option<Part>,
+    /// CPU da máquina na mesma janela da leitura de processos: as faixas somam sobre ela, não sobre a do `host`.
+    pub machine_cpu: Option<f64>,
 }
 
 /// Quem lê as fontes; o teste troca por um roteiro.
@@ -96,12 +108,31 @@ pub(crate) type Report = Arc<dyn Fn(&'static str, &'static str) + Send + Sync>;
 #[derive(Default)]
 struct Refs { subscribers: u32, running: bool }
 
-/// O produtor único e o último retrato publicado (JSON pronto).
+/// O retrato publicado, em JSON pronto: inteiro e leve (sem `pc.cpu_history` nem a série de cada parte).
+#[derive(Clone)]
+pub(crate) struct Frames { full: Arc<str>, light: Arc<str> }
+
+impl Frames {
+    /// `full` é o `snapshot` já serializado.
+    fn of(full: String, snapshot: &StatusSnapshot) -> serde_json::Result<Self> {
+        let Some(pc) = &snapshot.pc else { let full: Arc<str> = full.into(); return Ok(Self { light: full.clone(), full }) };
+        let mut light = snapshot.clone();
+        light.pc = Some(PcBlock { cpu_history: Vec::new(),
+            hangar_parts: pc.hangar_parts.iter().map(|part| Part { cpu_series: Vec::new(), ..part.clone() }).collect(), ..pc.clone() });
+        Ok(Self { full: full.into(), light: serde_json::to_string(&light)?.into() })
+    }
+
+    fn pick(&self, light: bool) -> Arc<str> { if light { self.light.clone() } else { self.full.clone() } }
+}
+
+/// O produtor único e o último retrato publicado.
 pub(crate) struct Hub {
-    tx: watch::Sender<Option<Arc<str>>>,
+    tx: watch::Sender<Option<Frames>>,
     refs: Mutex<Refs>,
     /// Acorda o produtor quando a última tela fecha, sem esperar a cadência.
     idle: Notify,
+    /// Acorda o produtor parado no prazo de graça quando alguém volta a assinar.
+    back: Notify,
     /// Blocos em falha agora: um aviso por episódio, não por rodada.
     failing: Mutex<HashSet<&'static str>>,
     reported: AtomicU64,
@@ -109,12 +140,12 @@ pub(crate) struct Hub {
 
 impl Default for Hub {
     fn default() -> Self {
-        Self { tx: watch::channel(None).0, refs: Mutex::default(), idle: Notify::new(), failing: Mutex::default(), reported: AtomicU64::new(0) }
+        Self { tx: watch::channel(None).0, refs: Mutex::default(), idle: Notify::new(), back: Notify::new(), failing: Mutex::default(), reported: AtomicU64::new(0) }
     }
 }
 
-/// Uma tela aberta (ou um `GET` esperando o retrato); solta a contagem ao cair.
-pub(crate) struct Subscription { hub: Arc<Hub>, rx: watch::Receiver<Option<Arc<str>>> }
+/// Uma tela aberta (ou um `GET` esperando o retrato); solta a contagem ao cair. `light`: recebe a versão leve.
+pub(crate) struct Subscription { hub: Arc<Hub>, rx: watch::Receiver<Option<Frames>>, light: bool }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
@@ -127,19 +158,22 @@ impl Drop for Subscription {
 impl Subscription {
     /// O retrato atual, ou o primeiro que o produtor publicar.
     async fn first(&mut self) -> Option<Arc<str>> {
-        self.rx.wait_for(Option::is_some).await.ok().and_then(|current| (*current).clone())
+        let light = self.light;
+        self.rx.wait_for(Option::is_some).await.ok().and_then(|current| current.as_ref().map(|frames| frames.pick(light)))
     }
+
+    fn current(&mut self) -> Option<Arc<str>> { self.rx.borrow_and_update().as_ref().map(|frames| frames.pick(self.light)) }
 }
 
 impl Hub {
-    pub(crate) fn subscribe(self: &Arc<Self>, make: impl FnOnce() -> Arc<dyn Collect>, report: Report) -> Subscription {
+    pub(crate) fn subscribe(self: &Arc<Self>, make: impl FnOnce() -> Arc<dyn Collect>, report: Report, light: bool) -> Subscription {
         let start = {
             let mut refs = lock(&self.refs);
             refs.subscribers += 1;
             !std::mem::replace(&mut refs.running, true)
         };
-        if start { tokio::spawn(supervise(self.clone(), make(), report)); }
-        Subscription { hub: self.clone(), rx: self.tx.subscribe() }
+        if start { tokio::spawn(supervise(self.clone(), make(), report)); } else { self.back.notify_one(); }
+        Subscription { hub: self.clone(), rx: self.tx.subscribe(), light }
     }
 
     #[cfg(test)]
@@ -165,16 +199,46 @@ impl Hub {
     }
 }
 
-/// Os blocos da última leitura de cada um, guardados no próprio retrato: publicar não copia nada.
-#[derive(Default)]
+/// Os blocos da última leitura de cada um, guardados no próprio retrato: publicar não copia nada. As
+/// séries vivem e morrem com o produtor (só memória, sem amostrador sempre ligado).
 struct Parts {
     package_version: Option<String>,
     snapshot: StatusSnapshot,
+    rest_top: Vec<NamedUse>,
+    helpers: Option<Part>,
+    machine_cpu: Option<f64>,
+    /// Rodadas publicadas, a rodada da última leitura de processos e a rodada em que a memória passou do aviso.
+    rounds: u64,
+    processes_round: u64,
+    memory_high_since: Option<u64>,
+    /// A rodada leu sessões: as séries ganham um ponto no próximo retrato.
+    sessions_fresh: bool,
+    session_series: Series,
+    part_series: Series,
+    bands: Ring<BandPoint>,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self { package_version: None, snapshot: StatusSnapshot::default(), rest_top: Vec::new(), helpers: None, machine_cpu: None,
+            rounds: 0, processes_round: 0, memory_high_since: None, sessions_fresh: false,
+            session_series: Series::new(SESSION_POINTS), part_series: Series::new(BAND_POINTS), bands: Ring::new(BAND_POINTS) }
+    }
 }
 
 impl Parts {
     fn absorb(&mut self, hub: &Hub, reading: Reading, report: &Report) {
         self.package_version = reading.package_version;
+        let sessions_read = matches!(reading.sessions, Some(Ok(Some(_))));
+        if reading.sessions.is_some() { self.sessions_fresh = sessions_read; }
+        // Vêm da mesma leitura de processos: leitura que falhou não apaga os da última boa.
+        if sessions_read {
+            self.rest_top = reading.rest_top;
+            self.helpers = reading.helpers;
+            self.processes_round = self.rounds;
+        }
+        // A CPU da máquina vem mesmo com a lista fora; rodada sem ela não apaga a última.
+        if reading.machine_cpu.is_some() { self.machine_cpu = reading.machine_cpu; }
         let s = &mut self.snapshot;
         hub.settle(&mut s.server, reading.server, "server", report);
         hub.settle(&mut s.exits, reading.exits, "exits", report);
@@ -185,16 +249,61 @@ impl Parts {
         hub.settle(&mut s.host, reading.host, "host", report);
         hub.settle(&mut s.outside, reading.outside, "outside", report);
         hub.settle(&mut s.leftovers, reading.leftovers, "leftovers", report);
+        if let Some(host) = &mut s.host { host.cpu_pct = host.cpu_pct.map(round1); }
+        for item in s.sessions.iter_mut().flat_map(|s| s.items.iter_mut().flatten()) { item.cpu_pct = item.cpu_pct.map(round1); }
     }
 
     /// O retrato com a hora e os pontos de atenção desta rodada.
     fn snapshot(&mut self, now: DateTime<Utc>) -> &StatusSnapshot {
         self.snapshot.generated_at = stamp(now);
+        self.snapshot.pc = self.pc(now);
+        // O maior programa só entra no aviso de memória lido com ela já alta: lido antes, pode ser um que já fechou.
+        let high = self.snapshot.host.as_ref().is_some_and(|host| hangar_status::attention::memory_pct(host) >= hangar_status::attention::MEM_WARN_PCT);
+        self.memory_high_since = high.then(|| self.memory_high_since.unwrap_or(self.rounds));
+        let before = self.memory_high_since.is_some_and(|since| self.processes_round < since);
+        let held = if before { self.snapshot.pc.as_mut().map(|pc| std::mem::take(&mut pc.rest_top)) } else { None };
         self.snapshot.attention = Vec::new();
         self.snapshot.attention = hangar_status::attention::attention(&self.snapshot, self.package_version.as_deref());
+        if let (Some(top), Some(pc)) = (held, self.snapshot.pc.as_mut()) { pc.rest_top = top; }
+        self.rounds += 1;
         &self.snapshot
     }
 }
+
+impl Parts {
+    /// As faixas do retrato atual, com as séries; ausente sem máquina ou sem sessões. As séries das
+    /// sessões andam mesmo sem a máquina.
+    fn pc(&mut self, now: DateTime<Utc>) -> Option<PcBlock> {
+        let fresh = std::mem::take(&mut self.sessions_fresh);
+        let s = &mut self.snapshot;
+        let sessions = s.sessions.as_mut()?;
+        if fresh && let Some(items) = &sessions.items {
+            self.session_series.round(items.iter().map(|i| (i.name.as_str(), i.cpu_pct)));
+        }
+        for item in sessions.items.iter_mut().flatten() { item.cpu_series = self.session_series.get(&item.name); }
+        // O `host` é lido a cada 5 s; os processos, a cada 15 s: o resto desconta sobre a CPU da mesma janela deles.
+        // Antes da primeira leitura de processos, a do `host`.
+        let host = s.host.clone()?;
+        let host = HostBlock { cpu_pct: self.machine_cpu.or(host.cpu_pct), ..host };
+        let app = s.machines.iter().flatten().find(|m| m.this_machine).and_then(|m| m.app.as_ref());
+        let mut pc = hangar_status::pc::bands(&host, s.server.as_ref(), app, self.helpers.as_ref(), &sessions.by_provider, &sessions.by_process);
+        for share in [&mut pc.hangar, &mut pc.agents, &mut pc.rest] { share.cpu_pct = share.cpu_pct.map(round1); }
+        for part in &mut pc.hangar_parts { part.cpu_pct = part.cpu_pct.map(round1); }
+        if fresh {
+            if let (Some(hangar), Some(agents), Some(rest)) = (pc.hangar.cpu_pct, pc.agents.cpu_pct, pc.rest.cpu_pct) {
+                self.bands.push(BandPoint { ts: stamp(now), hangar, agents, rest });
+            }
+            self.part_series.round(pc.hangar_parts.iter().map(|p| (p.key.as_str(), p.cpu_pct)));
+        }
+        for part in &mut pc.hangar_parts { part.cpu_series = self.part_series.get(&part.key); }
+        pc.rest_top = self.rest_top.clone();
+        pc.cpu_history = self.bands.to_vec();
+        Some(pc)
+    }
+}
+
+/// Uma casa decimal: o retrato vai a cada 5 s para cada tela, e a segunda casa não se vê.
+fn round1(value: f64) -> f64 { (value * 10.0).round() / 10.0 }
 
 /// Pânico na coleta não deixa a tela aberta sem retrato: o produtor recomeça.
 async fn supervise(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
@@ -209,25 +318,42 @@ async fn supervise(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
     }
 }
 
-/// O laço único. Para quando a última tela fecha; quem abrir depois religa.
+/// Sem assinante, espera `STOP_GRACE` por um que volte, sem coletar; `false` = parou. Decidir parar e marcar
+/// `running` sob a mesma trava: quem assina nesse instante religa outro produtor ou acorda este. As partes ficam,
+/// mas o retrato publicado sai: quem assina na graça espera a coleta nova, não recebe o de quando a tela fechou.
+async fn keep_running(hub: &Hub) -> bool {
+    let deadline = tokio::time::Instant::now() + STOP_GRACE;
+    loop {
+        {
+            let mut refs = lock(&hub.refs);
+            if refs.subscribers > 0 { return true; }
+            hub.tx.send_replace(None);
+            if tokio::time::Instant::now() >= deadline {
+                refs.running = false;
+                return false;
+            }
+        }
+        tokio::select! {
+            () = hub.back.notified() => {}
+            () = tokio::time::sleep_until(deadline) => {}
+        }
+    }
+}
+
+/// O laço único. Para `STOP_GRACE` depois da última tela fechar; quem abrir depois religa.
 async fn produce(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
     let mut parts = Parts::default();
     let mut round: u64 = 0;
     loop {
-        {
-            let mut refs = lock(&hub.refs);
-            if refs.subscribers == 0 {
-                refs.running = false;
-                // Quem abrir depois não recebe primeiro o retrato de quando esta fechou.
-                hub.tx.send_replace(None);
-                return;
-            }
-        }
+        if !keep_running(&hub).await { return; }
         let due = Due { medium: round % MEDIUM_EVERY == 0, slow: round % SLOW_EVERY == 0 };
         let reading = collect.collect(due).await;
         parts.absorb(&hub, reading, &report);
         match serde_json::to_string(parts.snapshot(Utc::now())) {
-            Ok(json) => { hub.tx.send_replace(Some(json.into())); }
+            Ok(json) => match Frames::of(json, &parts.snapshot) {
+                Ok(frames) => { hub.tx.send_replace(Some(frames)); }
+                Err(_) => report("snapshot", "status_unserializable"),
+            },
             Err(_) => report("snapshot", "status_unserializable"),
         }
         round = round.wrapping_add(1);
@@ -269,14 +395,19 @@ impl Status {
         }
     }
 
-    fn subscribe(&self, st: &Arc<AppState>) -> Subscription {
+    fn subscribe(&self, st: &Arc<AppState>, light: bool) -> Subscription {
         let diag = st.diag.clone();
         let report: Report = Arc::new(move |block, code| {
             diag.report_episode("rust.status_bloco_falhou", block, code, "bloco da tela Status sem leitura", json!({}), true);
         });
         let (make, st) = (self.make.clone(), st.clone());
-        self.hub.subscribe(move || make(st), report)
+        self.hub.subscribe(move || make(st), report, light)
     }
+}
+
+/// `?light=1`: o cliente não está com a tela de Status aberta.
+fn wants_light(req: &Request) -> bool {
+    req.uri().query().is_some_and(|query| query.split('&').any(|pair| matches!(pair, "light=1" | "light=true")))
 }
 
 /// O amostrador do processo, ligado desde a subida: uma leitura agora e uma por minuto.
@@ -315,10 +446,11 @@ fn admit(st: &AppState, peer: SocketAddr, req: &Request) -> impl Future<Output =
 /// `GET /api/status`: o retrato atual; com a tela fechada, liga o produtor até o primeiro.
 pub async fn snapshot(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
+    let light = wants_light(&req);
     let mut response = match admit(&st, peer, &req).await {
         Err(response) => response,
         Ok(()) => {
-            let mut subscription = st.status.subscribe(&st);
+            let mut subscription = st.status.subscribe(&st, light);
             match tokio::time::timeout(FIRST_WAIT, subscription.first()).await {
                 Ok(Some(json)) => {
                     let mut response = Response::new(Body::from(json.to_string()));
@@ -338,12 +470,13 @@ pub async fn snapshot(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
 /// `GET /api/status/events`: `status` a cada retrato novo, `ping` a cada 10 s.
 pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
+    let light = wants_light(&req);
     if let Err(mut response) = admit(&st, peer, &req).await {
         cors(&headers, response.headers_mut());
         return response;
     }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
-    tokio::spawn(client_loop(st.status.subscribe(&st), tx));
+    tokio::spawn(client_loop(st.status.subscribe(&st, light), tx));
     let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (Ok::<Bytes, Infallible>(b), rx)) });
     let mut response = Response::new(Body::from_stream(stream));
     let h = response.headers_mut();
@@ -369,7 +502,7 @@ async fn client_loop(mut subscription: Subscription, out: mpsc::Sender<Bytes>) {
     let mut fresh = true;
     loop {
         if std::mem::take(&mut fresh) {
-            let current = subscription.rx.borrow_and_update().clone();
+            let current = subscription.current();
             if let Some(json) = current && !push(&out, sse_frame("status", &json, None)).await { return; }
         }
         tokio::select! {
@@ -406,13 +539,16 @@ struct Live {
     peers_seen: Mutex<Option<Vec<PeerEntry>>>,
     /// Configuração dos peers sem leitura agora: um aviso ao diário por episódio.
     peers_failing: AtomicBool,
+    /// Algum spec de sessão ilegível na última rodada: um aviso ao diário por episódio.
+    specs_failing: AtomicBool,
 }
 
 impl Live {
     fn new(st: Arc<AppState>) -> Self {
         let list = st.hub.subscribe_internal(&st.list, &st.devices, &st.diag);
         Self { st, list, procs: Arc::default(), funnel: Mutex::new(None), tmux_seen: Mutex::new(None), tmux_hangar: Mutex::default(),
-            host: Arc::default(), peers_seen: Mutex::default(), peers_failing: AtomicBool::new(false) }
+            host: Arc::default(), peers_seen: Mutex::default(), peers_failing: AtomicBool::new(false),
+            specs_failing: AtomicBool::new(false) }
     }
 
     fn server(&self) -> Block<ServerBlock> {
@@ -501,9 +637,10 @@ impl Live {
         self.st.list.snapshot().await.ok().filter(|produced| !produced.facts.unknown).map(|produced| produced.rows)
     }
 
-    async fn sessions_and_leftovers(&self, now: DateTime<Utc>) -> (Block<SessionsBlock>, Block<LeftoversBlock>) {
+    /// Sessões, restos e, da mesma leitura de processos, os programas de fora, os auxiliares e a CPU da máquina.
+    async fn sessions_and_leftovers(&self, now: DateTime<Utc>) -> (Block<SessionsBlock>, Block<LeftoversBlock>, Vec<NamedUse>, Option<Part>, Option<f64>) {
         const NO_LIST: &str = "status_list_unavailable";
-        let Some(rows) = self.rows().await else { return (Err(NO_LIST), Err(NO_LIST)) };
+        let Some(rows) = self.rows().await else { return (Err(NO_LIST), Err(NO_LIST), Vec::new(), None, None) };
         let env = self.st.list.env().clone();
         let panes = match env.mux.shared(PANES_MAX_AGE) {
             Some(panes) => Some(panes),
@@ -533,7 +670,9 @@ impl Live {
         let home = env.dirs.as_ref().map(|dirs| dirs.home.clone());
         let (procs, rows_owned) = (self.procs.clone(), rows.clone());
         let pane_pids: Vec<u32> = panes.iter().flat_map(|panes| panes.iter()).filter_map(|pane| pane.pid).collect();
+        let server_pid = lock(&self.st.status.sampler).pid();
         let counted = tokio::task::spawn_blocking(move || {
+            let (created, specs_unreadable) = created_by_name(&hangar.join("session-specs"));
             let mut all: Vec<SessionRow> = rows_owned.iter().cloned().collect();
             if let Some(home) = &home {
                 let live: Vec<&SessionRow> = rows_owned.iter().collect();
@@ -553,19 +692,46 @@ impl Live {
                 system
             });
             refresh(system);
+            let machine_cpu = (!system.cpus().is_empty()).then(|| f64::from(system.global_cpu_usage()));
             let children = children_of(system);
-            let block = roots.map(|mut roots| {
+            let counted = roots.map(|mut roots| {
                 // Depois dos panes: as raízes das sessões sem terminal e o app-server do Codex com terminal.
                 for (name, list) in headless { roots.entry(name).or_default().extend(list); }
-                let facts = hangar_status::sessions::Facts { rows: &all, pids: &roots, tmux_server: tmux_server(system, &pane_pids),
-                    children: &children, queues: &queues, now: now.timestamp_millis() as f64 / 1000.0 };
+                let facts = hangar_status::sessions::Facts { rows: &all, created: &created, pids: &roots,
+                    tmux_server: tmux_server(system, &pane_pids), children: &children, queues: &queues,
+                    now: now.timestamp_millis() as f64 / 1000.0 };
                 hangar_status::sessions::sessions_block(&facts, &*system)
             });
+            // Sem as sessões contadas, tudo delas pareceria programa de fora.
+            let (rest_top, helpers) = counted.as_ref().map(|(_, seen)| {
+                let procs: Vec<_> = system.processes().iter().filter(|(_, p)| p.thread_kind().is_none()).collect();
+                // Só os do nosso usuário: o Hangar de outro usuário da máquina não é deste servidor.
+                let own_user = system.process(sysinfo::Pid::from_u32(server_pid)).and_then(|p| p.user_id().cloned());
+                let ours: Vec<(u32, String)> = procs.iter().filter(|(_, p)| own_user.is_some() && p.user_id() == own_user.as_ref())
+                    .map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned())).collect();
+                let parent = |pid: u32| system.process(sysinfo::Pid::from_u32(pid)).and_then(sysinfo::Process::parent).map(sysinfo::Pid::as_u32);
+                let roots = hangar_status::pc::helper_roots(server_pid, parent, ours.iter().map(|(pid, name)| (*pid, name.as_str())), &bound);
+                let mut taken = seen.clone();
+                let helpers = hangar_status::pc::helpers(&roots, &children, &mut taken, &*system);
+                let named: Vec<(u32, String, u64)> = procs.iter().map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned(), p.memory())).collect();
+                (hangar_status::pc::rest_top(named.iter().map(|(pid, name, rss)| (*pid, name.as_str(), *rss)), &taken, server_pid), helpers)
+            }).unwrap_or_default();
+            let block = counted.map(|(block, _)| block);
             let canos = hangar_status::leftovers::canos_in(system, u64::try_from(now.timestamp()).unwrap_or(0));
             let listed: HashSet<String> = all.iter().map(|row| row.name.clone()).collect();
-            (block, canos, bound, listed)
+            (block, canos, bound, listed, rest_top, helpers, specs_unreadable, machine_cpu)
         }).await;
-        let Ok((block, canos, bound, listed)) = counted else { return (Err("status_task_failed"), Err("status_task_failed")) };
+        let Ok((block, canos, bound, listed, rest_top, helpers, specs_unreadable, machine_cpu)) = counted else {
+            return (Err("status_task_failed"), Err("status_task_failed"), Vec::new(), None, None);
+        };
+        // Spec ilegível só deixa a sessão sem "aberta há": um aviso ao diário por episódio.
+        if !specs_unreadable {
+            self.specs_failing.store(false, Ordering::Relaxed);
+        } else if !self.specs_failing.swap(true, Ordering::Relaxed) {
+            tracing::warn!(code = "status_spec_unreadable", "tela Status: spec de sessão ilegível");
+            self.st.diag.report_episode("rust.status_spec_unreadable", "sessions", "status_spec_unreadable",
+                "spec de sessão ilegível na tela Status", json!({}), true);
+        }
         let tmux = self.tmux_orphans(&listed).await;
         let tmux = {
             let mut seen = lock(&self.tmux_seen);
@@ -576,7 +742,7 @@ impl Live {
         if canos.is_none() { tracing::warn!(code = "status_own_user_unread", "tela Status: canos sem o usuário deste processo"); }
         // Na subida, cano de sessão que ainda vai ser religada não é resto.
         let canos = canos.filter(|_| self.st.startup.is_ready()).map(|canos| hangar_status::leftovers::cano_orphans(&canos, &bound));
-        (block.map(Some), Ok(hangar_status::leftovers::block(tmux, canos)))
+        (block.map(Some), Ok(hangar_status::leftovers::block(tmux, canos)), rest_top, helpers, machine_cpu)
     }
 
     /// Sessões do multiplexador abertas pelo Hangar sem linha na lista, com a hora em que nasceram.
@@ -697,11 +863,12 @@ impl Collect for Live {
             let ((diary, outside), medium, slow) =
                 tokio::join!(async { tokio::join!(self.diary_and_host(now), self.outside(due.slow)) }, medium, slow);
             let (exits, slow_requests, host) = diary.map_or((None, None, None), |(e, s, h)| (Some(e), Some(s), Some(h)));
-            let (sessions, leftovers) = medium.map_or((None, None), |(s, l)| (Some(s), Some(l)));
+            let (sessions, leftovers, rest_top, helpers, machine_cpu) =
+                medium.map_or((None, None, Vec::new(), None, None), |(s, l, r, h, c)| (Some(s), Some(l), r, h, c));
             let (machines, update) = slow.map_or((None, None), |(m, u)| (Some(m), Some(u)));
             Reading {
                 package_version: package_version.clone(), server: Some(self.server()), exits, update, machines, sessions,
-                slow: slow_requests, host, outside: Some(Ok(Some(outside))), leftovers,
+                slow: slow_requests, host, outside: Some(Ok(Some(outside))), leftovers, rest_top, helpers, machine_cpu,
             }
         })
     }
@@ -825,6 +992,8 @@ fn refresh(system: &mut sysinfo::System) {
     // O usuário de cada processo: sem ele, o cano de outro usuário da máquina entraria nos restos.
     let kind = sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory().with_user(sysinfo::UpdateKind::OnlyIfNotSet);
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, kind);
+    // Junto dos processos: a CPU da máquina na mesma janela que a deles.
+    system.refresh_cpu_usage();
 }
 
 fn children_of(system: &sysinfo::System) -> Children {
@@ -932,6 +1101,33 @@ fn prewarm_canos(dir: &Path, bound: &mut HashSet<u32>) {
     }
 }
 
+/// Criação de cada sessão pelo nome, em RFC 3339: o spec mais novo do nome, no critério da descoberta
+/// (`runtime/other_terminal/targets.rs`). `true` quando algum spec não pôde ser lido; ele fica de fora.
+fn created_by_name(dir: &Path) -> (HashMap<String, String>, bool) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return (HashMap::new(), error.kind() != std::io::ErrorKind::NotFound),
+    };
+    let mut newest: HashMap<String, f64> = HashMap::new();
+    let mut unreadable = false;
+    for entry in entries {
+        // Entrada que não se lista é como spec ilegível: a sessão dela fica sem data.
+        let Ok(entry) = entry else { unreadable = true; continue };
+        let path = entry.path();
+        if !path.extension().is_some_and(|x| x == "json") { continue; }
+        let spec = crate::runtime::queue::read_replaced(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let Some(spec) = spec else { unreadable = true; continue };
+        let (Some(name), Some(created)) = (spec["name"].as_str(), spec["created_at"].as_f64()) else { continue };
+        let slot = newest.entry(name.to_owned()).or_insert(created);
+        if created > *slot { *slot = created; }
+    }
+    let created = newest.into_iter().filter_map(|(name, secs)| {
+        let at = (secs.is_finite() && secs > 0.0).then(|| DateTime::from_timestamp_millis((secs * 1000.0) as i64)).flatten()?;
+        Some((name, stamp(at)))
+    }).collect();
+    (created, unreadable)
+}
+
 /// Quantas esperam e desde quando, pelo arquivo de estado da fila; ilegível fica de fora.
 fn queue_wait(path: &Path, created: f64) -> Option<QueueWait> {
     let bytes = crate::runtime::queue::read_replaced(path).ok()?;
@@ -982,10 +1178,10 @@ mod tests {
         assert!(!hub.running(), "sem tela, sem produtor");
 
         let make = { let script = script.clone(); move || script as Arc<dyn Collect> };
-        let mut first = hub.subscribe(make, quiet());
+        let mut first = hub.subscribe(make, quiet(), false);
         assert!(hub.running(), "liga com o primeiro assinante");
         assert!(first.first().await.is_some());
-        let second = hub.subscribe(|| unreachable!("o produtor já está ligado"), quiet());
+        let second = hub.subscribe(|| unreachable!("o produtor já está ligado"), quiet(), true);
 
         while script.rounds() < 5 { tokio::time::sleep(Duration::from_secs(1)).await; }
         assert_eq!(hub.reported.load(Ordering::Relaxed), 2, "três rodadas em falha são um episódio; a quinta abre outro");
@@ -995,16 +1191,66 @@ mod tests {
         assert!(hub.running(), "ainda há uma tela aberta");
         drop(second);
         settle_tasks().await;
-        assert!(!hub.running(), "para com o último, sem esperar a cadência");
+        assert!(hub.running(), "sem assinante, espera o prazo de graça");
+        let idle_at = script.rounds();
+        tokio::time::sleep(STOP_GRACE + Duration::from_secs(1)).await;
+        settle_tasks().await;
+        assert!(!hub.running(), "passado o prazo, para");
+        assert_eq!(script.rounds(), idle_at, "no prazo de graça não coleta");
         let stopped_at = script.rounds();
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(script.rounds(), stopped_at, "parado não coleta");
         assert!(hub.tx.borrow().is_none(), "quem abrir depois não recebe o retrato antigo");
 
         let again = Script::new(vec![]);
-        let mut back = hub.subscribe({ let again = again.clone(); move || again as Arc<dyn Collect> }, quiet());
+        let mut back = hub.subscribe({ let again = again.clone(); move || again as Arc<dyn Collect> }, quiet(), false);
         assert!(back.first().await.is_some());
         assert!(hub.running() && again.rounds() >= 1, "quem abre depois religa");
+    }
+
+    /// Cada rodada lê a sessão "a" com a CPU igual ao número da rodada.
+    struct Counting(AtomicUsize);
+
+    impl Collect for Counting {
+        fn collect(&self, _due: Due) -> BoxFuture<'_, Reading> {
+            let round = self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Reading { sessions: Some(Ok(Some(sessions_with(&[("a", round as f64)])))), ..Reading::default() } })
+        }
+    }
+
+    /// A série da sessão "a" no último retrato publicado.
+    fn series_of(subscription: &mut Subscription) -> Vec<f64> {
+        let snapshot: StatusSnapshot = subscription.current().and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default();
+        snapshot.sessions.and_then(|s| s.items).and_then(|items| items.into_iter().next()).map(|a| a.cpu_series).unwrap_or_default()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn status_hub_keeps_the_series_when_someone_comes_back_within_the_grace() {
+        let hub = Arc::new(Hub::default());
+        let script = Arc::new(Counting(AtomicUsize::new(0)));
+        let mut first = hub.subscribe({ let script = script.clone(); move || script as Arc<dyn Collect> }, quiet(), true);
+        while series_of(&mut first).len() < 2 { tokio::time::sleep(Duration::from_secs(1)).await; }
+        drop(first);
+        settle_tasks().await;
+        assert!(hub.tx.borrow().is_none(), "no prazo de graça o retrato publicado não vale como atual");
+
+        // A troca leve↔completo: solta e reassina antes do prazo.
+        tokio::time::sleep(STOP_GRACE - Duration::from_secs(1)).await;
+        assert!(hub.running(), "ainda no prazo de graça");
+        let collected = script.0.load(Ordering::SeqCst);
+        let mut back = hub.subscribe(|| unreachable!("o mesmo produtor continua"), quiet(), false);
+        assert!(back.current().is_none(), "quem assina na graça não recebe o retrato antigo");
+        let started = tokio::time::Instant::now();
+        assert!(back.first().await.is_some());
+        assert_eq!(started.elapsed(), Duration::ZERO, "quem assina acorda o produtor, que coleta na hora");
+        assert_eq!(script.0.load(Ordering::SeqCst), collected + 1, "o primeiro retrato é de coleta nova");
+        assert_eq!(series_of(&mut back), [0.0, 1.0, 2.0], "a série segue de onde estava");
+
+        drop(back);
+        settle_tasks().await;
+        tokio::time::sleep(STOP_GRACE + Duration::from_secs(1)).await;
+        settle_tasks().await;
+        assert!(!hub.running() && hub.tx.borrow().is_none(), "sem ninguém depois do prazo, para");
     }
 
     #[tokio::test]
@@ -1015,7 +1261,7 @@ mod tests {
             mem_total: 1, mem_available: 1, swap_total: 0, swap_used: 0, load: None, cpus: 1,
             disk_home: hangar_api::status::DiskUse { used: 95, total: 100 }, disk_tmp: None,
             dir_hangar: hangar_api::status::DirSize { bytes: None, computing: true },
-            dir_build_cache: hangar_api::status::DirSize { bytes: None, computing: true },
+            dir_build_cache: hangar_api::status::DirSize { bytes: None, computing: true }, cpu_pct: None,
         })));
         parts.absorb(&hub, Reading { host, server: Some(Ok(Some(server_block()))), ..Reading::default() }, &quiet());
         let snapshot = parts.snapshot(Utc::now());
@@ -1028,6 +1274,207 @@ mod tests {
         let snapshot = parts.snapshot(Utc::now());
         assert!(snapshot.host.is_none() && snapshot.attention.is_empty(), "bloco que falha sai ausente, sem ponto inventado");
         assert!(snapshot.server.is_some());
+    }
+
+    fn sessions_with(items: &[(&str, f64)]) -> SessionsBlock {
+        SessionsBlock { open: u32::try_from(items.len()).unwrap(), by_provider: vec![], by_process: vec![], dead: vec![], asleep: 0,
+            queued: 0, oldest_queued_secs: None, items: Some(items.iter().map(|(name, cpu)| hangar_api::status::SessionUse {
+                name: (*name).into(), provider: "claude".into(), headless: false, asleep: false, state: "idle".into(),
+                rss_bytes: Some(1), cpu_pct: Some(*cpu), created_at: None, cpu_series: vec![] }).collect()) }
+    }
+
+    #[test]
+    fn status_series_take_one_point_per_session_round_and_a_closed_session_starts_over() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let host = || Some(Ok(Some(HostBlock { mem_total: 100, mem_available: 50, swap_total: 0, swap_used: 0, load: None, cpus: 1,
+            disk_home: hangar_api::status::DiskUse { used: 1, total: 100 }, disk_tmp: None,
+            dir_hangar: hangar_api::status::DirSize { bytes: None, computing: false },
+            dir_build_cache: hangar_api::status::DirSize { bytes: None, computing: false }, cpu_pct: Some(10.0) })));
+        let mut server = server_block();
+        server.cpu_pct = Some(1.0);
+        let base = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc);
+        let round = |parts: &mut Parts, sessions: Option<&[(&str, f64)]>, secs: i64| {
+            let reading = Reading { host: host(), server: Some(Ok(Some(server.clone()))), machine_cpu: Some(10.0),
+                sessions: sessions.map(|list| Ok(Some(sessions_with(list)))), ..Reading::default() };
+            parts.absorb(&hub, reading, &quiet());
+            parts.snapshot(base + chrono::Duration::seconds(secs)).clone()
+        };
+        for (i, v) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() { round(&mut parts, Some(&[("a", v)]), i as i64 * 15); }
+        let snap = round(&mut parts, None, 65);
+        let items = snap.sessions.as_ref().and_then(|s| s.items.as_deref()).unwrap();
+        assert_eq!(items[0].cpu_series, [1.0, 2.0, 3.0, 4.0], "a rodada sem sessões não acrescenta ponto");
+        let pc = snap.pc.expect("faixas com máquina e sessões");
+        assert_eq!(pc.cpu_history.iter().map(|p| p.ts.as_str()).collect::<Vec<_>>(),
+            ["2026-12-04T12:00:00Z", "2026-12-04T12:00:15Z", "2026-12-04T12:00:30Z", "2026-12-04T12:00:45Z"]);
+        assert_eq!((pc.cpu_history[0].hangar, pc.cpu_history[0].agents, pc.cpu_history[0].rest), (1.0, 0.0, 9.0));
+        assert_eq!(pc.hangar_parts[0].cpu_series, [1.0; 4]);
+
+        round(&mut parts, Some(&[("b", 9.0)]), 75);
+        let snap = round(&mut parts, Some(&[("a", 5.0), ("b", 8.0)]), 90);
+        let series: Vec<(&str, &[f64])> = snap.sessions.as_ref().and_then(|s| s.items.as_deref()).unwrap().iter()
+            .map(|i| (i.name.as_str(), i.cpu_series.as_slice())).collect();
+        assert_eq!(series, [("a", &[5.0][..]), ("b", &[9.0, 8.0][..])], "a sessão que sumiu volta sem a série velha");
+    }
+
+    fn host_with(cpu_pct: Option<f64>) -> HostBlock {
+        HostBlock { mem_total: 100, mem_available: 50, swap_total: 0, swap_used: 0, load: None, cpus: 1,
+            disk_home: hangar_api::status::DiskUse { used: 1, total: 100 }, disk_tmp: None,
+            dir_hangar: hangar_api::status::DirSize { bytes: None, computing: false },
+            dir_build_cache: hangar_api::status::DirSize { bytes: None, computing: false }, cpu_pct }
+    }
+
+    #[test]
+    fn status_session_series_do_not_need_the_host_and_a_band_point_needs_the_three_cpus() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let base = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc);
+        // Sem máquina: sem faixas, mas a série da sessão anda.
+        for (i, v) in [1.0, 2.0].into_iter().enumerate() {
+            parts.absorb(&hub, Reading { sessions: Some(Ok(Some(sessions_with(&[("a", v)])))), ..Reading::default() }, &quiet());
+            let snap = parts.snapshot(base + chrono::Duration::seconds(i as i64 * 15)).clone();
+            assert!(snap.pc.is_none(), "sem máquina, sem faixas");
+            assert_eq!(snap.sessions.unwrap().items.unwrap()[0].cpu_series, (1..=i + 1).map(|n| n as f64).collect::<Vec<_>>());
+        }
+        // Máquina sem CPU lida: o resto fica sem CPU e o ponto das faixas não entra.
+        let mut server = server_block();
+        server.cpu_pct = Some(1.0);
+        parts.absorb(&hub, Reading { host: Some(Ok(Some(host_with(None)))), server: Some(Ok(Some(server))),
+            sessions: Some(Ok(Some(sessions_with(&[("a", 3.0)])))), ..Reading::default() }, &quiet());
+        let snap = parts.snapshot(base + chrono::Duration::seconds(30)).clone();
+        let pc = snap.pc.expect("faixas com máquina e sessões");
+        assert_eq!(pc.rest.cpu_pct, None);
+        assert!(pc.cpu_history.is_empty(), "ponto de faixas só com as três CPUs");
+        assert_eq!(pc.hangar_parts[0].cpu_series, [1.0], "a série da parte não depende das faixas");
+        assert_eq!(snap.sessions.unwrap().items.unwrap()[0].cpu_series, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn status_machine_cpu_survives_a_round_without_it_and_falls_back_to_the_host() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let mut server = server_block();
+        server.cpu_pct = Some(1.0);
+        let at = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc);
+        let mut rest = |sessions: Block<SessionsBlock>, machine_cpu: Option<f64>| {
+            parts.absorb(&hub, Reading { host: Some(Ok(Some(host_with(Some(10.0))))), server: Some(Ok(Some(server.clone()))),
+                sessions: Some(sessions), machine_cpu, ..Reading::default() }, &quiet());
+            parts.snapshot(at).pc.as_ref().and_then(|pc| pc.rest.cpu_pct)
+        };
+        let ok = || Ok(Some(sessions_with(&[("a", 0.0)])));
+        assert_eq!(rest(ok(), None), Some(9.0), "sem leitura de processos, a CPU do host");
+        assert_eq!(rest(Err("status_test_failed"), Some(30.0)), None, "lista fora: sem faixas, mas a CPU da máquina fica");
+        assert_eq!(rest(ok(), None), Some(29.0), "rodada sem a CPU da máquina não apaga a última");
+        assert_eq!(rest(ok(), Some(20.0)), Some(19.0));
+    }
+
+    #[test]
+    fn status_failed_sessions_reading_keeps_rest_top_and_helpers() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let helpers = || Some(Part { key: "helpers".into(), count: 2, rss_bytes: Some(5), cpu_pct: None, cpu_series: vec![] });
+        parts.absorb(&hub, Reading { sessions: Some(Ok(Some(sessions_with(&[("a", 1.0)])))),
+            rest_top: vec![NamedUse { name: "chrome".into(), rss_bytes: 9 }], helpers: helpers(), ..Reading::default() }, &quiet());
+        parts.absorb(&hub, Reading { sessions: Some(Err("status_test_failed")), ..Reading::default() }, &quiet());
+        assert_eq!(parts.rest_top.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["chrome"], "falha não apaga os programas de fora");
+        assert_eq!(parts.helpers.as_ref().map(|p| p.key.as_str()), Some("helpers"), "falha não apaga os auxiliares");
+        assert!(!parts.sessions_fresh, "falha não dá ponto às séries");
+        parts.absorb(&hub, Reading { sessions: Some(Ok(Some(sessions_with(&[("a", 1.0)])))), ..Reading::default() }, &quiet());
+        assert!(parts.rest_top.is_empty() && parts.helpers.is_none(), "leitura boa seguinte manda");
+    }
+
+    #[test]
+    fn status_new_cpu_values_keep_one_decimal() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let mut server = server_block();
+        server.cpu_pct = Some(1.04);
+        parts.absorb(&hub, Reading { host: Some(Ok(Some(host_with(Some(10.06))))), server: Some(Ok(Some(server))), machine_cpu: Some(10.06),
+            sessions: Some(Ok(Some(sessions_with(&[("a", 2.349)])))), ..Reading::default() }, &quiet());
+        let snap = parts.snapshot(DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc)).clone();
+        assert_eq!(snap.host.unwrap().cpu_pct, Some(10.1));
+        let item = &snap.sessions.unwrap().items.unwrap()[0];
+        assert_eq!((item.cpu_pct, item.cpu_series.as_slice()), (Some(2.3), &[2.3][..]));
+        let pc = snap.pc.unwrap();
+        assert_eq!((pc.hangar.cpu_pct, pc.rest.cpu_pct, pc.hangar_parts[0].cpu_pct), (Some(1.0), Some(9.0), Some(1.0)), "10,06 - 1,04");
+        assert_eq!((pc.cpu_history[0].hangar, pc.cpu_history[0].rest), (1.0, 9.0));
+    }
+
+    #[test]
+    fn status_bands_take_the_machine_cpu_from_the_process_reading() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let mut server = server_block();
+        server.cpu_pct = Some(1.0);
+        let base = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc);
+        parts.absorb(&hub, Reading { host: Some(Ok(Some(host_with(Some(80.0))))), server: Some(Ok(Some(server.clone()))), machine_cpu: Some(10.0),
+            sessions: Some(Ok(Some(sessions_with(&[("a", 2.0)])))), ..Reading::default() }, &quiet());
+        let snap = parts.snapshot(base).clone();
+        assert_eq!(snap.host.as_ref().and_then(|h| h.cpu_pct), Some(80.0), "o total da máquina mostrado segue a leitura rápida");
+        assert_eq!(snap.pc.as_ref().and_then(|pc| pc.rest.cpu_pct), Some(9.0), "o resto desconta sobre a CPU da janela dos processos");
+        // Rodada sem processos: a CPU da máquina dos processos fica, e nenhum ponto novo entra.
+        parts.absorb(&hub, Reading { host: Some(Ok(Some(host_with(Some(0.0))))), server: Some(Ok(Some(server))), ..Reading::default() }, &quiet());
+        let pc = parts.snapshot(base + chrono::Duration::seconds(5)).pc.clone().expect("faixas");
+        assert_eq!((pc.rest.cpu_pct, pc.cpu_history.len()), (Some(9.0), 1));
+    }
+
+    #[test]
+    fn status_memory_alert_names_only_a_program_read_while_memory_was_high() {
+        let hub = Hub::default();
+        let mut parts = Parts::default();
+        let base = DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc);
+        let host = |available: u64| HostBlock { mem_available: available, ..host_with(Some(10.0)) };
+        let top = |name: &str| vec![NamedUse { name: name.into(), rss_bytes: 7 }];
+        let mut round = |n: i64, available: u64, programs: Option<Vec<NamedUse>>| {
+            let processes = programs.is_some();
+            parts.absorb(&hub, Reading { host: Some(Ok(Some(host(available)))), machine_cpu: Some(10.0), rest_top: programs.unwrap_or_default(),
+                sessions: processes.then(|| Ok(Some(sessions_with(&[("a", 1.0)])))), ..Reading::default() }, &quiet());
+            let snap = parts.snapshot(base + chrono::Duration::seconds(n * 5)).clone();
+            let alert = snap.attention.iter().find(|a| a.code == "host_memory_full").map(|a| a.args.clone());
+            (alert, snap.pc.map(|pc| pc.rest_top))
+        };
+        assert_eq!(round(0, 50, Some(top("chrome"))).0, None, "memória em 50 %: sem aviso");
+        let (alert, shown) = round(1, 5, None);
+        assert_eq!(alert, Some(vec!["95".to_owned(), String::new(), String::new()]), "o chrome foi lido antes da memória subir: sem nome");
+        assert_eq!(shown, Some(top("chrome")), "o bloco continua mostrando a última leitura");
+        assert_eq!(round(2, 5, Some(top("firefox"))).0, Some(vec!["95".to_owned(), "firefox".to_owned(), "7".to_owned()]));
+        assert_eq!(round(3, 5, None).0.map(|args| args[1].clone()), Some("firefox".to_owned()), "lido com a memória alta, o nome fica");
+    }
+
+    #[test]
+    fn status_light_snapshot_leaves_out_the_long_series_and_keeps_the_sessions() {
+        let mut snapshot: StatusSnapshot = serde_json::from_str(&std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-api/tests/fixtures/status.json")).unwrap()).unwrap();
+        let frames = Frames::of(serde_json::to_string(&snapshot).unwrap(), &snapshot).unwrap();
+        let full: StatusSnapshot = serde_json::from_str(&frames.pick(false)).unwrap();
+        assert_eq!(full, snapshot, "o inteiro é o retrato como está");
+        let light: StatusSnapshot = serde_json::from_str(&frames.pick(true)).unwrap();
+        let pc = light.pc.as_ref().unwrap();
+        assert!(pc.cpu_history.is_empty() && pc.hangar_parts.iter().all(|p| p.cpu_series.is_empty()));
+        assert_eq!(pc.hangar_parts.len(), snapshot.pc.as_ref().unwrap().hangar_parts.len(), "as partes ficam, sem a série");
+        assert_eq!(light.sessions, snapshot.sessions, "a série de 5 min das sessões fica: o popover usa");
+        snapshot.pc = None;
+        let frames = Frames::of(serde_json::to_string(&snapshot).unwrap(), &snapshot).unwrap();
+        assert_eq!(frames.pick(true), frames.pick(false), "sem faixas, as duas versões são a mesma");
+
+        let ask = |uri: &str| wants_light(&Request::builder().uri(uri).body(Body::empty()).unwrap());
+        assert!(ask("/api/status?light=1") && ask("/api/status/events?token=x&light=1") && ask("/api/status?light=true"));
+        assert!(!ask("/api/status") && !ask("/api/status?light=0") && !ask("/api/status?nolight=1"));
+    }
+
+    #[test]
+    fn status_created_at_is_the_newest_spec_of_the_name_and_an_unreadable_spec_is_flagged() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, body: &str| std::fs::write(dir.path().join(file), body).unwrap();
+        write("a1.json", r#"{"name": "a", "created_at": 1796385600.0}"#);
+        write("a2.json", r#"{"name": "a", "created_at": 1796389200.5}"#);
+        write("b.json", r#"{"name": "b"}"#);
+        write("c.json.tmp", "{");
+        assert_eq!(created_by_name(dir.path()), (HashMap::from([("a".to_owned(), "2026-12-04T13:00:00Z".to_owned())]), false));
+        write("ruim.json", "{");
+        assert!(created_by_name(dir.path()).1, "ilegível avisa e não derruba os outros");
+        assert_eq!(created_by_name(&dir.path().join("nao-existe")), (HashMap::new(), false), "sem pasta, sem specs");
+        assert_eq!(created_by_name(&dir.path().join("a1.json")), (HashMap::new(), true), "caminho que não abre como pasta é ilegível");
     }
 
     #[test]
@@ -1124,17 +1571,18 @@ mod tests {
         impl hangar_status::sessions::ProcessReading for Nothing {
             fn read(&self, _pid: u32) -> Option<hangar_status::sessions::ProcStat> { None }
         }
-        let facts = hangar_status::sessions::Facts { rows: &rows, pids: &HashMap::new(), tmux_server: None,
+        let facts = hangar_status::sessions::Facts { rows: &rows, created: &HashMap::new(), pids: &HashMap::new(), tmux_server: None,
             children: &HashMap::new(), queues: &queues[..1], now: 1_000.0 + 3_600.0 };
-        let block = hangar_status::sessions::sessions_block(&facts, &Nothing);
+        let (block, _) = hangar_status::sessions::sessions_block(&facts, &Nothing);
         assert_eq!((block.queued, block.oldest_queued_secs), (1, None), "rodada longa não acende fila parada");
     }
 
     #[tokio::test(start_paused = true)]
     async fn status_events_send_the_snapshot_only_when_it_changes() {
         let hub = Arc::new(Hub::default());
-        hub.tx.send_replace(Some(Arc::from("{\"a\":1}")));
-        let subscription = Subscription { hub: hub.clone(), rx: hub.tx.subscribe() };
+        let frames = |json: &str| Some(Frames { full: Arc::from(json), light: Arc::from(json) });
+        hub.tx.send_replace(frames("{\"a\":1}"));
+        let subscription = Subscription { hub: hub.clone(), rx: hub.tx.subscribe(), light: false };
         let (tx, mut rx) = mpsc::channel::<Bytes>(64);
         let task = tokio::spawn(client_loop(subscription, tx));
         let statuses = |rx: &mut mpsc::Receiver<Bytes>| {
@@ -1145,7 +1593,7 @@ mod tests {
         // Três pings e dois comentários depois, o mesmo retrato saiu uma vez só.
         tokio::time::sleep(Duration::from_secs(35)).await;
         assert_eq!(statuses(&mut rx), 1);
-        hub.tx.send_replace(Some(Arc::from("{\"a\":2}")));
+        hub.tx.send_replace(frames("{\"a\":2}"));
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(statuses(&mut rx), 1, "a mudança sai");
         task.abort();

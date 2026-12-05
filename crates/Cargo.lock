@@ -2538,6 +2538,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-quota-history"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-registration"
 version = "0.1.0"
 dependencies = [
@@ -2734,6 +2743,7 @@ dependencies = [
  "hangar-preview",
  "hangar-projects",
  "hangar-psmux",
+ "hangar-quota-history",
  "hangar-registration",
  "hangar-resource-catalog",
  "hangar-restart-intent",

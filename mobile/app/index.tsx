@@ -18,6 +18,7 @@ import { CreateSessionSheet } from '../src/features/create/CreateSessionSheet';
 import * as m from '../src/paraglide/messages';
 import { LiveVoiceChatButton } from '../src/features/voice/LiveVoiceChatButton';
 import { RowLayoutButton } from '../src/features/rowLayout/RowLayoutButton';
+import { HealthIcon } from '../src/features/status/HealthIcon';
 import { useServers } from '../src/stores/servers';
 import { useSessions } from '../src/stores/sessions';
 import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
@@ -96,6 +97,7 @@ export default function Index() {
             <View style={styles.badge}><Text style={styles.count}>{count}</Text></View>
           </EdgeButton>
           <View style={styles.spacer} />
+          <HealthIcon tour />
           {activeId ? <LiveVoiceChatButton serverId={activeId} /> : null}
           {topButton('ChartNoAxesCombined', m.nav_custos(), () => router.push('/costs' as never))}
           {topButton('GitPullRequest', m.native_review_title(), () => router.push('/reviews' as never))}

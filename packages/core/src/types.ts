@@ -705,6 +705,8 @@ export interface CostsWeekAccount {
   reset_ts: number;
   inicio_ts: number;
   lido_ts: number | null;
+  // Leituras da cota ao longo da semana, [ts, pct]; ausente em servidor antigo.
+  history?: [number, number][];
   uso: CostsWeekSpent;
 }
 
