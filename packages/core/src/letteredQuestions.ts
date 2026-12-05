@@ -14,8 +14,8 @@ export type LetteredPicks = ReadonlyMap<number | null, string>;
 const BULLETS = ['- ', '* ', '+ '];
 const FENCES = ['```', '~~~'];
 
-/** `N.`, `**N.` ou `**N)`, com N de 1 a 255. */
-function questionNumber(line: string): number | null {
+/** `N.`, `**N.` ou `**N)`, com N de 1 a 255, e o resto da linha depois dele. */
+function questionNumber(line: string): [number, string] | null {
   const bold = line.startsWith('**');
   const rest = bold ? line.slice(2) : line;
   const digits = /^[0-9]+/.exec(rest)?.[0];
@@ -23,7 +23,7 @@ function questionNumber(line: string): number | null {
   const number = Number(digits);
   if (number < 1 || number > 255) return null;
   const after = rest[digits.length];
-  return after === '.' || (after === ')' && bold) ? number : null;
+  return after === '.' || (after === ')' && bold) ? [number, rest.slice(digits.length + 1)] : null;
 }
 
 /**
@@ -41,9 +41,8 @@ function optionLetter(line: string): string | null {
  * Letras escritas na própria linha da pergunta (`1. **Tema:** A) …; B) …`): só depois do rótulo (`:`, `?` ou o
  * negrito que fecha) e começando em A, para um relato numerado ("1. Testei A) e B)") não virar pergunta.
  */
-function inlineLetters(line: string): string[] {
-  const head = /^(?:\*\*)?\d+[.)](?:\*\*)?\s*/.exec(line)?.[0].length ?? 0;
-  const rest = line.slice(head);
+function inlineLetters(afterNumber: string): string[] {
+  const rest = afterNumber.replace(/^(?:\*\*)?\s*/, '');
   const labelEnds = [rest.indexOf(':'), rest.indexOf('?')].filter((i) => i >= 0).map((i) => i + 1);
   const close = rest.startsWith('**') ? rest.indexOf('**', 2) : -1;
   if (close >= 0) labelEnds.push(close + 2);
@@ -84,20 +83,20 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
     const marker = FENCES.find((m) => line.startsWith(m));
     if (fence === null && marker) { fence = marker; continue; }
     if (fence !== null && marker === fence) { fence = null; continue; }
-    if (fence !== null) { open = false; sublist = false; continue; }
-    const number = questionNumber(line);
-    if (number !== null && open && groups[groups.length - 1]?.number === null && (number === 1 || sublist)) {
+    if (fence !== null) { open = false; continue; }
+    let question = questionNumber(line);
+    // O passo continua a opção pelo mesmo caminho de qualquer linha que a continua.
+    if (question && open && groups[groups.length - 1]?.number === null && (question[0] === 1 || sublist)) {
       sublist = true;
-      const last = ends[ends.length - 1];
-      if (last?.length) last[last.length - 1] = end;
-      continue;
+      question = null;
     }
     const nested = !!ends[ends.length - 1]?.length && indent >= optionIndent + 2;
-    const letter = number === null && !nested ? optionLetter(line) : null;
-    if (number !== null) {
+    const letter = !question && !nested ? optionLetter(line) : null;
+    if (question) {
+      const [number, afterNumber] = question;
       groups.push({ number, letters: [] });
       ends.push([]);
-      const letters = inlineLetters(line);
+      const letters = inlineLetters(afterNumber);
       inline.push(letters.length ? [letters, end] : null);
       open = false;
     } else if (letter !== null) {
@@ -109,7 +108,6 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
       open = true;
     } else if (!line.trim()) {
       open = false;
-      sublist = false;
     } else if (open) {
       const last = ends[ends.length - 1];
       if (last?.length) last[last.length - 1] = end;

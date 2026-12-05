@@ -11,7 +11,7 @@ import { QueuedBubble } from './QueuedBubble';
 import { AssistantBubble } from './AssistantBubble';
 import { OrqTimelineEntry } from './OrqTimelineEntry';
 import { ClaudeNotice } from './ClaudeNotice';
-import { fixTracker, isFixRunningNote, isNoticeLine } from '../features/notices/notices';
+import { fixTracker, isFixRunningNote, isNoticeLine, type FixState } from '../features/notices/notices';
 import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
@@ -51,7 +51,7 @@ interface RowLive {
   working: boolean;
   canQuote: boolean;
   problem: StateEvent['problema'];
-  fixes: ReturnType<ReturnType<typeof fixTracker>>;
+  fixes: ReadonlyMap<string, FixState>;
 }
 const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, fixes: new Map() });
 
@@ -523,6 +523,8 @@ export function MessageList({
       data={data}
       keyExtractor={keyOf}
       renderItem={renderItem}
+      // O que muda pouco (aparência, largura) refaz as linhas visíveis; o que muda a cada turno vai pelo contexto.
+      extraData={renderRow}
       recycleItems={false}
       estimatedItemSize={72}
       alignItemsAtEnd={alignItemsAtEnd}

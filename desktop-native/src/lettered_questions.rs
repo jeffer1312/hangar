@@ -16,8 +16,8 @@ pub struct Picks {
     pub composed: String,
 }
 
-/// `N.`, `**N.` ou `**N)`, com N a partir de 1.
-fn question_number(line: &str) -> Option<u8> {
+/// `N.`, `**N.` ou `**N)`, com N a partir de 1, e o resto da linha depois dele.
+fn question_number(line: &str) -> Option<(u8, &str)> {
     let (bold, rest) = match line.strip_prefix("**") { Some(rest) => (true, rest), None => (false, line) };
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let number = rest[..digits].parse::<u8>().ok().filter(|n| *n > 0)?;
@@ -26,7 +26,7 @@ fn question_number(line: &str) -> Option<u8> {
         Some(')') if bold => {}
         _ => return None,
     }
-    Some(number)
+    Some((number, &rest[digits + 1..]))
 }
 
 /// Opcional `- `, `* ` ou `+ `, opcional `**`, depois X de A a F seguido de `)`, ou de `.`, `:`, travessão ou ` -`
@@ -43,7 +43,7 @@ fn option_letter(line: &str) -> Option<char> {
     let spaced = after.trim_start_matches(char::is_whitespace);
     let after = after.strip_prefix(['.', ':'])
         .or_else(|| spaced.strip_prefix(['—', '–']))
-        .or_else(|| spaced.strip_prefix('-').filter(|_| spaced.len() < after.len()))?;
+        .or_else(|| spaced.strip_prefix('-').filter(|_| after.starts_with(char::is_whitespace)))?;
     strip_bold(after).chars().next().is_none_or(char::is_whitespace).then_some(letter)
 }
 
@@ -53,11 +53,8 @@ fn strip_bold(text: &str) -> &str {
 
 /// Letras escritas na própria linha da pergunta (`1. **Tema:** A) …; B) …`): só depois do rótulo (`:`, `?` ou o
 /// negrito que fecha) e começando em A, para um relato numerado ("1. Testei A) e B)") não virar pergunta.
-fn inline_letters(line: &str) -> Vec<char> {
-    let head = line.strip_prefix("**").unwrap_or(line);
-    let head = head.trim_start_matches(|c: char| c.is_ascii_digit());
-    let head = head.strip_prefix(['.', ')']).unwrap_or(head);
-    let rest = head.strip_prefix("**").unwrap_or(head).trim_start();
+fn inline_letters(after_number: &str) -> Vec<char> {
+    let rest = after_number.strip_prefix("**").unwrap_or(after_number).trim_start();
     let close = rest.strip_prefix("**").and_then(|bold| bold.find("**")).map(|at| at + 4);
     let Some(label_end) = [rest.find(':').map(|at| at + 1), rest.find('?').map(|at| at + 1), close].into_iter().flatten().min() else {
         return Vec::new();
@@ -105,19 +102,19 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
         match (fence, marker) {
             (None, Some(m)) => { fence = Some(m); continue; }
             (Some(open), Some(m)) if open == m => { fence = None; continue; }
-            (Some(_), _) => { open = false; sublist = false; continue; }
+            (Some(_), _) => { open = false; continue; }
             _ => {}
         }
-        let number = question_number(line);
-        if let Some(number) = number && open && groups.last().is_some_and(|g| g.number.is_none()) && (number == 1 || sublist) {
+        let mut question = question_number(line);
+        // O passo continua a opção pelo mesmo caminho de qualquer linha que a continua.
+        if let Some((number, _)) = question && open && groups.last().is_some_and(|g| g.number.is_none()) && (number == 1 || sublist) {
             sublist = true;
-            if let Some(last) = ends.last_mut().and_then(|e| e.last_mut()) { *last = end; }
-            continue;
+            question = None;
         }
-        if let Some(number) = number {
+        if let Some((number, after_number)) = question {
             groups.push(LetteredQuestion { number: Some(number), letters: Vec::new() });
             ends.push(Vec::new());
-            let letters = inline_letters(line);
+            let letters = inline_letters(after_number);
             inline.push((!letters.is_empty()).then_some((letters, end)));
             open = false;
         } else if let Some(letter) = option_letter(line).filter(|_| ends.last().is_none_or(Vec::is_empty) || indent < option_indent + 2) {
@@ -128,7 +125,6 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
             open = true;
         } else if line.trim().is_empty() {
             open = false;
-            sublist = false;
         } else if open && let Some(last) = ends.last_mut().and_then(|e| e.last_mut()) {
             *last = end;
         }
