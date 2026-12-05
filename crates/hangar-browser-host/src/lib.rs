@@ -39,7 +39,7 @@ pub enum Moved {
     Released,
     /// A pessoa trouxe o navegador ao app dela, na outra máquina.
     Taken,
-    /// O app de lá caiu e um app (o mesmo ou outro) voltou a mostrar a sessão antes do `GRACE`.
+    /// O app de lá caiu e um app (o mesmo ou outro) ficou com o navegador antes do `GRACE`.
     Rejoined,
 }
 
@@ -59,8 +59,9 @@ impl Moved {
                 no app de outra máquina: abra de novo com browser_open (hangar-preview open)",
             Moved::Taken => "a pessoa trouxe o navegador desta sessão para o app desktop dela, em outra máquina; a página e o login \
                 de antes ficaram no app desta máquina: abra de novo com browser_open (hangar-preview open)",
-            Moved::Rejoined => "o app desktop de outra máquina, que tinha o navegador desta sessão, caiu e um app voltou a mostrá-la; \
-                o navegador é o desse app: se a página ou o login sumiram, abra de novo com browser_open (hangar-preview open)",
+            Moved::Rejoined => "o app desktop de outra máquina, que tinha o navegador desta sessão, caiu e um app (talvez o mesmo, \
+                reconectado) passou a ter o navegador. Confira com browser url antes de reabrir: só se a página ou o login sumiram, \
+                abra de novo com browser_open (hangar-preview open)",
         }
     }
 }
@@ -169,7 +170,9 @@ struct Inner {
     seen: HashMap<String, u64>,
     /// Sessão presa ao navegador desta máquina; `true` quando foi a queda do app de lá, não a pessoa. O uso no app de lá não
     /// a solta: só o `use here` dele.
-    pinned: HashMap<String, bool>,
+    pinned: HashMap<String, (bool, u64)>,
+    /// O `Local` do último estado mandado aos apps: mudou, o estado vai de novo.
+    announced: HashMap<String, Local>,
     /// Sessão cujo app do último uso desligou: hora (ms) da queda. Passado o `GRACE`, o navegador vem para cá.
     lost: HashMap<String, u64>,
     moved: HashMap<String, Moved>,
@@ -219,7 +222,7 @@ impl Inner {
     fn pin_frame(&self, session: &str, local: Local, id: u64) -> Zeroizing<String> {
         let place = if !self.remote(session, local) { "session" } else if self.chosen(session) == Some(id) { "here" } else { "other" };
         Zeroizing::new(json!({"type": "pin", "session": session, "where": place,
-            "auto": self.pinned.get(session).copied().unwrap_or(false), "local_app": local.open}).to_string())
+            "auto": self.pinned.get(session).is_some_and(|p| p.0), "local_app": local.open}).to_string())
     }
 
     /// Os apps com a sessão em foco que mostram a troca.
@@ -228,11 +231,14 @@ impl Inner {
         hosts.keys().copied().filter(|id| self.hosts.get(id).is_some_and(|h| h.pin)).collect()
     }
 
-    /// Prende a sessão ao navegador daqui. Com o teto cheio recusa em vez de soltar outra presa.
-    fn pin(&mut self, session: String, auto: bool) -> bool {
-        if !self.pinned.contains_key(&session) && self.pinned.len() >= MAX_SESSIONS { return false; }
-        self.pinned.insert(session, auto);
-        true
+    /// Prende a sessão ao navegador daqui. Com o teto cheio sai a presa há mais tempo, não uma qualquer.
+    fn pin(&mut self, session: String, auto: bool) {
+        if !self.pinned.contains_key(&session) && self.pinned.len() >= MAX_SESSIONS
+            && let Some(old) = self.pinned.iter().min_by_key(|(_, p)| p.1).map(|(k, _)| k.clone())
+        {
+            self.pinned.remove(&old);
+        }
+        self.pinned.insert(session, (auto, now_ms()));
     }
 
     /// Uma troca que o agente ainda não soube; a mais nova vale, para nenhuma ficar sem aviso.
@@ -297,7 +303,12 @@ impl Registry {
     fn announce(&self, session: &str) {
         if self.lock().listeners(session).is_empty() { return; }
         let local = self.local(session);
-        let inner = self.lock();
+        self.announce_with(session, local);
+    }
+
+    fn announce_with(&self, session: &str, local: Local) {
+        let mut inner = self.lock();
+        bounded(&mut inner.announced, session.to_owned(), local);
         for id in inner.listeners(session) {
             let frame = inner.pin_frame(session, local, id);
             if let Some(host) = inner.hosts.get(&id) { let _ = host.out.send(frame); }
@@ -307,19 +318,31 @@ impl Registry {
     /// O app de lá caiu há mais que o `GRACE` e há app aqui: a sessão fica presa ao navegador desta máquina, e o agente
     /// fica sabendo no comando seguinte. Sem app aqui, segue a recusa até um app voltar.
     fn settle(&self, session: &str) {
-        let grace = GRACE.as_millis() as u64;
-        let Some(at) = self.lock().lost.get(session).copied().filter(|ms| now_ms().saturating_sub(*ms) >= grace) else { return };
+        let Some(at) = self.lock().lost.get(session).copied() else { return };
         let local = self.local(session);
-        if !local.open { return; }
         let mut inner = self.lock();
-        // Outra queda durante a sonda tem os 20 s dela.
+        // Outra queda durante a sonda tem o `GRACE` dela.
         if inner.lost.get(session) != Some(&at) { return; }
+        // A pessoa usou a sessão aqui depois da queda: o agente já vem para o navegador daqui, sem a página de lá.
+        if !inner.remote(session, local) {
+            inner.lost.remove(session);
+            return inner.set_moved(session.to_owned(), Moved::Lost);
+        }
+        if now_ms().saturating_sub(at) < GRACE.as_millis() as u64 || !local.open { return; }
         inner.lost.remove(session);
-        // Usada aqui depois da queda: o agente já está no navegador daqui, nada a prender nem a avisar.
-        if !inner.remote(session, local) { return; }
-        if !inner.pin(session.to_owned(), true) { return; }
+        inner.pin(session.to_owned(), true);
         inner.seen.remove(session);
         inner.set_moved(session.to_owned(), Moved::Lost);
+    }
+
+    /// A sessão fechou: a próxima com o mesmo nome começa sem troca, queda nem aviso.
+    pub fn forget(&self, session: &str) {
+        let mut inner = self.lock();
+        inner.seen.remove(session);
+        inner.pinned.remove(session);
+        inner.lost.remove(session);
+        inner.moved.remove(session);
+        inner.announced.remove(session);
     }
 
     /// A troca que o agente ainda não soube, uma vez só.
@@ -430,6 +453,11 @@ impl Registry {
     /// `last_seen` e `has_host` numa leitura só, com a troca automática resolvida uma vez.
     pub fn route(&self, session: &str) -> (Option<u64>, bool) {
         self.settle(session);
+        // O app desta máquina abriu, fechou ou mostrou a sessão: os apps de lá recebem o estado de novo.
+        if !self.lock().listeners(session).is_empty() {
+            let local = self.local(session);
+            if self.lock().announced.get(session) != Some(&local) { self.announce_with(session, local); }
+        }
         let inner = self.lock();
         (inner.seen.get(session).copied(), !inner.pinned.contains_key(session) && inner.chosen(session).is_some())
     }
@@ -509,7 +537,8 @@ impl Registry {
             // Sem app aqui a sessão não fica presa a um navegador que não existe: o app recebe o estado de agora.
             self.focus(host, session.clone());
             let mut inner = self.lock();
-            if inner.pin(session.clone(), false) { inner.seen.remove(&session); }
+            inner.pin(session.clone(), false);
+            inner.seen.remove(&session);
         }
         {
             let mut inner = self.lock();
@@ -561,10 +590,18 @@ impl Registry {
             !hosts.is_empty()
         });
         let now = now_ms();
-        // Sem outro app ligado, a queda conta o `GRACE`; com o agente já no navegador daqui, ela não muda nada.
+        let mut moved = Vec::new();
+        // Sem outro app ligado, a queda conta o `GRACE`; com outro, o navegador vai a ele na hora; com o agente já no
+        // navegador daqui, ela não muda nada.
         for (session, local) in had {
-            if inner.chosen(&session).is_none() && inner.remote(&session, local) { bounded(&mut inner.lost, session, now); }
+            if !inner.remote(&session, local) { continue; }
+            match inner.chosen(&session) {
+                None => { bounded(&mut inner.lost, session, now); }
+                Some(_) => { inner.set_moved(session.clone(), Moved::Rejoined); moved.push(session); }
+            }
         }
+        drop(inner);
+        for session in moved { self.announce(&session); }
     }
 }
 

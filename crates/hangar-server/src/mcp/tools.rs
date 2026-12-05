@@ -1802,8 +1802,6 @@ fn fill_failure(answer: &str) -> String {
     if detail.starts_with("erro_cofre_") { detail.to_owned() } else { format!("erro_cofre_preenchimento: {detail}") }
 }
 
-/// Resposta do app ao `fill-secret`. Só texto diz o que houve: outra coisa chegou depois de o quadro com o valor sair,
-/// e ele pode já estar na página.
 /// A troca de navegador depois da resposta: a primeira linha segue sendo a do verbo (o `shot` lê o caminho dela).
 fn noted(text: String, notice: Option<&str>) -> String {
     match notice { Some(notice) => format!("{text}\n{notice}"), None => text }
@@ -1813,6 +1811,8 @@ fn with_notice(answer: Result<String, String>, notice: Option<&str>) -> Result<S
     answer.map(|a| noted(a, notice)).map_err(|e| noted(e, notice))
 }
 
+/// Resposta do app ao `fill-secret`. Só texto diz o que houve: outra coisa chegou depois de o quadro com o valor sair,
+/// e ele pode já estar na página.
 fn host_fill_answer(reply: hangar_browser_host::Reply) -> String {
     match reply {
         hangar_browser_host::Reply::Text(text) | hangar_browser_host::Reply::Error(_, text) => text,

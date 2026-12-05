@@ -3372,8 +3372,12 @@ impl Hangar {
         }
         // Acabou de passar ao navegador da máquina da sessão: a aba aberta mostra a tela de lá, uma vez.
         #[cfg(not(target_os = "macos"))]
-        if self.side_tab() == SideTab::Browser && self.side_key().is_some_and(|key| self.browser_hosts.remote_due.remove(&key)) {
-            self.remote_browser_for(cx);
+        if self.side_tab() == SideTab::Browser && let Some(key) = self.side_key() {
+            let due = self.browser_hosts.remote_due.remove(&key);
+            // Sem página deste app na aba (app recém-aberto), a tela de lá aparece sem esperar troca.
+            let bare = self.pin_place() == Some(super::browser_use_view::Place::Session) && !self.side.browsers.contains_key(&key)
+                && !self.side.remote_browsers.contains_key(&key);
+            if due || bare { self.remote_browser_for(cx); }
         }
         let (visible, covered) = self.browser_visible(window, cx);
         // A tela remota é desenhada pela GPUI: camada por cima não a esconde, só sair de vista a desconecta.

@@ -479,3 +479,42 @@ async fn the_choice_here_beats_a_local_focus_from_the_same_millisecond() {
     host.text(r#"{"type":"use","session":"s","where":"here"}"#);
     assert_eq!(request(&mut rx).await["where"], "here");
 }
+
+#[tokio::test]
+async fn the_app_with_the_browser_dropping_while_another_shows_the_session_moves_it_with_a_notice() {
+    let registry = Arc::new(Registry::default());
+    let (mut a, _a_rx) = registry.attach();
+    let (mut b, mut b_rx) = registry.attach();
+    b.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
+    a.text(r#"{"type":"seen","session":"s"}"#);
+    while b_rx.try_recv().is_ok() {}
+    drop(a);
+    assert_eq!(registry.take_moved("s"), Some(Moved::Rejoined));
+    assert_eq!(request(&mut b_rx).await["where"], "here", "B fica sabendo que agora é ele");
+}
+
+#[tokio::test]
+async fn using_the_session_here_during_the_grace_tells_the_agent_right_away() {
+    let focus = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let probe = focus.clone();
+    let registry = Arc::new(Registry::with_local(move |_| Local { open: true, focus: Some(probe.load(std::sync::atomic::Ordering::SeqCst)) }));
+    let (mut host, _rx) = registry.attach();
+    host.text(r#"{"type":"seen","session":"s"}"#);
+    drop(host);
+    assert!(!registry.lock().lost.is_empty());
+    focus.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+    assert!(!registry.has_host("s"));
+    assert_eq!(registry.take_moved("s"), Some(Moved::Lost), "a página ficou no app que caiu");
+}
+
+#[tokio::test]
+async fn a_closed_session_leaves_nothing_for_the_next_one_with_its_name() {
+    let registry = with_app();
+    let (mut host, _rx) = registry.attach();
+    host.text(r#"{"type":"seen","session":"s"}"#);
+    host.text(r#"{"type":"use","session":"s","where":"session"}"#);
+    registry.forget("s");
+    assert_eq!(registry.take_moved("s"), None);
+    host.text(r#"{"type":"seen","session":"s"}"#);
+    assert!(registry.last_seen("s").is_some(), "o clique volta a trazer o navegador");
+}

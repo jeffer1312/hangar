@@ -409,8 +409,9 @@ impl Hangar {
             if let Some((session, pin)) = pin_of(&request) {
                 let key = format!("{server}::{session}");
                 let before = self.browser_hosts.pins.insert(key.clone(), pin);
+                // Só a troca de verdade abre a tela de lá: o primeiro estado não cobre uma página aberta aqui (Portas).
                 if pin.place != Place::Session { self.browser_hosts.remote_due.remove(&key); }
-                else if before.is_none_or(|b| b.place != Place::Session) { self.browser_hosts.remote_due.insert(key); }
+                else if before.is_some_and(|b| b.place != Place::Session) { self.browser_hosts.remote_due.insert(key); }
                 if before != Some(pin) { cx.notify(); }
             }
             return;

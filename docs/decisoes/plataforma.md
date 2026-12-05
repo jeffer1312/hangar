@@ -368,7 +368,7 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
     avisa, porque pode ser outro app. O `vault_fill` com troca não avisada recusa em vez de digitar no navegador novo.
     O `pin` diz a cada app onde o agente está de verdade, pela mesma regra do MCP: `here` (este app), `other` (outro
     app de lá) ou `session` (o app desta máquina, presa ou com uso mais recente aqui). Presa aqui com o app daqui fechado, o verbo recusa com
-    `browser_host_pinned`. O estado vive só na memória do servidor, como o `seen`. O celular não ganha o botão: ele
+    `browser_host_pinned`. O estado vive só na memória do servidor, como o `seen`, e sai quando a sessão fecha. O celular não ganha o botão: ele
     não empresta navegador, e a troca automática cobre a queda do computador.
   - App daqui caído (`_srv.json` presente com o pid sem processo) e outro app ligado com a sessão em
     foco: o CLI e o MCP usam o de lá, sem olhar o `_focus.json` que o caído deixou. Ninguém ligado
