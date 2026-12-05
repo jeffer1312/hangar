@@ -218,8 +218,9 @@ fn live_preview(text: &str) -> (Option<String>, String) {
         return (title, preview);
     };
     let flat = strip_markdown_inline(&text[start..]);
-    // A primeira palavra do recorte pode ter vindo pela metade.
-    let words: Vec<&str> = flat.split_whitespace().skip(1).collect();
+    let words: Vec<&str> = flat.split_whitespace().collect();
+    // A primeira palavra do recorte pode ter vindo pela metade; sozinha (caminho, código), fica.
+    let words = if words.len() > 1 { &words[1..] } else { &words[..] };
     (None, if words.is_empty() { String::new() } else { format!("…{}", words.join(" ")) })
 }
 
