@@ -5789,6 +5789,7 @@
   "native_browser_tabs_full_here": "Já são 8 abas: a página abriu nesta aba.",
   "native_browser_downloads": "Downloads desta sessão",
   "native_browser_use_label": "O agente usa",
+  "native_browser_use_offline": "Sem conexão com a máquina da sessão: a troca de navegador não foi feita.",
   "native_browser_use_label_other": "O agente usa o navegador de outro computador",
   "native_browser_use_here": "Este computador",
   "native_browser_use_session": "Máquina da sessão",

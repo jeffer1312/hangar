@@ -302,9 +302,13 @@ impl Registry {
     fn settle(&self, session: &str) {
         let grace = GRACE.as_millis() as u64;
         let expired = self.lock().lost.get(session).is_some_and(|ms| now_ms().saturating_sub(*ms) >= grace);
-        if !expired || !self.local(session).open { return; }
+        if !expired { return; }
+        let local = self.local(session);
+        if !local.open { return; }
         let mut inner = self.lock();
         if inner.lost.remove(session).is_none() { return; }
+        // Usada aqui depois da queda: o agente já está no navegador daqui, nada a prender nem a avisar.
+        if !inner.remote(session, local) { return; }
         inner.seen.remove(session);
         bounded(&mut inner.pinned, session.to_owned(), true);
         inner.set_moved(session.to_owned(), Moved::Lost);
@@ -533,9 +537,13 @@ impl Registry {
     }
 
     fn detach(&self, host: u64) {
+        // As sessões em que o agente usava o navegador deste app; a sonda lê o disco, então antes da trava.
+        let had: Vec<String> = {
+            let inner = self.lock();
+            inner.focus.keys().filter(|s| inner.seen.contains_key(*s) && inner.chosen(s) == Some(host)).cloned().collect()
+        };
+        let had: Vec<(String, Local)> = had.into_iter().map(|s| { let local = self.local(&s); (s, local) }).collect();
         let mut inner = self.lock();
-        // As sessões em que este era o app do último uso: sem outro ligado, a queda conta o `GRACE`.
-        let had: Vec<String> = inner.focus.keys().filter(|s| inner.seen.contains_key(*s) && inner.chosen(s) == Some(host)).cloned().collect();
         // Soltar os `Pending` fecha cada espera com `Gone`.
         inner.hosts.remove(&host);
         inner.focus.retain(|_, hosts| {
@@ -543,8 +551,9 @@ impl Registry {
             !hosts.is_empty()
         });
         let now = now_ms();
-        for session in had {
-            if inner.chosen(&session).is_none() { bounded(&mut inner.lost, session, now); }
+        // Sem outro app ligado, a queda conta o `GRACE`; com o agente já no navegador daqui, ela não muda nada.
+        for (session, local) in had {
+            if inner.chosen(&session).is_none() && inner.remote(&session, local) { bounded(&mut inner.lost, session, now); }
         }
     }
 }

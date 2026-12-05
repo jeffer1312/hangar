@@ -5789,6 +5789,7 @@
   "native_browser_tabs_full_here": "There are already 8 tabs: the page opened in this tab.",
   "native_browser_downloads": "Downloads in this session",
   "native_browser_use_label": "The agent uses",
+  "native_browser_use_offline": "No connection to the session machine: the browser was not switched.",
   "native_browser_use_label_other": "The agent uses another computer's browser",
   "native_browser_use_here": "This computer",
   "native_browser_use_session": "Session machine",

@@ -443,3 +443,16 @@ async fn the_button_does_not_pin_the_session_here_without_an_app_here() {
     assert_eq!(request(&mut rx).await["verbo"], "url", "o verbo segue para o app de lá");
     call.abort();
 }
+
+#[tokio::test]
+async fn a_drop_after_the_session_was_used_here_pins_nothing_and_says_nothing() {
+    let registry = Arc::new(Registry::with_local(|_| Local { open: true, focus: Some(u64::MAX) }));
+    let (mut host, _rx) = registry.attach();
+    host.text(r#"{"type":"seen","session":"s"}"#);
+    drop(host);
+    assert!(registry.lock().lost.is_empty(), "o agente já usava o navegador daqui");
+    assert_eq!(registry.take_moved("s"), None);
+    let (mut back, _back_rx) = registry.attach();
+    back.text(r#"{"type":"seen","session":"s"}"#);
+    assert!(registry.last_seen("s").is_some(), "o clique no app de lá segue trazendo o navegador");
+}

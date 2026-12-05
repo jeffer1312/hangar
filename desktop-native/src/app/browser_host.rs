@@ -389,9 +389,11 @@ impl Hangar {
     pub(super) fn browser_use(&mut self, session_machine: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(server), Some(name), Some(key)) = (self.session_server().map(|s| servers::norm(&s)),
             self.selected.as_ref().map(|s| s.name.clone()), self.side_key()) else { return };
-        let Some(out) = self.browser_hosts.out(&server) else { return };
         let place = if session_machine { "session" } else { "here" };
-        let _ = out.try_send(Out::Text(json!({"type": "use", "session": name, "where": place}).to_string()));
+        let sent = self.browser_hosts.out(&server)
+            .is_some_and(|out| out.try_send(Out::Text(json!({"type": "use", "session": name, "where": place}).to_string())).is_ok());
+        // Sem canal com o servidor da sessão a troca não sai: a tela fica como está e diz por quê.
+        if !sent { return window.push_notification(Notification::error(tr("browser_use_offline")), cx); }
         let place = if session_machine { Place::Session } else { Place::Here };
         if let Some(pin) = self.browser_hosts.pins.get_mut(&key) { (pin.place, pin.auto) = (place, false); }
         if session_machine {
