@@ -58,6 +58,47 @@ fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>
     }).detach();
 }
 
+/// Ciclo do balanço da antena do robô e a abertura dele para cada lado.
+const ANTENNA_SWING: Duration = Duration::from_millis(1200);
+const ANTENNA_DEGREES: f32 = 15.;
+
+/// Ângulo da antena, em graus, no ponto `phase` (0 a 1) do ciclo: vai a um lado, volta e vai ao outro.
+fn antenna_angle(phase: f32) -> f32 { ANTENNA_DEGREES * (phase * std::f32::consts::TAU).sin() }
+
+/// O robô dos agentes com a antena balançando enquanto `moving`; parado, com movimento reduzido ou sem foco, ela fica
+/// em pé, como o ícone do kit.
+#[derive(IntoElement)]
+pub struct BotMark { key: ElementId, size: f32, color: Hsla, moving: bool }
+
+impl BotMark {
+    pub fn new(key: impl Into<ElementId>, size: f32, color: Hsla, moving: bool) -> Self { Self { key: key.into(), size, color, moving } }
+}
+
+struct BotMarkView { size: f32, color: Hsla, moving: bool }
+
+impl Render for BotMarkView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let swinging = self.moving && !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get();
+        let angle = if swinging { antenna_angle(pulse_phase(ANTENNA_SWING)) } else { 0. };
+        let size = self.size;
+        div().relative().size(px(size))
+            .child(svg().path(crate::BOT_BODY).absolute().top_0().left_0().size(px(size)).text_color(self.color))
+            .child(svg().path(crate::BOT_ANTENNA).absolute().top_0().left_0().w(px(size)).h(px(size * 16. / 24.))
+                .text_color(self.color).with_transformation(Transformation::rotate(radians(angle.to_radians()))))
+    }
+}
+
+impl RenderOnce for BotMark {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (size, color, moving) = (self.size, self.color, self.moving);
+        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |view: &BotMarkView| view.moving, cx); BotMarkView { size, color, moving } });
+        view.update(cx, |view, cx| {
+            if view.size != size || view.color != color || view.moving != moving { (view.size, view.color, view.moving) = (size, color, moving); cx.notify(); }
+        });
+        view.cached(StyleRefinement::default().size(px(size)))
+    }
+}
+
 /// A view da animação, guardada pela chave enquanto for desenhada em quadros seguidos. Sem o `use_keyed_state`, que
 /// avisaria a view de fora a cada batida: aqui só a view pequena é marcada para redesenhar.
 fn keyed_view<V: 'static>(key: ElementId, window: &mut Window, cx: &mut App, init: impl FnOnce(&mut Context<V>) -> V) -> Entity<V> {
@@ -1053,6 +1094,14 @@ mod tests {
     use super::*;
     // O glob pode trazer o `test` da gpui, que colide com o atributo padrão; o nome explícito vence o glob.
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_antenna_swings_to_each_side_and_comes_back_upright() {
+        assert_eq!(antenna_angle(0.), 0.);
+        assert!((antenna_angle(0.25) - 15.).abs() < 1e-3);
+        assert!(antenna_angle(0.5).abs() < 1e-3);
+        assert!((antenna_angle(0.75) + 15.).abs() < 1e-3);
+    }
 
     #[test]
     fn avatar_shows_the_agent_behind_the_engine_and_the_app_states() {
