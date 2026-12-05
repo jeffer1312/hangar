@@ -328,7 +328,8 @@ impl AppState {
             interactions, plugin,
             remote_browser: Arc::default(),
             // O navegador passa ao app desta máquina só com ele aberto: o `_srv.json` com o pid vivo.
-            browser_host: Arc::new(hangar_browser_host::Registry::with_local_app(move || matches!(hangar_nav_client::local_app(&nav_home), Ok(true)))),
+            browser_host: Arc::new(hangar_browser_host::Registry::with_local(move |session| hangar_browser_host::Local {
+                open: matches!(hangar_nav_client::local_app(&nav_home), Ok(true)), focus: hangar_nav_client::local_focus(&nav_home, session) })),
             transcription: Arc::default(),
             config_sync_context: None,
             omp_sync: Arc::default(),

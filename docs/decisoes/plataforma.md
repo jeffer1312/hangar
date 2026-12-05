@@ -362,9 +362,12 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
     "Trazer para cá". Presa aqui, o clique no app de lá não puxa o navegador de volta: só o botão. Quando o app volta, o
     navegador fica onde está, porque pular de volta cortaria o teste de novo. O estado vai ao app pela mensagem `pin`,
     só para quem anuncia `browser_pin` no `caps` do `focus`; o verbo `host` responde `ok: host session`. Cada troca
-    que o agente ainda não soube sai uma vez, na resposta do comando seguinte (MCP, linha `aviso:`) ou no stderr do
-    CLI (linha depois da resposta do `host`): a página e o login de antes ficaram no outro navegador. Uma troca desfeita
-    antes de o agente saber não avisa nada. Presa aqui com o app daqui fechado, o verbo recusa com
+    que o agente ainda não soube sai uma vez, na resposta do comando seguinte (MCP, linha `aviso:` ou `avisos` no
+    `browser_open`) ou no stderr do CLI (linha depois da resposta do `host`): a página e o login de antes ficaram no
+    outro navegador. Vale a troca mais nova, para nenhuma ficar sem aviso; o app de lá que volta dentro dos 20 s também
+    avisa, porque pode ser outro app. O `vault_fill` com troca não avisada recusa em vez de digitar no navegador novo.
+    O `pin` diz a cada app onde o agente está de verdade, pela mesma regra do MCP: `here` (este app), `other` (outro
+    app de lá) ou `session` (o app desta máquina, presa ou com uso mais recente aqui). Presa aqui com o app daqui fechado, o verbo recusa com
     `browser_host_pinned`. O estado vive só na memória do servidor, como o `seen`. O celular não ganha o botão: ele
     não empresta navegador, e a troca automática cobre a queda do computador.
   - App daqui caído (`_srv.json` presente com o pid sem processo) e outro app ligado com a sessão em

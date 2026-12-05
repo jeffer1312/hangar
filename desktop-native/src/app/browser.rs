@@ -3248,7 +3248,7 @@ impl Hangar {
     pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_is_remote() {
             // O agente usa o navegador deste app: a aba mostra o dele, não a tela da máquina da sessão.
-            let here = self.session_pin().is_some_and(|pin| !pin.session);
+            let here = self.session_pin().is_some_and(|pin| pin.place == super::browser_host::Place::Here);
             if here || self.remote_browser_for(cx).is_some() { self.show_browser_tab(window, cx); }
             return;
         }
@@ -3354,7 +3354,7 @@ impl Hangar {
             self.note_session_seen(cx);
         }
         // Presa ao navegador da máquina da sessão (a queda deste app ou o botão em outro): a aba mostra a tela de lá.
-        if self.session_pin().is_some_and(|pin| pin.session) && self.side_tab() == SideTab::Browser && self.remote_browser_shown().is_none() {
+        if self.session_pin().is_some_and(|pin| pin.place == super::browser_host::Place::Session) && self.side_tab() == SideTab::Browser && self.remote_browser_shown().is_none() {
             self.remote_browser_for(cx);
         }
         let (visible, covered) = self.browser_visible(window, cx);

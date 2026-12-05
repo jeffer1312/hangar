@@ -311,7 +311,7 @@ async fn the_app_refusal_keeps_its_cause() {
     }
 }
 
-fn with_app() -> Arc<Registry> { Arc::new(Registry::with_local_app(|| true)) }
+fn with_app() -> Arc<Registry> { Arc::new(Registry::with_local(|_| Local { open: true, focus: None })) }
 
 /// A queda que o app teve "há muito tempo", sem esperar o `GRACE` no relógio.
 fn lost_long_ago(registry: &Registry, session: &str) { registry.lock().lost.insert(session.into(), 0); }
@@ -352,6 +352,8 @@ async fn an_app_back_within_the_grace_keeps_the_browser() {
     assert!(registry.lock().lost.is_empty());
     assert!(registry.last_seen("s").is_some());
     assert!(registry.has_host("s"));
+    // O app que voltou pode ser outro, ou o mesmo sem a página: o agente fica sabendo.
+    assert_eq!(registry.take_moved("s"), Some(Moved::Rejoined));
 }
 
 #[tokio::test]
@@ -359,7 +361,10 @@ async fn the_button_pins_the_session_here_and_only_the_button_takes_it_back() {
     let registry = with_app();
     let (mut host, mut rx) = registry.attach();
     host.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
-    assert_eq!(request(&mut rx).await, json!({"type": "pin", "session": "s", "where": "here", "auto": false, "local_app": true}));
+    // Sem uso lá, o agente usa o app aberto aqui.
+    assert_eq!(request(&mut rx).await, json!({"type": "pin", "session": "s", "where": "session", "auto": false, "local_app": true}));
+    host.text(r#"{"type":"seen","session":"s"}"#);
+    assert_eq!(request(&mut rx).await["where"], "here");
 
     host.text(r#"{"type":"use","session":"s","where":"session"}"#);
     assert_eq!(request(&mut rx).await, json!({"type": "pin", "session": "s", "where": "session", "auto": false, "local_app": true}));
@@ -379,11 +384,33 @@ async fn the_button_pins_the_session_here_and_only_the_button_takes_it_back() {
 }
 
 #[tokio::test]
-async fn a_switch_undone_before_the_agent_heard_of_it_says_nothing() {
+async fn the_newest_switch_is_the_one_the_agent_hears_of() {
     let registry = with_app();
     let (mut host, _rx) = registry.attach();
-    host.text(r#"{"type":"use","session":"s","where":"session"}"#);
-    host.text(r#"{"type":"use","session":"s","where":"here"}"#);
+    host.text(r#"{"type":"seen","session":"s"}"#);
+    drop(host);
+    lost_long_ago(&registry, "s");
+    assert!(!registry.has_host("s"));
+    // Outro app traz o navegador antes do comando seguinte: o aviso da queda não some sem o da troca.
+    let (mut other, _other_rx) = registry.attach();
+    other.text(r#"{"type":"use","session":"s","where":"here"}"#);
+    assert_eq!(registry.take_moved("s"), Some(Moved::Taken));
+}
+
+#[tokio::test]
+async fn the_button_tells_each_app_where_the_agent_really_is() {
+    let registry = with_app();
+    let (mut a, mut a_rx) = registry.attach();
+    let (mut b, mut b_rx) = registry.attach();
+    a.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
+    b.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
+    let _ = (request(&mut a_rx).await, request(&mut b_rx).await);
+    b.text(r#"{"type":"use","session":"s","where":"here"}"#);
+    assert_eq!(request(&mut b_rx).await["where"], "here");
+    assert_eq!(request(&mut a_rx).await["where"], "other");
+    // O agente já usava o app aqui: a troca para B avisa; a volta do clique em B, não.
+    assert_eq!(registry.take_moved("s"), Some(Moved::Taken));
+    b.text(r#"{"type":"use","session":"s","where":"here"}"#);
     assert_eq!(registry.take_moved("s"), None);
 }
 

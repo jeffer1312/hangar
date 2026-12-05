@@ -70,11 +70,19 @@ fn lock(conn: &Mutex<Conn>) -> std::sync::MutexGuard<'_, Conn> { conn.lock().unw
 /// sem `browser_pin`, não manda o estado da troca de navegador.
 fn focus_text(session: &str) -> String { json!({"type": "focus", "session": session, "caps": ["fill_secret", "browser_pin"]}).to_string() }
 
+/// Onde o agente navega, visto deste app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    Here,
+    /// O app de outra máquina, que não esta nem a da sessão.
+    Other,
+    Session,
+}
+
 /// Em qual navegador o agente da sessão trabalha, como o servidor dela disse (`pin`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Pin {
-    /// O da máquina da sessão; senão, o deste app.
-    pub(super) session: bool,
+    pub(super) place: Place,
     /// Foi a queda deste app, não a pessoa.
     pub(super) auto: bool,
     /// A máquina da sessão tem app aberto para assumir o navegador.
@@ -84,10 +92,12 @@ pub(super) struct Pin {
 pub(crate) fn browser_use_labels() -> [String; 2] { [tr("browser_use_here"), tr("browser_use_session")] }
 
 /// A linha "O agente usa" com o seletor já montado: a aba Navegador e a novidade desenham a mesma.
-pub(crate) fn browser_use_row(picker: AnyElement) -> Stateful<Div> {
+pub(crate) fn browser_use_row(picker: AnyElement) -> Stateful<Div> { browser_use_row_with(tr("browser_use_label"), picker) }
+
+fn browser_use_row_with(label: String, picker: AnyElement) -> Stateful<Div> {
     div().id("browser-use").flex_shrink_0().relative().flex().items_center().gap_2().px_3().py(px(6.))
         .border_b_1().border_color(theme::border())
-        .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme::muted()).child(tr("browser_use_label")))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme::muted()).child(label))
         .child(picker)
 }
 
@@ -103,8 +113,8 @@ pub(crate) fn browser_use_moved(take: Button) -> Stateful<Div> {
 
 pub(super) fn pin_of(request: &Value) -> Option<(String, Pin)> {
     let session = request["session"].as_str().filter(|s| !s.is_empty())?;
-    let session_machine = match request["where"].as_str()? { "session" => true, "here" => false, _ => return None };
-    Some((session.to_owned(), Pin { session: session_machine, auto: request["auto"].as_bool().unwrap_or(false),
+    let place = match request["where"].as_str()? { "session" => Place::Session, "here" => Place::Here, "other" => Place::Other, _ => return None };
+    Some((session.to_owned(), Pin { place, auto: request["auto"].as_bool().unwrap_or(false),
         local_app: request["local_app"].as_bool().unwrap_or(false) }))
 }
 
@@ -382,7 +392,8 @@ impl Hangar {
         let Some(out) = self.browser_hosts.out(&server) else { return };
         let place = if session_machine { "session" } else { "here" };
         let _ = out.try_send(Out::Text(json!({"type": "use", "session": name, "where": place}).to_string()));
-        if let Some(pin) = self.browser_hosts.pins.get_mut(&key) { (pin.session, pin.auto) = (session_machine, false); }
+        let place = if session_machine { Place::Session } else { Place::Here };
+        if let Some(pin) = self.browser_hosts.pins.get_mut(&key) { (pin.place, pin.auto) = (place, false); }
         if session_machine {
             self.remote_browser_for(cx);
         } else if let Some(remote) = self.side.remote_browsers.remove(&key) {
@@ -395,11 +406,15 @@ impl Hangar {
     /// cujo servidor conhece a troca.
     pub(super) fn render_browser_use(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(pin) = self.session_pin() else { return Vec::new() };
+        let session = pin.place == Place::Session;
+        // Outro app de lá com o navegador: nenhuma das duas opções é a verdade deste app.
+        let selected = match pin.place { Place::Here => 0, Place::Session => 1, Place::Other => usize::MAX };
         let picker = super::settings::segments_where("browser-use", &browser_use_labels(),
-            &[tr("browser_use_here_hint"), tr("browser_use_session_hint")], pin.session as usize, &[true, pin.local_app || pin.session], false,
+            &[tr("browser_use_here_hint"), tr("browser_use_session_hint")], selected, &[true, pin.local_app || session], false,
             tr("browser_use_session_off"), |this: &mut Hangar, n, window, cx| this.browser_use(n == 1, window, cx), cx);
-        let mut out = vec![popup::anchor(browser_use_row(picker), crate::tour::anchors::BROWSER_USE).into_any_element()];
-        if pin.session && pin.auto {
+        let label = tr(if pin.place == Place::Other { "browser_use_label_other" } else { "browser_use_label" });
+        let mut out = vec![popup::anchor(browser_use_row_with(label, picker), crate::tour::anchors::BROWSER_USE).into_any_element()];
+        if session && pin.auto {
             out.push(browser_use_moved(browser_use_take().on_click(cx.listener(|this, _, window, cx| this.browser_use(false, window, cx))))
                 .into_any_element());
         }

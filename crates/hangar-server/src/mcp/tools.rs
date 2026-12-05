@@ -1725,6 +1725,8 @@ impl Tools {
     /// comparar com a entrada. A página que conta é a do app que a pessoa usa, o mesmo que recebe o valor.
     async fn fill_host(&self, home: &Path, name: &str) -> Result<(String, bool), String> {
         let remote = self.remote_browser(name, home)?;
+        // A ref veio do navegador de antes da troca: digitar no novo seria às cegas.
+        if let Some(notice) = self.moved_notice(name) { return Err(format!("erro_cofre_sem_navegador: {notice}")); }
         let url = if remote {
             let text = self.host_verb(name, "url", &[], None, nav::VERB_TIMEOUT).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", unavailable(e)))?;
             nav::ok_value(&text).ok_or_else(|| format!("erro_cofre_sem_navegador: {text}"))?
