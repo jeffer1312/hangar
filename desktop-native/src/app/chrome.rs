@@ -24,6 +24,9 @@ thread_local! {
 pub fn set_window_active(active: bool) { WINDOW_ACTIVE.set(active); }
 pub fn window_active() -> bool { WINDOW_ACTIVE.get() }
 pub fn set_software_gpu(software: bool) { SOFTWARE_GPU.set(software); }
+
+/// Animação pode andar: sem movimento reduzido, com a janela em foco e com desenho por GPU.
+pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() }
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);
 
@@ -48,7 +51,7 @@ fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>
             let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
             cx.background_executor().timer(PULSE_TICK - into).await;
             let Ok(moving) = view.update(cx, |view, cx| {
-                let moving = !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() && awake(view);
+                let moving = motion_allowed(cx) && awake(view);
                 if moving { cx.notify() }
                 moving
             }) else { break };

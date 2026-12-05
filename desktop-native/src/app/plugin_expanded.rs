@@ -87,14 +87,21 @@ impl Hangar {
         true
     }
 
-    /// O cartão, os painéis e a aba à vista, quando a tela grande pertence à sessão aberta e o cartão ainda tem painel
-    /// publicado. Aba que saiu da publicação cai na primeira.
-    fn plugin_expanded_parts(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, Vec<std::borrow::Cow<'_, Value>>, String)> {
+    /// O cartão da tela grande e os painéis dele ainda publicados, quando ela pertence à sessão aberta.
+    fn plugin_expanded_published(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, impl Iterator<Item = &Value>)> {
         let open = self.plugin_expanded.as_ref()?;
         if self.selected_key().as_ref() != Some(&open.key) || !(self.settings.is_none() || self.settings_live()) { return None; }
         let card = self.plugin_context_cards.iter().find(|card| card.plugin == open.plugin)?;
-        let panes: Vec<std::borrow::Cow<'_, Value>> = card.expand_panes.iter()
-            .filter_map(|id| self.plugin_panes.iter().find(|pane| pane["id"].as_str() == Some(id.as_str())))
+        Some((card, card.expand_panes.iter()
+            .filter_map(|id| self.plugin_panes.iter().find(|pane| pane["id"].as_str() == Some(id.as_str())))))
+    }
+
+    /// O cartão, os painéis e a aba à vista, quando o cartão ainda tem painel publicado. Aba que saiu da publicação cai
+    /// na primeira.
+    fn plugin_expanded_parts(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, Vec<std::borrow::Cow<'_, Value>>, String)> {
+        let open = self.plugin_expanded.as_ref()?;
+        let (card, published) = self.plugin_expanded_published()?;
+        let panes: Vec<std::borrow::Cow<'_, Value>> = published
             .map(|pane| crate::plugin_ui::with_kept_tree(pane, &self.plugin_pane_trees))
             .collect();
         let first = panes.first()?["id"].as_str()?.to_owned();
@@ -102,7 +109,8 @@ impl Hangar {
         Some((card, panes, tab))
     }
 
-    pub(super) fn plugin_expanded_shown(&self) -> bool { self.plugin_expanded_parts().is_some() }
+    /// Sem montar os painéis: é perguntado a cada desenho da raiz.
+    pub(super) fn plugin_expanded_shown(&self) -> bool { self.plugin_expanded_published().is_some_and(|(_, mut panes)| panes.next().is_some()) }
 
     /// A área principal coberta por uma tela expandida (arquivos ou cartão): sem a lista e sem o painel direito.
     pub(super) fn main_expanded(&self) -> bool { self.files_expanded() || self.plugin_expanded_shown() }

@@ -808,9 +808,7 @@ fn tabs(panes: &[Value], active: &str, view: &View) -> AnyElement {
         .children(panes.iter().map(|p| {
             let id = p["id"].as_str().unwrap_or("").to_owned();
             let meta = panel::tab_meta(&p["tree"]);
-            let title = meta.as_ref().and_then(|m| m.label.clone())
-                .or_else(|| p["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
-                .unwrap_or_else(|| id.clone());
+            let title = pane_label(p, meta.as_ref());
             let badge = meta.and_then(|m| m.badge).map(|b| panel::render_tab_badge(&b));
             let on = id == active;
             let tab = div().id(SharedString::from(format!("plg-tab-{id}"))).flex_shrink_0().max_w(px(TAB_MAX_CELLS * CELL_W))
@@ -841,7 +839,7 @@ pub fn panes(panes: &[Value], active: Option<&str>, view: &View, max_h: f32) -> 
     let parsed_panel = panel::parse(&pane["tree"]);
     let header = if panes.len() > 1 { tabs(panes, &id, view) } else {
         div().h(px(44.)).flex_shrink_0().px_3().border_b_1().border_color(theme::border()).flex().items_center().justify_between().gap_2()
-            .child(pane_heading(pane, parsed_panel.as_ref(), &id))
+            .child(pane_heading(pane, parsed_panel.as_ref()))
             .children(minimize_control(&id, view)).into_any_element()
     };
     let body = pane_body(pane, parsed_panel.as_ref(), &id, view);
@@ -857,12 +855,10 @@ pub fn panes(panes: &[Value], active: Option<&str>, view: &View, max_h: f32) -> 
 }
 
 /// Título e selo de um painel: os do contrato `hangar:panel:v1` ou da aba, senão o `title` publicado, senão o id.
-fn pane_heading(pane: &Value, parsed: Option<&panel::PanelSpec>, id: &str) -> AnyElement {
+fn pane_heading(pane: &Value, parsed: Option<&panel::PanelSpec>) -> AnyElement {
     let fallback_meta = parsed.is_none().then(|| panel::tab_meta(&pane["tree"])).flatten();
     let meta = parsed.map(|spec| &spec.tab).or(fallback_meta.as_ref());
-    let title = meta.and_then(|m| m.label.clone())
-        .or_else(|| pane["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
-        .unwrap_or_else(|| id.to_owned());
+    let title = pane_label(pane, meta);
     let badge = meta.and_then(|m| m.badge.as_ref()).map(panel::render_tab_badge);
     div().min_w_0().flex().flex_row().items_center().gap(px(6.))
         .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
@@ -884,7 +880,11 @@ fn pane_body(pane: &Value, parsed: Option<&panel::PanelSpec>, id: &str, view: &V
 pub fn pane_title(pane: &Value) -> String {
     let parsed = panel::parse(&pane["tree"]);
     let fallback = parsed.is_none().then(|| panel::tab_meta(&pane["tree"])).flatten();
-    parsed.as_ref().map(|spec| &spec.tab).or(fallback.as_ref()).and_then(|m| m.label.clone())
+    pane_label(pane, parsed.as_ref().map(|spec| &spec.tab).or(fallback.as_ref()))
+}
+
+fn pane_label(pane: &Value, meta: Option<&panel::TabMeta>) -> String {
+    meta.and_then(|m| m.label.clone())
         .or_else(|| pane["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned))
         .unwrap_or_else(|| pane["id"].as_str().unwrap_or("").to_owned())
 }

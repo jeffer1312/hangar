@@ -2067,6 +2067,7 @@ impl Hangar {
         self.plugin_external_tab = None;
         self.plugin_tabs_seen = None;
         self.plugin_hovered.clear();
+        self.plugin_open_steps.clear();
         self.plugin_fields.clear();
         self.close_recent();
         self.command_panel = false;
@@ -3378,6 +3379,7 @@ impl Hangar {
         self.plugin_external_tab = None;
         self.plugin_tabs_seen = None;
         self.plugin_hovered.clear();
+        self.plugin_open_steps.clear();
         self.plugin_fields.clear();
         self.controls.on_select();
         self.reset_details();
@@ -3845,6 +3847,7 @@ impl Hangar {
                 self.plugin_local_tab = None;
                 self.plugin_tabs_seen = None;
                 self.plugin_hovered.clear();
+                self.plugin_open_steps.clear();
                 self.plugin_fields.clear();
                 if let Some(task) = self.history_task.take() { task.abort(); }
                 let had_rows = !self.chat.events.is_empty() || !self.row_ids.is_empty();
@@ -10020,7 +10023,7 @@ impl Hangar {
         crate::plugin_ui::keep_hovered(&mut self.plugin_hovered, &places);
     }
 
-    /// Hover dos mods: o app guarda os trechos com o ponteiro e redesenha só a área de baixo quando muda.
+    /// Trilha de etapas aberta ou fechada pela pessoa, por painel; troca de sessão a fecha.
     fn plugin_toggle_steps(&self, cx: &mut Context<Self>) -> crate::plugin_ui::Hover {
         let view = cx.entity().downgrade();
         std::rc::Rc::new(move |id: &str, open: bool, _: &mut Window, cx: &mut App| {
@@ -10034,6 +10037,7 @@ impl Hangar {
         })
     }
 
+    /// Hover dos mods: o app guarda os trechos com o ponteiro e redesenha só a área de baixo quando muda.
     fn plugin_hover(&self, cx: &mut Context<Self>) -> crate::plugin_ui::Hover {
         let view = cx.entity().downgrade();
         std::rc::Rc::new(move |id: &str, on: bool, _: &mut Window, cx: &mut App| {
@@ -10149,7 +10153,7 @@ impl Hangar {
             body_scrolls: self.selected_key().as_ref().and_then(|key| self.plugin_body_scrolls.get(key)),
             hover: Some(self.plugin_hover(cx)), hovered: &self.plugin_hovered, fields: &self.plugin_fields, submit,
             replaced_strips: crate::plugin_ui::replaced_strips(&self.plugin_context_cards),
-            still: cx.reduce_motion() || !chrome::window_active(), open_steps: &self.plugin_open_steps,
+            still: !chrome::motion_allowed(cx), open_steps: &self.plugin_open_steps,
             toggle_steps: Some(self.plugin_toggle_steps(cx)) }
     }
 
