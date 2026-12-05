@@ -1399,9 +1399,22 @@ impl RuntimeRegistry {
         let (state, _) = super::super::codex_terminal::queue_files(&queue, key);
         let name = name.to_owned();
         let rows = tokio::task::spawn_blocking(move || {
-            match super::super::queue::load_state(&state) {
-                Ok(Some(loaded)) => Ok(Value::Array(loaded.rows)),
-                Ok(None) => {
+            match super::super::queue::load_state_sqlite(&state) {
+                Ok(Some(loaded)) => return Ok(Value::Array(loaded.rows)),
+                Err(_) => return Err(error("session_transfer_queue_pending")),
+                Ok(None) => {}
+            }
+            // Ausência confirmada no SQLite: tenta o JSON legado (completo ou parcial com `rows`) e só então a projeção.
+            match super::super::queue::read_replaced(&state) {
+                Ok(raw) => {
+                    let parsed: Value = serde_json::from_slice(&raw)
+                        .map_err(|_| error("session_transfer_queue_pending"))?;
+                    parsed
+                        .get("rows")
+                        .cloned()
+                        .ok_or_else(|| error("session_transfer_queue_pending"))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     let path = queue.join(format!("{name}.jsonl"));
                     match std::fs::read_to_string(path) {
                         Ok(raw) => Ok(Value::Array(
@@ -1414,17 +1427,7 @@ impl RuntimeRegistry {
                         Err(_) => Err(error("session_transfer_queue_pending")),
                     }
                 }
-                Err(_) => {
-                    // Fallback para JSON legado parcial contendo apenas `rows` (sem todos os campos de `State`).
-                    let raw = super::super::queue::read_replaced(&state)
-                        .map_err(|_| error("session_transfer_queue_pending"))?;
-                    let parsed: Value = serde_json::from_slice(&raw)
-                        .map_err(|_| error("session_transfer_queue_pending"))?;
-                    parsed
-                        .get("rows")
-                        .cloned()
-                        .ok_or_else(|| error("session_transfer_queue_pending"))
-                }
+                Err(_) => Err(error("session_transfer_queue_pending")),
             }
         })
         .await

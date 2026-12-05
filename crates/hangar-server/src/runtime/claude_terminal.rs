@@ -39,8 +39,9 @@ pub(super) fn session_key(output: &str) -> Option<String> {
 }
 
 /// A chave que o Python deu a esta vida do pane (o `_binding` gravado na fila), para a fila dela não
-/// ficar órfã na primeira adoção pelo Rust.
-fn legacy_key(queue_dir: &Path, name: &str, pane: &str, created: u64) -> Option<String> {
+/// ficar órfã na primeira adoção pelo Rust. Propaga erro de banco/E/S para nunca fabricar chave nova
+/// enquanto a busca estiver indisponível.
+fn legacy_key(queue_dir: &Path, name: &str, pane: &str, created: u64) -> std::io::Result<Option<String>> {
     let matches_binding = |runtime_state: &Value| {
         let binding = &runtime_state["_binding"];
         let terminal = &binding["meta"]["terminal"];
@@ -49,17 +50,26 @@ fn legacy_key(queue_dir: &Path, name: &str, pane: &str, created: u64) -> Option<
             .flatten()
     };
     let runtime_dir = queue_dir.join("runtime");
-    if let Ok(states) = super::queue::list_runtime_states(&runtime_dir)
-        && let Some(key) = states.into_iter().find_map(|(_, state)| matches_binding(&state.runtime_state))
-    {
-        return Some(key);
+    let states = super::queue::list_runtime_states(&runtime_dir)?;
+    if let Some(key) = states.into_iter().find_map(|(_, state)| matches_binding(&state.runtime_state)) {
+        return Ok(Some(key));
     }
-    std::fs::read_dir(&runtime_dir).ok()?.flatten().find_map(|entry| {
+    let entries = match std::fs::read_dir(&runtime_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
         let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") { return None; }
-        let state: Value = serde_json::from_slice(&super::queue::read_replaced(&path).ok()?).ok()?;
-        matches_binding(&state["runtime_state"])
-    })
+        if path.extension().is_none_or(|ext| ext != "json") { continue; }
+        let Ok(raw) = super::queue::read_replaced(&path) else { continue };
+        let Ok(state) = serde_json::from_slice::<Value>(&raw) else { continue };
+        if let Some(key) = matches_binding(&state["runtime_state"]) {
+            return Ok(Some(key));
+        }
+    }
+    Ok(None)
 }
 
 /// Geração gravada na fila da chave; sem fila, a primeira.
@@ -262,10 +272,27 @@ impl Watcher {
             let target = pane.target().unwrap_or_else(|| format!("={name}:"));
             let (queue, owned, created) = (self.cfg.queue_dir.clone(), name.clone(), pane.session_created.unwrap_or(0));
             let durable = match session_key(&shown) {
-                Some(key) => { let path = super::codex_terminal::queue_files(&queue, &key).0; tokio::task::spawn_blocking(move || super::queue::state_exists(&path)).await.unwrap_or(false) }
-                None => tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &target, created).is_some()).await.unwrap_or(false),
+                Some(key) => {
+                    let path = super::codex_terminal::queue_files(&queue, &key).0;
+                    tokio::task::spawn_blocking(move || super::queue::try_state_exists(&path))
+                        .await
+                        .map_err(|_| std::io::Error::other("worker de leitura da fila caiu"))
+                        .and_then(|res| res)
+                }
+                None => tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &target, created).map(|k| k.is_some()))
+                    .await
+                    .map_err(|_| std::io::Error::other("worker de leitura da fila caiu"))
+                    .and_then(|res| res),
             };
-            if !durable { continue; }
+            match durable {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(error) => {
+                    tracing::warn!(session = %name, kind = ?error.kind(), "fila do Claude com terminal ilegível na subida");
+                    registry.report("runtime.registration_failed", &name, "queue_io", "a fila do Claude com terminal estava ilegível na subida do Rust");
+                    continue;
+                }
+            }
             if let Some(Err(error)) = self.adopt_claude(registry, &name).await {
                 tracing::warn!(session = %name, code = %error.code, "Claude com terminal não adotado na subida");
                 registry.report("runtime.registration_failed", &name, &error.code, "o Claude com terminal não foi adotado na subida do Rust");
@@ -279,7 +306,10 @@ impl Watcher {
         let shown = self.mux_text(&["show-environment", "-t", &session_target(name), "CP_SESSION_KEY"]).await.unwrap_or_default();
         if let Some(key) = session_key(&shown) { return Ok(key); }
         let (queue, owned, pane_id) = (self.cfg.queue_dir.clone(), name.to_owned(), target_pane.to_owned());
-        let legacy = tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &pane_id, created)).await.ok().flatten();
+        let legacy = tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &pane_id, created))
+            .await
+            .map_err(|_| refused("queue_job", "a fila da sessão não respondeu"))?
+            .map_err(|error| refused("queue_io", &format!("fila da sessão inacessível: {:?}", error.kind())))?;
         let key = legacy.unwrap_or_else(|| crate::mods::state::random_hex(16));
         if self.mux_text(&["set-environment", "-t", &session_target(name), "CP_SESSION_KEY", &key]).await.is_none() {
             return Err(refused("claude_terminal_key", "a chave da sessão não foi gravada no terminal"));
@@ -424,7 +454,7 @@ mod tests {
             "meta": {"terminal": {"pane": "%3", "created": created}}}}});
         std::fs::write(dir.path().join("runtime/terminal_old.json"), state("terminal_old", 10).to_string()).unwrap();
         std::fs::write(dir.path().join("runtime/terminal_now.json"), state("terminal_now", 20).to_string()).unwrap();
-        assert_eq!(legacy_key(dir.path(), "s1", "%3", 20).as_deref(), Some("terminal_now"));
-        assert_eq!(legacy_key(dir.path(), "s1", "%4", 20), None, "outro pane é outra vida");
+        assert_eq!(legacy_key(dir.path(), "s1", "%3", 20).unwrap().as_deref(), Some("terminal_now"));
+        assert_eq!(legacy_key(dir.path(), "s1", "%4", 20).unwrap(), None, "outro pane é outra vida");
     }
 }

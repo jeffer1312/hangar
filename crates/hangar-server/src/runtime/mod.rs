@@ -27,7 +27,8 @@ pub mod queue {
     pub use hangar_runtime_queue::{
         Action, CODEX_LIFE, CommitLatencyBuckets, Lease, Operation, QueueActor, State, Status,
         Store, WalDiagnostics, WalStats, acquire_lease, acquire_lease_within, discard,
-        has_pending_rows, list_runtime_states, load_state, oldest_waiting, refusal, state_exists,
+        has_pending_rows, list_runtime_states, load_state, load_state_sqlite, oldest_waiting,
+        refusal, state_exists,
         state_generation, state_revision, try_state_exists, waiting_ids, waiting_in, wal_db_path,
         wal_diagnostics, wal_stats,
     };

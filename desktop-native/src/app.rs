@@ -10202,14 +10202,16 @@ impl Hangar {
         });
         let stop_note = selected_key.as_ref().and_then(|key| self.stop_feedback.get(key)).cloned();
         // O que saiu do campo e o backend ainda não respondeu (ou respondeu antes do primeiro SSE) fica à vista até virar mensagem da conversa.
-        let outgoing: Vec<SharedString> = selected_key.as_ref().map(|key| {
+        let outgoing: Vec<(SharedString, bool)> = selected_key.as_ref().map(|key| {
             let panel = self.chat.queue_panel();
             let in_panel = panel.entries.iter().any(|entry| self.delivery.awaiting_echo_matches_entry(key, &entry.text));
-            let bridged = (!in_panel).then(|| self.delivery.awaiting_echo(key)).flatten();
+            let bridged = (!in_panel).then(|| self.delivery.awaiting_echo(key)).flatten()
+                .map(|text| (text, false));
+            let in_flight = self.delivery.outgoing(key).into_iter().map(|text| (text, true));
             // O envio que a cópia em viagem já mostra não ganha a bolha apagada: ela empurraria a conversa por um quadro.
-            bridged.into_iter().chain(self.delivery.outgoing(key))
-                .filter(|text| !self.send_carries(text))
-                .map(|text| SharedString::from(text.to_owned())).collect()
+            bridged.into_iter().chain(in_flight)
+                .filter(|(text, _)| !self.send_carries(text))
+                .map(|(text, is_sending)| (SharedString::from(text.to_owned()), is_sending)).collect()
         }).unwrap_or_default();
         let prethread_open = self.prethread_key().is_some();
         // Passando do teto, o que não encolhe sai por cima: o compositor, embaixo, fica sempre à vista.
@@ -10283,9 +10285,9 @@ impl Hangar {
             }
         });
         let notes = div().id("bottom-notes").w_full().min_h_0().flex_shrink(1.).flex().flex_col().overflow_y_scroll()
-            .children(outgoing.into_iter().map(|text| in_column(div().w_full().flex().flex_col().items_end().gap_1().py_1()
+            .children(outgoing.into_iter().map(|(text, is_sending)| in_column(div().w_full().flex().flex_col().items_end().gap_1().py_1()
                 .child(user_bubble(conversation_text(div().whitespace_normal().line_clamp(6).text_ellipsis(), true).child(text)).opacity(0.6))
-                .child(div().text_xs().text_color(theme::muted()).child(tr("sending"))))))
+                .when(is_sending, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("sending")))))))
             .when_some(handoff_band, |el, band| el.child(in_column(band)))
             .when_some(plan_bar, |el, bar| el.child(in_column(bar)))
             .when_some(action_note, |el, note| el.child(note))

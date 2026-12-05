@@ -1271,7 +1271,7 @@ async fn delete_r1_3_headless_claude_whose_agent_outlives_the_cano_is_500() {
     assert!(agent.is_some(),"o agente seguiu vivo depois do cano");
     assert_eq!((status,body["detail"]["code"].as_str()),(500,Some("session_kill_unconfirmed")),"{body}");
     assert!(fx.sidecar_path("s1").exists(),"sidecar conservado");
-    assert!(hangar_server::runtime::queue::state_exists(&fx.queue.join(format!("runtime/{key}.json"))),"fila conservada");
+    assert!(hangar_server::runtime::queue::try_state_exists(&fx.queue.join(format!("runtime/{key}.json"))).unwrap(),"fila conservada");
 }
 
 /// R1-01 (decisões 1 e 3): o convidado com conta fecha o Claude sem terminal aberto aqui pelo fechamento

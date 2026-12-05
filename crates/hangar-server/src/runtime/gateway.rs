@@ -409,8 +409,10 @@ pub(super) fn sidecar_service(provider:&str,dir:&std::path::Path,name:&str,key:&
 }
 /// `runtime_state.view` do estado da fila, lido como o `session.patch_meta` do Python lia.
 fn saved_view(state_path:&std::path::Path) -> Result<Value,RuntimeError> {
-    if let Ok(Some(state)) = super::queue::load_state(state_path) {
-        return Ok(match &state.runtime_state["view"] { Value::Null=>json!({}), view=>view.clone() });
+    match super::queue::load_state_sqlite(state_path) {
+        Ok(Some(state)) => return Ok(match &state.runtime_state["view"] { Value::Null=>json!({}), view=>view.clone() }),
+        Err(_) => return Err(failure("queue_state_read")),
+        Ok(None) => {}
     }
     let state:Value = super::queue::read_replaced(state_path).ok().and_then(|raw|serde_json::from_slice(&raw).ok()).ok_or_else(||failure("queue_state_read"))?;
     Ok(match &state["runtime_state"]["view"] { Value::Null=>json!({}), view=>view.clone() })

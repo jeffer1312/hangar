@@ -177,14 +177,31 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
         if !armed {
             armed = watch.watchers.subscribe(&watch.path, &watch.wake);
         }
+        let before_poll = clock.elapsed();
+        // Drena ecos já presentes no canal antes de reler a projeção: evita carimbar um `user_msg`
+        // antigo com o instante posterior a uma releitura demorada.
+        let mut codex_trigger = match queue_confirm::drain_tail(&mut tail, generation, &mut gate, before_poll) {
+            DrainResult::Closed => return,
+            DrainResult::Ok { ready, codex_trigger } => {
+                if !ready.is_empty() {
+                    let Some(h) = hub.upgrade() else { return };
+                    if !queue_confirm::publish_all(&h, generation, &ready) {
+                        return;
+                    }
+                }
+                codex_trigger && codex_headless
+            }
+        };
         let (mut current, file, jsonl) = (follow.take().expect("devolvido a cada rodada"), watch.path.clone(), binding.jsonl.clone());
-        let polled = match tokio::task::spawn_blocking(move || {
+        let poll_job = tokio::task::spawn_blocking(move || {
             let unreadable = current.find_start(&jsonl);
             let polled = current.poll(&file);
             (current, unreadable, polled)
-        })
-        .await
-        {
+        });
+        let Some(poll_result) = queue_confirm::run_while_flushing(poll_job, &hub, generation, &mut gate, &clock).await else {
+            return;
+        };
+        let polled = match poll_result {
             Ok((current, unreadable, polled)) => {
                 follow = Some(current);
                 if let Some(e) = unreadable
@@ -204,7 +221,7 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
             }
         };
         let now = clock.elapsed();
-        let codex_trigger = match queue_confirm::drain_tail(&mut tail, generation, &mut gate, now) {
+        codex_trigger |= match queue_confirm::drain_tail(&mut tail, generation, &mut gate, now) {
             DrainResult::Closed => return,
             DrainResult::Ok { ready, codex_trigger } => {
                 if !ready.is_empty() {
@@ -259,14 +276,20 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
             }
         }
         if codex_trigger {
-            confirm_codex(runtime.as_deref(), &name).await;
+            if queue_confirm::run_while_flushing(confirm_codex(runtime.as_deref(), &name), &hub, generation, &mut gate, &clock).await.is_none() {
+                return;
+            }
             continue;
         }
         let target = FeedTarget { hub: &hub, generation, codex_headless };
         match queue_confirm::wait_next_round(target, &watch.wake, &mut tail, &mut gate, &clock, HEARTBEAT).await {
             WaitOutcome::Closed => return,
             WaitOutcome::Poll => {}
-            WaitOutcome::ConfirmCodex => confirm_codex(runtime.as_deref(), &name).await,
+            WaitOutcome::ConfirmCodex => {
+                if queue_confirm::run_while_flushing(confirm_codex(runtime.as_deref(), &name), &hub, generation, &mut gate, &clock).await.is_none() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -694,5 +717,19 @@ mod tests {
         assert_eq!(gate.retain_present(&present), vec![conf_a]);
         // Atraso no canal libera o restante sem prender bolha.
         assert_eq!(gate.flush_all(), vec![conf_b]);
+    }
+
+    #[test]
+    fn confirm_gate_prefers_exact_match_over_older_prefix_match() {
+        let mut gate = ConfirmGate::default();
+        gate.note_published(&queued_frame("message", "short", "revisar módulo"), Duration::from_millis(10));
+        gate.note_published(&queued_frame("message", "long", "revisar módulo de testes"), Duration::from_millis(20));
+        let conf_short = queued_frame("queue_confirmed", "short", "revisar módulo");
+        let conf_long = queued_frame("queue_confirmed", "long", "revisar módulo de testes");
+        assert!(gate.on_confirmed(conf_short.clone(), Duration::from_millis(30), true).is_none());
+        assert!(gate.on_confirmed(conf_long.clone(), Duration::from_millis(40), true).is_none());
+
+        assert_eq!(gate.on_user_msg("revisar módulo de testes".into(), Duration::from_millis(50)), vec![conf_long]);
+        assert_eq!(gate.on_user_msg("revisar módulo".into(), Duration::from_millis(60)), vec![conf_short]);
     }
 }

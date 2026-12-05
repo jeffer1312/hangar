@@ -727,8 +727,8 @@ fn wal_diagnostics_reports_sizes_sessions_and_commit_latency_buckets() {
     let diag = wal_diagnostics(&runtime);
     assert!(diag.active_writer);
     assert!(diag.db_bytes > 0);
-    assert_eq!(diag.sessions, 1);
-    assert_eq!(diag.legacy_json_count, 1);
+    assert_eq!(diag.sessions, Some(1));
+    assert_eq!(diag.legacy_json_count, Some(1));
     let stats = diag.stats.expect("writer ativo devolve métricas");
     assert!(stats.transactions >= 2);
     assert!(stats.slots_written >= 2);
@@ -743,4 +743,34 @@ fn wal_diagnostics_reports_sizes_sessions_and_commit_latency_buckets() {
     assert!(diag.avg_slots_per_tx.is_some_and(|v| v >= 1.0));
     assert!(diag.commit_ms_avg.is_some());
     assert!(diag.immediate_ms_max.is_some());
+}
+
+#[test]
+fn wal_diagnostics_reports_none_sessions_when_db_is_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(runtime.join("queue.db"), b"not-a-sqlite-database").unwrap();
+
+    let diag = wal_diagnostics(&runtime);
+    assert_eq!(diag.sessions, None, "banco ilegível não pode parecer vazio");
+    assert_eq!(diag.legacy_json_count, Some(0));
+}
+
+#[test]
+fn legacy_state_with_u64_generation_overflowing_i64_is_rejected_and_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    let proj = dir.path().join("projection");
+    let path = runtime.join("overflow.json");
+    std::fs::create_dir_all(&runtime).unwrap();
+    let legacy = State::new("k", (i64::MAX as u64) + 1, "sess", vec![]);
+    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    let err = match Store::open(&path, &proj, State::new("k", 1, "sess", vec![])) {
+        Ok(_) => panic!("geração fora do intervalo i64 deveria ser recusada"),
+        Err(err) => err,
+    };
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert!(path.exists(), "JSON legado deve permanecer intacto quando a migração falha");
 }

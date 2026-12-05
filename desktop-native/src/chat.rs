@@ -290,7 +290,31 @@ impl Chat {
         let Some(first) = current.iter().position(|e| ids.contains(&e.id)) else {
             self.events = Vec::new();
             self.index.clear();
-            for event in history.into_iter().chain(current) { self.apply_inner(event, true); }
+            for event in history { self.apply_inner(event, true); }
+            // Antes de reaplicar a fila em ordem, garante que bolhas confirmadas/entregues
+            // reivindiquem primeiro o eco real vindo do histórico (evita que uma bolha em espera
+            // com o mesmo texto consuma o eco antes de uma bolha já confirmada).
+            let mut priority: Vec<usize> = current
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.kind == "user_msg" && e.queued() && (e.queued_confirmed == Some(true) || e.queued_delivered == Some(true)))
+                .map(|(i, _)| i)
+                .collect();
+            priority.sort_by_key(|&i| (current[i].queued_confirmed != Some(true), current[i].queued_delivered != Some(true), i));
+            for i in priority {
+                let queued = &current[i];
+                if self.removed.contains(&queued.id) { continue; }
+                let covered = self.events.iter()
+                    .filter(|real| real.kind == "user_msg" && !real.queued() && !self.claimed_real.contains(&real.id))
+                    .filter_map(|real| claim(real, queued).map(|score| (real.id.clone(), score)))
+                    .max_by_key(|(_, score)| *score);
+                if let Some((real_id, _)) = covered {
+                    self.claimed_real.insert(real_id);
+                    self.pending_confirmed.remove(&queued.id);
+                    self.removed.insert(queued.id.clone());
+                }
+            }
+            for event in current { self.apply_inner(event, true); }
             self.restore_live(live);
             return;
         };
@@ -332,7 +356,10 @@ impl Chat {
         self.queue_server = None;
         // Baixas da vida anterior saem agora; qualquer baixa recebida depois (durante o GET novo) sobrevive ao `replace_history`.
         self.removed.clear();
-        self.pending_confirmed.clear();
+        let pending: Vec<String> = self.pending_confirmed.drain().collect();
+        for id in pending {
+            self.remove_id(&id);
+        }
         self.orphan_pages.extend(self.pending_pages.drain(..).map(|(p, _)| p.id));
     }
 
@@ -1226,5 +1253,31 @@ mod tests {
         chat.apply(event("user_msg", "real-2", "mesmo texto"));
         assert_eq!(chat.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["queued-1", "real-2"]);
         assert!(!chat.finish_confirmed("queued-2"));
+    }
+
+    #[test]
+    fn merge_history_without_overlap_preserves_confirmed_priority_and_clear_transient_drops_confirmed() {
+        let mut chat = Chat::default();
+        let mut waiting = event("user_msg", "queued-1", "mesmo texto");
+        waiting.queued_delivered = Some(false);
+        let mut second = event("user_msg", "queued-2", "mesmo texto");
+        second.queued_delivered = Some(true);
+        chat.apply(waiting);
+        chat.apply(second);
+        let mut confirmed = event("user_msg", "queued-2", "mesmo texto");
+        confirmed.queued_confirmed = Some(true);
+        assert!(chat.defer_confirmed(confirmed));
+
+        // Página de histórico sem IDs em comum traz o eco real: `queued-2` (confirmada) consome o eco, não `queued-1`.
+        chat.merge_history(vec![event("user_msg", "real-2", "mesmo texto")]);
+        assert_eq!(chat.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["real-2", "queued-1"]);
+
+        // `clear_transient` deve remover bolhas com confirmação retida para não sobrar órfã se o histórico atrasar.
+        chat.apply(event("user_msg", "queued-3", "outro"));
+        let mut conf3 = event("user_msg", "queued-3", "outro");
+        conf3.queued_confirmed = Some(true);
+        assert!(chat.defer_confirmed(conf3));
+        chat.clear_transient();
+        assert!(!chat.events.iter().any(|e| e.id == "queued-3"));
     }
 }

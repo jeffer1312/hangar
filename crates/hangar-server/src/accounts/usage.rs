@@ -92,7 +92,12 @@ fn uses(procs: &dyn ProcessView, pid: i64, key: &AccountKey, home: &Path) -> Res
     if !pertinent {
         return Ok(false);
     }
-    let mut value = procs.env_var(pid, variable(key.provider))?.map(|v| v.to_string_lossy().into_owned());
+    let mut value = match procs.env_var(pid, variable(key.provider)).map_err(Skip::from) {
+        Ok(v) => v.map(|v| v.to_string_lossy().into_owned()),
+        // Processo comprovadamente de outro usuário do SO com `/proc/<pid>/environ` ilegível (EACCES).
+        Err(Skip::Unknown) if procs.other_user(pid) => return Ok(false),
+        Err(err) => return Err(err),
+    };
     if key.provider == Provider::Codex {
         for (index, argument) in argv.iter().enumerate() {
             if argument == "--codex-home" {
@@ -118,8 +123,11 @@ fn uses(procs: &dyn ProcessView, pid: i64, key: &AccountKey, home: &Path) -> Res
                 return Ok(false);
             }
             // O padrão é o da casa do processo: o CLI resolve `~` pelo ambiente dele.
-            let own = procs.env_var(pid, if cfg!(windows) { "USERPROFILE" } else { "HOME" })?
-                .filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.to_owned());
+            let own = match procs.env_var(pid, if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map_err(Skip::from) {
+                Ok(v) => v.filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.to_owned()),
+                Err(Skip::Unknown) if procs.other_user(pid) => return Ok(false),
+                Err(err) => return Err(err),
+            };
             own.join(if key.provider == Provider::Codex { ".codex" } else { ".claude" }).to_string_lossy().into_owned()
         }
     };
@@ -144,11 +152,6 @@ pub(crate) fn inspect_processes(procs: &dyn ProcessView, key: &AccountKey, home:
     procs.prefetch(&pids);
     for pid in pids {
         let Ok(id) = u32::try_from(pid) else { continue };
-        // Processo comprovadamente de outro usuário do SO (ex.: daemon do `root` ou container):
-        // `/proc/<pid>/environ` sempre dará EACCES e não pertence às sessões deste usuário.
-        if procs.other_user(pid) {
-            continue;
-        }
         if holds(procs, pid, key, home) {
             facts.holders.push(id);
         }
@@ -515,10 +518,19 @@ mod tests {
         let facts = inspect_processes(&Fake::with(vec![(53, unreadable_claude)]), &codex_key, tmp.path());
         assert!(facts.complete && facts.pids.is_empty(), "claude não usa conta Codex: {facts:?}");
 
-        // Um daemon do próprio provider rodando como outro usuário do SO (ex.: `root`) não bloqueia.
+        // Um daemon do próprio provider rodando como outro usuário do SO (ex.: `root`) com ambiente
+        // ilegível não bloqueia.
         let root_codex = Proc { other_user: true, ..unreadable_codex };
         let facts = inspect_processes(&Fake::with(vec![(54, root_codex)]), &codex_key, tmp.path());
-        assert!(facts.complete && facts.pids.is_empty(), "processo de outro usuário do SO não bloqueia: {facts:?}");
+        assert!(facts.complete && facts.pids.is_empty(), "processo de outro usuário com env ilegível não bloqueia: {facts:?}");
+
+        // Mas um processo de outro usuário cujo ambiente É legível e aponta para a conta continua bloqueando.
+        let root_using_codex = Proc {
+            other_user: true,
+            ..proc("codex", &["codex", "app-server"], &[("CODEX_HOME", &codex_dir)])
+        };
+        let facts = inspect_processes(&Fake::with(vec![(55, root_using_codex)]), &codex_key, tmp.path());
+        assert!(facts.complete && facts.pids == [55] && facts.holders == [55], "ambiente legível de outro usuário deve bloquear: {facts:?}");
     }
 
     #[tokio::test(start_paused = true)]

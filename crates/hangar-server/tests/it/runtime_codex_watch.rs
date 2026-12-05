@@ -64,7 +64,7 @@ impl Fixture {
     /// A `CP_SESSION_KEY` que o lançador põe no ambiente da sessão do multiplexador.
     fn pane_key(&self,key:&str) { std::fs::write(self.panes.with_extension("env"),format!("CP_SESSION_KEY={key}\n")).unwrap(); }
     fn queue_json(&self,key:&str) -> Value { serde_json::to_value(hangar_server::runtime::queue::load_state(&self.queue_state(key)).unwrap().unwrap()).unwrap() }
-    fn queue_exists(&self,key:&str) -> bool { hangar_server::runtime::queue::state_exists(&self.queue_state(key)) }
+    fn queue_exists(&self,key:&str) -> bool { hangar_server::runtime::queue::try_state_exists(&self.queue_state(key)).unwrap() }
     fn queue_state(&self,key:&str) -> PathBuf { self.queue.join("runtime").join(format!("{key}.json")) }
     pub(crate) fn meta(&self,name:&str,endpoint:&str,app_pid:Option<u32>,tui:&Child) -> Value {
         json!({"name":name,"provider":"codex","thread_id":"thread-1","rollout_path":null,"cwd":self.root,"model":null,"effort":null,

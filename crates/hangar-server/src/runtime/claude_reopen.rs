@@ -1167,7 +1167,7 @@ impl RuntimeRegistry {
                 }
             }
             // Na troca por limite ou de agente a fila foi segurada para ir com a conversa ao destino novo.
-            if checks_busy && !self.queue_held(name) && self.queue_pending(&spec.key).await {return Err(busy("erro_fila_pendente"));}
+            if checks_busy && !self.queue_held(name) && self.queue_pending(&spec.key).await? {return Err(busy("erro_fila_pendente"));}
             if spec.permission_mode.is_none() {
                 spec.permission_mode=Some(super::claude_launch::account_mode(&env,spec.account.config_dir())?);
             }
@@ -1627,17 +1627,21 @@ impl RuntimeRegistry {
             let mut requeued=0;
             for row in rows {
                 let (text,id)=(row["text"].as_str().unwrap_or("").trim().to_owned(),row["id"].as_str().unwrap_or("").to_owned());
+                let confirm_call=format!("requeue-confirm:{}",crate::mods::state::random_hex(8));
+                let confirm_action=super::queue::Action::Confirm { entry_ids:vec![id] };
                 if !text.is_empty() && !committed.contains(&text) {
                     let entry=crate::mods::state::random_hex(16);
                     let pre_transcript=row["pre_transcript"]==true;
                     // A "Na conversa" volta marcada: segue entrando no turno, sem esperar o fim dele no painel.
                     let action=if row["conversation"]==true {super::queue::Action::AppendConversation { text,pre_transcript,entry_id:Some(entry.clone()) }}
                         else {super::queue::Action::Append { text,delivered:false,ts:None,pre_transcript,entry_id:Some(entry.clone()) }};
-                    store.exec(generation,&format!("requeue:{entry}"),clock(),action).map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
+                    store.exec_batch(generation,clock(),vec![(format!("requeue:{entry}"),action),(confirm_call,confirm_action)])
+                        .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
                     requeued+=1;
+                } else {
+                    store.exec(generation,&confirm_call,clock(),confirm_action)
+                        .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
                 }
-                store.exec(generation,&format!("requeue-confirm:{}",crate::mods::state::random_hex(8)),clock(),super::queue::Action::Confirm { entry_ids:vec![id] })
-                    .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
             }
             store.flush().map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
             if requeued>0 {tracing::info!(requeued,"mensagens sem confirmação voltaram à fila");}
@@ -1654,16 +1658,24 @@ impl RuntimeRegistry {
         }).await.map_err(|_|refused("queue_job","a fila da sessão não respondeu"))?
     }
 
-    /// Só a linha não entregue segura a troca (`_motivo_ocupada`).
-    async fn queue_pending(&self,key:&str) -> bool {
+    /// Só a linha não entregue segura a troca (`_motivo_ocupada`). Fila ilegível recusa como `queue_io`.
+    async fn queue_pending(&self,key:&str) -> Result<bool,RuntimeError> {
         let (state,_)=super::codex_terminal::queue_files(&self.codex_environment().claude_base.join(".hangar-queue"),key);
         tokio::task::spawn_blocking(move||{
-            if let Ok(Some(loaded)) = super::queue::load_state(&state) {
-                return loaded.rows.iter().any(|r|r["delivered"]==false);
+            match super::queue::load_state_sqlite(&state) {
+                Ok(Some(loaded)) => return Ok(loaded.rows.iter().any(|r|r["delivered"]==false)),
+                Err(_) => return Err(refused("queue_io","fila da sessão inacessível")),
+                Ok(None) => {}
             }
-            super::queue::read_replaced(&state).ok().and_then(|raw|serde_json::from_slice::<Value>(&raw).ok())
-                .is_some_and(|s|s["rows"].as_array().is_some_and(|rows|rows.iter().any(|r|r["delivered"]==false)))
-        }).await.unwrap_or(false)
+            let raw = match super::queue::read_replaced(&state) {
+                Ok(raw) => raw,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(_) => return Err(refused("queue_io","fila da sessão inacessível")),
+            };
+            let parsed: Value = serde_json::from_slice(&raw)
+                .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
+            Ok(parsed["rows"].as_array().is_some_and(|rows|rows.iter().any(|r|r["delivered"]==false)))
+        }).await.map_err(|_|refused("queue_job","a fila da sessão não respondeu"))?
     }
 }
 

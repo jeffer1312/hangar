@@ -242,8 +242,10 @@ pub struct WalDiagnostics {
     pub db_bytes: u64,
     pub wal_bytes: u64,
     pub shm_bytes: u64,
-    pub sessions: u64,
-    pub legacy_json_count: u64,
+    /// `None` indica que `queue.db` existe mas não pôde ser aberto ou consultado.
+    pub sessions: Option<u64>,
+    /// `None` indica falha ao ler a pasta `runtime/` ou alguma entrada dela.
+    pub legacy_json_count: Option<u64>,
     pub stats: Option<WalStats>,
     pub avg_slots_per_tx: Option<f64>,
     pub commit_ms_avg: Option<f64>,
@@ -324,6 +326,8 @@ struct WriterQueue {
     shutdown: bool,
     /// Erros de commits coalescidos ou falhos por slot; bloqueiam patches parciais até `unfence`.
     failed_slots: HashMap<String, (io::ErrorKind, String)>,
+    /// Contagem de `Store`s ativos por slot, para despejar `live` quando a sessão fecha.
+    active_slots: HashMap<String, usize>,
 }
 
 struct WalCounters {
@@ -481,6 +485,7 @@ impl WalHandle {
                 coalesce_deadline: None,
                 shutdown: false,
                 failed_slots: HashMap::new(),
+                active_slots: HashMap::new(),
             }),
             Condvar::new(),
         ));
@@ -603,15 +608,15 @@ impl WalHandle {
         result
     }
 
-    /// Força o commit síncrono (`PRAGMA synchronous = FULL`) de todas as mutações pendentes no writer.
-    pub(crate) fn flush(&self) -> io::Result<()> {
+    /// Força o commit síncrono (`PRAGMA synchronous = FULL`) e reporta qualquer erro pendente de `slot`.
+    pub(crate) fn flush_slot(&self, slot: &str) -> io::Result<()> {
         let waiter = SyncWaiter::new();
         {
             let mut guard = self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.immediate = true;
             guard.coalesce_deadline = None;
             guard.waiters.push(WaiterEntry {
-                slot: None,
+                slot: Some(slot.to_owned()),
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -658,11 +663,93 @@ impl WalHandle {
         waiter.wait()
     }
 
-    /// Verifica se uma escrita coalescida deste slot falhou em segundo plano.
-    pub(crate) fn take_slot_error(&self, slot: &str) -> Option<io::Error> {
+    /// Verifica sem consumir se uma escrita coalescida deste slot falhou em segundo plano.
+    pub(crate) fn has_slot_error(&self, slot: &str) -> bool {
+        let guard = self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.failed_slots.contains_key(slot)
+    }
+
+    /// Rejeita patches parciais pendentes e aguarda eventual lote em voo para `slot`, mantendo
+    /// o erro registrado em `failed_slots` até que o `Store` recarregue a base confirmada do disco.
+    pub(crate) fn drain_failed_slot(&self, slot: &str) {
+        loop {
+            let mut to_fail: Vec<(Arc<SyncWaiter>, io::ErrorKind, String)> = Vec::new();
+            let in_flight_waiter = {
+                let mut guard =
+                    self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let dropped_partial = matches!(
+                    guard.pending.get(slot),
+                    Some(PendingOp::Upsert(patch)) if !patch.full_insert
+                );
+                if dropped_partial {
+                    guard.pending.remove(slot);
+                    let (kind, msg) = guard.failed_slots.get(slot).cloned().unwrap_or_else(|| {
+                        (
+                            io::ErrorKind::Other,
+                            "escrita anterior da fila falhou".to_owned(),
+                        )
+                    });
+                    self.invalidate_live(slot);
+                    let mut remaining = Vec::with_capacity(guard.waiters.len());
+                    for entry in guard.waiters.drain(..) {
+                        if entry.slot.as_deref() == Some(slot) {
+                            to_fail.push((entry.waiter, kind, msg.clone()));
+                        } else {
+                            remaining.push(entry);
+                        }
+                    }
+                    guard.waiters = remaining;
+                }
+                if guard.in_flight_slots.contains(slot) {
+                    let waiter = SyncWaiter::new();
+                    guard.flush_visible = true;
+                    guard.visible_waiters.push(WaiterEntry {
+                        slot: Some(slot.to_owned()),
+                        waiter: Arc::clone(&waiter),
+                    });
+                    self.queue.1.notify_one();
+                    Some(waiter)
+                } else {
+                    None
+                }
+            };
+            for (waiter, kind, msg) in to_fail {
+                waiter.complete(Err(io::Error::new(kind, msg)));
+            }
+            if let Some(waiter) = in_flight_waiter {
+                let _ = waiter.wait();
+                continue;
+            }
+            break;
+        }
+    }
+
+    /// Limpa a marca de erro do slot somente após o `Store` recarregar o estado confirmado do disco.
+    pub(crate) fn clear_slot_error(&self, slot: &str) {
         let mut guard = self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (kind, msg) = guard.failed_slots.remove(slot)?;
-        Some(io::Error::new(kind, msg))
+        guard.failed_slots.remove(slot);
+    }
+
+    /// Registra posse ativa de um `Store` sobre `slot`.
+    pub(crate) fn retain_slot(&self, slot: &str) {
+        let mut guard = self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard.active_slots.entry(slot.to_owned()).or_insert(0) += 1;
+    }
+
+    /// Libera a posse de um `Store` sobre `slot` e remove o snapshot em `live` se não houver
+    /// outro `Store` nem escrita pendente/em voo dependendo dele.
+    pub(crate) fn release_slot(&self, slot: &str) {
+        let mut guard = self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = guard.active_slots.get_mut(slot) {
+            if *count > 1 {
+                *count -= 1;
+                return;
+            }
+            guard.active_slots.remove(slot);
+        }
+        if !guard.pending.contains_key(slot) && !guard.in_flight_slots.contains(slot) {
+            self.invalidate_live(slot);
+        }
     }
 
     /// Semeia o cache em memória com a revisão real lida do SQLite (sem fabricar revisão nova).
@@ -689,6 +776,11 @@ impl WalHandle {
     /// Só drena a fila se `slot` estiver pendente ou em voo.
     pub(crate) fn read_from_disk(&self, slot: &str) -> io::Result<Option<(State, u64)>> {
         self.flush_slot_if_pending(slot)?;
+        read_state_direct(&self.db_path, slot)
+    }
+
+    /// Lê diretamente do SQLite sem enfileirar novo flush (usado por `unfence` após `drain_failed_slot`).
+    pub(crate) fn read_direct_no_flush(&self, slot: &str) -> io::Result<Option<(State, u64)>> {
         read_state_direct(&self.db_path, slot)
     }
 
@@ -750,19 +842,31 @@ pub fn wal_diagnostics(runtime_dir: &Path) -> WalDiagnostics {
                     .map(|n| n.max(0) as u64),
                 ReadDb::Uninitialized => Some(0),
             })
-            .unwrap_or(0)
     } else {
-        0
+        Some(0)
     };
-    let legacy_json_count = std::fs::read_dir(runtime_dir)
-        .ok()
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-                .count() as u64
-        })
-        .unwrap_or(0);
+    let legacy_json_count = match std::fs::read_dir(runtime_dir) {
+        Ok(entries) => {
+            let mut count = 0u64;
+            let mut unreadable = false;
+            for entry in entries {
+                match entry {
+                    Ok(entry) => {
+                        if entry.path().extension().is_some_and(|ext| ext == "json") {
+                            count += 1;
+                        }
+                    }
+                    Err(_) => {
+                        unreadable = true;
+                        break;
+                    }
+                }
+            }
+            (!unreadable).then_some(count)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    };
     let round2 = |v: f64| (v * 100.0).round() / 100.0;
     let avg_slots_per_tx = stats
         .filter(|s| s.transactions > 0)
@@ -973,6 +1077,20 @@ pub(crate) fn waiting_in_sqlite(state_path: &Path, created: f64) -> io::Result<O
     Ok(Some(waiting_ids(&partial, created).len()))
 }
 
+/// Lê apenas o `name` gravado para o slot no SQLite (sem apagar), para que `discard` consiga
+/// remover a projeção antes do `DELETE` e permaneça retomável em caso de falha de E/S.
+pub(crate) fn read_slot_name_sqlite(state_path: &Path) -> io::Result<Option<String>> {
+    let slot = slot_of(state_path)?;
+    if let Some(handle) = WalLease::existing_for(state_path) {
+        if let Some((_, state)) = handle.read_cached(&slot) {
+            return Ok(Some(state.name.clone()));
+        }
+        handle.flush_slot_if_pending(&slot)?;
+        return read_slot_name_direct(&handle.db_path, &slot);
+    }
+    read_slot_name_direct(&wal_db_path(state_path), &slot)
+}
+
 /// Apaga o slot no SQLite e devolve o `name` gravado (se existia), para remover a projeção `.jsonl`.
 /// Não desserializa os blobs JSON: consegue descartar mesmo um registro corrompido.
 pub(crate) fn delete_sqlite(state_path: &Path) -> io::Result<Option<String>> {
@@ -1094,7 +1212,31 @@ fn writer_loop(
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             }
-            let raw_batch = std::mem::take(&mut guard.pending);
+            let due = guard
+                .coalesce_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline);
+            let slot_scoped_visible = !guard.shutdown
+                && !guard.immediate
+                && !due
+                && guard.waiters.is_empty()
+                && !guard.visible_waiters.is_empty()
+                && guard.visible_waiters.iter().all(|w| w.slot.is_some());
+            let raw_batch = if slot_scoped_visible {
+                let wanted: HashSet<String> = guard
+                    .visible_waiters
+                    .iter()
+                    .filter_map(|w| w.slot.clone())
+                    .collect();
+                let mut selected = BTreeMap::new();
+                for slot in wanted {
+                    if let Some(op) = guard.pending.remove(&slot) {
+                        selected.insert(slot, op);
+                    }
+                }
+                selected
+            } else {
+                std::mem::take(&mut guard.pending)
+            };
             let mut batch = BTreeMap::new();
             let mut rejected_slots: HashMap<String, (io::ErrorKind, String)> = HashMap::new();
             for (slot, op) in raw_batch {
@@ -1116,7 +1258,9 @@ fn writer_loop(
             let shutting_down = guard.shutdown;
             guard.immediate = false;
             guard.flush_visible = false;
-            guard.coalesce_deadline = None;
+            if guard.pending.is_empty() {
+                guard.coalesce_deadline = None;
+            }
             guard.in_flight_slots = batch.keys().cloned().collect();
             (batch, waiters, rejected_slots, was_immediate, shutting_down)
         };
@@ -1128,7 +1272,7 @@ fn writer_loop(
             }
         }
 
-        let result = if !batch.is_empty() {
+        let (result, failed_slots_snap) = if !batch.is_empty() {
             let slots: Vec<String> = batch.keys().cloned().collect();
             let coalesced_slots: HashSet<String> = batch
                 .iter()
@@ -1145,7 +1289,9 @@ fn writer_loop(
                 .map(|(slot, _)| slot.clone())
                 .collect();
             let outcome = apply_batch(&db_path, &mut conn, batch, was_immediate, &counters);
-            if let Err(ref error) = outcome {
+            let snap = if let Err(ref error) = outcome {
+                let mut guard = queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.in_flight_slots.clear();
                 {
                     let mut live_guard =
                         live.write().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1153,8 +1299,6 @@ fn writer_loop(
                         live_guard.remove(slot);
                     }
                 }
-                let mut guard = queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.in_flight_slots.clear();
                 for slot in &upsert_slots {
                     // Registra a falha para todo slot com escrita coalescida no lote (seja por timer,
                     // flush ou carona numa transação Immediate de outra sessão) E também para qualquer
@@ -1169,21 +1313,36 @@ fn writer_loop(
                             .insert(slot.clone(), (error.kind(), error.to_string()));
                     }
                 }
+                guard.failed_slots.clone()
             } else {
                 let mut guard = queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.in_flight_slots.clear();
-            }
-            outcome
+                {
+                    let mut live_guard =
+                        live.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for slot in &slots {
+                        if !guard.active_slots.contains_key(slot)
+                            && !guard.pending.contains_key(slot)
+                        {
+                            live_guard.remove(slot);
+                        }
+                    }
+                }
+                guard.failed_slots.clone()
+            };
+            (outcome, snap)
         } else {
-            {
-                let mut guard = queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.in_flight_slots.clear();
-            }
-            if was_immediate {
+            let outcome = if was_immediate {
                 sync_normal_writes_to_disk(&db_path, &mut conn)
             } else {
                 Ok(())
-            }
+            };
+            let snap = {
+                let mut guard = queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.in_flight_slots.clear();
+                guard.failed_slots.clone()
+            };
+            (outcome, snap)
         };
 
         for entry in waiters {
@@ -1193,9 +1352,19 @@ fn writer_loop(
                 entry.waiter.complete(Err(io::Error::new(*kind, msg.clone())));
                 continue;
             }
+            if let Some(slot) = entry.slot.as_deref()
+                && result.is_ok()
+                && let Some((kind, msg)) = failed_slots_snap.get(slot)
+            {
+                entry.waiter.complete(Err(io::Error::new(*kind, msg.clone())));
+                continue;
+            }
             if entry.slot.is_none()
                 && result.is_ok()
-                && let Some((kind, msg)) = rejected_slots.values().next()
+                && let Some((kind, msg)) = rejected_slots
+                    .values()
+                    .next()
+                    .or_else(|| failed_slots_snap.values().next())
             {
                 entry.waiter.complete(Err(io::Error::new(*kind, msg.clone())));
                 continue;
@@ -1456,6 +1625,11 @@ fn build_patch(
     has_coalesced: bool,
     revision: u64,
 ) -> io::Result<UpsertPatch> {
+    // Valida inteiros u64 antes de gravar no SQLite (INTEGER assinado de 64 bits) para nunca
+    // persistir valor negativo que o leitor rejeitaria após a remoção do legado.
+    i64::try_from(state.generation).map_err(|_| invalid("geração da fila fora do intervalo SQLite"))?;
+    i64::try_from(state.next_seq).map_err(|_| invalid("sequência da fila fora do intervalo SQLite"))?;
+    i64::try_from(revision).map_err(|_| invalid("revisão da fila fora do intervalo SQLite"))?;
     let rows_json = (full_insert || dirty.rows)
         .then(|| serde_json::to_vec(&state.rows))
         .transpose()?;

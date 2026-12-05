@@ -474,8 +474,9 @@ pub struct Store {
 
 impl Drop for Store {
     fn drop(&mut self) {
-        // Garante visibilidade de qualquer escrita coalescida ainda na fila antes de soltar a lease.
+        // Garante visibilidade de qualquer escrita coalescida ainda na fila e despeja o cache vivo do slot.
         let _ = self.wal.flush_slot_if_pending(&self.slot);
+        self.wal.release_slot(&self.slot);
     }
 }
 
@@ -531,12 +532,14 @@ pub const CODEX_LIFE: &str = "codex_life";
 
 /// Apaga a fila de uma sessão encerrada (o estado no SQLite WAL, eventuais arquivos legados e,
 /// com `projection`, a projeção por nome). Chamar com a trava; ausente é nada a apagar.
+/// Remove primeiro os arquivos derivados (projeção, `.modes`, `.commands`) e só então apaga o
+/// registro no SQLite e o `.json` legado, mantendo a limpeza retomável se alguma remoção falhar.
 pub fn discard(state_path: &Path, projection_dir: &Path, projection: bool) -> io::Result<()> {
     let ignore_missing = |result: io::Result<()>| match result {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     };
-    let mut name = crate::wal::delete_sqlite(state_path)?;
+    let mut name = crate::wal::read_slot_name_sqlite(state_path)?;
     let legacy_bytes = match std::fs::read(state_path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -561,6 +564,7 @@ pub fn discard(state_path: &Path, projection_dir: &Path, projection: bool) -> io
     // O ciclo de modos gravado pelo executor terminal e o catálogo de comandos morrem com a fila da mesma vida.
     ignore_missing(std::fs::remove_file(state_path.with_extension("modes")))?;
     ignore_missing(std::fs::remove_file(commands_path(state_path)))?;
+    let _ = crate::wal::delete_sqlite(state_path)?;
     ignore_missing(std::fs::remove_file(state_path))
 }
 
@@ -614,6 +618,7 @@ impl Store {
             },
         };
         let recover_before_compact = needs_terminal_recovery(&state);
+        wal.retain_slot(&slot);
         let mut store = Self {
             slot,
             wal,
@@ -635,9 +640,10 @@ impl Store {
 
     pub fn state(&self) -> &State { &self.state }
 
-    /// Garante que todas as mutações coalescidas já foram commitadas no banco WAL.
+    /// Garante que todas as mutações coalescidas já foram commitadas no banco WAL e propaga eventual
+    /// falha de escrita anterior deste slot.
     pub fn flush(&self) -> io::Result<()> {
-        self.wal.flush()
+        self.wal.flush_slot(&self.slot)
     }
 
     pub fn ensure_projection(&mut self) -> io::Result<()> {
@@ -659,28 +665,30 @@ impl Store {
         Ok(())
     }
 
-    /// Depois de uma gravação que falhou, o banco WAL no disco é a verdade: relê o estado dele. Com o disco
-    /// ainda recusando, a próxima gravação falha de novo e bloqueia outra vez.
+    /// Depois de uma gravação que falhou, o banco WAL no disco é a verdade: rejeita patches
+    /// pendentes dependentes, relê a base confirmada do disco e só então libera o erro do slot.
     pub fn unfence(&mut self) -> io::Result<()> {
-        if self.wal.take_slot_error(&self.slot).is_some() {
+        if self.wal.has_slot_error(&self.slot) {
             self.fenced = true;
         }
         if self.fenced {
+            self.wal.drain_failed_slot(&self.slot);
             self.wal.invalidate_live(&self.slot);
-            let (loaded, disk_revision) = self.wal.read_from_disk(&self.slot)?
+            let (loaded, disk_revision) = self.wal.read_direct_no_flush(&self.slot)?
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "estado da fila ausente"))?;
             let state = Arc::new(normalize_state(loaded)?.0);
             self.wal.seed_live_cache(&self.slot, disk_revision, Arc::clone(&state));
             self.state = state;
             self.recover_before_compact = needs_terminal_recovery(&self.state);
             self.ensure_projection()?;
+            self.wal.clear_slot_error(&self.slot);
             self.fenced = false;
         }
         Ok(())
     }
 
     fn needs_unfence(&mut self) -> bool {
-        if self.wal.take_slot_error(&self.slot).is_some() {
+        if self.wal.has_slot_error(&self.slot) {
             self.fenced = true;
         }
         self.fenced
@@ -1124,6 +1132,15 @@ pub fn has_pending_rows(path: &Path) -> io::Result<bool> {
         .is_some_and(|rows| rows.iter().any(|row| row["delivered"] != true)))
 }
 
+/// Lê apenas o SQLite WAL (sem cair para JSON legado), distinguindo ausência confirmada (`Ok(None)`)
+/// de falha de banco/leitura (`Err`).
+pub fn load_state_sqlite(path: &Path) -> io::Result<Option<State>> {
+    match crate::wal::read_state_sqlite(path)? {
+        Some(loaded) => Ok(Some(normalize_state(loaded)?.0)),
+        None => Ok(None),
+    }
+}
+
 /// Lista todos os estados gravados em `runtime_dir` (SQLite WAL + eventuais `.json` legados).
 pub fn list_runtime_states(runtime_dir: &Path) -> io::Result<Vec<(String, State)>> {
     let mut states = crate::wal::list_states_sqlite(runtime_dir)?;
@@ -1133,7 +1150,8 @@ pub fn list_runtime_states(runtime_dir: &Path) -> io::Result<Vec<(String, State)
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(states),
         Err(error) => return Err(error),
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry?;
         let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
@@ -1920,7 +1938,7 @@ enum QueueMessage {
     Exec { generation:u64, call_id:String, clock:ClockSample, action:Action, hold:bool, validate:Option<BatchValidator>, reply:oneshot::Sender<io::Result<Value>> },
     ExecBatch { generation:u64, clock:ClockSample, actions:Vec<(String, Action)>, hold:bool, reply:oneshot::Sender<io::Result<Vec<Value>>> },
     Flush(oneshot::Sender<io::Result<()>>),
-    Stop,
+    Stop(oneshot::Sender<io::Result<()>>),
     Snapshot(oneshot::Sender<io::Result<Arc<State>>>),
 }
 
@@ -1941,8 +1959,12 @@ impl QueueActor {
             while let Some(message) = receiver.recv().await {
                 let Some(mut current) = store.take() else { break; };
                 match message {
-                    QueueMessage::Stop => {
-                        let _ = tokio::task::spawn_blocking(move || current.flush()).await;
+                    QueueMessage::Stop(reply) => {
+                        let result = match tokio::task::spawn_blocking(move || current.flush()).await {
+                            Ok(result) => result,
+                            Err(_) => Err(invalid("persistência da fila interrompida")),
+                        };
+                        let _ = reply.send(result);
                         break;
                     }
                     QueueMessage::Flush(reply) => {
@@ -2045,8 +2067,18 @@ impl QueueActor {
     }
 
     pub async fn shutdown(self) -> io::Result<()> {
-        self.sender.send(QueueMessage::Stop).await.map_err(|_|invalid("fila já encerrada"))?;
-        self.task.await.map_err(|_|invalid("persistência da fila interrompida"))
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .send(QueueMessage::Stop(reply))
+            .await
+            .map_err(|_| invalid("fila já encerrada"))?;
+        let flush_result = response
+            .await
+            .map_err(|_| invalid("fila encerrada sem confirmação"));
+        self.task
+            .await
+            .map_err(|_| invalid("persistência da fila interrompida"))?;
+        flush_result?
     }
 }
 
@@ -2294,10 +2326,12 @@ mod lifecycle_tests {
         let stored=&store.state().operations["call::advance"].payload["state"];
         assert_eq!(stored.as_str().map(str::len),Some(64));
         assert!(!serde_json::to_string(&store.state().operations["call::advance"]).unwrap().contains("/command-0"));
-        // O catálogo aparece uma vez só no estado persistido, na vista: o recibo não o repete.
+        // O catálogo aparece uma vez só no estado persistido em disco (sem depender do cache vivo).
+        drop(store);
         let persisted = serde_json::to_string(&load_state(&path).unwrap().unwrap()).unwrap();
         assert_eq!(persisted.matches("\"/command-0\"").count(),1);
         assert!(!path.with_extension("commands").exists());
+        let mut store=Store::open(&path,dir.path(),State::new("key",4,"session",vec![])).unwrap();
         assert_eq!(store.exec(4,"advance",clock,advance(json!({"metadata":{"b":2,"a":1},"view":{"commands":commands}}))).unwrap(),json!({"generation":5}));
         assert!(store.exec(4,"advance",clock,advance(json!({"view":{"commands":[]},"metadata":{"a":1,"b":2}}))).is_err());
     }

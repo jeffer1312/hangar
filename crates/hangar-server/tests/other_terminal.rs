@@ -510,7 +510,7 @@ async fn other_terminal_legacy_import_never_overwrites_runtime_and_never_treats_
     let bad=tempfile::tempdir().unwrap();let target=adoption_target(bad.path());std::fs::create_dir(&target.projection_dir).unwrap();
     let projection=target.projection_dir.join("pi-a.jsonl");std::fs::write(&projection,b"{invalid\n").unwrap();
     let rejected=open_queue(&target).await.is_err();
-    assert!(rejected);assert!(!hangar_server::runtime::queue::state_exists(&target.state_path));
+    assert!(rejected);assert!(!hangar_server::runtime::queue::try_state_exists(&target.state_path).unwrap());
     assert_eq!(std::fs::read(projection).unwrap(),b"{invalid\n");
 }
 

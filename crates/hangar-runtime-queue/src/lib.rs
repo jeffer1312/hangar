@@ -10,9 +10,9 @@ pub use hangar_core::{clock::ClockSample, net::MAX_FRAME};
 pub use queue::{
     Action, BATCH_SIZE_MESSAGE, BATCH_TOO_LARGE, BatchValidator, CAP, CODEX_LIFE, DeliveryObserver,
     Lease, Operation, QueueActor, State, Status, Store, acquire_lease, acquire_lease_within,
-    discard, has_pending_rows, legacy_rows, list_runtime_states, load_state, oldest_waiting,
-    projection_path, queue_text_ok, refusal, state_exists, state_generation, state_revision,
-    try_state_exists, waiting_ids, waiting_in,
+    discard, has_pending_rows, legacy_rows, list_runtime_states, load_state, load_state_sqlite,
+    oldest_waiting, projection_path, queue_text_ok, refusal, state_exists, state_generation,
+    state_revision, try_state_exists, waiting_ids, waiting_in,
 };
 pub use receipt::{DispatchCursor, Occurrence, ReceiptIndex, ReceiptProof, image_receipt};
 pub use wal::{CommitLatencyBuckets, WalDiagnostics, WalStats, wal_db_path, wal_diagnostics, wal_stats};

@@ -33,20 +33,21 @@ pub(crate) fn user_msg_text(frame: &[u8]) -> Option<String> {
         .then(|| v.get("text").and_then(Value::as_str).unwrap_or_default().to_owned())
 }
 
-pub(crate) fn confirm_text_matches(real: &str, queued: &str) -> bool {
+fn confirm_match_score(real: &str, queued: &str) -> Option<u8> {
     let real = real.trim();
     let queued = queued.trim();
     if queued.is_empty() || real.is_empty() {
-        return false;
+        return None;
     }
     if real == queued
         || real.lines().any(|line| line.trim() == queued)
         || real.split_whitespace().eq(queued.split_whitespace())
     {
-        return true;
+        return Some(2);
     }
     let size = queued.chars().count();
-    size >= 8 && (real.lines().any(|line| line.trim().starts_with(queued)) || real.contains(queued))
+    (size >= 8 && (real.lines().any(|line| line.trim().starts_with(queued)) || real.contains(queued)))
+        .then_some(1)
 }
 
 fn queue_frame_text(data: &str) -> Option<String> {
@@ -95,7 +96,15 @@ impl ConfirmGate {
     }
 
     pub(crate) fn on_user_msg(&mut self, text: String, now: Duration) -> Vec<QueueFrame> {
-        if let Some(i) = self.pending.iter().position(|p| confirm_text_matches(&text, &p.text)) {
+        // Prioriza correspondência exata antes de prefixo, usando a ordem de chegada como desempate.
+        if let Some(i) = self
+            .pending
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| confirm_match_score(&text, &p.text).map(|score| (i, score)))
+            .max_by(|(ai, a), (bi, b)| a.cmp(b).then_with(|| bi.cmp(ai)))
+            .map(|(i, _)| i)
+        {
             return vec![self.pending.remove(i).frame];
         }
         self.recent_user_msgs.push_back((text, now));
@@ -117,14 +126,27 @@ impl ConfirmGate {
         let Some(text) = queue_frame_text(&frame.data).filter(|t| !t.trim().is_empty()) else {
             return Some(frame);
         };
-        if let Some(i) = self.recent_user_msgs.iter().position(|(msg, at)| {
-            at.saturating_add(USER_MSG_SLACK) >= published_at && confirm_text_matches(msg, &text)
-        }) {
+        if let Some(i) = self
+            .recent_user_msgs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (msg, at))| {
+                (at.saturating_add(USER_MSG_SLACK) >= published_at)
+                    .then(|| confirm_match_score(msg, &text).map(|score| (i, score)))
+                    .flatten()
+            })
+            .max_by(|(ai, a), (bi, b)| a.cmp(b).then_with(|| bi.cmp(ai)))
+            .map(|(i, _)| i)
+        {
             self.recent_user_msgs.remove(i);
             return Some(frame);
         }
         self.pending.push(PendingConfirm { frame, text, deadline: now + CONFIRM_HOLD });
         None
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     pub(crate) fn flush_expired(&mut self, now: Duration) -> Vec<QueueFrame> {
@@ -239,6 +261,36 @@ pub(crate) struct FeedTarget<'a> {
     pub hub: &'a Weak<Hub>,
     pub generation: u64,
     pub codex_headless: bool,
+}
+
+/// Executa `fut` mantendo o prazo de 800 ms das confirmações retidas ativo durante esperas longas
+/// (como `confirm_codex` ou releitura da projeção). Devolve `false` se o hub fechou no meio.
+pub(crate) async fn run_while_flushing<T, F: std::future::Future<Output = T>>(
+    fut: F,
+    hub: &Weak<Hub>,
+    generation: u64,
+    gate: &mut ConfirmGate,
+    clock: &GateClock,
+) -> Option<T> {
+    tokio::pin!(fut);
+    loop {
+        if !gate.has_pending() {
+            return Some(fut.await);
+        }
+        let wait = gate.next_wait(clock.elapsed(), CONFIRM_HOLD);
+        tokio::select! {
+            out = &mut fut => return Some(out),
+            _ = tokio::time::sleep(wait) => {
+                let expired = gate.flush_expired(clock.elapsed());
+                if !expired.is_empty() {
+                    let h = hub.upgrade()?;
+                    if !publish_all(&h, generation, &expired) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Aguarda o próximo gatilho de releitura (aviso do observador, batimento ou sinal do Codex),
