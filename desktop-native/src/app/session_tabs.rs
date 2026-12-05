@@ -127,11 +127,11 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
             el.relative().bg(theme::text().alpha(0.08)).border_color(transparent_black()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD)
                 .child(div().absolute().left(px(4.)).right(px(4.)).bottom(px(-1.)).h(px(2.)).rounded_full().bg(theme::accent()))
         } else if beta && waiting { el.bg(theme::waiting().alpha(0.10)).border_color(theme::waiting().alpha(0.55)).text_color(theme::text()) }
-            else if roomy { el.border_color(theme::border()).text_color(theme::text()) }
+            else if roomy { el.border_color(theme::border()).text_color(theme::tab_text(theme::text())) }
             else if on { el.bg(theme::accent_dim()).border_color(theme::accent()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
-            else if grouped { el.bg(theme::raised()).border_color(theme::border()).text_color(theme::muted()) }
+            else if grouped { el.bg(theme::raised()).border_color(theme::border()).text_color(theme::tab_text(theme::muted())) }
             // Toda aba tem a borda à vista; a solta fica sem fundo, o que a separa da de grupo.
-            else { el.border_color(theme::border_strong()).text_color(theme::muted()) })
+            else { el.border_color(theme::border_strong()).text_color(theme::tab_text(theme::muted())) })
 }
 
 /// Conversa nova: o fim da aba, com o ícone do estado; a que espera resposta diz isso em ciano ao lado dele.

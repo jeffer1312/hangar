@@ -99,6 +99,9 @@ pub struct Palette {
     /// Luz do fundo "Luz"; sem ela, o destaque translúcido.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<Color>,
+    /// Nome das abas de sessão que não estão abertas; sem ele, a cor de sempre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_text: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Color>,
     /// Código na linha (`assim`).

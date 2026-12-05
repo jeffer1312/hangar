@@ -51,6 +51,16 @@ fn low_contrast_text_is_refused_with_the_measured_ratio() {
 }
 
 #[test]
+fn tab_text_without_contrast_is_refused_and_fiorde_dims_its_closed_tabs() {
+    let mut theme = noite();
+    theme.dark.as_mut().unwrap().tab_text = Some(Color::parse("#2a2d36").unwrap());
+    let report = validate(&theme, &[]);
+    assert!(report.errors.iter().any(|e| e.starts_with("dark.tab_text sobre")), "{:?}", report.errors);
+    let fiorde = builtin::get("fiorde").unwrap().palette(true).unwrap();
+    assert_eq!(fiorde.tab_text.as_ref().map(|c| c.resolve(0) >> 8), Some(0xb8c7d8));
+}
+
+#[test]
 fn schema_errors_are_refused() {
     let mut theme = noite();
     theme.id = "Tema Novo".into();
