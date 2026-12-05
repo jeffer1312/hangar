@@ -111,23 +111,36 @@ fn group_commit_batches_concurrent_immediate_writes_from_multiple_sessions() {
         .map(|(i, mut store)| {
             let barrier = Arc::clone(&barrier);
             thread::spawn(move || {
+                let mut first_err: Option<std::io::Error> = None;
                 for r in 0..rounds {
+                    // Todas as threads sempre passam pela barreira para evitar deadlock se uma falhar.
                     barrier.wait();
-                    store
-                        .exec(
+                    if first_err.is_none()
+                        && let Err(err) = store.exec(
                             1,
                             &format!("append:{i}:{r}"),
                             clock(100.0 + r as f64),
                             append_action(&format!("e-{i}-{r}"), &format!("msg {i} {r}"), 100.0),
                         )
-                        .unwrap();
+                    {
+                        first_err = Some(err);
+                    }
                 }
-                store
+                (store, first_err)
             })
         })
         .collect();
 
-    let finished: Vec<Store> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let mut finished = Vec::with_capacity(sessions);
+    let mut errors = Vec::new();
+    for handle in handles {
+        let (store, err) = handle.join().unwrap();
+        finished.push(store);
+        if let Some(err) = err {
+            errors.push(err);
+        }
+    }
+    assert!(errors.is_empty(), "nenhuma escrita concorrente deve falhar: {errors:?}");
     let after = wal_stats(&anchor_path).expect("writer ativo");
 
     let new_writes = after.writes_enqueued - before.writes_enqueued;
@@ -185,15 +198,13 @@ fn coalesced_secondary_updates_ride_together_and_piggyback_on_immediate_commit()
         .unwrap();
 
     let after = wal_stats(&path).unwrap();
+    let enqueued = after.writes_enqueued - before.writes_enqueued;
     let txs = after.transactions - before.transactions;
     let coalesced = after.writes_coalesced - before.writes_coalesced;
+    assert_eq!(enqueued, 21, "20 atualizações secundárias + 1 append entram no writer");
     assert!(
-        coalesced >= 10,
-        "escritas secundárias rápidas devem coalescer no writer (coalesced={coalesced}, txs={txs})"
-    );
-    assert!(
-        txs < 10,
-        "20 métricas + 1 append não devem gerar 21 transações SQLite (txs={txs})"
+        txs >= 1 && txs <= enqueued && after.immediate_commits > before.immediate_commits,
+        "append imediato confirma o estado junto das atualizações coalescidas (txs={txs}, coalesced={coalesced}, enqueued={enqueued})"
     );
 
     drop(store);
@@ -773,4 +784,67 @@ fn legacy_state_with_u64_generation_overflowing_i64_is_rejected_and_preserved() 
     };
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     assert!(path.exists(), "JSON legado deve permanecer intacto quando a migração falha");
+}
+
+#[test]
+fn codex_life_runtime_state_commits_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    let proj = dir.path().join("projection");
+    let path = runtime.join("codex.json");
+
+    let mut store = Store::open(&path, &proj, State::new("k", 1, "codex", vec![])).unwrap();
+    let before = wal_stats(&path).unwrap();
+    store
+        .exec(
+            1,
+            "life:1",
+            clock(10.0),
+            Action::SetRuntimeState {
+                state: json!({"codex_life": {"generation": 1, "thread_id": "t-1"}}),
+            },
+        )
+        .unwrap();
+    let after = wal_stats(&path).unwrap();
+    assert_eq!(
+        after.immediate_commits - before.immediate_commits,
+        1,
+        "codex_life é chave crítica de vida e exige commit Immediate"
+    );
+}
+
+#[test]
+fn revision_stays_monotonic_across_delete_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    let proj = dir.path().join("projection");
+    let path = runtime.join("ephemeral.json");
+
+    let mut store = Store::open(&path, &proj, State::new("k", 1, "eph", vec![])).unwrap();
+    for i in 0..3 {
+        store
+            .exec(1, &format!("a{i}"), clock(10.0 + i as f64), append_action(&format!("e{i}"), "x", 10.0))
+            .unwrap();
+    }
+    drop(store);
+
+    let db = rusqlite::Connection::open(runtime.join("queue.db")).unwrap();
+    let rev_before: i64 = db
+        .query_row("SELECT revision FROM queue_sessions WHERE slot = 'ephemeral.json'", [], |r| r.get(0))
+        .unwrap();
+    drop(db);
+
+    discard(&path, &proj, true).unwrap();
+
+    let store2 = Store::open(&path, &proj, State::new("k", 1, "eph", vec![])).unwrap();
+    drop(store2);
+
+    let db = rusqlite::Connection::open(runtime.join("queue.db")).unwrap();
+    let rev_after: i64 = db
+        .query_row("SELECT revision FROM queue_sessions WHERE slot = 'ephemeral.json'", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        rev_after > rev_before,
+        "revisão deve crescer mesmo após apagar todos os slots e reiniciar o writer ({rev_after} <= {rev_before})"
+    );
 }

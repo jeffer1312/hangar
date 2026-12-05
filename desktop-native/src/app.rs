@@ -3226,7 +3226,7 @@ impl Hangar {
                     }
                 }
                 // Redireciona respostas de upload ou envio em voo chegadas com a chave `opening:` para a chave do transcript.
-                if moved_uploads || self.delivery.pending(&from) || self.delivery.awaiting_echo(&from).is_some() {
+                if moved_uploads || self.delivery.pending(&from) || self.delivery.has_awaiting_echo(&from) {
                     self.delivery.rekey(&from, &to);
                 }
             }
@@ -4392,8 +4392,17 @@ impl Hangar {
         };
         let selected = self.selected_key().as_ref() == Some(&key);
         // Só a conversa aberta tem o painel "Na fila" à vista; a de fora vai sem histórico conhecido.
-        let queued: Vec<String> = if selected { self.chat.queue_panel().entries.iter().map(|e| e.text.clone()).collect() } else { Vec::new() };
+        let (queued, panel_ids): (Vec<String>, HashSet<String>) = if selected {
+            let panel = self.chat.queue_panel();
+            (
+                panel.entries.iter().map(|e| e.text.clone()).collect(),
+                panel.entries.iter().map(|e| e.id.clone()).collect(),
+            )
+        } else {
+            (Vec::new(), HashSet::new())
+        };
         if !self.delivery.begin_beside(key.clone(), text.clone(), known, &queued) { cx.notify(); return false; }
+        self.delivery.note_panel_ids(&key, panel_ids);
         // O `/steer` do Claude com terminal ignora o texto, e o do Kimi e do Antigravity com terminal só aperta a tecla
         // da fila da TUI; `/input` orienta somente a entrada deste envio.
         let typed = |provider: &str| matches!(provider, "claude" | "kimi" | "antigravity");
@@ -10243,12 +10252,12 @@ impl Hangar {
         // O que saiu do campo e o backend ainda não respondeu (ou respondeu antes do primeiro SSE) fica à vista até virar mensagem da conversa.
         let outgoing: Vec<(SharedString, bool)> = selected_key.as_ref().map(|key| {
             let panel = self.chat.queue_panel();
-            let in_panel = panel.entries.iter().any(|entry| self.delivery.awaiting_echo_matches_entry(key, &entry.text));
-            let bridged = (!in_panel).then(|| self.delivery.awaiting_echo(key)).flatten()
+            let panel_entries: Vec<(&str, &str)> = panel.entries.iter().map(|e| (e.id.as_str(), e.text.as_str())).collect();
+            let bridged = self.delivery.awaiting_echoes(key, &panel_entries).into_iter()
                 .map(|text| (text, false));
             let in_flight = self.delivery.outgoing(key).into_iter().map(|text| (text, true));
             // O envio que a cópia em viagem já mostra não ganha a bolha apagada: ela empurraria a conversa por um quadro.
-            bridged.into_iter().chain(in_flight)
+            bridged.chain(in_flight)
                 .filter(|(text, _)| !self.send_carries(text))
                 .map(|(text, is_sending)| (SharedString::from(text.to_owned()), is_sending)).collect()
         }).unwrap_or_default();

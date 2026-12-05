@@ -562,10 +562,12 @@ pub fn discard(state_path: &Path, projection_dir: &Path, projection: bool) -> io
         }
     }
     // O ciclo de modos gravado pelo executor terminal e o catálogo de comandos morrem com a fila da mesma vida.
+    // Remove o JSON legado antes do SQLite para evitar que uma falha parcial ressuscite estado antigo no fallback.
     ignore_missing(std::fs::remove_file(state_path.with_extension("modes")))?;
     ignore_missing(std::fs::remove_file(commands_path(state_path)))?;
+    ignore_missing(std::fs::remove_file(state_path))?;
     let _ = crate::wal::delete_sqlite(state_path)?;
-    ignore_missing(std::fs::remove_file(state_path))
+    Ok(())
 }
 
 fn row_id(row: &Value) -> &str { row["id"].as_str().unwrap_or("") }
@@ -676,8 +678,19 @@ impl Store {
             self.wal.invalidate_live(&self.slot);
             let (loaded, disk_revision) = self.wal.read_direct_no_flush(&self.slot)?
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "estado da fila ausente"))?;
-            let state = Arc::new(normalize_state(loaded)?.0);
-            self.wal.seed_live_cache(&self.slot, disk_revision, Arc::clone(&state));
+            let (normalized, migrated) = normalize_state(loaded)?;
+            let state = Arc::new(normalized);
+            if migrated && !needs_terminal_recovery(&state) {
+                self.wal.persist(
+                    &self.slot,
+                    Arc::clone(&state),
+                    crate::wal::DirtyMask::ALL,
+                    true,
+                    crate::wal::Urgency::Immediate,
+                )?;
+            } else {
+                self.wal.seed_live_cache(&self.slot, disk_revision, Arc::clone(&state));
+            }
             self.state = state;
             self.recover_before_compact = needs_terminal_recovery(&self.state);
             self.ensure_projection()?;
@@ -811,22 +824,19 @@ impl Store {
 
         if mutated {
             state.compact();
-            let (dirty, urgency) = if recovered {
-                (crate::wal::DirtyMask::ALL, crate::wal::Urgency::Immediate)
+            let dirty = if recovered {
+                crate::wal::DirtyMask::ALL
             } else {
                 let mut dirty = crate::wal::DirtyMask::EMPTY;
-                let mut urgency = crate::wal::Urgency::Coalesced;
                 for hint in hints {
                     dirty = dirty.merge(hint.dirty(&self.state, &state));
-                    if hint.urgency(&self.state, &state) == crate::wal::Urgency::Immediate {
-                        urgency = crate::wal::Urgency::Immediate;
-                    }
                 }
-                (dirty, urgency)
+                dirty
             };
             let next_state = Arc::new(state);
             self.fenced = true;
-            self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, urgency)?;
+            // `exec_batch` promete gravação durável antes de publicar projeção ou retornar.
+            self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, crate::wal::Urgency::Immediate)?;
             if let Some(observer) = self.observer && (observer.tracks)(&next_state.name) {
                 for row in newly_confirmed(&self.state, &next_state) {
                     (observer.delivered)(&next_state.name, row["text"].as_str().unwrap_or(""), row["steered"] == true, row_clock(row));
@@ -907,12 +917,17 @@ impl Store {
             receipt.seq = seq;
             state.operations.insert(receipt_id, receipt);
             state.compact();
-            let (dirty, urgency) = if recovered {
+            let (dirty, mut urgency) = if recovered {
                 (crate::wal::DirtyMask::ALL, crate::wal::Urgency::Immediate)
             } else {
                 let hint = hint.expect("hint calculado para ação mutadora");
                 (hint.dirty(&self.state, &state), hint.urgency(&self.state, &state))
             };
+            // Qualquer mudança em `rows` (incluindo `Confirm`) publica projeção `.jsonl` e pode
+            // disparar `observer.delivered`: precisa estar commitada no SQLite antes de publicar.
+            if self.state.rows != state.rows || newly_confirmed(&self.state, &state).next().is_some() {
+                urgency = crate::wal::Urgency::Immediate;
+            }
             let next_state = Arc::new(state);
             self.fenced = true;
             self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, urgency)?;
@@ -1142,34 +1157,36 @@ pub fn load_state_sqlite(path: &Path) -> io::Result<Option<State>> {
 }
 
 /// Lista todos os estados gravados em `runtime_dir` (SQLite WAL + eventuais `.json` legados).
+/// Lê `.json` legados primeiro e sobrepõe o SQLite WAL para evitar corrida durante migração
+/// concorrente e garantir precedência do banco sobre eventuais resíduos.
 pub fn list_runtime_states(runtime_dir: &Path) -> io::Result<Vec<(String, State)>> {
-    let mut states = crate::wal::list_states_sqlite(runtime_dir)?;
-    let seen: BTreeSet<String> = states.iter().map(|(slot, _)| slot.clone()).collect();
-    let entries = match std::fs::read_dir(runtime_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(states),
+    let mut by_slot: BTreeMap<String, State> = BTreeMap::new();
+    match std::fs::read_dir(runtime_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry?;
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "json") {
+                    continue;
+                }
+                let Some(slot) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                    continue;
+                };
+                if let Ok(bytes) = hangar_core::fs::read_replaced(&path)
+                    && let Ok((mut state, _)) = State::load(&bytes)
+                {
+                    let _ = decode(&mut state, &path, None);
+                    by_slot.insert(slot, state);
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
-    };
-    for entry in entries {
-        let entry = entry?;
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
-        let Some(slot) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            continue;
-        };
-        if seen.contains(&slot) {
-            continue;
-        }
-        if let Ok(bytes) = hangar_core::fs::read_replaced(&path)
-            && let Ok((mut state, _)) = State::load(&bytes)
-        {
-            let _ = decode(&mut state, &path, None);
-            states.push((slot, state));
-        }
     }
-    Ok(states)
+    for (slot, state) in crate::wal::list_states_sqlite(runtime_dir)? {
+        by_slot.insert(slot, state);
+    }
+    Ok(by_slot.into_iter().collect())
 }
 
 /// Quantas mensagens esperam a vez na fila gravada em `path` (o corte de `waiting_ids`); ausente é zero.
@@ -2696,6 +2713,7 @@ mod panel_tests {
         assert_eq!(receipt.payload["payload"].as_str().map(str::len), Some(64));
         assert!(receipt.result["payload"].is_null());
         assert!(receipt.result["wire_attempts"].as_object().is_some_and(serde_json::Map::is_empty));
+        drop(opened);
         let persisted = serde_json::to_vec(&load_state(&state_path).unwrap().unwrap()).unwrap();
         assert!(persisted.len() < raw_bytes.len() / 2, "estado persistido encolhe já no Store::open");
         assert!(!state_path.exists(), "state.json legado sai após migrar para SQLite WAL");
@@ -2730,7 +2748,9 @@ mod panel_tests {
         });
         let raw_bytes = serde_json::to_vec(&raw).unwrap();
         std::fs::write(&state_path, &raw_bytes).unwrap();
-        let _opened = Store::open(&state_path, &projection_dir, State::new("k", 1, "s", vec![])).unwrap();
+        let opened = Store::open(&state_path, &projection_dir, State::new("k", 1, "s", vec![])).unwrap();
+        drop(opened);
+        assert!(!state_path.exists(), "state.json legado sai após migrar para SQLite WAL");
         let persisted = serde_json::to_vec(&load_state(&state_path).unwrap().unwrap()).unwrap();
         assert!(persisted.len() < raw_bytes.len() / 2, "op.slim() dispara regravação no Store::open");
         let (_, migrated_again) = State::load(&persisted).unwrap();

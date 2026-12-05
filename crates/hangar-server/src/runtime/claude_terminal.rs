@@ -63,6 +63,8 @@ fn legacy_key(queue_dir: &Path, name: &str, pane: &str, created: u64) -> std::io
         let entry = entry?;
         let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "json") { continue; }
+        // Slot já migrado para o SQLite WAL tem precedência; nunca ressuscitar `_binding` de JSON residual.
+        if super::queue::load_state_sqlite(&path)?.is_some() { continue; }
         let Ok(raw) = super::queue::read_replaced(&path) else { continue };
         let Ok(state) = serde_json::from_slice::<Value>(&raw) else { continue };
         if let Some(key) = matches_binding(&state["runtime_state"]) {
@@ -427,7 +429,7 @@ mod tests {
         let row = &saved.rows[0];
         assert_eq!((row["text"].as_str(), row["pre_transcript"].as_bool(), row["delivered"].as_bool()), (Some(text), Some(true), Some(false)));
         forget_first_message(dir.path(), "chave-1").unwrap();
-        assert!(!super::super::queue::state_exists(&state));
+        assert!(!super::super::queue::try_state_exists(&state).unwrap());
     }
 
     #[test]

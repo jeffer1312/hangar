@@ -60,6 +60,10 @@ CREATE TABLE IF NOT EXISTS queue_runtime_state (
     slot TEXT PRIMARY KEY,
     runtime_json BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS queue_meta (
+    key TEXT PRIMARY KEY,
+    value INTEGER NOT NULL
+);
 CREATE INDEX IF NOT EXISTS queue_sessions_owner_key ON queue_sessions(owner_key);
 ";
 
@@ -295,7 +299,7 @@ pub(crate) struct UpsertPatch {
 
 enum PendingOp {
     Upsert(Box<UpsertPatch>),
-    Delete,
+    Delete(u64),
 }
 
 struct SyncWaiter {
@@ -305,6 +309,9 @@ struct SyncWaiter {
 
 struct WaiterEntry {
     slot: Option<String>,
+    /// Quando falso (ex.: `flush_all_if_pending` usado por listagens), erros históricos em
+    /// `failed_slots` de outros slots não abortam a barreira; apenas falhas do lote drenado valem.
+    report_failed_slots: bool,
     waiter: Arc<SyncWaiter>,
 }
 
@@ -558,6 +565,7 @@ impl WalHandle {
                 if let Some(waiter) = &waiter {
                     guard.waiters.push(WaiterEntry {
                         slot: Some(slot.to_owned()),
+                        report_failed_slots: true,
                         waiter: Arc::clone(waiter),
                     });
                 }
@@ -589,16 +597,17 @@ impl WalHandle {
 
     /// Apaga o slot do SQLite WAL de forma imediata e síncrona.
     pub(crate) fn delete(&self, slot: &str) -> io::Result<()> {
-        let _ = self.next_revision.fetch_add(1, Ordering::AcqRel);
+        let revision = self.next_revision.fetch_add(1, Ordering::AcqRel);
         let waiter = SyncWaiter::new();
         {
             let mut guard = self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.failed_slots.remove(slot);
-            guard.pending.insert(slot.to_owned(), PendingOp::Delete);
+            guard.pending.insert(slot.to_owned(), PendingOp::Delete(revision));
             guard.immediate = true;
             guard.coalesce_deadline = None;
             guard.waiters.push(WaiterEntry {
                 slot: Some(slot.to_owned()),
+                report_failed_slots: true,
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -617,6 +626,7 @@ impl WalHandle {
             guard.coalesce_deadline = None;
             guard.waiters.push(WaiterEntry {
                 slot: Some(slot.to_owned()),
+                report_failed_slots: true,
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -636,6 +646,7 @@ impl WalHandle {
             guard.flush_visible = true;
             guard.visible_waiters.push(WaiterEntry {
                 slot: Some(slot.to_owned()),
+                report_failed_slots: true,
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -655,6 +666,7 @@ impl WalHandle {
             guard.flush_visible = true;
             guard.visible_waiters.push(WaiterEntry {
                 slot: None,
+                report_failed_slots: false,
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -705,6 +717,7 @@ impl WalHandle {
                     guard.flush_visible = true;
                     guard.visible_waiters.push(WaiterEntry {
                         slot: Some(slot.to_owned()),
+                        report_failed_slots: false,
                         waiter: Arc::clone(&waiter),
                     });
                     self.queue.1.notify_one();
@@ -1116,14 +1129,23 @@ pub(crate) fn delete_sqlite(state_path: &Path) -> io::Result<Option<String>> {
         .conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_sqlite_err)?;
-    let name: Option<String> = tx
+    let record: Option<(String, i64)> = tx
         .query_row(
-            "SELECT name FROM queue_sessions WHERE slot = ?1",
+            "SELECT name, revision FROM queue_sessions WHERE slot = ?1",
             params![slot],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(map_sqlite_err)?;
+    let name = record.as_ref().map(|(n, _)| n.clone());
+    if let Some((_, rev)) = record {
+        tx.execute(
+            "INSERT INTO queue_meta (key, value) VALUES ('max_revision', ?1) \
+             ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)",
+            params![rev],
+        )
+        .map_err(map_sqlite_err)?;
+    }
     tx.execute("DELETE FROM queue_sessions WHERE slot = ?1", params![slot])
         .map_err(map_sqlite_err)?;
     tx.execute("DELETE FROM queue_runtime_state WHERE slot = ?1", params![slot])
@@ -1155,13 +1177,25 @@ pub(crate) fn list_states_sqlite(runtime_dir: &Path) -> io::Result<Vec<(String, 
         .map_err(map_sqlite_err)?;
     let rows = stmt
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, RawSessionRow::from_row(row, 1)?))
+            let slot: String = match row.get(0) {
+                Ok(slot) => slot,
+                Err(_) => return Ok(None),
+            };
+            match RawSessionRow::from_row(row, 1) {
+                Ok(raw) => Ok(Some((slot, raw))),
+                Err(_) => {
+                    tracing::warn!(slot = %slot, "colunas corrompidas ignoradas ao listar sessões");
+                    Ok(None)
+                }
+            }
         })
         .map_err(map_sqlite_err)?;
 
     let mut out = Vec::new();
     for item in rows {
-        let (slot, raw) = item.map_err(map_sqlite_err)?;
+        let Some((slot, raw)) = item.map_err(map_sqlite_err)? else {
+            continue;
+        };
         match raw.into_state() {
             Ok((state, _)) => out.push((slot, state)),
             Err(_) => {
@@ -1352,14 +1386,16 @@ fn writer_loop(
                 entry.waiter.complete(Err(io::Error::new(*kind, msg.clone())));
                 continue;
             }
-            if let Some(slot) = entry.slot.as_deref()
+            if entry.report_failed_slots
+                && let Some(slot) = entry.slot.as_deref()
                 && result.is_ok()
                 && let Some((kind, msg)) = failed_slots_snap.get(slot)
             {
                 entry.waiter.complete(Err(io::Error::new(*kind, msg.clone())));
                 continue;
             }
-            if entry.slot.is_none()
+            if entry.report_failed_slots
+                && entry.slot.is_none()
                 && result.is_ok()
                 && let Some((kind, msg)) = rejected_slots
                     .values()
@@ -1506,9 +1542,11 @@ fn execute_transaction(conn: &mut Connection, batch: &BTreeMap<String, PendingOp
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_sqlite_err)?;
 
+    let mut max_rev: i64 = 0;
     for (slot, op) in batch {
         match op {
-            PendingOp::Delete => {
+            PendingOp::Delete(rev) => {
+                max_rev = max_rev.max(i64::try_from(*rev).unwrap_or(i64::MAX));
                 tx.prepare_cached("DELETE FROM queue_sessions WHERE slot = ?1")
                     .map_err(map_sqlite_err)?
                     .execute(params![slot])
@@ -1519,6 +1557,7 @@ fn execute_transaction(conn: &mut Connection, batch: &BTreeMap<String, PendingOp
                     .map_err(map_sqlite_err)?;
             }
             PendingOp::Upsert(patch) => {
+                max_rev = max_rev.max(patch.revision as i64);
                 let updated = if patch.full_insert {
                     0
                 } else {
@@ -1614,6 +1653,16 @@ fn execute_transaction(conn: &mut Connection, batch: &BTreeMap<String, PendingOp
         }
     }
 
+    if max_rev > 0 {
+        tx.prepare_cached(
+            "INSERT INTO queue_meta (key, value) VALUES ('max_revision', ?1) \
+             ON CONFLICT(key) DO UPDATE SET value = MAX(value, excluded.value)",
+        )
+        .map_err(map_sqlite_err)?
+        .execute(params![max_rev])
+        .map_err(map_sqlite_err)?;
+    }
+
     tx.commit().map_err(map_sqlite_err)
 }
 
@@ -1672,7 +1721,7 @@ fn build_patch(
 
 fn merge_pending(prev: PendingOp, mut next: UpsertPatch) -> UpsertPatch {
     match prev {
-        PendingOp::Delete => {
+        PendingOp::Delete(_) => {
             next.full_insert = true;
             next
         }
@@ -1741,6 +1790,12 @@ fn open_sqlite(db_path: &Path) -> io::Result<WriterConn> {
         tx.commit().map_err(map_sqlite_err)?;
     } else if version != SCHEMA_VERSION {
         return Err(invalid("estado da fila incompatível"));
+    } else {
+        // Bancos v1 criados antes de `queue_meta` ganham a tabela de revisão monotônica na abertura.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS queue_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
+        )
+        .map_err(map_sqlite_err)?;
     }
 
     let file_id = file_id_of(db_path).ok();
@@ -1881,11 +1936,21 @@ fn read_slot_name_direct(db_path: &Path, slot: &str) -> io::Result<Option<String
 }
 
 fn query_max_revision(writer: &WriterConn) -> io::Result<u64> {
-    let max: Option<i64> = writer
+    let sessions_max: Option<i64> = writer
         .conn
         .query_row("SELECT MAX(revision) FROM queue_sessions", [], |row| row.get(0))
         .map_err(map_sqlite_err)?;
-    Ok(max.unwrap_or(0).max(0) as u64)
+    let meta_max: Option<i64> = writer
+        .conn
+        .query_row(
+            "SELECT value FROM queue_meta WHERE key = 'max_revision'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sqlite_err)?;
+    let max = sessions_max.unwrap_or(0).max(meta_max.unwrap_or(0)).max(0);
+    Ok(max as u64)
 }
 
 fn runtime_dir_of(state_path: &Path) -> &Path {
@@ -2071,6 +2136,7 @@ impl ActionHint {
             "terminal_lifecycle",
             "claude_lifecycle_intent",
             "conversation_reset",
+            "codex_life",
         ];
         let critical_runtime_changed = CRITICAL_RUNTIME_KEYS
             .iter()

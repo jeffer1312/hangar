@@ -92,23 +92,32 @@ fn uses(procs: &dyn ProcessView, pid: i64, key: &AccountKey, home: &Path) -> Res
     if !pertinent {
         return Ok(false);
     }
-    let mut value = match procs.env_var(pid, variable(key.provider)).map_err(Skip::from) {
-        Ok(v) => v.map(|v| v.to_string_lossy().into_owned()),
-        // Processo comprovadamente de outro usuário do SO com `/proc/<pid>/environ` ilegível (EACCES).
-        Err(Skip::Unknown) if procs.other_user(pid) => return Ok(false),
-        Err(err) => return Err(err),
-    };
+    // `--codex-home` em argv prevalece sobre `CODEX_HOME` e funciona mesmo quando `/proc/<pid>/environ`
+    // não é legível (ex.: processo de outro usuário do SO).
+    let mut argv_home: Option<String> = None;
     if key.provider == Provider::Codex {
         for (index, argument) in argv.iter().enumerate() {
             if argument == "--codex-home" {
-                value = Some(argv.get(index + 1).ok_or(Skip::Unknown)?.clone());
+                argv_home = Some(argv.get(index + 1).ok_or(Skip::Unknown)?.clone());
             } else if let Some(rest) = argument.strip_prefix("--codex-home=") {
-                value = Some(rest.to_owned());
+                argv_home = Some(rest.to_owned());
             }
         }
-        if value.as_deref() == Some("") {
+        if argv_home.as_deref() == Some("") {
             return Err(Skip::Unknown);
         }
+    }
+    let value = match argv_home {
+        Some(v) => Some(v),
+        None => match procs.env_var(pid, variable(key.provider)).map_err(Skip::from) {
+            Ok(v) => v.map(|v| v.to_string_lossy().into_owned()),
+            // Processo comprovadamente de outro usuário do SO com `/proc/<pid>/environ` ilegível (EACCES).
+            Err(Skip::Unknown) if procs.other_user(pid) => return Ok(false),
+            Err(err) => return Err(err),
+        },
+    };
+    if key.provider == Provider::Codex && value.as_deref() == Some("") {
+        return Err(Skip::Unknown);
     }
     let value = match value.filter(|v| !v.is_empty()) {
         Some(value) => value,
@@ -531,6 +540,16 @@ mod tests {
         };
         let facts = inspect_processes(&Fake::with(vec![(55, root_using_codex)]), &codex_key, tmp.path());
         assert!(facts.complete && facts.pids == [55] && facts.holders == [55], "ambiente legível de outro usuário deve bloquear: {facts:?}");
+
+        // Mesmo com ambiente ilegível, `--codex-home` no argv identifica a conta e bloqueia a remoção.
+        let codex_home_str = codex_dir.to_string_lossy().into_owned();
+        let root_codex_argv = Proc {
+            other_user: true,
+            env: None,
+            ..proc("codex", &["codex", "--codex-home", &codex_home_str, "app-server"], &[])
+        };
+        let facts = inspect_processes(&Fake::with(vec![(56, root_codex_argv)]), &codex_key, tmp.path());
+        assert!(facts.complete && facts.pids == [56] && facts.ensure_unused() == Err("account_in_use"), "--codex-home em argv deve bloquear mesmo sem ler environ: {facts:?}");
     }
 
     #[tokio::test(start_paused = true)]

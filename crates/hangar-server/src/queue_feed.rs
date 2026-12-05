@@ -221,7 +221,10 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
             }
         };
         let now = clock.elapsed();
-        codex_trigger |= match queue_confirm::drain_tail(&mut tail, generation, &mut gate, now) {
+        // Carimba com `before_poll` (limite inferior da releitura) os `user_msg` chegados durante o
+        // `spawn_blocking`: confirmações já pendentes são liberadas de imediato, mas se o disco travou
+        // mais que `USER_MSG_SLACK` um eco antigo não casa por engano com uma bolha nova deste poll.
+        codex_trigger |= match queue_confirm::drain_tail(&mut tail, generation, &mut gate, before_poll) {
             DrainResult::Closed => return,
             DrainResult::Ok { ready, codex_trigger } => {
                 if !ready.is_empty() {

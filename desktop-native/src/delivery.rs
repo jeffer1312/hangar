@@ -63,13 +63,28 @@ struct SendRecord {
     /// Com anexo é a legenda; o `text` leva também os caminhos.
     field: Option<String>,
     history: Option<String>,
-    /// Token monotônico da ponte visual pós-`200 OK`: impede que o timer de um envio antigo apague a ponte de outro igual.
+    /// IDs que já estavam no painel "Na fila" no momento do Enter: não podem esconder a ponte deste envio.
+    panel_ids: HashSet<String>,
+    /// Token monotônico da ponte visual pós-`200 OK` criada no `complete` deste envio.
     bridge_token: Option<u64>,
+}
+
+/// Ponte visual de um envio já aceito pelo backend (`Delivered`/`Queued`) enquanto o SSE/painel não traz o eco.
+/// Vive fora de `records` para que um envio seguinte em fila (`next_held` -> `begin_beside`) não apague a ponte anterior.
+#[derive(Clone, Debug)]
+struct EchoBridge {
+    token: u64,
+    text: String,
+    field: String,
+    known: HashSet<String>,
+    existing_panel_ids: HashSet<String>,
 }
 
 #[derive(Default)]
 pub struct DeliveryTracker {
     records: HashMap<SessionKey, SendRecord>,
+    /// Pontes visuais pós-`200 OK` ainda aguardando eco real ou entrada nova no painel "Na fila".
+    echo_bridges: HashMap<SessionKey, Vec<EchoBridge>>,
     /// Texto mandado com outro envio em voo, na ordem; modo e grupo são os decididos no Enter.
     held: HashMap<SessionKey, VecDeque<Held>>,
     /// Transcript trocado na mesma sessão (`/clear`): a resposta do envio em voo chega com a chave antiga.
@@ -134,8 +149,15 @@ impl DeliveryTracker {
             || queued.iter().any(|entry| same(entry.as_str())));
         let untimed = !known.is_empty() && !ambiguous;
         self.records.insert(key, SendRecord { text, known, pending: true, confirmed, started: now_secs(), echoed: false, echo_untimed: false, untimed,
-            outcome: None, field: None, history: None, bridge_token: None });
+            outcome: None, field: None, history: None, panel_ids: HashSet::new(), bridge_token: None });
         true
+    }
+
+    /// Registra os IDs já presentes no painel "Na fila" no momento do Enter para distinguir entradas antigas de novas.
+    pub fn note_panel_ids(&mut self, key: &SessionKey, ids: HashSet<String>) {
+        if let Some(record) = self.records.get_mut(key).filter(|record| record.pending) {
+            record.panel_ids = ids;
+        }
     }
 
     /// O envio em voo saiu do campo: o texto dele fica à vista e, se falhar, volta para lá.
@@ -182,42 +204,59 @@ impl DeliveryTracker {
         flying.into_iter().chain(self.held.get(key).into_iter().flatten().map(|(_, field, ..)| field.as_str())).collect()
     }
 
-    /// Texto de um envio já aceito pelo backend (`Delivered` ou `Queued`) enquanto o primeiro evento SSE
-    /// ainda não chegou, mantendo a bolha visível sem piscar entre o `200 OK` e o SSE.
-    pub fn awaiting_echo(&self, key: &SessionKey) -> Option<&str> {
-        let record = self.records.get(key)?;
-        if record.pending || record.confirmed || record.bridge_token.is_none() { return None; }
-        record.field.as_deref().filter(|field| !field.is_empty())
+    /// Textos de envios já aceitos pelo backend (`Delivered` ou `Queued`) enquanto o primeiro evento SSE
+    /// ainda não chegou, mantendo as bolhas visíveis sem piscar entre o `200 OK` e o SSE.
+    /// Entradas já existentes no painel "Na fila" antes do envio são ignoradas (id antigo não cobre envio novo).
+    pub fn awaiting_echoes(&self, key: &SessionKey, panel_entries: &[(&str, &str)]) -> Vec<&str> {
+        let Some(bridges) = self.echo_bridges.get(key) else { return Vec::new(); };
+        let mut used = vec![false; panel_entries.len()];
+        let mut visible = Vec::new();
+        for bridge in bridges {
+            let matched = panel_entries.iter().enumerate().position(|(idx, (id, text))| {
+                !used[idx]
+                    && !bridge.existing_panel_ids.contains(*id)
+                    && (matches_real(text, &bridge.text) || matches_real(text, &bridge.field))
+            });
+            if let Some(idx) = matched {
+                used[idx] = true;
+            } else {
+                visible.push(bridge.field.as_str());
+            }
+        }
+        visible
     }
 
-    /// Token da ponte visual pós-`200 OK` do envio atual, usado pelo timer de expiração.
+    /// Indica se existe alguma ponte visual pós-`200 OK` ativa para esta chave (ex.: ao migrar `opening:` -> transcript).
+    pub fn has_awaiting_echo(&self, key: &SessionKey) -> bool {
+        self.echo_bridges.get(key).is_some_and(|bridges| !bridges.is_empty())
+    }
+
+    /// Token da ponte visual pós-`200 OK` criada pelo último `complete`, usado pelo timer de expiração.
     pub fn echo_bridge_token(&self, key: &SessionKey) -> Option<u64> {
         let record = self.records.get(key)?;
         if record.pending || record.confirmed { return None; }
         record.bridge_token
     }
 
-    /// Confere se uma entrada do painel "Na fila" já representa o envio em ponte (comparando o prompt completo
-    /// `record.text`, que inclui anexos e citações, além do texto digitado).
-    pub fn awaiting_echo_matches_entry(&self, key: &SessionKey, entry_text: &str) -> bool {
-        let Some(record) = self.records.get(key) else { return false; };
-        if record.pending || record.confirmed || record.bridge_token.is_none() { return false; }
-        matches_real(entry_text, &record.text)
-            || record.field.as_deref().is_some_and(|field| matches_real(entry_text, field))
-    }
-
-    /// Encerra a ponte visual pós-`200 OK` somente se o envio ainda corresponder ao mesmo `token`.
+    /// Encerra a ponte visual pós-`200 OK` correspondente ao `token`.
     pub fn end_echo_bridge(&mut self, key: &SessionKey, token: u64) -> bool {
-        let Some(record) = self.records.get_mut(key) else { return false; };
-        if record.bridge_token != Some(token) { return false; }
-        record.bridge_token = None;
+        let Some(bridges) = self.echo_bridges.get_mut(key) else { return false; };
+        let Some(pos) = bridges.iter().position(|bridge| bridge.token == token) else { return false; };
+        bridges.remove(pos);
+        if bridges.is_empty() { self.echo_bridges.remove(key); }
+        if let Some(record) = self.records.get_mut(key) && record.bridge_token == Some(token) {
+            record.bridge_token = None;
+        }
         true
     }
 
-    /// O transcript da sessão trocou sem ela deixar de existir: envio em voo e espera seguem com ela.
+    /// O transcript da sessão trocou sem ela deixar de existir: envio em voo, pontes e espera seguem com ela.
     pub fn rekey(&mut self, from: &SessionKey, to: &SessionKey) {
         if from == to { return; }
         if let Some(record) = self.records.remove(from) { self.records.insert(to.clone(), record); }
+        if let Some(bridges) = self.echo_bridges.remove(from) {
+            self.echo_bridges.entry(to.clone()).or_default().extend(bridges);
+        }
         if let Some(queue) = self.held.remove(from) { self.held.entry(to.clone()).or_default().extend(queue); }
         for target in self.moved.values_mut().filter(|target| *target == from) { *target = to.clone(); }
         self.moved.insert(from.clone(), to.clone());
@@ -256,13 +295,28 @@ impl DeliveryTracker {
         let untimed_proof = settled && matches!(outcome, SendOutcome::Uncertain) && record.echo_untimed;
         if settled { self.records.remove(key); }
         else {
-            record.bridge_token = (matches!(outcome, SendOutcome::Delivered | SendOutcome::Queued)
-                && !record.text.trim().starts_with('/'))
-                .then(|| {
-                    self.next_bridge_token = self.next_bridge_token.wrapping_add(1).max(1);
-                    self.next_bridge_token
-                });
+            let bridge = if matches!(outcome, SendOutcome::Delivered | SendOutcome::Queued)
+                && !record.text.trim().starts_with('/')
+                && let Some(field) = record.field.as_deref().filter(|f| !f.is_empty())
+            {
+                self.next_bridge_token = self.next_bridge_token.wrapping_add(1).max(1);
+                let token = self.next_bridge_token;
+                record.bridge_token = Some(token);
+                Some(EchoBridge {
+                    token,
+                    text: record.text.clone(),
+                    field: field.to_owned(),
+                    known: record.known.clone(),
+                    existing_panel_ids: record.panel_ids.clone(),
+                })
+            } else {
+                record.bridge_token = None;
+                None
+            };
             record.outcome = Some(outcome);
+            if let Some(bridge) = bridge {
+                self.echo_bridges.entry(key.clone()).or_default().push(bridge);
+            }
         }
         self.untimed_proofs += usize::from(untimed_proof);
         true
@@ -275,6 +329,15 @@ impl DeliveryTracker {
 
     /// Devolve o envio incerto que esta linha prova, já fora do registro.
     pub fn confirm_real(&mut self, key: &SessionKey, id: &str, ts: Option<f64>, real_text: &str) -> Option<Arrived> {
+        if let Some(bridges) = self.echo_bridges.get_mut(key) {
+            if let Some(pos) = bridges.iter().position(|bridge| {
+                !bridge.known.contains(id)
+                    && (matches_real(real_text, &bridge.text) || matches_real(real_text, &bridge.field))
+            }) {
+                bridges.remove(pos);
+                if bridges.is_empty() { self.echo_bridges.remove(key); }
+            }
+        }
         let record = self.records.get_mut(key)?;
         if record.known.contains(id) { return None; }
         if !matches_real(real_text, &record.text) { return None; }
@@ -300,6 +363,27 @@ impl DeliveryTracker {
     }
 
     pub fn confirm_history(&mut self, key: &SessionKey, events: &[ChatEvent]) -> Option<Arrived> {
+        if let Some(bridges) = self.echo_bridges.get_mut(key) {
+            let mut used_real = HashSet::new();
+            bridges.retain(|bridge| {
+                let Some(start) = events.iter().rposition(|event| bridge.known.contains(&event.id)).map(|f| f + 1) else {
+                    return true;
+                };
+                if let Some(matched_id) = events[start..].iter().find_map(|event| {
+                    (event.kind == "user_msg" && !used_real.contains(&event.id))
+                        .then(|| event.text.as_deref())
+                        .flatten()
+                        .filter(|text| matches_real(text, &bridge.text) || matches_real(text, &bridge.field))
+                        .map(|_| event.id.clone())
+                }) {
+                    used_real.insert(matched_id);
+                    false
+                } else {
+                    true
+                }
+            });
+            if bridges.is_empty() { self.echo_bridges.remove(key); }
+        }
         let record = self.records.get(key)?;
         // Uma página antiga com o mesmo texto não confirma um envio novo.
         let start = match events.iter().rposition(|event| record.known.contains(&event.id)) {
@@ -832,50 +916,66 @@ mod tests {
         let mut tracker = DeliveryTracker::default();
         tracker.begin(key("one"), "mensagem longa".into(), HashSet::new());
         tracker.mark_typed(&key("one"), "mensagem longa".into());
-        assert_eq!(tracker.awaiting_echo(&key("one")), None, "enquanto pendente, outgoing já mostra");
+        assert!(tracker.awaiting_echoes(&key("one"), &[]).is_empty(), "enquanto pendente, outgoing já mostra");
         assert!(tracker.complete(&key("one"), "mensagem longa", SendOutcome::Delivered));
         assert!(tracker.outgoing(&key("one")).is_empty());
-        assert_eq!(tracker.awaiting_echo(&key("one")), Some("mensagem longa"));
+        assert_eq!(tracker.awaiting_echoes(&key("one"), &[]), vec!["mensagem longa"]);
         // Quando o SSE confirma a mensagem, a ponte some junto com o registro.
         tracker.confirm_real(&key("one"), "real-1", None, "mensagem longa");
-        assert_eq!(tracker.awaiting_echo(&key("one")), None);
+        assert!(tracker.awaiting_echoes(&key("one"), &[]).is_empty());
 
-        // Quando o eco não chega no prazo, `end_echo_bridge` encerra só a ponte visual do mesmo token.
-        tracker.begin(key("one"), "na fila".into(), HashSet::new());
-        tracker.mark_typed(&key("one"), "na fila".into());
-        assert!(tracker.complete(&key("one"), "na fila", SendOutcome::Queued));
-        let token_first = tracker.echo_bridge_token(&key("one")).expect("token da ponte");
-        assert_eq!(tracker.awaiting_echo(&key("one")), Some("na fila"));
-
-        // Um segundo envio com o mesmo texto ganha token novo: o timer do primeiro não pode desligá-lo.
-        tracker.confirm_real(&key("one"), "real-2", None, "na fila");
-        tracker.begin(key("one"), "na fila".into(), HashSet::new());
-        tracker.mark_typed(&key("one"), "na fila".into());
-        assert!(tracker.complete(&key("one"), "na fila", SendOutcome::Queued));
-        let token_second = tracker.echo_bridge_token(&key("one")).expect("novo token");
+        // Dois envios rápidos seguidos: iniciar o segundo não pode apagar a ponte do primeiro.
+        tracker.begin(key("one"), "primeira".into(), HashSet::new());
+        tracker.mark_typed(&key("one"), "primeira".into());
+        assert!(tracker.complete(&key("one"), "primeira", SendOutcome::Queued));
+        let token_first = tracker.echo_bridge_token(&key("one")).expect("token da ponte 1");
+        tracker.begin(key("one"), "segunda".into(), HashSet::new());
+        tracker.mark_typed(&key("one"), "segunda".into());
+        assert_eq!(tracker.awaiting_echoes(&key("one"), &[]), vec!["primeira"]);
+        assert_eq!(tracker.outgoing(&key("one")), vec!["segunda"]);
+        assert!(tracker.complete(&key("one"), "segunda", SendOutcome::Queued));
+        let token_second = tracker.echo_bridge_token(&key("one")).expect("token da ponte 2");
         assert_ne!(token_first, token_second);
-        assert!(!tracker.end_echo_bridge(&key("one"), token_first), "timer antigo não cancela envio novo");
-        assert_eq!(tracker.awaiting_echo(&key("one")), Some("na fila"));
+        assert_eq!(tracker.awaiting_echoes(&key("one"), &[]), vec!["primeira", "segunda"]);
+        assert!(tracker.end_echo_bridge(&key("one"), token_first));
+        assert_eq!(tracker.awaiting_echoes(&key("one"), &[]), vec!["segunda"]);
+        assert!(!tracker.end_echo_bridge(&key("one"), token_first), "timer já encerrado não cancela envio novo");
         assert!(tracker.end_echo_bridge(&key("one"), token_second));
-        assert_eq!(tracker.awaiting_echo(&key("one")), None);
+        assert!(tracker.awaiting_echoes(&key("one"), &[]).is_empty());
         assert_eq!(tracker.outcome(&key("one")), Some(&SendOutcome::Queued));
 
-        // Envio com anexo casa com a entrada completa do painel "Na fila" (sem duplicar bolha).
+        // Texto duplicado: entrada antiga já presente no painel no Enter não esconde a ponte do envio novo.
+        tracker.begin_beside(key("one"), "sim".into(), HashSet::new(), &["sim".into()]);
+        tracker.note_panel_ids(&key("one"), HashSet::from(["queued-old".into()]));
+        tracker.mark_typed(&key("one"), "sim".into());
+        assert!(tracker.complete(&key("one"), "sim", SendOutcome::Queued));
+        assert_eq!(
+            tracker.awaiting_echoes(&key("one"), &[("queued-old", "sim")]),
+            vec!["sim"],
+            "entrada antiga com mesmo texto não suprime a ponte do envio novo"
+        );
+        assert!(
+            tracker.awaiting_echoes(&key("one"), &[("queued-old", "sim"), ("queued-new", "sim")]).is_empty(),
+            "entrada nova no painel assume a ponte sem duplicar"
+        );
+        tracker.confirm_real(&key("one"), "real-sim", None, "sim");
+
+        // Envio com anexo casa com a entrada nova do painel "Na fila" pelo prompt completo (sem duplicar bolha).
         let prompt = "olha isso — 📎imagem: /tmp/up/colado-1.png";
         tracker.begin(key("one"), prompt.into(), HashSet::new());
         tracker.mark_typed(&key("one"), "olha isso".into());
         assert!(tracker.complete(&key("one"), prompt, SendOutcome::Queued));
-        assert!(tracker.awaiting_echo_matches_entry(&key("one"), prompt));
-        assert!(!tracker.awaiting_echo_matches_entry(&key("one"), "outra mensagem"));
+        assert_eq!(tracker.awaiting_echoes(&key("one"), &[("q-other", "outra mensagem")]), vec!["olha isso"]);
+        assert!(tracker.awaiting_echoes(&key("one"), &[("q-new", prompt)]).is_empty());
 
         // Comando de barra e envio recusado/incerto não abrem ponte.
         tracker.begin(key("two"), "/clear".into(), HashSet::new());
         tracker.mark_typed(&key("two"), "/clear".into());
         assert!(tracker.complete(&key("two"), "/clear", SendOutcome::Delivered));
-        assert_eq!(tracker.awaiting_echo(&key("two")), None);
+        assert!(tracker.awaiting_echoes(&key("two"), &[]).is_empty());
         tracker.begin(key("three"), "falhou".into(), HashSet::new());
         tracker.mark_typed(&key("three"), "falhou".into());
         assert!(tracker.complete(&key("three"), "falhou", SendOutcome::Rejected("HTTP 500".into())));
-        assert_eq!(tracker.awaiting_echo(&key("three")), None);
+        assert!(tracker.awaiting_echoes(&key("three"), &[]).is_empty());
     }
 }

@@ -291,27 +291,29 @@ impl Chat {
             self.events = Vec::new();
             self.index.clear();
             for event in history { self.apply_inner(event, true); }
-            // Antes de reaplicar a fila em ordem, garante que bolhas confirmadas/entregues
-            // reivindiquem primeiro o eco real vindo do histórico (evita que uma bolha em espera
-            // com o mesmo texto consuma o eco antes de uma bolha já confirmada).
-            let mut priority: Vec<usize> = current
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.kind == "user_msg" && e.queued() && (e.queued_confirmed == Some(true) || e.queued_delivered == Some(true)))
-                .map(|(i, _)| i)
+            // Antes de reaplicar a fila em ordem, cada eco real do histórico escolhe a melhor bolha
+            // da fila pelo mesmo critério do SSE ao vivo: maior pontuação (`claim`), depois confirmada,
+            // depois entregue e por fim mais antiga.
+            let real_indices: Vec<usize> = self.events.iter().enumerate()
+                .filter(|(_, real)| real.kind == "user_msg" && !real.queued() && !self.claimed_real.contains(&real.id))
+                .map(|(idx, _)| idx)
                 .collect();
-            priority.sort_by_key(|&i| (current[i].queued_confirmed != Some(true), current[i].queued_delivered != Some(true), i));
-            for i in priority {
-                let queued = &current[i];
-                if self.removed.contains(&queued.id) { continue; }
-                let covered = self.events.iter()
-                    .filter(|real| real.kind == "user_msg" && !real.queued() && !self.claimed_real.contains(&real.id))
-                    .filter_map(|real| claim(real, queued).map(|score| (real.id.clone(), score)))
-                    .max_by_key(|(_, score)| *score);
-                if let Some((real_id, _)) = covered {
-                    self.claimed_real.insert(real_id);
-                    self.pending_confirmed.remove(&queued.id);
-                    self.removed.insert(queued.id.clone());
+            for real_idx in real_indices {
+                let real = &self.events[real_idx];
+                let owner = current.iter().enumerate()
+                    .filter(|(_, e)| e.kind == "user_msg" && e.queued() && !self.removed.contains(&e.id))
+                    .filter_map(|(i, e)| {
+                        claim(real, e).map(|score| (i, e.queued_confirmed == Some(true), e.queued_delivered == Some(true), score))
+                    })
+                    .max_by(|(ai, ac, ad, a), (bi, bc, bd, b)| {
+                        a.cmp(b).then_with(|| ac.cmp(bc)).then_with(|| ad.cmp(bd)).then_with(|| bi.cmp(ai))
+                    })
+                    .map(|(i, ..)| i);
+                if let Some(i) = owner {
+                    let queued_id = current[i].id.clone();
+                    self.claimed_real.insert(real.id.clone());
+                    self.pending_confirmed.remove(&queued_id);
+                    self.removed.insert(queued_id);
                 }
             }
             for event in current { self.apply_inner(event, true); }
@@ -1271,6 +1273,20 @@ mod tests {
         // Página de histórico sem IDs em comum traz o eco real: `queued-2` (confirmada) consome o eco, não `queued-1`.
         chat.merge_history(vec![event("user_msg", "real-2", "mesmo texto")]);
         assert_eq!(chat.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["real-2", "queued-1"]);
+
+        // Correspondência exata vence prefixo mesmo quando o prefixo está confirmado e a exata só entregue.
+        let mut chat2 = Chat::default();
+        let mut prefix_conf = event("user_msg", "queued-pref", "build the project");
+        prefix_conf.queued_delivered = Some(true);
+        let mut exact_deliv = event("user_msg", "queued-exact", "build the project now");
+        exact_deliv.queued_delivered = Some(true);
+        chat2.apply(prefix_conf);
+        chat2.apply(exact_deliv);
+        let mut conf = event("user_msg", "queued-pref", "build the project");
+        conf.queued_confirmed = Some(true);
+        assert!(chat2.defer_confirmed(conf));
+        chat2.merge_history(vec![event("user_msg", "real-exact", "build the project now")]);
+        assert_eq!(chat2.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["real-exact", "queued-pref"]);
 
         // `clear_transient` deve remover bolhas com confirmação retida para não sobrar órfã se o histórico atrasar.
         chat.apply(event("user_msg", "queued-3", "outro"));
