@@ -50,6 +50,8 @@ pub const MENU_IN: Spec = Spec::new(140, EASE);
 pub const CARD_OPEN: Spec = Spec::new(380, EASE_OUT_EXPO);
 /// As barras de limite do cartão subindo do zero, a partir do meio da abertura.
 pub const BAR_FILL: Spec = Spec::new(700, EASE_OUT_EXPO).after(190);
+/// Anéis, barras e selo do ícone de saúde indo do valor anterior ao novo, quando chega um retrato que os muda.
+pub const RING_FILL: Spec = Spec::new(500, EASE_OUT);
 /// Popover fechando: 0,1 s, mais curto que a entrada.
 pub const MENU_OUT: Spec = Spec::new(100, EASE);
 /// `dialog-in`: 0,18 s.
@@ -455,7 +457,8 @@ mod tests {
     fn catalog_matches_zeron() {
         assert_eq!((FADE_IN.ms, FADE_QUICK.ms, MENU_IN.ms, MENU_OUT.ms, DIALOG_IN.ms, RESIZE.ms, SPLASH_OUT.ms, SPLASH_OUT.delay),
             (500, 150, 140, 100, 180, 200, 500, 150));
-        for spec in [FADE_IN, FADE_QUICK, MENU_IN, DIALOG_IN, RESIZE, SPLASH_OUT, WORKING] {
+        assert_eq!((RING_FILL.ms, RING_FILL.delay), (500, 0));
+        for spec in [FADE_IN, FADE_QUICK, MENU_IN, DIALOG_IN, RESIZE, SPLASH_OUT, WORKING, RING_FILL] {
             assert_eq!((spec.ease(0.), spec.ease(1.), spec.ease(2.)), (0., 1., 1.));
             let mut last = 0.;
             for i in 0..=100 {

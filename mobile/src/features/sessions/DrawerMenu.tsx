@@ -11,6 +11,7 @@ import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
 import { useLiveVoice } from '../voice/liveVoiceStore';
 import { accountQuotaLine, recentSessions } from './drawerMenu';
+import { HealthIcon } from '../status/HealthIcon';
 import { HeadlessSignal } from './HeadlessSignal';
 import { SessionAvatar } from './SessionAvatar';
 
@@ -33,7 +34,8 @@ export function DrawerMenu({ open, onClose, onOpenServers }: { open: boolean; on
 
   const closeRef = useRef(onClose);
   useLayoutEffect(() => { closeRef.current = onClose; }, [onClose]);
-  const go = useCallback((path: string) => { closeRef.current(); router.push(path as never); }, [router]);
+  const close = useCallback(() => closeRef.current(), []);
+  const go = useCallback((path: string) => { close(); router.push(path as never); }, [router, close]);
   const openSession = useCallback((session: AggSession) => go(`/s/${session.serverId}/${session.name}`), [go]);
   const ink = theme.tokens.text.primary;
   const item = (icon: IconName, label: string, onPress: () => void, hint?: string) => (
@@ -48,6 +50,7 @@ export function DrawerMenu({ open, onClose, onOpenServers }: { open: boolean; on
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
       <View style={styles.head}>
+        <HealthIcon onNavigate={close} />
         <Text style={styles.brand} accessibilityRole="header" numberOfLines={1}>{m.native_brand()}</Text>
         <Pressable onPress={() => go('/search')} style={styles.circle} hitSlop={4}
           accessibilityRole="button" accessibilityLabel={m.switcher_buscar_conversas()}>
@@ -124,7 +127,7 @@ function useAccountQuota(server: Parameters<typeof listClaudeConfigsForServer>[0
 
 const styles = StyleSheet.create((theme) => ({
   root: { flex: 1 },
-  head: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingLeft: theme.base.space[5], paddingRight: theme.base.space[3], paddingVertical: theme.base.space[2] },
+  head: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingLeft: theme.base.space[3], paddingRight: theme.base.space[3], paddingVertical: theme.base.space[2] },
   brand: { flex: 1, fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold, color: theme.tokens.text.primary },
   circle: { width: 44, height: 44, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.tokens.bg.hover },
   item: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingHorizontal: theme.base.space[5] },
