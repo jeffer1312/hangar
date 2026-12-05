@@ -5259,9 +5259,14 @@ impl Hangar {
         let heir = self.row_ids[patch.remove.clone()].iter().any(|id| id == PREVIEW).then(|| {
             patch.insert.clone().rev().find(|&i| kind_of(&self.conversation.items, from + i, events) == Some("assistant_msg")).map(|i| ids[i].clone())
         }).flatten().filter(|id| !self.rich.contains_key(id));
-        // O pensamento gravado toma o lugar do ao vivo: aparece direto, sem entrar de novo.
+        // O pensamento gravado toma o lugar do ao vivo: aparece direto, sem entrar de novo. No bloco do turno ele chega
+        // dentro de um grupo.
         let thought = self.row_ids[patch.remove.clone()].iter().any(|id| id == LIVE_THINKING).then(|| {
-            patch.insert.clone().find(|&i| matches!(self.conversation.items.get(from + i), Some(Item::Thinking { .. }))).map(|i| ids[i].clone())
+            patch.insert.clone().find(|&i| match self.conversation.items.get(from + i) {
+                Some(Item::Thinking { .. }) => true,
+                Some(Item::Group { tools, .. }) => tools.iter().any(|t| self.chat.events[t.call].kind == "thinking"),
+                _ => false,
+            }).map(|i| ids[i].clone())
         }).flatten();
         let mut old_parts = HashSet::new();
         if rebuilt.is_some() {

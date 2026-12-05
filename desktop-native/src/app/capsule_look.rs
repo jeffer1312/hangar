@@ -12,6 +12,8 @@ const LIST_EXPANDED_MAX: f32 = 540.;
 pub(super) const THOUGHT_MAX_H: f32 = 384.;
 /// Teto do pensamento em streaming dentro da timeline mista aberta.
 const LIVE_THOUGHT_MAX_H: f32 = 240.;
+/// Caracteres do fim do pensamento ao vivo na prévia recolhida: cabem nas quatro linhas da coluna.
+const LIVE_PREVIEW_CHARS: usize = 320;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum CapsuleFilter {
@@ -208,6 +210,19 @@ fn flat_preview(text: &str) -> String {
     strip_markdown_inline(text).split_whitespace().take(120).collect::<Vec<_>>().join(" ")
 }
 
+/// Prévia do pensamento ao vivo: o fim do texto, que é o que está sendo escrito agora. Trecho cortado não tem título.
+fn live_preview(text: &str) -> (Option<String>, String) {
+    let Some((start, _)) = text.char_indices().rev().nth(LIVE_PREVIEW_CHARS) else {
+        let (title, body) = split_thought_headline(text);
+        let preview = flat_preview(if body.is_empty() { text } else { &body });
+        return (title, preview);
+    };
+    let flat = strip_markdown_inline(&text[start..]);
+    // A primeira palavra do recorte pode ter vindo pela metade.
+    let words: Vec<&str> = flat.split_whitespace().skip(1).collect();
+    (None, if words.is_empty() { String::new() } else { format!("…{}", words.join(" ")) })
+}
+
 /// Deslocamento relativo do passo na timeline ("00:04", "01:12"), a partir do primeiro timestamp do bloco.
 pub(super) fn format_step_offset(start_ts: Option<f64>, ts: Option<f64>) -> Option<String> {
     let (start, ts) = (start_ts?, ts?);
@@ -369,8 +384,7 @@ impl Hangar {
                 .child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()))
                 .into_any_element())
         } else {
-            let (headline, rest) = split_thought_headline(live_slice);
-            let preview = flat_preview(if rest.is_empty() { live_slice } else { &rest });
+            let (headline, preview) = live_preview(live_slice);
             (headline.is_some() || !preview.is_empty()).then(|| {
                 div().pl(px(37.)).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(3.))
                     .when_some(headline, |el, title| el.child(div().text_size(px(12.6)).font_weight(FontWeight::MEDIUM)
@@ -447,15 +461,17 @@ impl Hangar {
 
         // Prévia de 4 linhas enquanto trabalha ao vivo e fechado (some ao abrir para nunca duplicar).
         let live_strip: Option<Div> = (!open && live).then(|| {
-            let live_thought_src: Option<String> = if absorbed_live {
-                let text = &self.chat.live_thinking;
-                let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
-                Some(text[start..].to_owned())
+            let live_thought: Option<(Option<String>, String)> = if absorbed_live {
+                Some(live_preview(&self.chat.live_thinking))
             } else {
                 parts.iter().rev()
                     .map(|t| &self.chat.events[t.call])
                     .find(|e| e.kind == "thinking" && e.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
-                    .and_then(|e| e.text.clone())
+                    .and_then(|e| e.text.as_deref())
+                    .map(|src| {
+                        let (title, body) = split_thought_headline(src);
+                        (title, flat_preview(if body.is_empty() { src } else { &body }))
+                    })
             };
             let running_tool = parts.iter().rev()
                 .find(|t| self.chat.events[t.call].kind != "thinking" && t.result.is_none() && self.running(t.call))
@@ -465,11 +481,9 @@ impl Hangar {
                     let target = rows::chip_text(ev);
                     if target.is_empty() { verb } else { format!("{verb} {target}") }
                 });
-            if live_thought_src.is_none() && running_tool.is_none() { return None; }
+            if live_thought.is_none() && running_tool.is_none() { return None; }
             let mut strip = div().pl(px(37.)).pr(px(4.)).pb(px(4.)).flex().flex_col().gap(px(5.));
-            if let Some(src) = live_thought_src {
-                let (title, body) = split_thought_headline(&src);
-                let preview = flat_preview(if body.is_empty() { &src } else { &body });
+            if let Some((title, preview)) = live_thought {
                 if let Some(title) = title {
                     strip = strip.child(div().text_size(px(12.6)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).truncate().child(title));
                 }
@@ -732,7 +746,7 @@ impl Hangar {
 mod tests {
     use super::{
         ChatEvent, Tool, capsule_headline, capsule_meta_items, collect_reasoning_text,
-        format_step_offset, split_thought_headline, summarize_capsule,
+        format_step_offset, live_preview, split_thought_headline, summarize_capsule,
     };
     use serde_json::json;
 
@@ -803,6 +817,20 @@ mod tests {
         let (title, body) = split_thought_headline("A single plain paragraph without any heading line.");
         assert_eq!(title, None);
         assert_eq!(body, "A single plain paragraph without any heading line.");
+    }
+
+    #[test]
+    fn live_preview_follows_the_end_of_a_long_thought() {
+        let (title, preview) = live_preview("**Reading the queue**\nThe lock is held.");
+        assert_eq!(title.as_deref(), Some("Reading the queue"));
+        assert_eq!(preview, "The lock is held.");
+
+        let long = format!("**Old heading**\n{} newest words here", "earlier text ".repeat(60));
+        let (title, preview) = live_preview(&long);
+        assert_eq!(title, None);
+        assert!(preview.starts_with('…'));
+        assert!(preview.ends_with("newest words here"));
+        assert!(!preview.contains("Old heading"));
     }
 
     #[test]

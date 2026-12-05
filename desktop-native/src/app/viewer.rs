@@ -614,8 +614,12 @@ impl Viewer {
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await.unwrap_or_else(|_| Err(tr("invalid_response")));
             let _ = this.update_in(cx, |this, window, cx| {
-                if this.seq != seq { return; }
-                this.burning = false;
+                // A cópia é da imagem que saiu da tela e fica para trás; salvar e enviar já foram pedidos e seguem.
+                if this.seq != seq {
+                    if include_drawing { return; }
+                } else {
+                    this.burning = false;
+                }
                 match result {
                     Ok(bytes) => done(this, bytes, file, window, cx),
                     Err(error) => this.problem = Some(tr("viewer_burn_failed").replace("{reason}", &error)),
