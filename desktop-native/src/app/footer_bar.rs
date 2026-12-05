@@ -901,7 +901,7 @@ fn shows_steps_pill(has_steps: bool, drawer: FooterDrawer) -> bool { has_steps &
 fn shows_working_in_bar(working_live: bool, drawer: FooterDrawer) -> bool { working_live && drawer != FooterDrawer::Steps }
 
 /// A lista da conversa desce para a barra só durante o turno; parado (fim ou interrupção), ela fica na conversa.
-pub(super) fn tasks_ride_the_bar(enabled: bool, state: &str) -> bool { enabled && state == "working" }
+pub(super) fn tasks_ride_the_bar(enabled: bool, state: &str) -> bool { enabled && matches!(state, "working" | "awaiting_input") }
 
 /// Lista do mod na barra só enquanto anda: concluída ou interrompida (erro), a cápsula não ocupa a linha.
 fn plugin_list_in_bar(list: &crate::plugin_ui::PluginTaskList) -> bool {
@@ -1120,7 +1120,7 @@ mod tests {
     fn the_bar_keeps_only_task_lists_that_are_still_running() {
         assert!(tasks_ride_the_bar(true, "working"));
         assert!(!tasks_ride_the_bar(true, "idle"), "turno parado: a lista volta para a conversa");
-        assert!(!tasks_ride_the_bar(true, "awaiting_input"));
+        assert!(tasks_ride_the_bar(true, "awaiting_input"), "pergunta no meio do turno não faz a lista pular");
         assert!(!tasks_ride_the_bar(false, "working"), "prévia de aba não leva a lista para a barra");
 
         let going = vec![task("1", "a", "", TaskStatus::Completed), task("2", "b", "", TaskStatus::InProgress)];
