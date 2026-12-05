@@ -1,4 +1,7 @@
-use hangar_runtime_queue::{Action, ClockSample, MAX_FRAME, ReceiptIndex, RequestId, State, Status, Store};
+use hangar_runtime_queue::{
+    Action, ClockSample, MAX_FRAME, ReceiptIndex, RequestId, State, Status, Store, discard,
+    load_state, state_exists, wal_db_path,
+};
 use serde_json::json;
 
 fn clock() -> ClockSample { ClockSample { monotonic_s: 10.0, epoch_s: 1_800_000_000.0 } }
@@ -324,7 +327,9 @@ fn state_stays_bounded_with_100kb_replies() {
     let state = store.state();
     assert_eq!(receipts(state),256);
     assert!(state.operations.len() - receipts(state) <= 256);
-    assert!(std::fs::metadata(&path).unwrap().len() < 1_000_000);
+    store.flush().unwrap();
+    let persisted = serde_json::to_vec(&load_state(&path).unwrap().unwrap()).unwrap();
+    assert!(persisted.len() < 1_000_000);
 }
 
 #[test]
@@ -336,8 +341,9 @@ fn v1_state_shrinks_on_first_open() {
     std::fs::write(&path,serde_json::to_vec(&json!({"version":1,"owner_key":"key","generation":1,"name":"session","rows":[],
         "operations":{"old":old,"stuck":stuck},"used_occurrences":{"legacy":{"operation_id":"old","generation":1}},"runtime_state":{}})).unwrap()).unwrap();
     let store = Store::open(&path,dir.path(),State::new("key",1,"session",vec![])).unwrap();
-    // Encolhe já na abertura, antes de qualquer gravação nova.
-    let saved:serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // Encolhe já na abertura, antes de qualquer gravação nova, e remove o legado após migrar para SQLite WAL.
+    assert!(!path.exists());
+    let saved:serde_json::Value = serde_json::to_value(load_state(&path).unwrap().unwrap()).unwrap();
     assert_eq!((saved["version"].clone(),saved["next_seq"].clone()),(json!(2),json!(257)));
     assert_eq!(saved["operations"].as_object().unwrap().keys().collect::<Vec<_>>(),["stuck"]);
     assert!(store.state().used_occurrences.is_empty());
@@ -387,7 +393,7 @@ fn reopening_confirms_command_answered_locally_before_the_fix() {
     assert_ne!(row(store.state(),"e2"),true, "sem resposta local logo depois, segue esperando o transcript");
     assert_ne!(row(store.state(),"e3"),true, "aviso local que não nomeia o comando não é a resposta dele");
     assert_ne!(row(store.state(),"e4"),true, "desistência continua visível");
-    let disk:serde_json::Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    let disk:serde_json::Value = serde_json::to_value(load_state(&state_path).unwrap().unwrap()).unwrap();
     assert_eq!(disk["rows"][1]["confirmed"],true, "a confirmação vai ao disco na abertura");
 }
 
@@ -412,7 +418,7 @@ fn state_before_projection() {
     std::fs::remove_file(projection.join("session.jsonl")).unwrap();
     std::fs::create_dir(projection.join("session.jsonl")).unwrap();
     assert!(store.exec(1, "append", clock(), append()).is_err());
-    let state: State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let state: State = load_state(&path).unwrap().unwrap();
     assert_eq!(state.rows.len(), 1);
     std::fs::remove_dir(projection.join("session.jsonl")).unwrap();
     assert_eq!(store.exec(1,"append",clock(),append()).unwrap()["id"], "entry-1");
@@ -457,7 +463,7 @@ fn rename_keeps_key() {
     store.exec(1,"append",clock(),append()).unwrap();
     store.exec(1,"rename",clock(),Action::Rename { name:"renamed".into() }).unwrap();
     assert_eq!(store.state().owner_key,"key");
-    assert!(path.exists());
+    assert!(state_exists(&path));
     assert!(!projection.join("session.jsonl").exists());
     assert!(projection.join("renamed.jsonl").exists());
 }
@@ -531,7 +537,7 @@ fn terminal_runtime_finish_is_atomic_and_recover_does_not_repeat_retry_accountin
         let status=if rejected{Status::Rejected}else{Status::Deferred}; let result=json!({"operation_id":"attempt","disposition":if rejected{"rejected"}else{"deferred"},"payload":{"cleanup":"proved"}});
         store.exec(1,"finish",clock,Action::Finish {id:"attempt".into(),status,result:result.clone()}).unwrap();
         let expected_abandoned = rejected || attempts == 2;
-        let persisted: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let persisted: serde_json::Value = serde_json::to_value(load_state(&path).unwrap().unwrap()).unwrap();
         assert_eq!(persisted["operations"]["attempt"]["status"], if rejected { "rejected" } else { "deferred" });
         for row in [&store.state().rows[0], &persisted["rows"][0]] {
             assert_eq!(row["id"], "entry");
@@ -561,6 +567,7 @@ fn terminal_runtime_recover_finishes_legacy_partial_row_transition_once() {
         frozen["rows"][0]["attempts"]=json!(attempts);
         frozen["operations"]["attempt"]["status"]=json!(if rejected{"rejected"}else{"deferred"});
         frozen["operations"]["attempt"]["result"]=json!({"operation_id":"attempt","disposition":if rejected{"rejected"}else{"deferred"},"payload":{"cleanup":"proved"}});
+        discard(&path,&projection,false).unwrap();
         std::fs::write(&path,serde_json::to_vec(&frozen).unwrap()).unwrap();
         let mut store=Store::open(&path,&projection,State::new("key",1,"session",vec![])).unwrap(); store.exec(1,"recover1",clock,Action::Recover).unwrap();
         let row=store.state().rows[0].clone(); assert_eq!(row["delivered"],rejected||attempts==2);
@@ -609,6 +616,7 @@ fn terminal_runtime_legacy_completed_finalize_steps_are_not_repeated() {
             receipt["id"]=json!("call::terminal:queue:3");receipt["payload"]=json!({"kind":"bump_attempts","entry_id":"entry"});receipt["result"]=json!(1);
             frozen["operations"]["call::terminal:queue:3"]=receipt;
         }
+        discard(&path,&projection,false).unwrap();
         std::fs::write(&path,serde_json::to_vec(&frozen).unwrap()).unwrap();
         let mut store=Store::open(&path,&projection,State::new("key",1,"session",vec![])).unwrap();store.exec(1,"recover",clock,Action::Recover).unwrap();
         let row=&store.state().rows[0];assert_eq!(row["attempts"],1,"{transition}");
@@ -667,6 +675,48 @@ fn write_failure_heals_on_next_operation_once_disk_is_writable() {
     let dir = tempfile::tempdir().unwrap();
     let state_dir = dir.path().join("runtime");
     let path = state_dir.join("key.json");
+    let mut store = Store::open(
+        &path,
+        &dir.path().join("projection"),
+        State::new("key", 1, "session", vec![]),
+    )
+    .unwrap();
+
+    let entry = |id: &str| Action::Append {
+        text: "Olá".into(),
+        delivered: false,
+        ts: None,
+        pre_transcript: false,
+        entry_id: Some(id.into()),
+    };
+
+    // Bloqueia gravações dentro do SQLite de forma portável (Linux, Windows e macOS) para simular falha de disco.
+    let db = rusqlite::Connection::open(wal_db_path(&path)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER block_queue_write BEFORE UPDATE ON queue_sessions \
+         BEGIN SELECT RAISE(ABORT, 'disk_full'); END;",
+    )
+    .unwrap();
+    let failed = store.exec(1, "blocked", clock(), entry("blocked-entry"));
+    db.execute_batch("DROP TRIGGER block_queue_write;").unwrap();
+    drop(db);
+    assert!(failed.is_err());
+
+    store.exec(1, "after", clock(), entry("recovered-entry"))
+        .expect("banco disponível: a fila volta sem ação de reparo");
+    let persisted = load_state(&path).unwrap().unwrap();
+    for rows in [&store.state().rows, &persisted.rows] {
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "recovered-entry");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn moved_runtime_dir_fails_write_and_heals_when_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("runtime");
+    let path = state_dir.join("key.json");
     let saved = dir.path().join("runtime-reserva");
     let mut store = Store::open(
         &path,
@@ -688,9 +738,9 @@ fn write_failure_heals_on_next_operation_once_disk_is_writable() {
     assert!(failed.is_err());
 
     store.exec(1, "after", clock(), entry("recovered-entry"))
-        .expect("pasta disponível: a fila volta sem ação de reparo");
-    let persisted: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    for rows in [&store.state().rows, persisted["rows"].as_array().unwrap()] {
+        .expect("pasta restaurada: a fila reabre o WAL e se cura");
+    let persisted = load_state(&path).unwrap().unwrap();
+    for rows in [&store.state().rows, &persisted.rows] {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["id"], "recovered-entry");
     }

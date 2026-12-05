@@ -5,12 +5,11 @@ pub(in crate::runtime) fn life(target: &OtherTarget) -> Value {
     json!({"pane":target.binding.pane,"created":target.binding.created,"agent_pid":target.agent_pid,"birth":target.agent_birth,"conversation":target.binding.conversation,"provider":target.provider.as_str()})
 }
 pub(in crate::runtime) fn desired_generation(target: &OtherTarget) -> Result<u64, RuntimeError> {
-    let bytes = match super::super::queue::read_replaced(&target.state_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(target.generation),
+    let state = match super::super::queue::load_state(&target.state_path) {
+        Ok(Some(state)) => state,
+        Ok(None) => return Ok(target.generation),
         Err(_) => return Err(failed("queue_io")),
     };
-    let (state, _) = State::load(&bytes).map_err(|_| failed("queue_io"))?;
     if state.owner_key != target.key {
         return Err(failed("runtime_generation"));
     }
@@ -112,9 +111,8 @@ pub(in crate::runtime) async fn open(
         }
         let lease = acquire_lease_within(&location.lease, Duration::from_secs(3))
             .map_err(|_| failed("runtime_lease"))?;
-        let rows = match super::super::queue::read_replaced(&location.state) {
-            Ok(bytes) => {
-                let (state, _) = State::load(&bytes).map_err(|_| failed("queue_io"))?;
+        let rows = match super::super::queue::load_state(&location.state) {
+            Ok(Some(state)) => {
                 if state.owner_key != location.key
                     || !(state.generation == location.generation
                         || state.generation.checked_add(1) == Some(location.generation))
@@ -123,7 +121,7 @@ pub(in crate::runtime) async fn open(
                 }
                 Vec::new()
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => legacy(&location)?,
+            Ok(None) => legacy(&location)?,
             Err(_) => return Err(failed("queue_io")),
         };
         let mut store = open_observed_store(

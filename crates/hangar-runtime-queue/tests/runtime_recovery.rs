@@ -1,4 +1,4 @@
-use hangar_runtime_queue::{Action, ClockSample, State, Status, Store, acquire_lease};
+use hangar_runtime_queue::{Action, ClockSample, State, Status, Store, acquire_lease, discard, load_state};
 use serde_json::json;
 
 fn clock() -> ClockSample { ClockSample { monotonic_s:1.0,epoch_s:1_800_000_000.0 } }
@@ -60,9 +60,10 @@ fn recover_leaves_the_attempt_of_a_confirmed_operation_alone() {
     store.exec(1,"dispatch",clock(),Action::BeginDispatch { id:"entry".into(),wire_id:"wire".into(),staged:false }).unwrap();
     drop(store);
     // O transcript confirmou a entrada antes da resposta do escritor, e o processo caiu.
-    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut state: serde_json::Value = serde_json::to_value(load_state(&path).unwrap().unwrap()).unwrap();
     state["operations"]["entry"]["status"] = json!("confirmed");
     state["rows"][0]["delivered"] = json!(true); state["rows"][0]["confirmed"] = json!(true);
+    discard(&path, &projection, false).unwrap();
     std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
     let mut store = Store::open(&path,&projection,State::new("key",1,"session",vec![])).unwrap();
     store.exec(1,"recover",clock(),Action::Recover).unwrap();

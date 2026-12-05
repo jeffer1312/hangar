@@ -371,7 +371,7 @@ fn prepare(sidecar_dir:&Path,queue_dir:&Path,c:&Candidate,life:&Value) -> Result
         if !valid_key(&key) { return Err(RuntimeError::new("codex_key","chave do sidecar inválida para a fila")); }
         let (state_path,lease_path) = queue_files(queue_dir,&key);
         let lease = acquire_lease(&lease_path).map_err(io_failure)?;
-        let existed = state_path.exists();
+        let existed = super::queue::state_exists(&state_path);
         let mut store = open_observed_store(&state_path,queue_dir,QueueState::new(&key,1,&c.name,Vec::new())).map_err(io_failure)?;
         // Só o que a fila não tem: linhas dela na projeção são dela (inclusive as de uma vida que sai).
         let foreign = foreign.get_or_insert_with(||projected.iter().filter(|row|!store.state().rows.iter().any(|own|own["id"] == row["id"])).cloned().collect());

@@ -10,6 +10,7 @@ hangar-codex.workspace = true
 hangar-core.workspace = true
 hangar-transcript.workspace = true
 regex.workspace = true
+rusqlite.workspace = true
 serde = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
 sha1_smol.workspace = true

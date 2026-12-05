@@ -57,6 +57,9 @@ pub trait ProcessView: Send + Sync {
     /// Ambiente coberto pelo título que o processo escreveu (Chromium/Electron): só zeros, ou pedaços
     /// da própria linha de comando. Só a varredura de uso de conta pergunta.
     fn environ_erased(&self, _pid: i64) -> bool { false }
+    /// `true` quando o processo pertence comprovadamente a outro usuário do SO (ex.: `root`/container),
+    /// cujo `/proc/<pid>/environ` nunca será legível por este processo nem pertence a uma sessão dele.
+    fn other_user(&self, _pid: i64) -> bool { false }
 }
 
 #[derive(Debug)]
@@ -102,6 +105,8 @@ mod linux {
         cache: Mutex<Option<(Instant, Arc<ChildrenMap>)>>,
         /// O boot não muda enquanto o processo vive.
         btime: std::sync::OnceLock<f64>,
+        /// UID efetivo do próprio processo, lido uma vez de `/proc/self`.
+        uid: std::sync::OnceLock<u32>,
         environ: Mutex<crate::list::capped::Capped<i64, Environ>>,
     }
 
@@ -112,7 +117,7 @@ mod linux {
     impl ProcFs {
         /// Raiz trocável só para o teste apontar para um /proc de mentira.
         pub fn with_root(root: impl Into<PathBuf>) -> Self {
-            Self { root: root.into(), cache: Mutex::new(None), btime: std::sync::OnceLock::new(),
+            Self { root: root.into(), cache: Mutex::new(None), btime: std::sync::OnceLock::new(), uid: std::sync::OnceLock::new(),
                 environ: Mutex::new(crate::list::capped::Capped::new(crate::list::capped::SESSION_CAP)) }
         }
 
@@ -177,6 +182,15 @@ mod linux {
             let raw = std::fs::read_to_string(self.root.join("stat")).ok()?;
             let b = raw.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok())?;
             Some(*self.btime.get_or_init(|| b))
+        }
+
+        fn self_uid(&self) -> Option<u32> {
+            use std::os::unix::fs::MetadataExt;
+            if let Some(uid) = self.uid.get() {
+                return Some(*uid);
+            }
+            let uid = std::fs::metadata(self.root.join("self")).ok()?.uid();
+            Some(*self.uid.get_or_init(|| uid))
         }
     }
 
@@ -263,6 +277,12 @@ mod linux {
             // Um ambiente de verdade tem entradas que o argv não tem (`PATH`, `HOME`).
             !raw.is_empty() && raw.split(|b| *b == 0).filter(|chunk| !chunk.is_empty())
                 .all(|chunk| title.windows(chunk.len()).any(|window| window == chunk))
+        }
+
+        fn other_user(&self, pid: i64) -> bool {
+            use std::os::unix::fs::MetadataExt;
+            let Some(me) = self.self_uid() else { return false };
+            std::fs::metadata(self.root.join(pid.to_string())).ok().is_some_and(|meta| meta.uid() != me)
         }
     }
 }
@@ -730,5 +750,19 @@ mod platform_tests {
         let gone = SystemProcs::default();
         assert!(gone.argv(pid).is_empty() && gone.cwd(pid).is_none(), "processo morto responde vazio");
         assert!(gone.env_var(pid, "PSMUX_SESSION").is_err(), "morto é ilegível, não ausência");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_distinguishes_own_uid_from_foreign_uid() {
+        use std::os::unix::fs::MetadataExt;
+        let procs = ProcFs::default();
+        assert!(!procs.other_user(i64::from(std::process::id())), "o próprio processo nunca é de outro usuário");
+        // Em ambiente não-root com PID 1 pertencente a root, PID 1 é reconhecido como outro usuário.
+        let own_uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
+        let pid1_uid = std::fs::metadata("/proc/1").ok().map(|m| m.uid());
+        if let (Some(me), Some(p1)) = (own_uid, pid1_uid) {
+            assert_eq!(procs.other_user(1), p1 != me);
+        }
     }
 }

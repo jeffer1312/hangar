@@ -56,7 +56,7 @@ async fn setup_recovered(reply_before_ack:bool,blocked_rpc:bool,compound:bool,pr
             if !next_line(&mut reader,&mut raw).await { break; }
             let envelope:Value = serde_json::from_str(&raw).unwrap();
             let wire = envelope["operation_id"].as_str().unwrap();
-            let state:State = serde_json::from_slice(&std::fs::read(&state_check).unwrap()).unwrap();
+            let state:State = hangar_server::runtime::queue::load_state(&state_check).unwrap().unwrap();
             assert!(state.operations[wire].status == Status::Dispatching,"journal precisa preceder os bytes");
             let frame:Value = serde_json::from_str(envelope["frame"].as_str().unwrap()).unwrap();
             sent += 1;
@@ -400,19 +400,23 @@ async fn operation_id_cannot_be_reused_with_another_payload() {
 /// disco lento atrasa sem bloquear nada, e quem fica preso atrás da RPC deixa a fila parada.
 async fn unless_queue_stalls<T>(state:&std::path::Path,work:impl std::future::Future<Output=T>) -> T {
     tokio::pin!(work);
-    let (mut last,mut since,start) = (std::fs::read(state).unwrap(),std::time::Instant::now(),std::time::Instant::now());
-    loop {
-        tokio::select! {
-            done = &mut work => return done,
-            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
-                let now = std::fs::read(state).unwrap();
-                if now != last { (last,since) = (now,std::time::Instant::now()); }
-                assert!(since.elapsed() < std::time::Duration::from_secs(5),"a fila parou de gravar");
-                // Fila que regrava sem parar também não pode prender o teste para sempre.
-                assert!(start.elapsed() < std::time::Duration::from_secs(60),"a operação não terminou em 60 s");
+    let mut last = hangar_server::runtime::queue::state_revision(state).unwrap();
+    let mut idle_ticks: u32 = 0;
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(10));
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                _ = ticker.tick() => {
+                    let now = hangar_server::runtime::queue::state_revision(state).unwrap();
+                    if now != last { last = now; idle_ticks = 0; } else { idle_ticks += 1; }
+                    assert!(idle_ticks < 500, "a fila parou de gravar");
+                }
             }
         }
-    }
+    })
+    .await
+    .expect("a operação não terminou em 60 s")
 }
 
 #[tokio::test]
@@ -423,7 +427,7 @@ async fn blocked_rpc_does_not_block_interrupt_or_state() {
     let state = dir.path().join("key.queue-state.json");
     unless_queue_stalls(&state,async {
         loop {
-            let saved:State = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            let saved:State = hangar_server::runtime::queue::load_state(&state).unwrap().unwrap();
             if saved.operations.contains_key("op-1") { break; }
             // Dormir, não girar: o giro disputa a CPU com quem grava a fila.
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -442,10 +446,15 @@ async fn blocked_rpc_does_not_block_interrupt_or_state() {
 async fn queue_failure_prevents_write() {
     let (handle,server,dir) = setup(false).await;
     let path = dir.path().join("key.queue-state.json");
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    let db = rusqlite::Connection::open(hangar_server::runtime::queue::wal_db_path(&path)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER block_queue_write BEFORE UPDATE ON queue_sessions \
+         BEGIN SELECT RAISE(ABORT, 'disk_full'); END;",
+    )
+    .unwrap();
     assert!(handle.command(command()).await.is_err());
     assert!(handle.stop().await.is_err());
+    drop(db);
     assert_eq!(server.await.unwrap(),0);
 }
 
@@ -608,7 +617,7 @@ async fn turn_end_confirms_the_delivered_input_without_being_asked() {
     let path = dir.path().join("key.queue-state.json");
     tokio::time::timeout(std::time::Duration::from_secs(5),async {
         loop {
-            let state:State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let state:State = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
             if state.rows.iter().any(|row|row["id"] == "msg" && row["confirmed"] == true) { break; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -663,7 +672,7 @@ async fn transcript_growth_confirms_the_input_before_the_turn_ends() {
     let path = dir.path().join("key.queue-state.json");
     tokio::time::timeout(std::time::Duration::from_secs(2),async {
         loop {
-            let state:State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let state:State = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
             if state.rows.iter().any(|row|row["id"] == "msg" && row["confirmed"] == true) { break; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -842,12 +851,12 @@ async fn local_command_result_confirms_the_slash_entry() {
     let path = dir.path().join("key.queue-state.json");
     tokio::time::timeout(std::time::Duration::from_secs(5),async {
         loop {
-            let state:State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let state:State = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
             if state.rows.iter().any(|row|row["id"] == "msg" && row["confirmed"] == true) { break; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }).await.expect("comando local consumido precisa ficar confirmado");
-    let state:State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let state:State = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
     assert!(state.rows.iter().any(|row|row["id"] == "next" && row["confirmed"] != true),"barra ainda não escrita não é confirmada");
     handle.stop().await.unwrap();
     server.await.unwrap();
@@ -855,7 +864,7 @@ async fn local_command_result_confirms_the_slash_entry() {
 
 
 fn epoch_now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() }
-fn queue_state(dir:&std::path::Path) -> State { serde_json::from_slice(&read_replaced(&dir.join("key.queue-state.json")).unwrap()).unwrap() }
+fn queue_state(dir:&std::path::Path) -> State { hangar_server::runtime::queue::load_state(&dir.join("key.queue-state.json")).unwrap().unwrap() }
 
 #[tokio::test]
 async fn headless_entry_without_proof_gives_up_after_the_deadline_and_can_be_discarded() {
@@ -1401,7 +1410,7 @@ async fn queued_input_drains_without_any_subscriber() {
     handle.queue("append-2".into(),Action::Append { text:"dois".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("in-2".into()) }).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let path = dir.path().join("key.queue-state.json");
-    let sent = |path:&std::path::Path| { let state:State = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let sent = |path:&std::path::Path| { let state:State = hangar_server::runtime::queue::load_state(path).unwrap().unwrap();
         state.operations.get("in-2").is_some_and(|op|matches!(op.status,Status::Accepted | Status::Confirmed)) };
     assert!(!sent(&path),"com turno rodando a segunda espera");
     push.send(json!({"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}})).unwrap();
@@ -1422,12 +1431,12 @@ async fn refused_turn_start_puts_the_input_back_and_the_next_idle_sends_it() {
     let first = handle.command(RuntimeCommand { operation_id:"in-1".into(),kind:OperationKind::Input,payload:json!({"text":"um"}) }).await.unwrap();
     assert!(first.disposition == Disposition::Deferred,"{first:?}");
     let path = dir.path().join("key.queue-state.json");
-    let row = |path:&std::path::Path| { let state:State = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let row = |path:&std::path::Path| { let state:State = hangar_server::runtime::queue::load_state(path).unwrap().unwrap();
         state.rows.iter().find(|row|row["id"] == "in-1").cloned() };
     tokio::time::timeout(std::time::Duration::from_secs(5),async { while row(&path).is_none_or(|row|row["delivered"] != false) { tokio::time::sleep(std::time::Duration::from_millis(20)).await; } })
         .await.expect("a entrada recusada volta para a fila");
     push.send(json!({"method":"thread/status/changed","params":{"threadId":"thread-1","status":{"type":"idle"}}})).unwrap();
-    let sent = |path:&std::path::Path| { let state:State = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let sent = |path:&std::path::Path| { let state:State = hangar_server::runtime::queue::load_state(path).unwrap().unwrap();
         state.operations.get("in-1").is_some_and(|op|matches!(op.status,Status::Accepted | Status::Confirmed)) };
     tokio::time::timeout(std::time::Duration::from_secs(5),async { while !sent(&path) { tokio::time::sleep(std::time::Duration::from_millis(20)).await; } })
         .await.expect("o ocioso seguinte entrega a mensagem");
@@ -1865,9 +1874,8 @@ for line in sys.stdin:
         let reply = handle.command(control("tier-1",OperationKind::SetServiceTier,json!({"service_tier":"default"}))).await.unwrap();
         assert!(reply.disposition == Disposition::Accepted,"a confirmação do Codex vale; só o arquivo recusa: {:?}",reply.payload);
         // O mesmo job salva a vista com o Fast e logo depois roda o patch: esperar por ela prova que o patch foi pedido.
-        until("vista salva com o Fast",||std::fs::read(dir.path().join("q.json")).ok()
-            .and_then(|raw|serde_json::from_slice::<Value>(&raw).ok())
-            .is_some_and(|state|state["runtime_state"]["view"]["service_tier"] == "default")).await;
+        until("vista salva com o Fast",||hangar_server::runtime::queue::load_state(&dir.path().join("q.json")).ok().flatten()
+            .is_some_and(|state|state.runtime_state["view"]["service_tier"] == "default")).await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let meta = sidecar(dir.path());
         assert!(meta.get("service_tier").is_none_or(Value::is_null),"Fast de outra thread não entra no sidecar: {meta}");
