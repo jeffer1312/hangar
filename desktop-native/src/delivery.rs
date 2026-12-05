@@ -85,6 +85,9 @@ pub struct DeliveryTracker {
     records: HashMap<SessionKey, SendRecord>,
     /// Pontes visuais pós-`200 OK` ainda aguardando eco real ou entrada nova no painel "Na fila".
     echo_bridges: HashMap<SessionKey, Vec<EchoBridge>>,
+    /// IDs de `user_msg` reais que já encerraram uma ponte ativa nesta sessão: garante 1-para-1 entre
+    /// etapas (`confirm_history` + `confirm_real`) e em releituras repetidas da mesma página.
+    claimed_bridge_real_ids: HashMap<SessionKey, HashSet<String>>,
     /// Texto mandado com outro envio em voo, na ordem; modo e grupo são os decididos no Enter.
     held: HashMap<SessionKey, VecDeque<Held>>,
     /// Transcript trocado na mesma sessão (`/clear`): a resposta do envio em voo chega com a chave antiga.
@@ -243,7 +246,10 @@ impl DeliveryTracker {
         let Some(bridges) = self.echo_bridges.get_mut(key) else { return false; };
         let Some(pos) = bridges.iter().position(|bridge| bridge.token == token) else { return false; };
         bridges.remove(pos);
-        if bridges.is_empty() { self.echo_bridges.remove(key); }
+        if bridges.is_empty() {
+            self.echo_bridges.remove(key);
+            self.claimed_bridge_real_ids.remove(key);
+        }
         if let Some(record) = self.records.get_mut(key) && record.bridge_token == Some(token) {
             record.bridge_token = None;
         }
@@ -256,6 +262,9 @@ impl DeliveryTracker {
         if let Some(record) = self.records.remove(from) { self.records.insert(to.clone(), record); }
         if let Some(bridges) = self.echo_bridges.remove(from) {
             self.echo_bridges.entry(to.clone()).or_default().extend(bridges);
+        }
+        if let Some(claimed) = self.claimed_bridge_real_ids.remove(from) {
+            self.claimed_bridge_real_ids.entry(to.clone()).or_default().extend(claimed);
         }
         if let Some(queue) = self.held.remove(from) { self.held.entry(to.clone()).or_default().extend(queue); }
         for target in self.moved.values_mut().filter(|target| *target == from) { *target = to.clone(); }
@@ -329,13 +338,19 @@ impl DeliveryTracker {
 
     /// Devolve o envio incerto que esta linha prova, já fora do registro.
     pub fn confirm_real(&mut self, key: &SessionKey, id: &str, ts: Option<f64>, real_text: &str) -> Option<Arrived> {
-        if let Some(bridges) = self.echo_bridges.get_mut(key) {
+        let already_claimed = self.claimed_bridge_real_ids.get(key).is_some_and(|set| set.contains(id));
+        if !already_claimed && let Some(bridges) = self.echo_bridges.get_mut(key) {
             if let Some(pos) = bridges.iter().position(|bridge| {
                 !bridge.known.contains(id)
                     && (matches_real(real_text, &bridge.text) || matches_real(real_text, &bridge.field))
             }) {
                 bridges.remove(pos);
-                if bridges.is_empty() { self.echo_bridges.remove(key); }
+                if bridges.is_empty() {
+                    self.echo_bridges.remove(key);
+                    self.claimed_bridge_real_ids.remove(key);
+                } else {
+                    self.claimed_bridge_real_ids.entry(key.clone()).or_default().insert(id.to_owned());
+                }
             }
         }
         let record = self.records.get_mut(key)?;
@@ -364,25 +379,30 @@ impl DeliveryTracker {
 
     pub fn confirm_history(&mut self, key: &SessionKey, events: &[ChatEvent]) -> Option<Arrived> {
         if let Some(bridges) = self.echo_bridges.get_mut(key) {
-            let mut used_real = HashSet::new();
+            let claimed = self.claimed_bridge_real_ids.entry(key.clone()).or_default();
             bridges.retain(|bridge| {
                 let Some(start) = events.iter().rposition(|event| bridge.known.contains(&event.id)).map(|f| f + 1) else {
                     return true;
                 };
                 if let Some(matched_id) = events[start..].iter().find_map(|event| {
-                    (event.kind == "user_msg" && !used_real.contains(&event.id))
+                    (event.kind == "user_msg" && !claimed.contains(&event.id))
                         .then(|| event.text.as_deref())
                         .flatten()
                         .filter(|text| matches_real(text, &bridge.text) || matches_real(text, &bridge.field))
                         .map(|_| event.id.clone())
                 }) {
-                    used_real.insert(matched_id);
+                    claimed.insert(matched_id);
                     false
                 } else {
                     true
                 }
             });
-            if bridges.is_empty() { self.echo_bridges.remove(key); }
+            if bridges.is_empty() {
+                self.echo_bridges.remove(key);
+                self.claimed_bridge_real_ids.remove(key);
+            } else if claimed.is_empty() {
+                self.claimed_bridge_real_ids.remove(key);
+            }
         }
         let record = self.records.get(key)?;
         // Uma página antiga com o mesmo texto não confirma um envio novo.
@@ -977,5 +997,26 @@ mod tests {
         tracker.mark_typed(&key("three"), "falhou".into());
         assert!(tracker.complete(&key("three"), "falhou", SendOutcome::Rejected("HTTP 500".into())));
         assert!(tracker.awaiting_echoes(&key("three"), &[]).is_empty());
+
+        // Dois envios aceitos com o mesmo texto e mesma fronteira `known`: um único eco `e1` encerra só uma ponte,
+        // inclusive entre etapas do `confirm_history` e em releituras repetidas da mesma página.
+        let k = key("dup");
+        let frontier = HashSet::from(["h0".to_owned()]);
+        tracker.begin(k.clone(), "sim".into(), frontier.clone());
+        tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
+        tracker.begin(k.clone(), "sim".into(), frontier);
+        tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
+        assert_eq!(tracker.awaiting_echoes(&k, &[]), vec!["sim", "sim"]);
+        let ev = |id: &str, text: &str| ChatEvent { id: id.into(), kind: "user_msg".into(), text: Some(text.into()), ..Default::default() };
+        let page1 = vec![ev("h0", "anterior"), ev("e1", "sim")];
+        tracker.confirm_history(&k, &page1);
+        assert_eq!(tracker.awaiting_echoes(&k, &[]), vec!["sim"], "um eco encerra no máximo uma ponte");
+        tracker.confirm_history(&k, &page1);
+        assert_eq!(tracker.awaiting_echoes(&k, &[]), vec!["sim"], "releitura com o mesmo eco não encerra a segunda ponte");
+        let page2 = vec![ev("h0", "anterior"), ev("e1", "sim"), ev("e2", "sim")];
+        tracker.confirm_history(&k, &page2);
+        assert!(tracker.awaiting_echoes(&k, &[]).is_empty(), "segundo eco com ID distinto encerra a segunda ponte");
     }
 }

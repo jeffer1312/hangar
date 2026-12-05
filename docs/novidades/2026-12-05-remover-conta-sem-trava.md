@@ -4,4 +4,4 @@ tipo: correcao
 onde: todos
 ---
 
-Excluir uma conta em Contas não fica mais bloqueado quando outro programa de um agente diferente ou de outro usuário do sistema está rodando fora daquela conta.
+Excluir uma conta em Contas não fica mais bloqueado quando outro programa de um agente diferente está rodando nem, no Linux, quando um processo de outro usuário do sistema está fora daquela conta.

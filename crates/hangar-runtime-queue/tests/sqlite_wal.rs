@@ -848,3 +848,28 @@ fn revision_stays_monotonic_across_delete_and_reopen() {
         "revisão deve crescer mesmo após apagar todos os slots e reiniciar o writer ({rev_after} <= {rev_before})"
     );
 }
+
+#[test]
+fn corrupt_sqlite_row_suppresses_stale_legacy_json_in_list_runtime_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    let proj = dir.path().join("projection");
+    let path_a = runtime.join("a.json");
+    let path_b = runtime.join("b.json");
+
+    let store_a = Store::open(&path_a, &proj, State::new("ka", 1, "sa", vec![])).unwrap();
+    let store_b = Store::open(&path_b, &proj, State::new("kb", 1, "sb", vec![])).unwrap();
+    drop((store_a, store_b));
+
+    // Simula resíduo JSON legado para `a.json` e corrupção de tipo (TEXT em coluna BLOB) no SQLite.
+    let stale_legacy = State::new("ka-old", 1, "sa-old", vec![]);
+    std::fs::write(&path_a, serde_json::to_vec(&stale_legacy).unwrap()).unwrap();
+    let db = rusqlite::Connection::open(runtime.join("queue.db")).unwrap();
+    db.execute("UPDATE queue_sessions SET rows_json = 'corrupt-text' WHERE slot = 'a.json'", [])
+        .unwrap();
+    drop(db);
+
+    let listed = list_runtime_states(&runtime).unwrap();
+    let slots: Vec<&str> = listed.iter().map(|(slot, _)| slot.as_str()).collect();
+    assert_eq!(slots, vec!["b.json"], "slot corrompido no SQLite não pode ressuscitar JSON legado residual");
+}

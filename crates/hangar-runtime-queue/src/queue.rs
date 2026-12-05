@@ -925,7 +925,7 @@ impl Store {
             };
             // Qualquer mudança em `rows` (incluindo `Confirm`) publica projeção `.jsonl` e pode
             // disparar `observer.delivered`: precisa estar commitada no SQLite antes de publicar.
-            if self.state.rows != state.rows || newly_confirmed(&self.state, &state).next().is_some() {
+            if self.state.rows != state.rows {
                 urgency = crate::wal::Urgency::Immediate;
             }
             let next_state = Arc::new(state);
@@ -1183,7 +1183,12 @@ pub fn list_runtime_states(runtime_dir: &Path) -> io::Result<Vec<(String, State)
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    for (slot, state) in crate::wal::list_states_sqlite(runtime_dir)? {
+    let (sqlite_states, sqlite_slots) = crate::wal::list_states_sqlite(runtime_dir)?;
+    // Qualquer slot presente no SQLite (mesmo corrompido) substitui eventual `.json` residual.
+    for slot in &sqlite_slots {
+        by_slot.remove(slot);
+    }
+    for (slot, state) in sqlite_states {
         by_slot.insert(slot, state);
     }
     Ok(by_slot.into_iter().collect())

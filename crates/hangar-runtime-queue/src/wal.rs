@@ -310,8 +310,12 @@ struct SyncWaiter {
 struct WaiterEntry {
     slot: Option<String>,
     /// Quando falso (ex.: `flush_all_if_pending` usado por listagens), erros históricos em
-    /// `failed_slots` de outros slots não abortam a barreira; apenas falhas do lote drenado valem.
+    /// `failed_slots` de outros slots não abortam a barreira; apenas falhas do lote drenado
+    /// (ou do lote em voo que a barreira aguardou) valem.
     report_failed_slots: bool,
+    /// Erro de um lote já em voo no momento em que esta barreira foi registrada: devolvido ao
+    /// waiter mesmo quando `report_failed_slots` é falso.
+    in_flight_error: Option<(io::ErrorKind, String)>,
     waiter: Arc<SyncWaiter>,
 }
 
@@ -566,6 +570,7 @@ impl WalHandle {
                     guard.waiters.push(WaiterEntry {
                         slot: Some(slot.to_owned()),
                         report_failed_slots: true,
+                        in_flight_error: None,
                         waiter: Arc::clone(waiter),
                     });
                 }
@@ -608,6 +613,7 @@ impl WalHandle {
             guard.waiters.push(WaiterEntry {
                 slot: Some(slot.to_owned()),
                 report_failed_slots: true,
+                in_flight_error: None,
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -627,6 +633,7 @@ impl WalHandle {
             guard.waiters.push(WaiterEntry {
                 slot: Some(slot.to_owned()),
                 report_failed_slots: true,
+                in_flight_error: None,
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -647,6 +654,7 @@ impl WalHandle {
             guard.visible_waiters.push(WaiterEntry {
                 slot: Some(slot.to_owned()),
                 report_failed_slots: true,
+                in_flight_error: None,
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -667,6 +675,7 @@ impl WalHandle {
             guard.visible_waiters.push(WaiterEntry {
                 slot: None,
                 report_failed_slots: false,
+                in_flight_error: None,
                 waiter: Arc::clone(&waiter),
             });
             self.queue.1.notify_one();
@@ -718,6 +727,7 @@ impl WalHandle {
                     guard.visible_waiters.push(WaiterEntry {
                         slot: Some(slot.to_owned()),
                         report_failed_slots: false,
+                        in_flight_error: None,
                         waiter: Arc::clone(&waiter),
                     });
                     self.queue.1.notify_one();
@@ -1154,25 +1164,26 @@ pub(crate) fn delete_sqlite(state_path: &Path) -> io::Result<Option<String>> {
     Ok(name)
 }
 
-/// Lista todos os estados gravados no banco SQLite de `runtime_dir` (se existir).
-/// Linhas individualmente corrompidas são ignoradas (mesmo contrato do fallback `.json` legado).
-pub(crate) fn list_states_sqlite(runtime_dir: &Path) -> io::Result<Vec<(String, State)>> {
+/// Lista todos os estados íntegros gravados no banco SQLite de `runtime_dir` (se existir),
+/// devolvendo também o conjunto completo de slots presentes em `queue_sessions` (inclusive os
+/// corrompidos) para preservar a precedência do SQLite sobre eventuais `.json` legados residuais.
+pub(crate) fn list_states_sqlite(runtime_dir: &Path) -> io::Result<(Vec<(String, State)>, HashSet<String>)> {
     let db_path = runtime_dir.join(DB_FILE_NAME);
     if let Some(handle) = WalLease::existing_for(&runtime_dir.join("_")) {
         handle.flush_all_if_pending()?;
     }
     if !db_path.exists() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), HashSet::new()));
     }
     let ReadDb::Ready(conn) = open_sqlite_readonly(&db_path)? else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), HashSet::new()));
     };
     let mut stmt = conn
         .prepare(
             "SELECT s.slot, s.owner_key, s.version, s.generation, s.name, s.next_seq, s.revision, \
              s.rows_json, s.ops_json, s.used_json, r.runtime_json \
              FROM queue_sessions s \
-             JOIN queue_runtime_state r ON r.slot = s.slot",
+             LEFT JOIN queue_runtime_state r ON r.slot = s.slot",
         )
         .map_err(map_sqlite_err)?;
     let rows = stmt
@@ -1182,18 +1193,23 @@ pub(crate) fn list_states_sqlite(runtime_dir: &Path) -> io::Result<Vec<(String, 
                 Err(_) => return Ok(None),
             };
             match RawSessionRow::from_row(row, 1) {
-                Ok(raw) => Ok(Some((slot, raw))),
+                Ok(raw) => Ok(Some((slot, Some(raw)))),
                 Err(_) => {
                     tracing::warn!(slot = %slot, "colunas corrompidas ignoradas ao listar sessões");
-                    Ok(None)
+                    Ok(Some((slot, None)))
                 }
             }
         })
         .map_err(map_sqlite_err)?;
 
     let mut out = Vec::new();
+    let mut all_slots = HashSet::new();
     for item in rows {
         let Some((slot, raw)) = item.map_err(map_sqlite_err)? else {
+            continue;
+        };
+        all_slots.insert(slot.clone());
+        let Some(raw) = raw else {
             continue;
         };
         match raw.into_state() {
@@ -1203,7 +1219,7 @@ pub(crate) fn list_states_sqlite(runtime_dir: &Path) -> io::Result<Vec<(String, 
             }
         }
     }
-    Ok(out)
+    Ok((out, all_slots))
 }
 
 fn writer_loop(
@@ -1325,7 +1341,22 @@ fn writer_loop(
             let outcome = apply_batch(&db_path, &mut conn, batch, was_immediate, &counters);
             let snap = if let Err(ref error) = outcome {
                 let mut guard = queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.in_flight_slots.clear();
+                // Barreiras registradas enquanto este lote estava em voo (`visible_waiters`)
+                // aguardaram por ele e precisam receber sua falha, mesmo quando ignoram erros
+                // históricos de `failed_slots`.
+                let in_flight = std::mem::take(&mut guard.in_flight_slots);
+                for waiter_entry in &mut guard.visible_waiters {
+                    if waiter_entry.slot.is_none()
+                        || waiter_entry
+                            .slot
+                            .as_deref()
+                            .is_some_and(|s| in_flight.contains(s))
+                    {
+                        waiter_entry
+                            .in_flight_error
+                            .get_or_insert((error.kind(), error.to_string()));
+                    }
+                }
                 {
                     let mut live_guard =
                         live.write().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1380,6 +1411,10 @@ fn writer_loop(
         };
 
         for entry in waiters {
+            if let Some((kind, msg)) = entry.in_flight_error {
+                entry.waiter.complete(Err(io::Error::new(kind, msg)));
+                continue;
+            }
             if let Some(slot) = entry.slot.as_deref()
                 && let Some((kind, msg)) = rejected_slots.get(slot)
             {
