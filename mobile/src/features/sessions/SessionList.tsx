@@ -661,7 +661,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         </Pressable>
       ) : <View style={styles.ativo} />}
       <Pressable onPress={openCosts} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.nav_custos()}>
-        <Icon name="ChartNoAxesCombined" size={20} color={theme.tokens.text.secondary} />
+        <Icon name="CircleDollarSign" size={20} color={theme.tokens.text.secondary} />
       </Pressable>
       <Pressable onPress={() => router.push('/reviews' as never)} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.native_review_title()}>
         <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />

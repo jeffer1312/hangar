@@ -71,7 +71,7 @@ export function TabletShell({ selected, children, active = true }: Props) {
         <View style={styles.spacer} />
         {voiceServer ? <LiveVoiceChatButton serverId={voiceServer} name={selected?.name} /> : null}
         <Pressable onPress={() => router.push('/costs')} accessibilityRole="button" accessibilityLabel={m.nav_custos()} style={styles.button}>
-          <Icon name="ChartNoAxesCombined" size={20} color={theme.tokens.text.secondary} />
+          <Icon name="CircleDollarSign" size={20} color={theme.tokens.text.secondary} />
         </Pressable>
         <Pressable onPress={() => router.push('/reviews' as never)} accessibilityRole="button" accessibilityLabel={m.native_review_title()} style={styles.button}>
           <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />

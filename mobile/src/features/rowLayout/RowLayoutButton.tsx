@@ -15,7 +15,7 @@ export function RowLayoutButton({ style }: { style: StyleProp<ViewStyle> }) {
   return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
     <Pressable onPress={() => router.push('/row-layout' as never)} style={style} hitSlop={4}
       accessibilityRole="button" accessibilityLabel={m.native_settings_row_layout_open()}>
-      <Icon name="SlidersHorizontal" size={20} color={theme.tokens.text.secondary} />
+      <Icon name="LayoutList" size={20} color={theme.tokens.text.secondary} />
     </Pressable>
   </View>;
 }

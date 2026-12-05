@@ -24,12 +24,19 @@ const state = vi.hoisted(() => ({
   ],
   server: { id: 'casa', label: 'Casa', baseUrl: 'http://x', token: 't' },
   openVoice: vi.fn(),
+  connect: { ready: true, account: { name: 'Jefferson Felizardo' } as { name: string } | null, email: { email: 'j@exemplo.com', pending: null }, emailSupported: true, load: vi.fn(async () => {}), refreshEmail: vi.fn(async () => {}) },
 }));
 vi.mock('expo-router', () => {
   const router = { push: (p: string) => { nav.order.push(`push:${p}`); nav.push(p); } };
   return { useRouter: () => router };
 });
-vi.mock('../../stores/sessions', () => ({ useSessions: (pick: (s: { rows: unknown[] }) => unknown) => pick({ rows: state.rows }) }));
+vi.mock('../../stores/sessions', () => ({ useSessions: (pick: (s: unknown) => unknown) => pick({ rows: state.rows, byServer: [
+  { server: state.server, sessions: [], error: null, loaded: true },
+  { server: { id: 'trabalho', label: 'Trabalho' }, sessions: [], error: 'offline', loaded: true },
+] }) }));
+vi.mock('../connect/connectStore', () => ({
+  useConnect: Object.assign((pick: (s: unknown) => unknown) => pick(state.connect), { getState: () => state.connect }),
+}));
 vi.mock('../../stores/servers', () => ({
   useServers: (pick: (s: unknown) => unknown) => pick({ activeId: 'casa', servers: [state.server] }),
 }));
@@ -42,20 +49,24 @@ vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   listClaudeConfigsForServer: async () => [{ path: '/b', label: 'Felizardo e Batista', active: true }],
   probeServerResponse: async () => ({ ok: true, json: async () => [{ id: 'claude:/b', estado: 'lida', janelas: [{ rotulo: '5h', pct: 27 }] }] }),
+  fetchCostsForServer: async () => ({ applied: { period: '1d' }, totals: { key: 'totals', cost: 4.1, input: 0, output: 0, cache_write: 0, cache_read: 0 } }),
 }));
 
 const { DrawerMenu } = await import('./DrawerMenu');
+const { dollars } = await import('../usage/costs-model');
 
 let host: HTMLDivElement;
 let root: Root;
 const onClose = vi.fn(() => { nav.order.push('close'); });
 const onOpenServers = vi.fn();
+const onDismiss = vi.fn();
 beforeEach(async () => {
-  nav.push.mockClear(); nav.order.length = 0; onClose.mockClear(); onOpenServers.mockClear(); state.openVoice.mockClear();
+  nav.push.mockClear(); nav.order.length = 0; onClose.mockClear(); onOpenServers.mockClear(); onDismiss.mockClear(); state.openVoice.mockClear();
+  state.connect.account = { name: 'Jefferson Felizardo' };
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
-  await act(async () => root.render(createElement(DrawerMenu, { open: true, onClose, onOpenServers })));
+  await act(async () => root.render(createElement(DrawerMenu, { open: true, onClose, onDismiss, onOpenServers })));
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
@@ -67,7 +78,7 @@ const startsWith = (label: string) => [...host.querySelectorAll('[role="button"]
 it('callback inline novo não redesenha recente e o toque usa o fechamento atual', async () => {
   const renders = recentRenders.count;
   await act(async () => root.render(createElement(DrawerMenu, {
-    open: true, onClose: () => { nav.order.push('latest-close'); }, onOpenServers,
+    open: true, onClose: () => { nav.order.push('latest-close'); }, onDismiss, onOpenServers,
   })));
   expect(recentRenders.count).toBe(renders);
   act(() => startsWith('mobile-menu,')!.click());
@@ -76,7 +87,7 @@ it('callback inline novo não redesenha recente e o toque usa o fechamento atual
 });
 
 it('o cabeçalho da gaveta traz o ícone de saúde antes do nome', () => {
-  const head = host.querySelector('[role="header"]')!.parentElement!;
+  const head = host.querySelector('[role="header"]')!.parentElement!.parentElement!;
   expect(head.firstElementChild!.hasAttribute('data-health-icon')).toBe(true);
 });
 
@@ -132,7 +143,7 @@ it('Início só fecha a gaveta; Servidores abre a folha de servidores', () => {
   act(() => byLabel(m.menu_inicio())!.click());
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(nav.push).not.toHaveBeenCalled();
-  act(() => byLabel(m.maquinas_titulo())!.click());
+  act(() => startsWith(m.maquinas_titulo())!.click());
   expect(onOpenServers).toHaveBeenCalledTimes(1);
 });
 
@@ -140,4 +151,31 @@ it('Contas mostra a cota da conta ativa e Voz abre a chamada do servidor ativo',
   expect(startsWith(m.contas_titulo())!.getAttribute('aria-label')).toBe(`${m.contas_titulo()}, Felizardo e Batista · 5h 27%`);
   act(() => byLabel(m.voz_titulo())!.click());
   expect(state.openVoice).toHaveBeenCalledWith('casa', '');
+});
+
+it('o X só fecha a gaveta, sem navegar (no chat, onClose voltaria ao Início)', () => {
+  act(() => byLabel(m.native_close())!.click());
+  expect(onDismiss).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(nav.push).not.toHaveBeenCalled();
+});
+
+it('Custos mostra o gasto de hoje e Servidores quantas máquinas estão ligadas', async () => {
+  await act(async () => {});
+  expect(startsWith(m.nav_custos())!.getAttribute('aria-label')).toBe(`${m.nav_custos()}, ${m.drawer_cost_today({ valor: dollars(4.1) })}`);
+  expect(startsWith(m.maquinas_titulo())!.getAttribute('aria-label')).toBe(`${m.maquinas_titulo()}, ${m.drawer_servers_online({ n: '1', total: '2' })}`);
+});
+
+it('o rodapé mostra quem entrou no Connect e abre a tela do Connect', () => {
+  const foot = startsWith(m.connect_title())!;
+  expect(foot.getAttribute('aria-label')).toBe(`${m.connect_title()}, Jefferson Felizardo, j@exemplo.com`);
+  expect(foot.textContent).toContain('JF');
+  act(() => foot.click());
+  expect(nav.order).toEqual(['close', 'push:/connect']);
+});
+
+it('sem login no Connect, o rodapé convida a entrar', async () => {
+  state.connect.account = null;
+  await act(async () => root.render(createElement(DrawerMenu, { open: true, onClose, onDismiss, onOpenServers })));
+  expect(startsWith(m.connect_title())!.getAttribute('aria-label')).toBe(`${m.connect_title()}, ${m.drawer_connect_sign_in()}`);
 });

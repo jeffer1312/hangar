@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   dimensionsListener: vi.fn(), removeDimensionsListener: vi.fn(),
   router: { replace: vi.fn(), push: vi.fn(), dismissTo: vi.fn(), setParams: vi.fn(), canGoBack: () => true, back: vi.fn() },
 }));
+vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('expo-router', () => ({
   useRouter: () => h.router, useIsFocused: () => true, useLocalSearchParams: () => h.params,
   useGlobalSearchParams: () => h.params, usePathname: () => h.pathname,
