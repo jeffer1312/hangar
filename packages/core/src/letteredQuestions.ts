@@ -1,5 +1,5 @@
 /**
- * Perguntas com opções em letras (`**A) …**`, `- A) …`) na resposta do agente: quais perguntas e letras existem, e a
+ * Perguntas com opções em letras (`**A) …**`, `- A) …`, `**A — …**`, `**A.** …`, `- **A:** …`) na resposta do agente: quais perguntas e letras existem, e a
  * resposta curta (`1A 2B`) que o composer recebe. Port de `desktop-native/src/lettered_questions.rs`; os casos
  * ficam em `letteredQuestions.fixtures.json`, lidos pelos dois.
  */
@@ -26,12 +26,31 @@ function questionNumber(line: string): number | null {
   return after === '.' || (after === ')' && bold) ? number : null;
 }
 
-/** Opcional `- `, `* ` ou `+ `, opcional `**`, depois `X)` com X de A a F. */
+/**
+ * Opcional `- `, `* ` ou `+ `, opcional `**`, depois X de A a F seguido de `)`, ou de `.`, `:`, travessão ou
+ * ` -` com espaço depois (o negrito pode fechar antes ou depois do separador).
+ */
 function optionLetter(line: string): string | null {
   const bullet = BULLETS.find((b) => line.startsWith(b));
   let rest = bullet ? line.slice(bullet.length) : line;
   if (rest.startsWith('**')) rest = rest.slice(2);
-  return /^[A-F]\)/.test(rest) ? rest[0] : null;
+  return /^[A-F](?:\)|(?:\*\*|__)?(?:\.|:|\s*[—–]|\s+-)(?:\*\*|__)?(?:\s|$))/.test(rest) ? rest[0] : null;
+}
+
+/**
+ * Letras escritas na própria linha da pergunta (`1. **Tema:** A) …; B) …`): só depois do rótulo (`:`, `?` ou o
+ * negrito que fecha) e começando em A, para um relato numerado ("1. Testei A) e B)") não virar pergunta.
+ */
+function inlineLetters(line: string): string[] {
+  const head = /^(?:\*\*)?\d+[.)](?:\*\*)?\s*/.exec(line)?.[0].length ?? 0;
+  const rest = line.slice(head);
+  const labelEnds = [rest.indexOf(':'), rest.indexOf('?')].filter((i) => i >= 0).map((i) => i + 1);
+  const close = rest.startsWith('**') ? rest.indexOf('**', 2) : -1;
+  if (close >= 0) labelEnds.push(close + 2);
+  if (!labelEnds.length) return [];
+  const tail = rest.slice(Math.min(...labelEnds));
+  const letters = [...tail.matchAll(/(?:^|[\s;,·—–])(?:\*\*)?([A-F])\)(?:\*\*)?(?=\s)/g)].map((m) => m[1]);
+  return letters[0] === 'A' ? letters : [];
 }
 
 export function parseLettered(markdown: string): LetteredQuestion[] {
@@ -46,7 +65,11 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
   const groups: LetteredQuestion[] = [];
   // Fim de cada letra de cada grupo, e se a opção ainda continua nas linhas seguintes.
   const ends: number[][] = [];
+  // Letras da linha da pergunta e o fim dela; valem só se a pergunta não tiver opção em linha própria.
+  const inline: ([string[], number] | null)[] = [];
   let open = false;
+  // Passos numerados ("1. Arraste…") logo abaixo da opção de uma pergunta única continuam a opção.
+  let sublist = false;
   let fence: string | null = null;
   // Recuo da última opção: a linha mais recuada que ela é um item dela ("  - A) detalhe"), não outra opção.
   let optionIndent = 0;
@@ -61,22 +84,32 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
     const marker = FENCES.find((m) => line.startsWith(m));
     if (fence === null && marker) { fence = marker; continue; }
     if (fence !== null && marker === fence) { fence = null; continue; }
-    if (fence !== null) { open = false; continue; }
+    if (fence !== null) { open = false; sublist = false; continue; }
     const number = questionNumber(line);
+    if (number !== null && open && groups[groups.length - 1]?.number === null && (number === 1 || sublist)) {
+      sublist = true;
+      const last = ends[ends.length - 1];
+      if (last?.length) last[last.length - 1] = end;
+      continue;
+    }
     const nested = !!ends[ends.length - 1]?.length && indent >= optionIndent + 2;
     const letter = number === null && !nested ? optionLetter(line) : null;
     if (number !== null) {
       groups.push({ number, letters: [] });
       ends.push([]);
+      const letters = inlineLetters(line);
+      inline.push(letters.length ? [letters, end] : null);
       open = false;
     } else if (letter !== null) {
-      if (!groups.length) { groups.push({ number: null, letters: [] }); ends.push([]); }
+      if (!groups.length) { groups.push({ number: null, letters: [] }); ends.push([]); inline.push(null); }
+      sublist = false;
       groups[groups.length - 1].letters.push(letter);
       ends[ends.length - 1].push(end);
       optionIndent = indent;
       open = true;
     } else if (!line.trim()) {
       open = false;
+      sublist = false;
     } else if (open) {
       const last = ends[ends.length - 1];
       if (last?.length) last[last.length - 1] = end;
@@ -85,6 +118,11 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
   // Letras seguidas a partir da primeira, seja qual for (A-B, C-D); uma letra solta não é escolha.
   const out: [number, LetteredQuestion][] = [];
   groups.forEach((group, i) => {
+    const own = inline[i];
+    if (!group.letters.length && own) {
+      group.letters = own[0];
+      ends[i] = own[0].map(() => own[1]);
+    }
     const first = group.letters[0]?.charCodeAt(0) ?? 0;
     let run = 0;
     while (run < group.letters.length && group.letters[run].charCodeAt(0) === first + run) run++;

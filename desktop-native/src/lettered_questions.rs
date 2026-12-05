@@ -1,4 +1,4 @@
-//! Perguntas com opções em letras (`**A) …**`) na resposta do agente: quais perguntas e letras existem, e a resposta
+//! Perguntas com opções em letras (`**A) …**`, `**A — …**`, `**A.** …`, `- **A:** …`) na resposta do agente: quais perguntas e letras existem, e a resposta
 //! curta (`1A 2B`) que o composer recebe. Os casos ficam em `packages/core` para o Expo ler os mesmos.
 use std::collections::BTreeMap;
 
@@ -29,14 +29,52 @@ fn question_number(line: &str) -> Option<u8> {
     Some(number)
 }
 
-/// Opcional `- `, `* ` ou `+ `, opcional `**`, depois `X)` com X de A a F: muitos agentes escrevem a opção como
-/// item de lista, sem negrito.
+/// Opcional `- `, `* ` ou `+ `, opcional `**`, depois X de A a F seguido de `)`, ou de `.`, `:`, travessão ou ` -`
+/// com espaço depois (o negrito pode fechar antes ou depois do separador): muitos agentes escrevem a opção como item
+/// de lista, sem negrito.
 fn option_letter(line: &str) -> Option<char> {
     let rest = ["- ", "* ", "+ "].into_iter().find_map(|bullet| line.strip_prefix(bullet)).unwrap_or(line);
     let rest = rest.strip_prefix("**").unwrap_or(rest);
     let mut chars = rest.chars();
     let letter = chars.next().filter(|c| ('A'..='F').contains(c))?;
-    (chars.next() == Some(')')).then_some(letter)
+    let after = chars.as_str();
+    if after.starts_with(')') { return Some(letter); }
+    let after = strip_bold(after);
+    let spaced = after.trim_start_matches(char::is_whitespace);
+    let after = after.strip_prefix(['.', ':'])
+        .or_else(|| spaced.strip_prefix(['—', '–']))
+        .or_else(|| spaced.strip_prefix('-').filter(|_| spaced.len() < after.len()))?;
+    strip_bold(after).chars().next().is_none_or(char::is_whitespace).then_some(letter)
+}
+
+fn strip_bold(text: &str) -> &str {
+    text.strip_prefix("**").or_else(|| text.strip_prefix("__")).unwrap_or(text)
+}
+
+/// Letras escritas na própria linha da pergunta (`1. **Tema:** A) …; B) …`): só depois do rótulo (`:`, `?` ou o
+/// negrito que fecha) e começando em A, para um relato numerado ("1. Testei A) e B)") não virar pergunta.
+fn inline_letters(line: &str) -> Vec<char> {
+    let head = line.strip_prefix("**").unwrap_or(line);
+    let head = head.trim_start_matches(|c: char| c.is_ascii_digit());
+    let head = head.strip_prefix(['.', ')']).unwrap_or(head);
+    let rest = head.strip_prefix("**").unwrap_or(head).trim_start();
+    let close = rest.strip_prefix("**").and_then(|bold| bold.find("**")).map(|at| at + 4);
+    let Some(label_end) = [rest.find(':').map(|at| at + 1), rest.find('?').map(|at| at + 1), close].into_iter().flatten().min() else {
+        return Vec::new();
+    };
+    let tail = &rest[label_end..];
+    let mut letters = Vec::new();
+    for (at, letter) in tail.char_indices().filter(|(_, c)| ('A'..='F').contains(c)) {
+        let after = &tail[at + 1..];
+        let Some(after) = after.strip_prefix(')') else { continue };
+        if !after.strip_prefix("**").unwrap_or(after).chars().next().is_some_and(char::is_whitespace) { continue; }
+        let before = &tail[..at];
+        let before = before.strip_suffix("**").unwrap_or(before);
+        if before.chars().next_back().is_none_or(|c| c.is_whitespace() || [';', ',', '·', '—', '–'].contains(&c)) {
+            letters.push(letter);
+        }
+    }
+    if letters.first() == Some(&'A') { letters } else { Vec::new() }
 }
 
 pub fn parse(markdown: &str) -> Vec<LetteredQuestion> {
@@ -49,7 +87,11 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
     let mut groups: Vec<LetteredQuestion> = Vec::new();
     // Fim de cada letra de cada grupo, e se a opção ainda continua nas linhas seguintes.
     let mut ends: Vec<Vec<usize>> = Vec::new();
+    // Letras da linha da pergunta e o fim dela; valem só se a pergunta não tiver opção em linha própria.
+    let mut inline: Vec<Option<(Vec<char>, usize)>> = Vec::new();
     let mut open = false;
+    // Passos numerados ("1. Arraste…") logo abaixo da opção de uma pergunta única continuam a opção.
+    let mut sublist = false;
     let mut fence: Option<&str> = None;
     // Recuo da última opção: a linha mais recuada que ela é um item dela ("  - A) detalhe"), não outra opção.
     let mut option_indent = 0;
@@ -63,26 +105,40 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
         match (fence, marker) {
             (None, Some(m)) => { fence = Some(m); continue; }
             (Some(open), Some(m)) if open == m => { fence = None; continue; }
-            (Some(_), _) => { open = false; continue; }
+            (Some(_), _) => { open = false; sublist = false; continue; }
             _ => {}
         }
-        if let Some(number) = question_number(line) {
+        let number = question_number(line);
+        if let Some(number) = number && open && groups.last().is_some_and(|g| g.number.is_none()) && (number == 1 || sublist) {
+            sublist = true;
+            if let Some(last) = ends.last_mut().and_then(|e| e.last_mut()) { *last = end; }
+            continue;
+        }
+        if let Some(number) = number {
             groups.push(LetteredQuestion { number: Some(number), letters: Vec::new() });
             ends.push(Vec::new());
+            let letters = inline_letters(line);
+            inline.push((!letters.is_empty()).then_some((letters, end)));
             open = false;
         } else if let Some(letter) = option_letter(line).filter(|_| ends.last().is_none_or(Vec::is_empty) || indent < option_indent + 2) {
-            if groups.is_empty() { groups.push(LetteredQuestion { number: None, letters: Vec::new() }); ends.push(Vec::new()); }
+            if groups.is_empty() { groups.push(LetteredQuestion { number: None, letters: Vec::new() }); ends.push(Vec::new()); inline.push(None); }
+            sublist = false;
             if let (Some(group), Some(end_of)) = (groups.last_mut(), ends.last_mut()) { group.letters.push(letter); end_of.push(end); }
             option_indent = indent;
             open = true;
         } else if line.trim().is_empty() {
             open = false;
+            sublist = false;
         } else if open && let Some(last) = ends.last_mut().and_then(|e| e.last_mut()) {
             *last = end;
         }
     }
     // Letras seguidas a partir da primeira, seja qual for (A-B, C-D); uma letra solta não é escolha.
-    let mut out: Vec<(usize, LetteredQuestion)> = groups.into_iter().zip(ends).filter_map(|(mut group, ends)| {
+    let mut out: Vec<(usize, LetteredQuestion)> = groups.into_iter().zip(ends).zip(inline).filter_map(|((mut group, mut ends), own)| {
+        if let Some((letters, end)) = own.filter(|_| group.letters.is_empty()) {
+            ends = vec![end; letters.len()];
+            group.letters = letters;
+        }
         let first = group.letters.first().copied().unwrap_or('A');
         let run = group.letters.iter().zip(first..).take_while(|(l, want)| *l == want).count();
         group.letters.truncate(run);
