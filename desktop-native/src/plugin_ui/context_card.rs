@@ -92,10 +92,10 @@ pub fn replaced_strips(cards: &[ContextCardSpec]) -> Vec<String> {
     out
 }
 
-/// Extrai a lista de cartões válidos do campo `context_cards` de um evento `plugin_ui`.
 /// Um cartão a partir da entrada publicada (`{plugin, card}`): a animação da novidade monta o dela assim.
 pub fn parse_card(entry: &Value) -> Option<ContextCardSpec> { parse_entry(entry) }
 
+/// Extrai a lista de cartões válidos do campo `context_cards` de um evento `plugin_ui`.
 pub(super) fn extract(data: &Value) -> Vec<ContextCardSpec> {
     let Some(entries) = data.get("context_cards").and_then(Value::as_array) else {
         return Vec::new();
