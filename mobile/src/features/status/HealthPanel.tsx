@@ -68,7 +68,7 @@ function Tile({ title, sub, value, note, items, total }: { title: string; sub: s
 function MachinePill({ mc }: { mc: StatusMachine }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const dot = mc.state === 'ok' ? theme.tokens.status.success : mc.state === 'down' ? theme.tokens.status.error : c.faint;
+  const dot = mc.state === 'ok' ? theme.tokens.status.success : mc.state === 'down' ? theme.tokens.status.warning : c.faint;
   const extra = mc.state === 'down' ? (mc.down_since ? m.status_machines_down_for({ time: since(mc.down_since) }) : m.status_machines_down())
     : mc.latency_ms !== undefined ? m.status_machines_latency({ ms: String(mc.latency_ms) }) : '';
   return <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5], paddingHorizontal: SPACE[2], paddingVertical: SPACE[1],

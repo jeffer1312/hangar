@@ -890,9 +890,9 @@ mod tests {
         let texts: Vec<&str> = health.items.iter().map(|i| i.text.as_str()).collect();
         assert_eq!(texts, ["Quedas do servidor em 7 dias: 1", "A sessão hangar-3 caiu", "VPS fora há 2 h", "Casa com versão antiga (0.1.0.10790)", "Disco 76% cheio"]);
         assert_eq!(health.items[0].tone, Tone::Bad);
-        assert_eq!(health.items[3].tone, Tone::Warn);
-        assert_eq!(health.items[3].target, AttentionTarget::Host);
-        assert_eq!(health.title, fill(tr("status_points_many"), &[("n", "4")]));
+        assert_eq!(health.items[2].tone, Tone::Warn, "máquina remota fora é aviso");
+        assert_eq!(health.items[4].target, AttentionTarget::Host);
+        assert_eq!(health.title, fill(tr("status_points_many"), &[("n", "5")]));
         assert_eq!(health.uptime.as_deref(), Some(fill(tr("status_uptime"), &[("span", "3 d 4 h")]).as_str()));
     }
 
