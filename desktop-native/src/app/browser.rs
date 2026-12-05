@@ -3247,7 +3247,9 @@ impl Hangar {
     /// Linha Navegador do menu do painel: abre o navegador na primeira vez e leva à aba dele.
     pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_is_remote() {
-            if self.remote_browser_for(cx).is_some() { self.show_browser_tab(window, cx); }
+            // O agente usa o navegador deste app: a aba mostra o dele, não a tela da máquina da sessão.
+            let here = self.side_key().and_then(|key| self.browser_hosts.pins.get(&key)).is_some_and(|pin| !pin.session);
+            if here || self.remote_browser_for(cx).is_some() { self.show_browser_tab(window, cx); }
             return;
         }
         let Some(key) = self.browser_key() else { return };
@@ -3322,7 +3324,7 @@ impl Hangar {
     pub(super) fn session_is_remote(&self) -> bool { self.session_api().is_some_and(|api| !api.is_loopback()) }
 
     /// Tela remota da sessão aberta, criada na primeira vez com a conexão e o token da máquina dela.
-    fn remote_browser_for(&mut self, cx: &mut Context<Self>) -> Option<Entity<super::remote_browser::RemoteBrowser>> {
+    pub(super) fn remote_browser_for(&mut self, cx: &mut Context<Self>) -> Option<Entity<super::remote_browser::RemoteBrowser>> {
         let key = self.side_key()?;
         if let Some(remote) = self.side.remote_browsers.get(&key) { return Some(remote.clone()); }
         let (api, name, server) = (self.session_api()?, self.selected.as_ref()?.name.clone(), self.open_server());
@@ -3350,6 +3352,11 @@ impl Hangar {
         if key.is_some() && key != self.browser_hosts.shown {
             self.browser_hosts.shown = key;
             self.note_session_seen(cx);
+        }
+        // Presa ao navegador da máquina da sessão (a queda deste app ou o botão em outro): a aba mostra a tela de lá.
+        if self.session_is_remote() && self.side_tab() == SideTab::Browser && self.remote_browser_shown().is_none()
+            && self.side_key().and_then(|key| self.browser_hosts.pins.get(&key)).is_some_and(|pin| pin.session) {
+            self.remote_browser_for(cx);
         }
         let (visible, covered) = self.browser_visible(window, cx);
         // A tela remota é desenhada pela GPUI: camada por cima não a esconde, só sair de vista a desconecta.

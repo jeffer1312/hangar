@@ -17,6 +17,8 @@ const UNSUPPORTED: [&str; 2] = ["objetivo", "confere"];
 const FILL_SECRET: &str = "fill-secret";
 /// Capacidade que o app anuncia no `focus`: app sem ela não conhece o `fill-secret` e não pode receber o valor.
 pub const FILL_SECRET_CAP: &str = "fill_secret";
+/// Capacidade do app que mostra a troca de navegador: só ele recebe o estado dela (`pin`).
+pub const PIN_CAP: &str = "browser_pin";
 const NOT_ALLOWED: &str = "browser_host_not_allowed";
 /// A causa vem do app e vai num cabeçalho: só nome curto em minúsculas, dígitos e `_`.
 fn is_code(code: &str) -> bool {
@@ -25,6 +27,32 @@ fn is_code(code: &str) -> bool {
 
 /// Os nomes de sessão vêm do app: sem teto, um anfitrião encheria a memória.
 const MAX_SESSIONS: usize = 1024;
+/// O app de lá que caiu tem este tempo para voltar (rede que pisca, reinício) antes de o navegador passar ao desta máquina.
+pub const GRACE: Duration = Duration::from_secs(20);
+
+/// A troca de navegador que o agente ainda não soube: a página e o login de antes ficaram no outro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moved {
+    /// O app de lá caiu e não voltou no `GRACE`: o navegador passou ao desta máquina.
+    Lost,
+    /// A pessoa passou o navegador ao desta máquina.
+    Released,
+    /// A pessoa trouxe o navegador ao app dela, na outra máquina.
+    Taken,
+}
+
+impl Moved {
+    pub fn message(self) -> &'static str {
+        match self {
+            Moved::Lost => "o app desktop de outra máquina, que tinha o navegador desta sessão, desligou; agora o navegador é o do \
+                app desta máquina. A página e o login de antes ficaram lá: abra de novo com browser_open (hangar-preview open)",
+            Moved::Released => "a pessoa passou o navegador desta sessão para o app desta máquina; a página e o login de antes ficaram \
+                no app de outra máquina: abra de novo com browser_open (hangar-preview open)",
+            Moved::Taken => "a pessoa trouxe o navegador desta sessão para o app desktop dela, em outra máquina; a página e o login \
+                de antes ficaram no app desta máquina: abra de novo com browser_open (hangar-preview open)",
+        }
+    }
+}
 
 /// Resposta do anfitrião a um verbo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +80,10 @@ pub enum Refusal {
     Secret,
     /// O app com a sessão não anunciou `FILL_SECRET_CAP`: o valor do cofre não sai para ele.
     Outdated,
+    /// O app de lá, o do último uso, desligou e ainda não deu o navegador a ninguém.
+    Lost,
+    /// A sessão está presa ao navegador desta máquina: o app de lá não o recebe.
+    Pinned,
 }
 
 impl Refusal {
@@ -64,12 +96,14 @@ impl Refusal {
             Refusal::Unsupported => "browser_host_verb_unsupported",
             Refusal::Secret => "browser_host_secret_refused",
             Refusal::Outdated => "browser_host_app_outdated",
+            Refusal::Lost => "browser_host_lost",
+            Refusal::Pinned => "browser_host_pinned",
         }
     }
 
     pub fn status(self) -> u16 {
         match self {
-            Refusal::NoHost | Refusal::Outdated => 409,
+            Refusal::NoHost | Refusal::Outdated | Refusal::Lost | Refusal::Pinned => 409,
             Refusal::NotAllowed => 403,
             Refusal::Gone => 502,
             Refusal::Timeout => 504,
@@ -86,6 +120,11 @@ impl Refusal {
             Refusal::Unsupported => format!("{verb} não funciona no navegador de outra máquina"),
             Refusal::Secret => "o valor do cofre só vai ao navegador pela tool vault_fill".into(),
             Refusal::Outdated => format!("o app desktop com esta sessão é de uma versão que não faz o {verb}: atualize o app desktop do Hangar"),
+            Refusal::Lost => format!("o app desktop de outra máquina, onde a sessão foi usada por último, desligou. Se ele não voltar em \
+                {}s, o navegador passa para o app desta máquina, quando houver um aberto: repita daqui a pouco; sem app aqui, avise o \
+                usuário", GRACE.as_secs()),
+            Refusal::Pinned => "o navegador desta sessão está com o app desktop desta máquina, que não está aberto: avise o usuário \
+                que ele precisa abrir o app aqui ou trazer o navegador para o app dele".into(),
         }
     }
 }
@@ -102,6 +141,8 @@ pub struct BrowserState {
 #[derive(Default)]
 pub struct Registry {
     inner: Mutex<Inner>,
+    /// Esta máquina tem app desktop aberto para assumir o navegador. Sem sonda, não tem.
+    local_app: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -113,8 +154,14 @@ struct Inner {
     /// Sessão → anfitrião → ordem do último foco dele nela.
     focus: HashMap<String, HashMap<u64, u64>>,
     /// Sessão → hora (ms) do último uso (`seen`) num app de outra máquina. Fica depois que o app desliga: o navegador da
-    /// sessão continua sendo o de lá até um app mostrar a sessão de novo, e o verbo recusa em vez de cair noutro.
+    /// sessão continua sendo o de lá até um app mostrar a sessão de novo ou passar o `GRACE` com app aqui.
     seen: HashMap<String, u64>,
+    /// Sessão presa ao navegador desta máquina; `true` quando foi a queda do app de lá, não a pessoa. O uso no app de lá não
+    /// a solta: só o `use here` dele.
+    pinned: HashMap<String, bool>,
+    /// Sessão cujo app do último uso desligou: hora (ms) da queda. Passado o `GRACE`, o navegador vem para cá.
+    lost: HashMap<String, u64>,
+    moved: HashMap<String, Moved>,
     state: BTreeMap<String, BrowserState>,
 }
 
@@ -124,6 +171,8 @@ struct Host {
     pending: HashMap<u64, Pending>,
     /// Anunciou `FILL_SECRET_CAP` no último `focus`.
     fill_secret: bool,
+    /// Anunciou `PIN_CAP` no último `focus`.
+    pin: bool,
 }
 
 struct Pending {
@@ -144,10 +193,37 @@ impl Inner {
         self.state.entry(session).or_insert(BrowserState { url: String::new(), tab: Value::Null, ts: 0 })
     }
 
+    /// O estado da troca para o app: `where` = `session` quando a sessão está presa ao navegador desta máquina.
+    fn pin_frame(&self, session: &str, local_app: bool) -> Zeroizing<String> {
+        let auto = self.pinned.get(session).copied();
+        Zeroizing::new(json!({"type": "pin", "session": session, "where": if auto.is_some() { "session" } else { "here" },
+            "auto": auto.unwrap_or(false), "local_app": local_app}).to_string())
+    }
+
+    /// O estado da troca para os apps com a sessão em foco (`only`: só para este).
+    fn tell(&self, session: &str, local_app: bool, only: Option<u64>) {
+        let frame = self.pin_frame(session, local_app);
+        let Some(hosts) = self.focus.get(session) else { return };
+        for id in hosts.keys().filter(|id| only.is_none_or(|only| only == **id)) {
+            if let Some(host) = self.hosts.get(id).filter(|h| h.pin) { let _ = host.out.send(frame.clone()); }
+        }
+    }
+
+    /// Uma troca que o agente ainda não soube; a oposta de uma pendente a desfaz.
+    fn toggle_moved(&mut self, session: String, moved: Moved) {
+        if self.moved.remove(&session).is_none() { bounded(&mut self.moved, session, moved); }
+    }
+
     fn chosen(&self, session: &str) -> Option<u64> {
         let hosts = self.focus.get(session)?;
         hosts.iter().filter(|(id, _)| self.hosts.contains_key(id)).max_by_key(|(_, order)| **order).map(|(id, _)| *id)
     }
+}
+
+// ponytail: com o teto cheio sai uma sessão qualquer; por idade se o teto passar a ser atingido de verdade.
+fn bounded<V>(map: &mut HashMap<String, V>, key: String, value: V) -> Option<V> {
+    if !map.contains_key(&key) && map.len() >= MAX_SESSIONS && let Some(old) = map.keys().next().cloned() { map.remove(&old); }
+    map.insert(key, value)
 }
 
 fn now_ms() -> u64 {
@@ -181,9 +257,33 @@ fn deadline_of(body: &Map<String, Value>) -> Duration {
 }
 
 impl Registry {
+    /// `local_app`: esta máquina tem app desktop aberto para assumir o navegador quando o de lá cai.
+    pub fn with_local_app(local_app: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Registry { inner: Mutex::default(), local_app: Some(Box::new(local_app)) }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn local_app(&self) -> bool { self.local_app.as_ref().is_some_and(|probe| probe()) }
+
+    /// O app de lá caiu há mais que o `GRACE` e há app aqui: a sessão fica presa ao navegador desta máquina, e o agente
+    /// fica sabendo no comando seguinte. Sem app aqui, segue a recusa até um app voltar.
+    fn settle(&self, session: &str) {
+        let grace = GRACE.as_millis() as u64;
+        let expired = self.lock().lost.get(session).is_some_and(|ms| now_ms().saturating_sub(*ms) >= grace);
+        // A sonda lê o disco: fora da trava.
+        if !expired || !self.local_app() { return; }
+        let mut inner = self.lock();
+        if inner.lost.remove(session).is_none() { return; }
+        inner.seen.remove(session);
+        bounded(&mut inner.pinned, session.to_owned(), true);
+        bounded(&mut inner.moved, session.to_owned(), Moved::Lost);
+    }
+
+    /// A troca que o agente ainda não soube, uma vez só.
+    pub fn take_moved(&self, session: &str) -> Option<Moved> { self.lock().moved.remove(session) }
 
     /// Um anfitrião novo. O receptor leva os pedidos em texto para o socket; soltar a `Connection` o remove.
     pub fn attach(self: &Arc<Self>) -> (Connection, mpsc::UnboundedReceiver<Zeroizing<String>>) {
@@ -191,7 +291,7 @@ impl Registry {
         let mut inner = self.lock();
         inner.next_host += 1;
         let id = inner.next_host;
-        inner.hosts.insert(id, Host { out, pending: HashMap::new(), fill_secret: false });
+        inner.hosts.insert(id, Host { out, pending: HashMap::new(), fill_secret: false, pin: false });
         (Connection { registry: self.clone(), id, awaiting_png: None }, rx)
     }
 
@@ -210,16 +310,21 @@ impl Registry {
         }
         // Só a pergunta do CLI: o navegador vai para o app de outra máquina antes do app desta.
         if verb == "host" {
-            let inner = self.lock();
+            self.settle(session);
+            let mut inner = self.lock();
             // Sem uso registrado, o app de lá com a sessão em foco ainda serve a quem perdeu o app daqui; a hora 0
             // perde para qualquer foco gravado por um app vivo desta máquina. Sem app ligado a hora segue, marcada
-            // `detached`: ela ainda vence o foco daqui, mas o app daqui caído não passa a sessão a ninguém.
-            return match (inner.seen.get(session), inner.chosen(session).is_some()) {
-                (Some(ms), true) => Ok(Reply::Text(format!("ok: host {ms}"))),
-                (Some(ms), false) => Ok(Reply::Text(format!("ok: host {ms} detached"))),
-                (None, true) => Ok(Reply::Text("ok: host 0".into())),
-                (None, false) => Err(Refusal::NoHost),
+            // `detached`: ela ainda vence o foco daqui, mas o app daqui caído não passa a sessão a ninguém. Presa ao
+            // navegador daqui, `session`, que o CLI antigo lê como sem hora. A troca não avisada vai na linha seguinte.
+            let answer = match (inner.pinned.contains_key(session), inner.seen.get(session), inner.chosen(session).is_some()) {
+                (true, ..) => "ok: host session".to_owned(),
+                (false, Some(ms), true) => format!("ok: host {ms}"),
+                (false, Some(ms), false) => format!("ok: host {ms} detached"),
+                (false, None, true) => "ok: host 0".into(),
+                (false, None, false) => return Err(Refusal::NoHost),
             };
+            let moved = inner.moved.remove(session).map(|m| format!("\n{}", m.message())).unwrap_or_default();
+            return Ok(Reply::Text(answer + &moved));
         }
         let url = matches!(verb.as_str(), "open" | "goto")
             .then(|| body.get("args").and_then(|a| a.get(0)).and_then(Value::as_str).map(str::to_owned))
@@ -241,9 +346,15 @@ impl Registry {
     async fn dispatch(&self, session: &str, mut body: Map<String, Value>, url: Option<String>, secret: Option<Zeroizing<String>>)
         -> Result<Reply, Refusal> {
         let deadline = deadline_of(&body);
+        self.settle(session);
         let (host, id, rx) = {
             let mut inner = self.lock();
-            let host = inner.chosen(session).ok_or(Refusal::NoHost)?;
+            let host = match inner.chosen(session) {
+                _ if inner.pinned.contains_key(session) => return Err(Refusal::Pinned),
+                Some(host) => host,
+                None if inner.lost.contains_key(session) => return Err(Refusal::Lost),
+                None => return Err(Refusal::NoHost),
+            };
             inner.next_id += 1;
             let id = inner.next_id;
             body.remove("chave");
@@ -271,10 +382,17 @@ impl Registry {
 
     /// Quando (ms) um app de outra máquina mostrou esta sessão por último; quem a mostrou depois, ele ou o app desta
     /// máquina, recebe o navegador.
-    pub fn last_seen(&self, session: &str) -> Option<u64> { self.lock().seen.get(session).copied() }
+    pub fn last_seen(&self, session: &str) -> Option<u64> {
+        self.settle(session);
+        self.lock().seen.get(session).copied()
+    }
 
-    /// Algum app de outra máquina ligado está com a sessão em foco.
-    pub fn has_host(&self, session: &str) -> bool { self.lock().chosen(session).is_some() }
+    /// Algum app de outra máquina ligado está com a sessão em foco, e ela não está presa ao navegador daqui.
+    pub fn has_host(&self, session: &str) -> bool {
+        self.settle(session);
+        let inner = self.lock();
+        !inner.pinned.contains_key(session) && inner.chosen(session).is_some()
+    }
 
     /// O app que receberia o `fill_secret` agora o aceita. Conferido antes de ler o cofre: a recusa depois da aprovação
     /// faria a pessoa aprovar à toa.
@@ -298,8 +416,8 @@ impl Registry {
     }
 
     fn set_caps(&self, host: u64, caps: Option<&Value>) {
-        let fills = caps.and_then(Value::as_array).is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some(FILL_SECRET_CAP)));
-        if let Some(entry) = self.lock().hosts.get_mut(&host) { entry.fill_secret = fills; }
+        let has = |cap: &str| caps.and_then(Value::as_array).is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some(cap)));
+        if let Some(entry) = self.lock().hosts.get_mut(&host) { (entry.fill_secret, entry.pin) = (has(FILL_SECRET_CAP), has(PIN_CAP)); }
     }
 
     fn focus(&self, host: u64, session: String) {
@@ -311,6 +429,7 @@ impl Registry {
         {
             inner.focus.remove(&old);
         }
+        inner.lost.remove(&session);
         inner.focus.entry(session).or_default().insert(host, order);
     }
 
@@ -319,12 +438,30 @@ impl Registry {
     fn seen(&self, host: u64, session: String) {
         self.focus(host, session.clone());
         let mut inner = self.lock();
+        // Presa ao navegador daqui, só o botão a solta: o clique não puxa o navegador de volta.
+        if inner.pinned.contains_key(&session) { return; }
         if !inner.seen.contains_key(&session) && inner.seen.len() >= MAX_SESSIONS
             && let Some(old) = inner.seen.iter().min_by_key(|(_, ms)| **ms).map(|(k, _)| k.clone())
         {
             inner.seen.remove(&old);
         }
         inner.seen.insert(session, now_ms());
+    }
+
+    /// O botão do app: `here` traz o navegador para ele (e o solta daqui); senão, prende a sessão ao navegador daqui.
+    fn use_browser(&self, host: u64, session: String, here: bool) {
+        let local = self.local_app();
+        if here {
+            let was = self.lock().pinned.remove(&session).is_some();
+            self.seen(host, session.clone());
+            if was { self.lock().toggle_moved(session.clone(), Moved::Taken); }
+        } else {
+            self.focus(host, session.clone());
+            let mut inner = self.lock();
+            inner.seen.remove(&session);
+            if bounded(&mut inner.pinned, session.clone(), false).is_none() { inner.toggle_moved(session.clone(), Moved::Released); }
+        }
+        self.lock().tell(&session, local, None);
     }
 
     fn set_state(&self, session: String, url: Option<String>, tab: Option<Value>) {
@@ -354,12 +491,18 @@ impl Registry {
 
     fn detach(&self, host: u64) {
         let mut inner = self.lock();
+        // As sessões em que este era o app do último uso: sem outro ligado, a queda conta o `GRACE`.
+        let had: Vec<String> = inner.focus.keys().filter(|s| inner.seen.contains_key(*s) && inner.chosen(s) == Some(host)).cloned().collect();
         // Soltar os `Pending` fecha cada espera com `Gone`.
         inner.hosts.remove(&host);
         inner.focus.retain(|_, hosts| {
             hosts.remove(&host);
             !hosts.is_empty()
         });
+        let now = now_ms();
+        for session in had {
+            if inner.chosen(&session).is_none() { inner.lost.insert(session, now); }
+        }
     }
 }
 
@@ -393,7 +536,13 @@ impl Connection {
         match (msg.get("type").and_then(Value::as_str), session) {
             (Some("focus"), Some(session)) => {
                 self.registry.set_caps(self.id, msg.get("caps"));
-                return self.registry.focus(self.id, session);
+                let local = self.registry.local_app();
+                self.registry.focus(self.id, session.clone());
+                return self.registry.lock().tell(&session, local, Some(self.id));
+            }
+            (Some("use"), Some(session)) => {
+                let here = match msg.get("where").and_then(Value::as_str) { Some("here") => true, Some("session") => false, _ => return };
+                return self.registry.use_browser(self.id, session, here);
             }
             (Some("seen"), Some(session)) => return self.registry.seen(self.id, session),
             (Some("state"), Some(session)) => {

@@ -1272,6 +1272,11 @@ impl Tools {
             || nav::local_app_dead(home)).map_err(unavailable)
     }
 
+    /// A troca de navegador que o agente ainda não soube, numa linha `aviso:` a juntar à resposta.
+    fn moved_notice(&self, name: &str) -> Option<String> {
+        self.st.browser_host.take_moved(name).map(|moved| format!("aviso: {}", moved.message()))
+    }
+
     /// O verbo vai pela `browser-cmd` ao app de quem usa a sessão em outra máquina.
     async fn host_verb(&self, name: &str, verb: &str, args: &[String], tab: Option<i64>, deadline: Duration) -> Result<String, nav::Unavailable> {
         let body = nav::host_body(verb, args, tab, deadline);
@@ -1283,16 +1288,24 @@ impl Tools {
         note_browser_verb("open");
         let me = self.me(headers, &a.sessao).await?;
         let (since, home) = (now_ms(), self.home());
-        if self.remote_browser(&me, &home)? {
-            // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
-            let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(unavailable)?;
-            let Some(url) = nav::ok_value(&text) else { return Err(text) };
-            return Ok(dict(json!({"ok": true, "url": url})));
+        let remote = self.remote_browser(&me, &home)?;
+        let notice = self.moved_notice(&me);
+        let opened = async {
+            if remote {
+                // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
+                let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(unavailable)?;
+                return nav::ok_value(&text).ok_or(text);
+            }
+            let before = nav::url_before(&home, &me);
+            self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(&me)), Some(json!({"url": a.url}))).await?;
+            nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(unavailable)
+        }.await;
+        match (opened, notice) {
+            (Ok(url), None) => Ok(dict(json!({"ok": true, "url": url}))),
+            (Ok(url), Some(notice)) => Ok(dict(json!({"ok": true, "url": url, "aviso": notice}))),
+            (Err(e), Some(notice)) => Err(format!("{e}\n{notice}")),
+            (Err(e), None) => Err(e),
         }
-        let before = nav::url_before(&home, &me);
-        self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(&me)), Some(json!({"url": a.url}))).await?;
-        let ready = nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(unavailable)?;
-        Ok(dict(json!({"ok": true, "url": ready})))
     }
 
     /// Sem nada a informar, lê; com etapa, nota ou evidências, relata. As duas pelas rotas de Tickets.
@@ -1430,10 +1443,14 @@ impl Tools {
             args = vec![dir.join(format!("{}.png", now_ms())).to_string_lossy().into_owned()];
         }
         let timeout = if verb == "login" { LOGIN_TIMEOUT } else { nav::VERB_TIMEOUT };
-        let answer = if self.remote_browser(name, &home)? { self.host_verb(name, verb, &args, tab, timeout).await }
+        let remote = self.remote_browser(name, &home)?;
+        let notice = self.moved_notice(name);
+        let answer = if remote { self.host_verb(name, verb, &args, tab, timeout).await }
             else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await.map(answered) };
-        let answer = answer.map_err(unavailable)?;
-        if answer.starts_with("erro:") { Err(answer) } else { Ok(answer) }
+        let answer = match answer.map_err(unavailable) { Ok(a) if !a.starts_with("erro:") => Ok(a), Ok(a) | Err(a) => Err(a) };
+        // Depois da resposta: a primeira linha segue sendo a do verbo (o `shot` lê o caminho dela).
+        let Some(notice) = notice else { return answer };
+        answer.map(|a| format!("{a}\n{notice}")).map_err(|e| format!("{e}\n{notice}"))
     }
 
     async fn browser(&self, headers: &HeaderMap, a: Browser) -> Outcome {
@@ -1446,7 +1463,8 @@ impl Tools {
             self.nav_verb(&me, &a.verbo, args, a.aba).await?
         };
         // O print volta na resposta: o agente vê sem outra ida ao disco.
-        let shot = (a.verbo == "shot").then(|| PathBuf::from(answer.strip_prefix("ok: shot ").unwrap_or(&answer).trim()))
+        let first = answer.lines().next().unwrap_or_default();
+        let shot = (a.verbo == "shot").then(|| PathBuf::from(first.strip_prefix("ok: shot ").unwrap_or(first).trim()))
             .filter(|p| p.is_file()).and_then(|p| image(&p));
         Ok(match shot {
             Some(shot) => CallToolResult::success(vec![ContentBlock::text(answer), shot]),

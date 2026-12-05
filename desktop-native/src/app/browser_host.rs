@@ -52,6 +52,8 @@ pub(super) struct Hosts {
     seen: Option<(String, Instant)>,
     /// Sessão à vista na janela ativa no quadro anterior.
     pub(super) shown: Option<String>,
+    /// Pela chave `servidor::sessão`. Sem entrada, o servidor é de antes da troca e a linha não aparece.
+    pub(super) pins: HashMap<String, Pin>,
 }
 
 /// O que o quadro faz com o canal que já existe; `[identidade, rota, token]` de antes e de agora.
@@ -64,8 +66,47 @@ pub(super) fn link_change(have: [&str; 3], have_focus: Option<&str>, want: [&str
 
 fn lock(conn: &Mutex<Conn>) -> std::sync::MutexGuard<'_, Conn> { conn.lock().unwrap_or_else(|e| e.into_inner()) }
 
-/// `caps`: o que este app sabe fazer além dos verbos de sempre. Sem `fill_secret`, o servidor não manda o valor do cofre.
-fn focus_text(session: &str) -> String { json!({"type": "focus", "session": session, "caps": ["fill_secret"]}).to_string() }
+/// `caps`: o que este app sabe fazer além dos verbos de sempre. Sem `fill_secret`, o servidor não manda o valor do cofre;
+/// sem `browser_pin`, não manda o estado da troca de navegador.
+fn focus_text(session: &str) -> String { json!({"type": "focus", "session": session, "caps": ["fill_secret", "browser_pin"]}).to_string() }
+
+/// Em qual navegador o agente da sessão trabalha, como o servidor dela disse (`pin`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Pin {
+    /// O da máquina da sessão; senão, o deste app.
+    pub(super) session: bool,
+    /// Foi a queda deste app, não a pessoa.
+    pub(super) auto: bool,
+    /// A máquina da sessão tem app aberto para assumir o navegador.
+    pub(super) local_app: bool,
+}
+
+pub(crate) fn browser_use_labels() -> [String; 2] { [tr("browser_use_here"), tr("browser_use_session")] }
+
+/// A linha "O agente usa" com o seletor já montado: a aba Navegador e a novidade desenham a mesma.
+pub(crate) fn browser_use_row(picker: AnyElement) -> Stateful<Div> {
+    div().id("browser-use").flex_shrink_0().relative().flex().items_center().gap_2().px_3().py(px(6.))
+        .border_b_1().border_color(theme::border())
+        .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme::muted()).child(tr("browser_use_label")))
+        .child(picker)
+}
+
+pub(crate) fn browser_use_take() -> Button { Button::new("browser-use-take").outline().xsmall().label(tr("browser_use_take")) }
+
+/// O aviso da troca automática, com o "Trazer para cá".
+pub(crate) fn browser_use_moved(take: Button) -> Stateful<Div> {
+    div().id("browser-use-moved").flex_shrink_0().flex().items_center().gap_2().px_3().py(px(6.)).role(Role::Status)
+        .border_b_1().border_color(theme::border())
+        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(theme::warning()).whitespace_normal().child(tr("browser_use_moved_auto")))
+        .child(take)
+}
+
+pub(super) fn pin_of(request: &Value) -> Option<(String, Pin)> {
+    let session = request["session"].as_str().filter(|s| !s.is_empty())?;
+    let session_machine = match request["where"].as_str()? { "session" => true, "here" => false, _ => return None };
+    Some((session.to_owned(), Pin { session: session_machine, auto: request["auto"].as_bool().unwrap_or(false),
+        local_app: request["local_app"].as_bool().unwrap_or(false) }))
+}
 
 impl Hosts {
     fn out(&self, server: &str) -> Option<async_channel::Sender<Out>> { self.links.get(server).map(|l| l.out.clone()) }
@@ -327,6 +368,39 @@ impl Hangar {
         }
     }
 
+    /// O "O agente usa" da aba Navegador: `session_machine` prende a sessão ao navegador da máquina dela; senão, o traz
+    /// para este app. A tela troca na hora; o servidor confirma pelo `pin`.
+    pub(super) fn browser_use(&mut self, session_machine: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(server), Some(name), Some(key)) = (self.session_server().map(|s| servers::norm(&s)),
+            self.selected.as_ref().map(|s| s.name.clone()), self.side_key()) else { return };
+        let Some(link) = self.browser_hosts.links.get(&server) else { return };
+        let place = if session_machine { "session" } else { "here" };
+        let _ = link.out.try_send(Out::Text(json!({"type": "use", "session": name, "where": place}).to_string()));
+        if let Some(pin) = self.browser_hosts.pins.get_mut(&key) { (pin.session, pin.auto) = (session_machine, false); }
+        if session_machine {
+            self.remote_browser_for(cx);
+        } else if let Some(remote) = self.side.remote_browsers.remove(&key) {
+            remote.update(cx, |view, cx| view.set_shown(false, cx));
+        }
+        self.show_browser_tab(window, cx);
+    }
+
+    /// A linha "O agente usa" e, depois da troca automática, o aviso com "Trazer para cá". Só em sessão de outra máquina
+    /// cujo servidor conhece a troca.
+    pub(super) fn render_browser_use(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(pin) = self.session_is_remote().then(|| self.side_key()).flatten().and_then(|key| self.browser_hosts.pins.get(&key).copied())
+            else { return Vec::new() };
+        let picker = super::settings::segments_where("browser-use", &browser_use_labels(),
+            &[tr("browser_use_here_hint"), tr("browser_use_session_hint")], pin.session as usize, &[true, pin.local_app || pin.session], false,
+            tr("browser_use_session_off"), |this: &mut Hangar, n, window, cx| this.browser_use(n == 1, window, cx), cx);
+        let mut out = vec![popup::anchor(browser_use_row(picker), crate::tour::anchors::BROWSER_USE).into_any_element()];
+        if pin.session && pin.auto {
+            out.push(browser_use_moved(browser_use_take().on_click(cx.listener(|this, _, window, cx| this.browser_use(false, window, cx))))
+                .into_any_element());
+        }
+        out
+    }
+
     /// A cada quadro, o canal de servidor que saiu do app ou virou convite fecha (o `Drop` do `Link` derruba o socket).
     fn browser_host_prune(&mut self) {
         let servers = &self.servers;
@@ -343,6 +417,13 @@ impl Hangar {
     }
 
     fn host_execute(&mut self, server: String, mut request: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if request["type"] == "pin" {
+            if let Some((session, pin)) = pin_of(&request) {
+                self.browser_hosts.pins.insert(format!("{server}::{session}"), pin);
+                cx.notify();
+            }
+            return;
+        }
         // O prazo de quem pediu corre desde aqui, não desde a vez do verbo no navegador.
         let arrived = Instant::now();
         let Some(id) = request["id"].as_u64() else { return };
@@ -529,7 +610,7 @@ mod tests {
     #[test]
     fn the_focus_announces_fill_secret() {
         let focus: Value = serde_json::from_str(&focus_text("s")).unwrap();
-        assert_eq!(focus, json!({"type": "focus", "session": "s", "caps": ["fill_secret"]}));
+        assert_eq!(focus, json!({"type": "focus", "session": "s", "caps": ["fill_secret", "browser_pin"]}));
     }
 
     #[test]

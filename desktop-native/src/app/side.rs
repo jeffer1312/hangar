@@ -1388,10 +1388,17 @@ impl Hangar {
                     Some(SideTab::Questions) => self.render_side_questions(window, cx),
                     Some(SideTab::Ports) => div().id("side-ports-scroll").flex_1().min_h_0().overflow_y_scroll()
                         .child(div().px_4().py(px(14.)).child(self.render_ports_tab(window, cx))).into_any_element(),
-                    Some(SideTab::Browser) => match self.remote_browser_shown() {
-                        Some(remote) => div().flex_1().min_h_0().child(remote).into_any_element(),
-                        None => div().flex_1().min_h_0().children(self.browser_key().and_then(|k| self.side.browsers.get(&k).cloned())).into_any_element(),
-                    },
+                    Some(SideTab::Browser) => div().flex_1().min_h_0().flex().flex_col().children(self.render_browser_use(cx))
+                        .child(match self.remote_browser_shown() {
+                            Some(remote) => div().flex_1().min_h_0().child(remote).into_any_element(),
+                            None => match self.browser_key().and_then(|k| self.side.browsers.get(&k).cloned()) {
+                                Some(browser) => div().flex_1().min_h_0().child(browser).into_any_element(),
+                                // Sessão de outra máquina, com o agente no navegador deste app que ainda não abriu nada.
+                                None => div().flex_1().min_h_0().flex().items_center().justify_center().p_4().text_center()
+                                    .text_size(px(12.)).text_color(theme::muted()).whitespace_normal()
+                                    .when(self.session_is_remote(), |el| el.child(tr("browser_use_here_empty"))).into_any_element(),
+                            },
+                        }).into_any_element(),
                     Some(SideTab::Context) => {
                         let scroll = div().id("side-scroll").min_h_0().overflow_y_scroll().child(if orq { orq_body } else { content.into_any_element() });
                         // Com chamada de voz, a rolagem encolhe ao conteúdo e a sobra embaixo recebe o cartão da voz.

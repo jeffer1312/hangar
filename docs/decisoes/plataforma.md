@@ -353,7 +353,20 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
     lá) e, sem `seen`, `ok: host 0` quando um app ligado tem a sessão em foco. O `seen` só sai do
     uso e só vive na memória do servidor: reiniciado o servidor, ou só com a sessão na tela, a
     pergunta ficava sem resposta. Com o app de lá já desligado a hora segue, como `ok: host <ms> detached`:
-    ela ainda vence o foco do app daqui vivo, e o verbo recusa em vez de cair no navegador daqui.
+    ela ainda vence o foco do app daqui vivo, e o verbo recusa (`browser_host_lost`) em vez de cair no navegador daqui,
+    até passar o prazo abaixo.
+  - **Troca de navegador (#714).** O app de lá que caiu (tampa, rede, app fechado) tem 20 s (`GRACE`) para voltar
+    com a sessão em foco; passado isso, e só com o app desta máquina aberto (`_srv.json` com pid vivo), a sessão fica
+    presa ao navegador daqui. Na aba Navegador de sessão de outra máquina, o nativo mostra "O agente usa: Este
+    computador | Máquina da sessão" (mensagem `use` pelo canal anfitrião) e, depois da troca automática, o aviso com
+    "Trazer para cá". Presa aqui, o clique no app de lá não puxa o navegador de volta: só o botão. Quando o app volta, o
+    navegador fica onde está, porque pular de volta cortaria o teste de novo. O estado vai ao app pela mensagem `pin`,
+    só para quem anuncia `browser_pin` no `caps` do `focus`; o verbo `host` responde `ok: host session`. Cada troca
+    que o agente ainda não soube sai uma vez, na resposta do comando seguinte (MCP, linha `aviso:`) ou no stderr do
+    CLI (linha depois da resposta do `host`): a página e o login de antes ficaram no outro navegador. Uma troca desfeita
+    antes de o agente saber não avisa nada. Presa aqui com o app daqui fechado, o verbo recusa com
+    `browser_host_pinned`. O estado vive só na memória do servidor, como o `seen`. O celular não ganha o botão: ele
+    não empresta navegador, e a troca automática cobre a queda do computador.
   - App daqui caído (`_srv.json` presente com o pid sem processo) e outro app ligado com a sessão em
     foco: o CLI e o MCP usam o de lá, sem olhar o `_focus.json` que o caído deixou. Ninguém ligado
     lá: fica a recusa "o app daqui está reiniciando". O `seen` de um app que desligou não conta aqui:
@@ -366,6 +379,8 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
   | Caso | Resposta |
   |---|---|
   | Nenhum app com foco na sessão | 409 `browser_host_none` |
+  | App do último uso caiu, sem app aqui para assumir (ou dentro dos 20 s) | 409 `browser_host_lost` |
+  | Sessão presa ao navegador daqui | 409 `browser_host_pinned` |
   | App recusou o servidor (o atual nunca manda) | 403 `browser_host_not_allowed` |
   | Canal caiu com o pedido em curso | 502 `browser_host_gone`, "pode ter sido executado" |
   | Prazo (`deadline_ms`, padrão 45 s, teto 10 min) | 504 `browser_host_timeout` |
