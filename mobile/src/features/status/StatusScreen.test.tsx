@@ -144,7 +144,7 @@ describe('tela Status', () => {
     expect(calls.getStatus).toHaveBeenCalledWith(a, FULL);
     expect(calls.openStream).toHaveBeenCalledTimes(1);
     expect(calls.openStream).toHaveBeenCalledWith(a, undefined, FULL);
-    expect(text).toContain(m.status_health_attention({ count: '4' }));
+    expect(text).toContain(m.status_health_attention({ count: '5' }));
     expect(button(c, m.status_attention_disk_full({ pct: '76' }))).not.toBeNull();
     expect(button(c, m.status_attention_machine_outdated({ name: 'Casa', version: '0.1.0.10790' }))).not.toBeNull();
     expect(text).toContain(m.status_days_title());
@@ -481,7 +481,7 @@ describe('tela Status', () => {
     roots.add(root);
     await act(async () => root.render(createElement(HealthIcon)));
     const icon = () => container.querySelector<HTMLElement>(`button[aria-label="${m.status_icon_label()}"]`)!;
-    // A fixture tem dois "bad": a máquina fora conta, a queda que já passou (exits_crash) não.
+    // A fixture tem dois "bad": a sessão que caiu conta, a queda que já passou (exits_crash) não.
     expect(icon().getAttribute('aria-valuetext')).toBe(m.status_pop_bad_one());
     expect(icon().textContent).toBe('1');
     calls.byServer = [{ server: a, error: 'offline', offlineSince: Date.now() }];
@@ -539,14 +539,14 @@ describe('tela Status', () => {
     const view = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
       .find((b) => b.getAttribute('aria-label')!.startsWith(`${m.status_pop_view()}: `))!;
     await act(async () => view.click());
-    expect(calls.setParams).toHaveBeenCalledExactlyOnceWith({ jump: 'machines' });
+    expect(calls.setParams).toHaveBeenCalledExactlyOnceWith({ jump: 'sessions' });
     expect(calls.push).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
     // Noutra tela, o mesmo toque abre o Status no bloco.
     calls.pathname = '/';
     await render();
     await act(async () => view.click());
-    expect(calls.push).toHaveBeenCalledExactlyOnceWith('/config/status?jump=machines');
+    expect(calls.push).toHaveBeenCalledExactlyOnceWith('/config/status?jump=sessions');
   });
 
   it('os valores da tabela das faixas saem do retrato', async () => {

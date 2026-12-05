@@ -901,7 +901,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
 - **Tela de Status: um retrato do Rust, produtor só com assinante (a tela ou o ícone), motivo da parada
   gravado na parada.** `GET /api/status` e o SSE `/api/status/events` (só do dono) entregam o
   `StatusSnapshot` de `hangar-api`; bloco sem fonte vem ausente; quem não mostra a tela pede `?light=1`.
-  O número do ícone conta só problema sério de agora (`exits_crash` nunca). O reinício recebe a intenção
+  O número do ícone conta só problema sério de agora (`exits_crash` e máquina remota fora nunca). O reinício recebe a intenção
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
   servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
   primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha

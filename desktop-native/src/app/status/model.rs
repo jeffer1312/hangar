@@ -597,7 +597,7 @@ fn platform(name: &str) -> String {
 
 fn machine_cards(machines: &[Machine], now: DateTime<Utc>) -> Machines {
     let cards = machines.iter().map(|m| {
-        let tone = match m.state { MachineState::Ok => Tone::Ok, MachineState::Down => Tone::Bad, MachineState::Unknown => Tone::Faint };
+        let tone = match m.state { MachineState::Ok => Tone::Ok, MachineState::Down => Tone::Warn, MachineState::Unknown => Tone::Faint };
         let tag = if m.this_machine { Some(tr("status_machine_this")) } else if m.lan { Some(tr("status_machine_lan")) }
             else { m.app.as_ref().map(|a| platform(&a.platform)) };
         let latency = m.latency_ms.filter(|_| m.state != MachineState::Down)
@@ -605,8 +605,8 @@ fn machine_cards(machines: &[Machine], now: DateTime<Utc>) -> Machines {
         let state = latency.is_none().then(|| match m.state {
             MachineState::Ok => (tr("status_machine_up"), Tone::Faint),
             MachineState::Down => match m.down_since.as_deref().and_then(parse) {
-                Some(at) => (fill(tr("status_machine_down_for"), &[("span", &span((now - at).num_seconds()))]), Tone::Bad),
-                None => (tr("status_machine_down"), Tone::Bad),
+                Some(at) => (fill(tr("status_machine_down_for"), &[("span", &span((now - at).num_seconds()))]), Tone::Warn),
+                None => (tr("status_machine_down"), Tone::Warn),
             },
             MachineState::Unknown => (tr("status_machine_unknown"), Tone::Faint),
         });
@@ -888,7 +888,7 @@ mod tests {
         let blocks = view_model_in(&fixture(), &brt());
         let Block::Health(health) = &blocks[0] else { unreachable!() };
         let texts: Vec<&str> = health.items.iter().map(|i| i.text.as_str()).collect();
-        assert_eq!(texts, ["VPS fora há 2 h", "Quedas do servidor em 7 dias: 1", "Casa com versão antiga (0.1.0.10790)", "Disco 76% cheio"]);
+        assert_eq!(texts, ["Quedas do servidor em 7 dias: 1", "A sessão hangar-3 caiu", "VPS fora há 2 h", "Casa com versão antiga (0.1.0.10790)", "Disco 76% cheio"]);
         assert_eq!(health.items[0].tone, Tone::Bad);
         assert_eq!(health.items[3].tone, Tone::Warn);
         assert_eq!(health.items[3].target, AttentionTarget::Host);
@@ -977,7 +977,7 @@ mod tests {
         let Some(Block::Machines(machines)) = blocks.iter().find(|b| matches!(b, Block::Machines(_))) else { panic!() };
         assert!(!machines.alone);
         let vps = machines.cards.iter().find(|c| c.id == "vps").expect("VPS");
-        assert_eq!(vps.tone, Tone::Bad);
+        assert_eq!(vps.tone, Tone::Warn);
         assert_eq!(vps.state.as_ref().map(|s| s.0.clone()), Some(fill(tr("status_machine_down_for"), &[("span", "2 h")])));
         assert!(vps.app.is_none());
         let casa = machines.cards.iter().find(|c| c.id == "casa").expect("Casa");
