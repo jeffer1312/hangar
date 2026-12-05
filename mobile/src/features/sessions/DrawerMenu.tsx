@@ -13,7 +13,8 @@ import { useServers } from '../../stores/servers';
 import { useLiveVoice } from '../voice/liveVoiceStore';
 import { useConnect } from '../connect/connectStore';
 import { dollars } from '../usage/costs-model';
-import { accountSummary, initials, recentSessions, serversOnline } from './drawerMenu';
+import { accountSummary, recentSessions, serversOnline } from './drawerMenu';
+import { ConnectFooter, DrawerItem } from './DrawerParts';
 import { HealthIcon } from '../status/HealthIcon';
 import { HeadlessSignal } from './HeadlessSignal';
 import { SessionAvatar } from './SessionAvatar';
@@ -59,18 +60,8 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
   const openSession = useCallback((session: AggSession) => go(`/s/${session.serverId}/${session.name}`), [go]);
   const ink = theme.tokens.text.primary;
   const accent = theme.tokens.accent.base;
-  const item = (icon: IconName, label: string, onPress: () => void, opts: { sub?: string; right?: string; current?: boolean } = {}) => (
-    <Pressable key={label} onPress={onPress} accessibilityRole="button" accessibilityLabel={opts.sub ? `${label}, ${opts.sub}` : label}
-      accessibilityState={opts.current ? { selected: true } : undefined}
-      style={({ pressed }) => [styles.item, opts.current && { backgroundColor: theme.tokens.accent.dim }, pressed && styles.pressed]}>
-      <Icon name={icon} size={22} color={opts.current ? accent : ink} />
-      <View style={styles.itemText}>
-        <Text style={[styles.itemLabel, opts.current && styles.itemCurrent]} numberOfLines={1}>{label}</Text>
-        {opts.sub ? <Text style={styles.sub} numberOfLines={1}>{opts.sub}</Text> : null}
-      </View>
-      {opts.right ? <Text style={styles.right}>{opts.right}</Text> : null}
-    </Pressable>
-  );
+  const item = (icon: IconName, label: string, onPress: () => void, opts: { sub?: string; right?: string; current?: boolean } = {}) =>
+    <DrawerItem key={label} icon={icon} label={label} onPress={onPress} {...opts} />;
   const dot = !activeBucket ? null : activeBucket.error ? theme.tokens.status.error : activeBucket.loaded ? theme.tokens.status.success : theme.tokens.text.muted;
 
   return (
@@ -116,19 +107,7 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
         {recent.map((s) => <RecentRow key={`${s.serverId}:${s.name}`} session={s} onOpen={openSession} />)}
       </ScrollView>
       <View style={styles.foot}>
-        <Pressable onPress={() => go('/connect')} accessibilityRole="button"
-          accessibilityLabel={connect ? [m.connect_title(), connect.name, connectEmail].filter(Boolean).join(', ') : `${m.connect_title()}, ${m.drawer_connect_sign_in()}`}
-          style={({ pressed }) => [styles.account, pressed && styles.pressed]}>
-          <View style={[styles.avatar, { borderColor: connect ? accent : theme.tokens.border.subtle }]}>
-            <View style={[styles.avatarFill, { backgroundColor: connect ? theme.tokens.accent.dim : 'transparent' }]}>
-              {connect ? <Text style={styles.avatarText} maxFontSizeMultiplier={1.2}>{initials(connect.name)}</Text> : <Icon name="CircleUser" size={22} color={ink} />}
-            </View>
-          </View>
-          <View style={styles.itemText}>
-            <Text style={styles.accountName} numberOfLines={1}>{connect?.name ?? m.connect_title()}</Text>
-            <Text style={styles.sub} numberOfLines={1}>{connect ? connectEmail ?? m.connect_title() : m.drawer_connect_sign_in()}</Text>
-          </View>
-        </Pressable>
+        <ConnectFooter name={connect?.name ?? null} email={connectEmail} onPress={() => go('/connect')} />
         <Pressable onPress={() => go('/config')} style={styles.circle} hitSlop={4}
           accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()}>
           <Icon name="Settings" size={22} color={ink} />
@@ -215,9 +194,7 @@ const styles = StyleSheet.create((theme) => ({
   pressed: { backgroundColor: superficie(theme, 0.6) },
   itemText: { flex: 1, minWidth: 0 },
   itemLabel: { fontSize: theme.base.text.base, color: theme.tokens.text.primary },
-  itemCurrent: { fontWeight: theme.base.weight.semibold },
   sub: { ...theme.type.caption, color: theme.tokens.text.muted },
-  right: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted, fontVariant: ['tabular-nums'] },
   sectionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: theme.base.space[2], paddingTop: theme.base.space[5], paddingBottom: theme.base.space[1] },
   section: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted },
   seeAll: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], minHeight: 32 },
@@ -229,9 +206,4 @@ const styles = StyleSheet.create((theme) => ({
   serverLabel: { ...theme.type.caption, flexShrink: 1, color: theme.tokens.text.muted },
   foot: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[2],
     borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.tokens.border.subtle },
-  account: { flex: 1, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], borderRadius: theme.base.radius.lg, paddingHorizontal: theme.base.space[1] },
-  avatar: { width: 44, height: 44, borderRadius: theme.base.radius.full, borderWidth: 2, padding: theme.base.space[0.5] },
-  avatarFill: { flex: 1, borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.bold, color: theme.tokens.text.primary },
-  accountName: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
 }));
