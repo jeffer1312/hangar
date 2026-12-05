@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
@@ -43,6 +43,32 @@ import * as m from '../paraglide/messages';
 //
 // onStartReached dispara loadOlder (busca o histórico anterior sob demanda); os avisos
 // olderFailed ficam no rodapé da lista (réguas: falha não some calada).
+
+// O LegendList só redesenha a linha quando o item muda: o estado da conversa que muda sem mudar a linha
+// (fim do turno, campo de mensagem, aviso, conserto) chega às bolhas por aqui.
+interface RowLive {
+  letteredId: string | null;
+  working: boolean;
+  canQuote: boolean;
+  problem: StateEvent['problema'];
+  fixes: ReturnType<ReturnType<typeof fixTracker>>;
+}
+const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, fixes: new Map() });
+
+function LiveAssistant(props: Omit<ComponentProps<typeof AssistantBubble>, 'canQuote' | 'lettered'>) {
+  const live = useContext(RowLiveContext);
+  return <AssistantBubble {...props} canQuote={live.canQuote} lettered={props.eventId === live.letteredId} />;
+}
+
+function LiveQueued(props: Omit<ComponentProps<typeof QueuedBubble>, 'working' | 'problem'>) {
+  const live = useContext(RowLiveContext);
+  return <QueuedBubble {...props} working={live.working} problem={live.problem} />;
+}
+
+function LiveNotice(props: Omit<ComponentProps<typeof ClaudeNotice>, 'fix'>) {
+  const { fixes } = useContext(RowLiveContext);
+  return <ClaudeNotice {...props} fix={fixes.get(props.event.id)} />;
+}
 
 interface Props {
   events: ChatEvent[];
@@ -280,6 +306,8 @@ export function MessageList({
     return null;
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
   }, [events, eventsRevision, canQuote, working]);
+  const problem = stateEvent?.problema;
+  const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, fixes }), [letteredId, working, canQuote, problem, fixes]);
   const ferramentaEv = useMemo<ChatEvent | null>(
     () => (ferramenta ? { kind: 'tool_use', id: 'ferramenta-viva', tool_name: ferramenta.nome, tool_input: ferramenta.input } : null),
     [ferramenta],
@@ -297,18 +325,18 @@ export function MessageList({
         const ev = item.ev;
         if (ev.kind === 'user_msg') {
           if (ev.id.startsWith('queued-') || ev.id.startsWith('held:') || ev.desistiu || ev.hook_error != null) {
-            return <QueuedBubble event={ev} working={working} problem={stateEvent?.problema}
+            return <LiveQueued event={ev}
               provider={session?.provider} headless={session?.headless} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />;
           }
           return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} />;
         }
         if (isNoticeLine(ev) && (ev.kind === 'assistant_msg' || ev.kind === 'notice')) {
           if (isFixRunningNote(ev)) return null;
-          return <ClaudeNotice event={ev} serverId={serverId} sessionName={sessionName} fix={fixes.get(ev.id)} />;
+          return <LiveNotice event={ev} serverId={serverId} sessionName={sessionName} />;
         }
         if (ev.kind === 'handoff') return <HandoffLine event={ev} />;
         if (ev.kind === 'assistant_msg') {
-          return <AssistantBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} canQuote={canQuote} lettered={ev.id === letteredId} />;
+          return <LiveAssistant text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} />;
         }
         if (ev.kind === 'notice') {
           if (ev.orq) return <OrqTimelineEntry event={ev} serverId={serverId} sessionName={sessionName} dayTs={item.dayTs} />;
@@ -330,7 +358,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, working, session?.provider, session?.headless, session?.plugin_tool_servers, stateEvent?.problema, goToQuote, canQuote, letteredId, preserveExpansion, pauseForToolGroup, fixes, taskColsCap]);
+  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, session?.headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap]);
   const renderItem = useCallback(({ item }: { item: MessageRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
@@ -473,6 +501,7 @@ export function MessageList({
 
   return (
     <GalleryContext.Provider value={jumpRoute ? openGallery : null}>
+    <RowLiveContext.Provider value={rowLive}>
     <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)}>
     {/* Leitura Folha: a folha atrás da conversa; a Solidez da folha diz quanto ela tapa o fundo. */}
     {folha !== null && elevado ? (
@@ -565,6 +594,7 @@ export function MessageList({
       <ConversationGallery ref={gallery} events={events} serverId={serverId} sessionName={sessionName} onShowInChat={goToEvent} />
     ) : null}
     </View>
+    </RowLiveContext.Provider>
     </GalleryContext.Provider>
   );
 }
