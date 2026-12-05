@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { isFallenSession, mergeReports, mergeReviewLocations, readReviewSources, registrarDiag, reviewNeedsAttention, rotuloEstado, type AggSession, type Server, type ServerBucket } from '@hangar/core';
+import { isFallenSession, mergeReports, mergeReviewLocations, readReviewSources, reviewNeedsAttention, rotuloEstado, type AggSession, type Server, type ServerBucket } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
@@ -173,7 +173,7 @@ function useReviewAttention(open: boolean): number {
       setCount(n);
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
-      registrarDiag({ evento: 'gaveta.revisoes_falhou', nivel: 'aviso', tela: 'gaveta', detalhe: error instanceof Error ? error.message : String(error) });
+      console.warn('DrawerMenu: contagem de revisões falhou', error);
     });
     return () => controller.abort();
   }, [open, key]);
