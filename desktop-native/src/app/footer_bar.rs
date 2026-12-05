@@ -162,14 +162,9 @@ impl Hangar {
         );
 
         let mut out = Vec::with_capacity(2);
-        // Só a lista aberta e nada mais na barra: a barra vazia seria uma moldura sem nada dentro.
-        let bar_empty = running_agents.is_empty() && !has_band
-            && !shows_steps_pill(!task_lists.is_empty(), active_drawer)
-            && !shows_working_in_bar(working_live, active_drawer);
         if let Some(drawer) = drawer {
             out.push(in_column_with(drawer, true).into_any_element());
         }
-        if bar_empty { return out; }
         out.push(
             in_column_with(bar, true)
                 .min_h(px(BAND_MIN_HEIGHT))
@@ -219,7 +214,7 @@ impl Hangar {
         let drawer_cap = (max_height * 0.65).max(160.).min(max_height);
         let mut sections = Vec::with_capacity(lists.len());
         for (idx, list) in lists.iter().enumerate() {
-            let header = self.render_steps_section_header(idx, list, cx);
+            let header = self.render_steps_section_header(idx, list);
             let grid = (!list.tasks.is_empty())
                 .then(|| self.render_task_steps_grid(&list.row_key, &list.tasks, window, cx));
             sections.push(
@@ -244,7 +239,6 @@ impl Hangar {
         &self,
         idx: usize,
         list: &FooterTaskList,
-        cx: &mut Context<Self>,
     ) -> AnyElement {
         let done = list
             .tasks
@@ -279,9 +273,6 @@ impl Hangar {
                     .accessibility_label(format!("{done}/{}", list.tasks.len())),
             )
             .child(heading)
-            // Com a lista aberta o tempo do turno sai da barra e fica aqui, antes do minimizar.
-            .when_some((idx == 0).then(|| self.drawer_elapsed()).flatten(), |el, elapsed| el.child(elapsed))
-            .when(idx == 0, |el| el.child(self.drawer_minimize_button(cx)))
             .into_any_element()
     }
 
@@ -306,8 +297,7 @@ impl Hangar {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text())
                     .child(counted("footer_agents_running", agents.len())),
-            )
-            .child(self.drawer_minimize_button(cx));
+            );
 
         let rows = agents
             .iter()
@@ -484,14 +474,13 @@ impl Hangar {
     }
 
     fn render_status_bar(&self, view: StatusBarView<'_>, cx: &mut Context<Self>) -> AnyElement {
-        let working_el = shows_working_in_bar(view.working_live, view.active_drawer).then(|| self.render_bar_working());
+        let working_el = view.working_live.then(|| self.render_bar_working());
         let steps_pill = summarize_steps(view.task_lists)
-            .filter(|_| view.active_drawer != FooterDrawer::Steps)
-            .map(|summary| self.render_steps_pill(summary, cx));
+            .map(|summary| self.render_steps_pill(summary, chip_open(view.active_drawer, FooterDrawer::Steps), cx));
         let agents_pill = (!view.running_agents.is_empty()).then(|| {
             self.render_agents_pill(
                 view.running_agents.len(),
-                view.active_drawer == FooterDrawer::Agents,
+                chip_open(view.active_drawer, FooterDrawer::Agents),
                 cx,
             )
         });
@@ -532,10 +521,12 @@ impl Hangar {
             .items_center()
             .gap_x(px(6.))
             .gap_y(px(5.))
-            .children(working_el)
+            // Lugares fixos: tarefas e agentes à esquerda, com largura que não muda com o texto; o tempo encostado à
+            // direita, num lugar guardado mesmo vazio. Um chip que aparece, some ou troca de texto não empurra os outros.
             .children(steps_pill)
             .children(agents_pill)
             .children(band_el)
+            .child(div().ml_auto().flex_shrink_0().min_w(px(WORKING_SLOT_W)).flex().justify_end().children(working_el))
             .into_any_element()
     }
 
@@ -594,6 +585,7 @@ impl Hangar {
     fn render_steps_pill(
         &self,
         summary: StepsSummary,
+        open: bool,
         cx: &mut Context<Self>,
     ) -> Button {
         let ring_color = if summary.has_error {
@@ -605,8 +597,9 @@ impl Hangar {
         };
         let text = format!("{}/{} · {}", summary.done, summary.total, summary.label);
         let toggle_tip = tr("footer_steps_toggle");
-        // Com a lista aberta a pílula não é desenhada: aqui ela está sempre fechada.
-        bar_pill("footer-bar-steps", false, cx)
+        let chevron_color = if open { theme::accent_text() } else { theme::muted() };
+        bar_pill("footer-bar-steps", open, cx)
+            .w(px(STEPS_PILL_W))
             .max_w_full()
             .tooltip(toggle_tip.clone())
             .accessibility_label(format!("{text} ({toggle_tip})"))
@@ -615,6 +608,7 @@ impl Hangar {
             }))
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap(px(5.))
@@ -625,8 +619,8 @@ impl Hangar {
                             .color(ring_color)
                             .value(100. * summary.done as f32 / summary.total.max(1) as f32),
                     )
-                    .child(div().max_w(px(220.)).min_w_0().truncate().child(text))
-                    .child(chrome::small_icon(IconName::ChevronRight, 11., theme::muted())),
+                    .child(div().flex_1().min_w_0().truncate().text_left().child(text))
+                    .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 11., chevron_color)),
             )
     }
 
@@ -639,6 +633,7 @@ impl Hangar {
             theme::muted()
         };
         bar_pill("footer-bar-agents", open, cx)
+            .min_w(px(AGENTS_PILL_MIN_W))
             .tooltip(toggle_tip.clone())
             .accessibility_label(format!("{label} ({toggle_tip})"))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -662,27 +657,6 @@ impl Hangar {
                         icon_color,
                     )),
             )
-    }
-
-    fn drawer_elapsed(&self) -> Option<AnyElement> {
-        if self.in_tab_preview || self.chat.state.state != "working" { return None; }
-        let since = self.turn_start()?;
-        Some(div().flex_shrink_0().h(px(18.)).flex().items_center().font_family(theme::MONO).text_size(px(11.5))
-            .text_color(theme::muted())
-            .child(self.elapsed_slot(panes::Area::Bottom, "footer-drawer-elapsed", since, None))
-            .into_any_element())
-    }
-
-    fn drawer_minimize_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("footer-drawer-minimize")
-            .ghost()
-            .xsmall()
-            .icon(chrome::small_icon(IconName::Minus, 14., theme::muted()))
-            .tooltip(tr("footer_drawer_minimize"))
-            .accessibility_label(tr("footer_drawer_minimize"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set_footer_drawer(FooterDrawer::None, cx);
-            }))
     }
 
     fn collect_footer_task_lists(&self, promote_tasks: bool) -> Vec<FooterTaskList> {
@@ -893,12 +867,16 @@ fn working_absorbed(has_steps: bool, has_agents: bool, working_live: bool, has_b
     working_live && should_show_bar(has_steps, has_agents, working_live, has_band)
 }
 
-/// A cápsula da tarefa atual some com a lista de etapas aberta: o passo em andamento já gira dentro dela, e a lista
-/// tem o próprio botão de minimizar.
-fn shows_steps_pill(has_steps: bool, drawer: FooterDrawer) -> bool { has_steps && drawer != FooterDrawer::Steps }
+/// Largura fixa do chip das tarefas: o texto do passo muda a cada etapa e não pode empurrar o chip vizinho.
+const STEPS_PILL_W: f32 = 250.;
+/// Largura mínima do chip dos agentes, que cobre "N agentes" até dois dígitos.
+const AGENTS_PILL_MIN_W: f32 = 104.;
+/// Lugar do tempo do turno na ponta direita, guardado mesmo vazio.
+const WORKING_SLOT_W: f32 = 72.;
 
-/// O tempo do turno fica na barra só com a lista fechada; aberta, ele vai para o cabeçalho dela.
-fn shows_working_in_bar(working_live: bool, drawer: FooterDrawer) -> bool { working_live && drawer != FooterDrawer::Steps }
+/// Os chips das tarefas e dos agentes ficam na barra com a gaveta aberta ou fechada, e cada um abre e recolhe a sua:
+/// aberto, o chip fica aceso, com a seta para baixo.
+fn chip_open(drawer: FooterDrawer, chip: FooterDrawer) -> bool { drawer == chip && chip != FooterDrawer::None }
 
 /// A lista da conversa desce para a barra só durante o turno; parado (fim ou interrupção), ela fica na conversa.
 pub(super) fn tasks_ride_the_bar(enabled: bool, state: &str) -> bool { enabled && matches!(state, "working" | "awaiting_input") }
@@ -1179,15 +1157,12 @@ mod tests {
     }
 
     #[test]
-    fn steps_pill_and_turn_time_leave_the_bar_while_the_steps_list_is_open() {
-        assert!(shows_steps_pill(true, FooterDrawer::None));
-        assert!(shows_steps_pill(true, FooterDrawer::Agents), "com a gaveta dos agentes a lista está fechada");
-        assert!(!shows_steps_pill(true, FooterDrawer::Steps));
-        assert!(!shows_steps_pill(false, FooterDrawer::None));
-        assert!(shows_working_in_bar(true, FooterDrawer::None));
-        assert!(shows_working_in_bar(true, FooterDrawer::Agents));
-        assert!(!shows_working_in_bar(true, FooterDrawer::Steps), "aberta, o tempo vai para o cabeçalho da lista");
-        assert!(!shows_working_in_bar(false, FooterDrawer::None));
+    fn the_steps_chip_stays_and_opens_like_the_agents_chip() {
+        assert!(chip_open(FooterDrawer::Steps, FooterDrawer::Steps), "lista aberta: o chip continua, aceso");
+        assert!(!chip_open(FooterDrawer::Agents, FooterDrawer::Steps), "a gaveta dos agentes não acende o das tarefas");
+        assert!(!chip_open(FooterDrawer::None, FooterDrawer::Steps));
+        assert!(chip_open(FooterDrawer::Agents, FooterDrawer::Agents));
+        assert!(!chip_open(FooterDrawer::None, FooterDrawer::None));
     }
 
     #[test]
