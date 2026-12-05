@@ -47,6 +47,11 @@ vi.mock('../status/HealthIcon', () => ({
 vi.mock('../voice/liveVoiceStore', () => ({ useLiveVoice: { getState: () => ({ openFor: state.openVoice }) } }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
+  readReviewSources: async () => [{ server: state.server, error: '', loading: false, listing: { hosts: [], reviews: [
+    { url: 'u1', state: 'open', review_requested: true, mine: false, sessions: [] },
+    { url: 'u2', state: 'open', review_requested: false, mine: true, pipeline: 'failed', sessions: [] },
+    { url: 'u3', state: 'open', review_requested: false, mine: true, pipeline: 'success', conflicts: false, open_threads: 0, sessions: [] },
+  ] } }],
   fetchCostsForServer: async () => ({ applied: { period: '1d' }, totals: { key: 'totals', cost: 4.1, input: 0, output: 0, cache_write: 0, cache_read: 0 } }),
 }));
 
@@ -150,13 +155,8 @@ it('Conversa por voz abre a chamada do servidor ativo', () => {
   expect(state.openVoice).toHaveBeenCalledWith('casa', '');
 });
 
-it('Revisões mostra quantas esperam por você, somando as máquinas', async () => {
-  const { setWorkReviewSummaries } = await import('../workReview/summaries');
-  const review = (state: 'waiting' | 'running') => ({ review_id: state, state, badge: null, updated_at: '2026-12-05T10:00:00Z' });
-  await act(async () => {
-    setWorkReviewSummaries('casa', { a: review('waiting'), b: review('running') });
-    setWorkReviewSummaries('trabalho', { c: review('waiting') });
-  });
+it('Revisões mostra quantas pedem você, na mesma conta da tela de Revisões', async () => {
+  await act(async () => {});
   expect(startsWith(m.native_review_title())!.getAttribute('aria-label')).toBe(`${m.native_review_title()}, 2`);
 });
 

@@ -85,7 +85,7 @@ export default function Index() {
     <Screen edges={[]}>
       <SessionsDrawer ref={drawer} home enabled={!tablet} openOnBack={mode === 'sessions'} onClose={closeDrawer} onOpenServers={() => setServersOpen(true)}>
         {!tablet ? <View style={styles.bar} {...swipe.panHandlers}>
-          <EdgeButton onPress={mode === 'newConversation' ? showSessions : openDrawer} style={styles.sessions}
+          <EdgeButton onPress={mode === 'newConversation' ? showSessions : openDrawer} style={styles.sessions} containerStyle={styles.sessionsShrink}
             accessibilityLabel={m.native_sessions()} accessibilityValue={{ text: String(count) }}>
             <Icon name={mode === 'newConversation' ? 'ChevronLeft' : 'PanelLeft'} size={22} color={theme.tokens.text.primary} />
             {/* A barra não cresce com a fonte: sem teto, o rótulo empurrava a engrenagem para fora da tela. */}
@@ -142,6 +142,7 @@ const FONT_CAP = 1.3;
 const styles = StyleSheet.create((theme) => ({
   bar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.base.space[1] },
   spacer: { flex: 1 },
+  sessionsShrink: { flexShrink: 1, minWidth: BAR },
   icon: { width: BAR, height: BAR, alignItems: 'center', justifyContent: 'center' },
   sessions: { minHeight: BAR, minWidth: BAR, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[2], flexShrink: 1 },
   sessionsLabel: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary, flexShrink: 1 },

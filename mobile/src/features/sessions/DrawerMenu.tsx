@@ -1,9 +1,9 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { isFallenSession, mergeReports, rotuloEstado, type AggSession, type Server, type ServerBucket } from '@hangar/core';
+import { isFallenSession, mergeReports, mergeReviewLocations, readReviewSources, reviewNeedsAttention, rotuloEstado, type AggSession, type Server, type ServerBucket } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
@@ -15,15 +15,12 @@ import { useConnect } from '../connect/connectStore';
 import { dollars } from '../usage/costs-model';
 import { useReports } from '../usage/useReports';
 import { recentSessions, serversOnline } from './drawerMenu';
-import { useWaitingReviewCount } from '../workReview/summaries';
 import { ConnectFooter, DrawerItem, partStyles } from './DrawerParts';
 import { HealthIcon } from '../status/HealthIcon';
 import { HeadlessSignal } from './HeadlessSignal';
 import { SessionAvatar } from './SessionAvatar';
 
 const RECENT = 5;
-// Conta sem e-mail cadastrado responde nulo: sem a marca, cada abertura da gaveta perguntaria de novo.
-let emailAsked: string | null = null;
 const NO_ROWS: AggSession[] = [];
 const NO_BUCKETS: ServerBucket[] = [];
 
@@ -42,7 +39,7 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
   const server = useServers((s) => s.servers.find((x) => x.id === s.activeId));
   const activeId = server?.id;
   const voiceOk = !!server && !server.invite && !server.inviteEnded && !server.removed;
-  const waitingReviews = useWaitingReviewCount(open);
+  const reviewAttention = useReviewAttention(open);
   const connectReady = useConnect((s) => open && s.ready);
   const connect = useConnect((s) => (open ? s.account : null));
   const connectEmail = useConnect((s) => (open ? s.email?.email ?? null : null));
@@ -51,9 +48,8 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
     const state = useConnect.getState();
     void (state.ready ? Promise.resolve() : state.load()).then(() => {
       const now = useConnect.getState();
-      if (!now.account || now.email !== null || !now.emailSupported || emailAsked === now.account.name) return;
-      emailAsked = now.account.name;
-      void now.refreshEmail();
+      // `email` nulo = ainda não lido (conta sem e-mail volta como objeto); falha deixa nulo e a próxima abertura tenta de novo.
+      if (now.account && now.email === null && now.emailSupported) void now.refreshEmail();
     });
   }, [open]);
   const todayCost = useTodayCost(open);
@@ -69,10 +65,8 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
   const accent = theme.tokens.accent.base;
   const item = (icon: IconName, label: string, onPress: () => void, opts: { sub?: string; right?: string; badge?: string; current?: boolean } = {}) =>
     <DrawerItem icon={icon} label={label} onPress={onPress} {...opts} />;
-  const status = !activeBucket ? null
-    : activeBucket.error ? { color: theme.tokens.status.error, text: m.native_machines_tray_offline() }
-    : activeBucket.loaded ? { color: theme.tokens.status.success, text: m.drawer_status_connected() }
-    : { color: theme.tokens.text.muted, text: '' };
+  // Queda passageira da conexão não vira aviso: só a ligada ganha o ponto verde e "conectado".
+  const status = activeBucket?.loaded && !activeBucket.error ? { color: theme.tokens.status.success, text: m.drawer_status_connected() } : null;
 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -102,7 +96,7 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
         {item('House', m.menu_inicio(), onClose, { right: String(count), current: home })}
         {item('CircleDollarSign', m.nav_custos(), () => go('/costs'), { sub: todayCost || undefined })}
         {voiceOk && activeId ? item('AudioLines', m.drawer_voice(), () => { onClose(); useLiveVoice.getState().openFor(activeId, ''); }) : null}
-        {item('GitPullRequest', m.native_review_title(), () => go('/reviews'), { badge: waitingReviews ? String(waitingReviews) : undefined })}
+        {item('GitPullRequest', m.native_review_title(), () => go('/reviews'), { badge: reviewAttention ? String(reviewAttention) : undefined })}
         {item('GitBranch', m.worktrees_titulo(), () => go('/config/worktrees'))}
         {item('Server', m.maquinas_titulo(), () => { onClose(); onOpenServers(); },
           { sub: machines ? m.drawer_servers_online({ n: String(machines.online), total: String(machines.total) }) : undefined })}
@@ -146,6 +140,30 @@ const RecentRow = memo(function RecentRow({ session, onOpen }: { session: AggSes
     </Pressable>
   );
 });
+
+// Revisões que pedem você, na mesma conta da tela de Revisões ("Precisa de atenção"). Relida no
+// máximo a cada minuto: cada leitura passa pelo GitHub/GitLab de cada máquina.
+let attentionCache: { key: string; at: number; count: number } | null = null;
+function useReviewAttention(open: boolean): number {
+  const servers = useServers((s) => (open ? s.servers : NO_SERVERS));
+  const own = useMemo(() => servers.filter((s) => !s.invite && !s.ephemeral && !s.removed && !s.disabled), [servers]);
+  const key = JSON.stringify(own.map((s) => [s.id, s.baseUrl, s.token]));
+  const [count, setCount] = useState(() => (attentionCache?.key === key ? attentionCache.count : 0));
+  useEffect(() => {
+    if (!open || !own.length) return;
+    if (attentionCache?.key === key && Date.now() - attentionCache.at < 60_000) { setCount(attentionCache.count); return; }
+    const controller = new AbortController();
+    void readReviewSources(own, { signal: controller.signal }).then((sources) => {
+      if (controller.signal.aborted) return;
+      const rows = mergeReviewLocations(sources.flatMap((source) => source.listing?.reviews.map((review) => ({ review })) ?? []));
+      const n = rows.filter((row) => reviewNeedsAttention(row.review)).length;
+      attentionCache = { key, at: Date.now(), count: n };
+      setCount(n);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [open, key, own]);
+  return count;
+}
 
 // Gasto de hoje somado nas máquinas do dono, pelo mesmo leitor da tela de Custos (cache de 60 s,
 // espera do índice aquecendo). É só dica: sem nenhuma máquina na soma, a linha some.
