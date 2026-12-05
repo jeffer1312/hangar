@@ -246,7 +246,7 @@ function machineTag(mc: StatusMachine): string {
 function MachineCard({ mc }: { mc: StatusMachine }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const dot = mc.state === 'ok' ? theme.tokens.status.success : mc.state === 'down' ? theme.tokens.status.error : c.faint;
+  const dot = mc.state === 'ok' ? theme.tokens.status.success : mc.state === 'down' ? theme.tokens.status.warning : c.faint;
   const state = mc.state === 'down' ? (mc.down_since ? m.status_machines_down_for({ time: since(mc.down_since) }) : m.status_machines_down())
     : mc.state === 'unknown' ? m.status_machines_unknown() : mc.latency_ms === undefined ? m.status_machines_up() : undefined;
   const tag = machineTag(mc);
@@ -256,7 +256,7 @@ function MachineCard({ mc }: { mc: StatusMachine }) {
       <Text numberOfLines={1} style={{ flexShrink: 1, color: c.text, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold }}>{mc.label}</Text>
       {tag ? <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{tag}</Text> : null}
       <View style={{ flex: 1 }} />
-      {state ? <Text style={{ color: mc.state === 'down' ? theme.tokens.status.error : c.muted, fontSize: theme.base.text.xxs }}>{state}</Text>
+      {state ? <Text style={{ color: mc.state === 'down' ? theme.tokens.status.warning : c.muted, fontSize: theme.base.text.xxs }}>{state}</Text>
         : <><Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{m.status_machines_latency({ ms: String(mc.latency_ms) })}</Text><Signal ms={mc.latency_ms!} /></>}
     </View>
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5] }}>

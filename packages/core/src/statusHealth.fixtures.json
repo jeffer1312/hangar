@@ -105,11 +105,10 @@
       "attention": [
         {
           "severity": "bad",
-          "code": "machine_down",
-          "target": "machines",
+          "code": "session_dead",
+          "target": "sessions",
           "args": [
-            "VPS",
-            ""
+            "hangar-3"
           ]
         },
         {

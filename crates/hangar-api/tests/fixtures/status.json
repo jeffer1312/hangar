@@ -1016,19 +1016,27 @@
   "attention": [
     {
       "severity": "bad",
+      "code": "exits_crash",
+      "target": "exits",
+      "args": [
+        "1"
+      ]
+    },
+    {
+      "severity": "bad",
+      "code": "session_dead",
+      "target": "sessions",
+      "args": [
+        "hangar-3"
+      ]
+    },
+    {
+      "severity": "warn",
       "code": "machine_down",
       "target": "machines",
       "args": [
         "VPS",
         "2026-11-17T12:23:05Z"
-      ]
-    },
-    {
-      "severity": "bad",
-      "code": "exits_crash",
-      "target": "exits",
-      "args": [
-        "1"
       ]
     },
     {
