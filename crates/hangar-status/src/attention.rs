@@ -3,7 +3,7 @@
 //!
 //! Código, severidade, bloco e `args` (na ordem; a chave `status_attention_<code>` usa os nomes entre
 //! parênteses, e o cliente monta os nomes a partir da posição):
-//! - `machine_down` (bad, machines): máquina (`name`), fora desde (`since`, RFC 3339 que o cliente
+//! - `machine_down` (warn, machines): máquina remota (`name`), fora desde (`since`, RFC 3339 que o cliente
 //!   converte em "há quanto"; vazio quando desconhecido).
 //! - `exits_crash` (bad, exits): quedas nos 7 dias (`count`).
 //! - `machine_outdated` (warn, machines): máquina (`name`), versão do servidor dela (`version`).
@@ -37,7 +37,8 @@ pub fn attention(snapshot: &StatusSnapshot, package_version: Option<&str>) -> Ve
     };
     let machines = snapshot.machines.as_deref().unwrap_or_default();
     for machine in machines.iter().filter(|m| !m.this_machine && m.state == MachineState::Down) {
-        push(Severity::Bad, "machine_down", AttentionTarget::Machines,
+        // Máquina remota fora não se conserta daqui: é aviso, não acende o número do ícone.
+        push(Severity::Warn, "machine_down", AttentionTarget::Machines,
             vec![machine.label.clone(), machine.down_since.clone().unwrap_or_default()]);
     }
     let crashes = snapshot.exits.as_ref().map_or(0, |exits| exits.items.iter().filter(|e| e.kind == ExitKind::Crash).count());
@@ -196,19 +197,19 @@ mod tests {
         snap.outside = Some(OutsideBlock { connect: None, funnel: None, keyring_locked: Some(true) });
         let list = attention(&snap, Some("0.1.0.10824"));
         assert_eq!(codes(&list), vec![
-            ("machine_down", Severity::Bad), ("exits_crash", Severity::Bad), ("disk_full", Severity::Bad), ("session_dead", Severity::Bad),
-            ("machine_outdated", Severity::Warn), ("app_version_differs", Severity::Warn), ("tmp_full", Severity::Warn),
+            ("exits_crash", Severity::Bad), ("disk_full", Severity::Bad), ("session_dead", Severity::Bad),
+            ("machine_down", Severity::Warn), ("machine_outdated", Severity::Warn), ("app_version_differs", Severity::Warn), ("tmp_full", Severity::Warn),
             ("queue_stuck", Severity::Warn), ("server_errors", Severity::Warn), ("watchdog", Severity::Warn), ("keyring_locked", Severity::Warn),
         ]);
         let args: Vec<Vec<&str>> = list.iter().map(|a| a.args.iter().map(String::as_str).collect()).collect();
         assert_eq!(args, vec![
-            vec!["VPS", "2026-11-17T12:23:05Z"], vec!["1"], vec!["92"], vec!["hangar-3"],
+            vec!["1"], vec!["92"], vec!["hangar-3"], vec!["VPS", "2026-11-17T12:23:05Z"],
             vec!["Casa", "0.1.0.10790"], vec!["casa", "0.1.0.10790", "0.1.0.10824"], vec!["80"],
             vec!["14"], vec!["3"], vec!["1"], vec![],
         ]);
         let targets: Vec<AttentionTarget> = list.iter().map(|a| a.target).collect();
         assert_eq!(targets, vec![
-            AttentionTarget::Machines, AttentionTarget::Exits, AttentionTarget::Host, AttentionTarget::Sessions,
+            AttentionTarget::Exits, AttentionTarget::Host, AttentionTarget::Sessions, AttentionTarget::Machines,
             AttentionTarget::Machines, AttentionTarget::Machines, AttentionTarget::Host, AttentionTarget::Sessions,
             AttentionTarget::Slow, AttentionTarget::Slow, AttentionTarget::Outside,
         ]);
@@ -260,7 +261,7 @@ mod tests {
         let mut down_and_old = machine("VPS", MachineState::Down);
         down_and_old.outdated = true;
         snap.machines = Some(vec![this, down_and_old]);
-        assert_eq!(codes(&attention(&snap, None)), vec![("machine_down", Severity::Bad)],
+        assert_eq!(codes(&attention(&snap, None)), vec![("machine_down", Severity::Warn)],
             "sem a versão deste servidor o app não se compara, e a máquina fora não vira desatualizada");
         assert_eq!(attention(&snap, None)[0].args, vec!["VPS".to_owned(), String::new()], "fora desde desconhecido");
 

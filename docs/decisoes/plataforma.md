@@ -6358,7 +6358,8 @@ consumo sessão por sessão, no nativo e no Expo.
   usada, problema sério a partir de 93 %, com o programa de fora que mais gasta (o maior de `rest_top`).
   O brilho amarelo do ícone acende a partir de 85 % de memória ou de CPU da máquina.
 - **O número vermelho do ícone conta só problema sério de agora** (`severity: bad`). A queda do servidor
-  que já passou (`exits_crash`) nunca acende o número: fica no popover e na tela. Servidor fora mostra
+  que já passou (`exits_crash`) nunca acende o número: fica no popover e na tela. Máquina remota fora
+  (`machine_down`) é aviso, não problema sério: daqui não há como religá-la (decisão do dono em 05/12/2026). Servidor fora mostra
   "!" com o anel de choque; aviso leve só aparece dentro do popover. A regra é uma só no core
   (`healthOf`) e no nativo (`pulse::health`), presas aos mesmos casos (`statusHealth.fixtures.json`).
 - **"Corrigir com agente" só com o servidor caído.** Com ele de pé, o aviso traz "Ver no Status", que abre

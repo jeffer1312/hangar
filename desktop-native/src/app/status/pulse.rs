@@ -241,7 +241,7 @@ mod tests {
         snapshot.attention = vec![item(Severity::Bad, "exits_crash"), item(Severity::Warn, "disk_full")];
         assert_eq!(icon(Some(&snapshot), false).badge, Badge::None, "queda passada e aviso leve não acendem o número");
         snapshot.attention.push(item(Severity::Bad, "host_memory_full"));
-        snapshot.attention.push(item(Severity::Bad, "machine_down"));
+        snapshot.attention.push(item(Severity::Bad, "session_dead"));
         let icon = icon(Some(&snapshot), false);
         assert_eq!((icon.badge, icon.glow), (Badge::Count(2), Glow::Bad));
     }
