@@ -24,8 +24,10 @@ it('iniciais: duas palavras dão as duas primeiras letras; uma palavra, as duas 
   expect(initials('ana@exemplo.com')).toBe('AE');
 });
 
-it('servidores ligados: só conta com mais de uma máquina, e ligada é a que respondeu sem erro', () => {
-  expect(serversOnline([{ loaded: true, error: null }])).toBeNull();
-  expect(serversOnline([{ loaded: true, error: null }, { loaded: true, error: 'offline' }, { loaded: false, error: null }]))
+it('servidores ligados: só as máquinas do dono, com mais de uma, e ligada é a que respondeu sem erro', () => {
+  const own = {};
+  expect(serversOnline([{ server: own, loaded: true, error: null }])).toBeNull();
+  expect(serversOnline([{ server: own, loaded: true, error: null }, { server: own, loaded: true, error: 'offline' },
+    { server: own, loaded: false, error: null }, { server: { invite: { id: 'x' } } as never, loaded: true, error: null }]))
     .toEqual({ online: 1, total: 3 });
 });

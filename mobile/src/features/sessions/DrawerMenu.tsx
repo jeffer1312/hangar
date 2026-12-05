@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { fetchCostsForServer, isFallenSession, mergeReports, rotuloEstado, type AggSession, type ServerBucket } from '@hangar/core';
+import { isFallenSession, mergeReports, rotuloEstado, type AggSession, type ServerBucket } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
@@ -13,9 +13,10 @@ import { useServers } from '../../stores/servers';
 import { useLiveVoice } from '../voice/liveVoiceStore';
 import { useConnect } from '../connect/connectStore';
 import { dollars } from '../usage/costs-model';
+import { useReports } from '../usage/useReports';
 import { recentSessions, serversOnline } from './drawerMenu';
 import { useWaitingReviewCount } from '../workReview/summaries';
-import { ConnectFooter, DrawerItem } from './DrawerParts';
+import { ConnectFooter, DrawerItem, partStyles } from './DrawerParts';
 import { HealthIcon } from '../status/HealthIcon';
 import { HeadlessSignal } from './HeadlessSignal';
 import { SessionAvatar } from './SessionAvatar';
@@ -62,8 +63,11 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
   const ink = theme.tokens.text.primary;
   const accent = theme.tokens.accent.base;
   const item = (icon: IconName, label: string, onPress: () => void, opts: { sub?: string; right?: string; badge?: string; current?: boolean } = {}) =>
-    <DrawerItem key={label} icon={icon} label={label} onPress={onPress} {...opts} />;
-  const dot = !activeBucket ? null : activeBucket.error ? theme.tokens.status.error : activeBucket.loaded ? theme.tokens.status.success : theme.tokens.text.muted;
+    <DrawerItem icon={icon} label={label} onPress={onPress} {...opts} />;
+  const status = !activeBucket ? null
+    : activeBucket.error ? { color: theme.tokens.status.error, text: m.native_machines_tray_offline() }
+    : activeBucket.loaded ? { color: theme.tokens.status.success, text: m.drawer_status_connected() }
+    : { color: theme.tokens.text.muted, text: '' };
 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -72,8 +76,8 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
         <View style={styles.brandCol}>
           <Text style={styles.brand} accessibilityRole="header" numberOfLines={1}>{m.native_brand()}</Text>
           {server ? <View style={styles.status}>
-            {dot ? <View style={[styles.dot, { backgroundColor: dot }]} /> : null}
-            <Text style={styles.sub} numberOfLines={1}>{activeBucket?.error ? `${server.label} · ${m.drawer_status_offline()}` : activeBucket?.loaded ? `${server.label} · ${m.drawer_status_connected()}` : server.label}</Text>
+            {status ? <View style={[styles.dot, { backgroundColor: status.color }]} /> : null}
+            <Text style={partStyles.sub} numberOfLines={1}>{[server.label, status?.text].filter(Boolean).join(' · ')}</Text>
           </View> : null}
         </View>
         <Pressable onPress={() => go('/search')} style={styles.circle} hitSlop={4}
@@ -88,7 +92,7 @@ export function DrawerMenu({ open, onClose, onDismiss, onOpenServers }: { open: 
         <Pressable onPress={() => go('/create')} accessibilityRole="button" accessibilityLabel={m.sessao_nova()}
           style={({ pressed }) => [styles.newSession, { backgroundColor: superficie(theme, pressed ? 0.8 : 0.6) }]}>
           <Icon name="SquarePen" size={22} color={ink} />
-          <Text style={styles.itemLabel}>{m.sessao_nova()}</Text>
+          <Text style={partStyles.itemLabel}>{m.sessao_nova()}</Text>
         </Pressable>
         {item('House', m.menu_inicio(), onClose, { right: String(count), current: true })}
         {item('CircleDollarSign', m.nav_custos(), () => go('/costs'), { sub: todayCost || undefined })}
@@ -121,11 +125,11 @@ const RecentRow = memo(function RecentRow({ session, onOpen }: { session: AggSes
   const { theme } = useUnistyles();
   return (
     <Pressable onPress={() => onOpen(session)} accessibilityRole="button" accessibilityLabel={`${session.name}${session.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}, ${rotuloEstado(session.state)}, ${session.serverLabel}`}
-      style={({ pressed }) => [styles.item, styles.recent, pressed && styles.pressed]}>
+      style={({ pressed }) => [partStyles.item, styles.recent, pressed && partStyles.pressed]}>
       <SessionAvatar session={session} size={SPACE[8]} />
       <View style={styles.recentText}>
         <View style={styles.recentLine}>
-          <Text style={[styles.itemLabel, styles.recentName]} numberOfLines={1}>{session.name}</Text>
+          <Text style={[partStyles.itemLabel, styles.recentName]} numberOfLines={1}>{session.name}</Text>
           {session.headless === true ? <HeadlessSignal /> : null}
         </View>
         <View style={styles.recentLine} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
@@ -137,27 +141,13 @@ const RecentRow = memo(function RecentRow({ session, onOpen }: { session: AggSes
   );
 });
 
-// Gasto de hoje somado nas máquinas do dono, como na tela de Custos. Também é só dica: sem nenhuma
-// máquina na soma, a linha some e a tela de Custos diz por quê.
+// Gasto de hoje somado nas máquinas do dono, pelo mesmo leitor da tela de Custos (cache de 60 s,
+// espera do índice aquecendo). É só dica: sem nenhuma máquina na soma, a linha some.
+const NO_FILTERS = {};
 function useTodayCost(open: boolean): string {
   const servers = useServers((s) => s.servers);
-  const [line, setLine] = useState('');
-  useEffect(() => {
-    if (!open) return;
-    const own = servers.filter((s) => !s.invite && !s.disabled && !s.ephemeral);
-    if (!own.length) { setLine(''); return; }
-    let alive = true;
-    void Promise.all(own.map((s) => fetchCostsForServer(s, '1d', false, true)
-      .then((report) => ({ report, id: s.id, label: s.label }), () => ({ report: null, id: s.id, label: s.label }))))
-      .then((results) => {
-        if (!alive) return;
-        const merged = mergeReports(results, '1d');
-        const summed = own.length - merged.failed.length - merged.mismatched.length;
-        setLine(summed > 0 ? m.drawer_cost_today({ valor: dollars(merged.report.totals.cost) }) : '');
-      });
-    return () => { alive = false; };
-  }, [servers, open]);
-  return line;
+  const load = useReports('costs', servers, '1d', NO_FILTERS, open, true);
+  return load.accepted ? m.drawer_cost_today({ valor: dollars(mergeReports(load.parts, '1d').report.totals.cost) }) : '';
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -171,11 +161,6 @@ const styles = StyleSheet.create((theme) => ({
   scroll: { flex: 1 },
   scrollBody: { paddingHorizontal: theme.base.space[3], paddingBottom: theme.base.space[4] },
   newSession: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[4], paddingHorizontal: theme.base.space[5], borderRadius: theme.base.radius.full, marginBottom: theme.base.space[2] },
-  item: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[4], paddingHorizontal: theme.base.space[5], paddingVertical: theme.base.space[1], borderRadius: theme.base.radius.full },
-  pressed: { backgroundColor: superficie(theme, 0.6) },
-  itemText: { flex: 1, minWidth: 0 },
-  itemLabel: { fontSize: theme.base.text.base, color: theme.tokens.text.primary },
-  sub: { ...theme.type.caption, color: theme.tokens.text.muted },
   sectionRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: theme.base.space[2], paddingTop: theme.base.space[5], paddingBottom: theme.base.space[1] },
   section: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold, letterSpacing: 0.8, textTransform: 'uppercase', color: theme.tokens.text.muted },
   seeAll: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], minHeight: 32 },

@@ -1,4 +1,4 @@
-import type { AggSession } from '@hangar/core';
+import { isOwnMachine, type AggSession, type Server } from '@hangar/core';
 
 export function recentSessions(rows: AggSession[], limit: number): AggSession[] {
   // Como na lista: a de fora some junto com a sessão oculta a que está presa.
@@ -15,8 +15,9 @@ export function initials(label: string): string {
   return letters.toUpperCase();
 }
 
-// Só faz sentido com mais de uma máquina: com uma, o cabeçalho já diz se ela está ligada.
-export function serversOnline(buckets: { loaded: boolean; error: string | null }[]): { online: number; total: number } | null {
-  if (buckets.length < 2) return null;
-  return { online: buckets.filter((b) => b.loaded && !b.error).length, total: buckets.length };
+// Só as máquinas do dono, e só com mais de uma: com uma, o cabeçalho já diz se ela está ligada.
+export function serversOnline(buckets: { server: Pick<Server, 'invite' | 'ephemeral' | 'removed'>; loaded: boolean; error: string | null }[]): { online: number; total: number } | null {
+  const own = buckets.filter((b) => isOwnMachine(b.server));
+  if (own.length < 2) return null;
+  return { online: own.filter((b) => b.loaded && !b.error).length, total: own.length };
 }

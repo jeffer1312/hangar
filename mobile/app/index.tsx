@@ -122,17 +122,14 @@ function MoreMenu({ onServers }: { onServers: () => void }) {
     { id: 'servers', title: m.maquinas_titulo(), image: Platform.select({ ios: 'server.rack' }) },
     { id: 'row-layout', title: m.native_settings_row_layout_open(), image: Platform.select({ ios: 'list.bullet.rectangle' }) },
   ];
-  const onPressAction = ({ nativeEvent }: NativeActionEvent) => {
-    if (nativeEvent.event === 'servers') onServers();
-    else if (nativeEvent.event === 'costs') router.push('/costs' as never);
-    else if (nativeEvent.event === 'reviews') router.push('/reviews' as never);
-    else if (nativeEvent.event === 'row-layout') router.push('/row-layout' as never);
-  };
+  // O id de cada ação é a rota dela; Servidores abre a folha.
+  const onPressAction = ({ nativeEvent }: NativeActionEvent) =>
+    nativeEvent.event === 'servers' ? onServers() : router.push(`/${nativeEvent.event}` as never);
   return (
     <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
       <MenuView actions={actions} onPressAction={onPressAction}>
         {/* Sem Pressable aqui dentro: ele roubaria o toque que abre o menu nativo. */}
-        <View style={styles.icon} accessible accessibilityRole="button" accessibilityLabel={m.mobile_home_more()}>
+        <View style={styles.icon} accessible accessibilityRole="button" accessibilityLabel={m.mobile_machines_more()}>
           <Icon name="Ellipsis" size={20} color={theme.tokens.text.secondary} />
         </View>
       </MenuView>

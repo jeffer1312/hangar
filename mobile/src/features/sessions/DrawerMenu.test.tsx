@@ -47,8 +47,6 @@ vi.mock('../status/HealthIcon', () => ({
 vi.mock('../voice/liveVoiceStore', () => ({ useLiveVoice: { getState: () => ({ openFor: state.openVoice }) } }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
-  listClaudeConfigsForServer: async () => [{ path: '/b', label: 'Felizardo e Batista', active: true }],
-  probeServerResponse: async () => ({ ok: true, json: async () => [{ id: 'claude:/b', estado: 'lida', janelas: [{ rotulo: '5h', pct: 27 }] }] }),
   fetchCostsForServer: async () => ({ applied: { period: '1d' }, totals: { key: 'totals', cost: 4.1, input: 0, output: 0, cache_write: 0, cache_read: 0 } }),
 }));
 

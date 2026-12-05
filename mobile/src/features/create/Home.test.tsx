@@ -61,7 +61,7 @@ vi.mock('./CreateSessionSheet', () => ({
 }));
 vi.mock('../../paraglide/messages', () => ({
   native_sessions: () => 'Sessões', maquinas_este_aparelho: () => 'machines', config_modal_titulo: () => 'settings', nav_custos: () => 'costs',
-  native_review_title: () => 'reviews', native_settings_row_layout_open: () => 'row-layout', maquinas_titulo: () => 'servers', mobile_home_more: () => 'more',
+  native_review_title: () => 'reviews', native_settings_row_layout_open: () => 'row-layout', maquinas_titulo: () => 'servers', mobile_machines_more: () => 'more',
 }));
 
 import Index from '../../../app/index';

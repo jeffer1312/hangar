@@ -65,3 +65,6 @@ const styles = StyleSheet.create((theme) => ({
   avatarText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.bold, color: theme.tokens.text.primary },
   accountName: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
 }));
+
+/** A linha dos recentes, na gaveta, usa o mesmo visual. */
+export const partStyles = styles;
