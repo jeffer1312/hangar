@@ -173,7 +173,7 @@ function useReviewAttention(open: boolean): number {
       setCount(n);
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
-      console.warn('DrawerMenu: contagem de revisões falhou', error);
+      console.warn('drawer_review_attention_failed', error);
     });
     return () => controller.abort();
   }, [open, key]);
