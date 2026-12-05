@@ -65,20 +65,20 @@ const ANTENNA_DEGREES: f32 = 15.;
 /// Ângulo da antena, em graus, no ponto `phase` (0 a 1) do ciclo: vai a um lado, volta e vai ao outro.
 fn antenna_angle(phase: f32) -> f32 { ANTENNA_DEGREES * (phase * std::f32::consts::TAU).sin() }
 
-/// O robô dos agentes com a antena balançando enquanto `moving`; parado, com movimento reduzido ou sem foco, ela fica
-/// em pé, como o ícone do kit.
+/// O robô dos agentes rodando, com a antena balançando; com movimento reduzido ou sem foco ela fica em pé, como o
+/// ícone do kit.
 #[derive(IntoElement)]
-pub struct BotMark { key: ElementId, size: f32, color: Hsla, moving: bool }
+pub struct BotMark { key: ElementId, size: f32, color: Hsla }
 
 impl BotMark {
-    pub fn new(key: impl Into<ElementId>, size: f32, color: Hsla, moving: bool) -> Self { Self { key: key.into(), size, color, moving } }
+    pub fn new(key: impl Into<ElementId>, size: f32, color: Hsla) -> Self { Self { key: key.into(), size, color } }
 }
 
-struct BotMarkView { size: f32, color: Hsla, moving: bool }
+struct BotMarkView { size: f32, color: Hsla }
 
 impl Render for BotMarkView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let swinging = self.moving && !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get();
+        let swinging = !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get();
         let angle = if swinging { antenna_angle(pulse_phase(ANTENNA_SWING)) } else { 0. };
         let size = self.size;
         div().relative().size(px(size))
@@ -90,10 +90,10 @@ impl Render for BotMarkView {
 
 impl RenderOnce for BotMark {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (size, color, moving) = (self.size, self.color, self.moving);
-        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |view: &BotMarkView| view.moving, cx); BotMarkView { size, color, moving } });
+        let (size, color) = (self.size, self.color);
+        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |_: &BotMarkView| true, cx); BotMarkView { size, color } });
         view.update(cx, |view, cx| {
-            if view.size != size || view.color != color || view.moving != moving { (view.size, view.color, view.moving) = (size, color, moving); cx.notify(); }
+            if view.size != size || view.color != color { (view.size, view.color) = (size, color); cx.notify(); }
         });
         view.cached(StyleRefinement::default().size(px(size)))
     }

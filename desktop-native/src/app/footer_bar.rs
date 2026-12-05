@@ -486,8 +486,8 @@ impl Hangar {
     fn render_status_bar(&self, view: StatusBarView<'_>, cx: &mut Context<Self>) -> AnyElement {
         let working_el = shows_working_in_bar(view.working_live, view.active_drawer).then(|| self.render_bar_working());
         let steps_pill = summarize_steps(view.task_lists)
-            .filter(|_| shows_steps_pill(true, view.active_drawer))
-            .map(|summary| self.render_steps_pill(summary, false, cx));
+            .filter(|_| view.active_drawer != FooterDrawer::Steps)
+            .map(|summary| self.render_steps_pill(summary, cx));
         let agents_pill = (!view.running_agents.is_empty()).then(|| {
             self.render_agents_pill(
                 view.running_agents.len(),
@@ -594,7 +594,6 @@ impl Hangar {
     fn render_steps_pill(
         &self,
         summary: StepsSummary,
-        open: bool,
         cx: &mut Context<Self>,
     ) -> Button {
         let ring_color = if summary.has_error {
@@ -606,7 +605,8 @@ impl Hangar {
         };
         let text = format!("{}/{} · {}", summary.done, summary.total, summary.label);
         let toggle_tip = tr("footer_steps_toggle");
-        bar_pill("footer-bar-steps", open, cx)
+        // Com a lista aberta a pílula não é desenhada: aqui ela está sempre fechada.
+        bar_pill("footer-bar-steps", false, cx)
             .max_w_full()
             .tooltip(toggle_tip.clone())
             .accessibility_label(format!("{text} ({toggle_tip})"))
@@ -626,19 +626,7 @@ impl Hangar {
                             .value(100. * summary.done as f32 / summary.total.max(1) as f32),
                     )
                     .child(div().max_w(px(220.)).min_w_0().truncate().child(text))
-                    .child(chrome::small_icon(
-                        if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        11.,
-                        if open {
-                            theme::accent_text()
-                        } else {
-                            theme::muted()
-                        },
-                    )),
+                    .child(chrome::small_icon(IconName::ChevronRight, 11., theme::muted())),
             )
     }
 
@@ -662,7 +650,7 @@ impl Hangar {
                     .items_center()
                     .gap(px(5.))
                     // A pílula só existe com agente rodando: a antena balança enquanto ela está à vista.
-                    .child(chrome::BotMark::new("footer-bar-agents-bot", 13., icon_color, count > 0))
+                    .child(chrome::BotMark::new("footer-bar-agents-bot", 13., icon_color))
                     .child(label)
                     .child(chrome::small_icon(
                         if open {
