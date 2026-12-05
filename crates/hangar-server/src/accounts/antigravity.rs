@@ -196,19 +196,20 @@ async fn list(state: &crate::routes::AppState, home: &Path) -> Response {
         let (account, home, program, keys) = (account.clone(), home.to_owned(), program.clone(), base_keys.clone());
         tokio::task::spawn_blocking(move || {
             let signed = program.as_deref().and_then(|program| signed_in(program, &home, &account, keys));
+            let email = (signed == Some(true)).then(|| probe::signed_email(&account, &home)).flatten();
             let in_use = in_use(&account);
-            (account, signed, in_use)
+            (account, signed, email, in_use)
         })
     });
     let mut rows = Vec::new();
     let results = futures_util::future::join_all(checks).await;
     for (account, check) in accounts.iter().zip(results) {
         // Conferência que caiu não tira a conta da lista: ela segue com o login desconhecido.
-        let (signed, in_use) = match check {
-            Ok((_, signed, in_use)) => (signed, in_use),
+        let (signed, email, in_use) = match check {
+            Ok((_, signed, email, in_use)) => (signed, email, in_use),
             Err(error) => {
                 tracing::warn!(code = "agy_account_check_failed", error = &error as &dyn std::error::Error, "conferência da conta do Antigravity caiu");
-                (None, false)
+                (None, None, false)
             }
         };
         rows.push(json!({
@@ -217,6 +218,7 @@ async fn list(state: &crate::routes::AppState, home: &Path) -> Response {
             "pasta": account.gemini_dir(home).to_string_lossy(),
             "credencial": format!("antigravity:{}", super::catalog::resolved(&account.gemini_dir(home)).to_string_lossy()),
             "logado": signed,
+            "email": email,
             "termos_aceitos": probe::onboarding_complete(&account, home),
             "em_uso": in_use,
         }));
@@ -782,7 +784,8 @@ mod tests {
             let options = fake.world(|w| w.sessions[&name].clone());
             assert_eq!((options["@cp_hidden"].as_str(), options["@cp_login_owner"].as_str()), ("1", OWNER));
             let typed = fake.world(|w| w.typed.clone());
-            assert!(typed.len() == 1 && typed[0].starts_with("env -u ") && typed[0].contains("-u SSH_CONNECTION") && typed[0].ends_with(" agy"), "{typed:?}");
+            assert!(created.contains(&format!("SSH_CONNECTION={}", hangar_antigravity::env::SEPARATE_LOGIN)), "{created:?}");
+            assert!(typed.len() == 1 && typed[0].starts_with("env -u ") && !typed[0].contains("-u SSH_CONNECTION") && typed[0].ends_with(" agy"), "{typed:?}");
             assert_eq!(fake.world(|w| w.keys.clone()), ["Enter"], "só a tela de cores ganha tecla antes da pessoa");
         }
 

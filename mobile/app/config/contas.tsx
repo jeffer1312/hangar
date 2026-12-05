@@ -250,14 +250,14 @@ function ServerAccounts({ server }: { server: Server | null }) {
   };
   const agyFor = (credential: Credencial) => credential.tipo === 'antigravity'
     ? agy?.contas.find((account) => account.credencial === credential.id) : undefined;
-  // Sem cota nem e-mail: o Hangar não lê o login do Google, só pergunta ao agy se a conta entrou.
+  // O e-mail vem do log do próprio agy (o Hangar não lê o login do Google), só da conta com login.
   const agyStatus = (account: AntigravityAccount | undefined, loggedIn?: boolean | null) => {
     const parts = [providerName('antigravity'), antigravityLoginText(account ? account.logado : loggedIn)];
     // Termos só existem na padrão; a adicional abre sem terminal e não os oferece.
     if (account?.padrao && !account.termos_aceitos) parts.push(m.mobile_antigravity_terms_pending());
     if (account?.em_uso) parts.push(m.mobile_antigravity_in_use());
     if (agy && !agy.instalado) parts.push(m.erro_agy_ausente());
-    return { email: '', plan: '', description: parts.join(' · ') };
+    return { email: account?.logado === true ? account.email ?? '' : '', plan: '', description: parts.join(' · ') };
   };
   const agyCanSignIn = (account: AntigravityAccount | undefined) => !!account && !!agy?.instalado && account.logado !== true;
   const agyBusyKey = (account: AntigravityAccount) => `agy:${account.id}`;

@@ -2,9 +2,10 @@
 //! sem turno do modelo e sem cota gasta. Roda só a pedido (Atualizar, fim de turno do `agy acp`, troca por limite),
 //! nunca por relógio: os Termos permitem o `agy` sem modificação em modo headless chamado por outro programa, e o
 //! que o fórum desaconselha é consulta periódica sem ninguém usando. Grava no arquivo da statusline (`quota::record`).
+use std::collections::HashMap;
 use std::ops::Not;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -16,9 +17,15 @@ const ARGS: [&str; 4] = ["-p", "/usage", "--output-format", "json"];
 const LIMIT: Duration = Duration::from_secs(20);
 /// Leitura mais nova que isto serve a quem pede de novo: telas e sessões que pedem juntas viram uma chamada.
 pub const REUSE_S: f64 = 60.0;
-/// Uma chamada por vez no processo; guarda quando a última falhou, para a falha também valer por `REUSE_S`: sem
-/// login ou sem resposta, cada tela e cada turno chamariam o `agy` de novo.
-static RUNNING: Mutex<f64> = Mutex::new(f64::NEG_INFINITY);
+/// Uma chamada por vez em cada conta (pelo arquivo de cota dela); guarda quando a última falhou, para a falha também
+/// valer por `REUSE_S`: sem login ou sem resposta, cada tela e cada turno chamariam o `agy` de novo. A falha de uma
+/// conta não segura a leitura das outras.
+static RUNNING: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<f64>>>>> = LazyLock::new(Default::default);
+
+fn slot(path: &Path) -> Arc<Mutex<f64>> {
+    RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(path.to_owned()).or_insert_with(|| Arc::new(Mutex::new(f64::NEG_INFINITY))).clone()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -43,13 +50,14 @@ fn younger_than(path: &Path, now: f64, limit: f64) -> bool {
 /// Roda o `/usage` numa pasta neutra e grava a cota de `account`. `force` (o Atualizar) ignora a leitura recente e
 /// espera a vez; sem ele, uma leitura já em curso basta e quem pede volta na hora.
 pub fn refresh(program: &Path, account: &Account, home: &Path, env: &ProcessEnv, force: bool, now: impl Fn() -> f64) -> Outcome {
-    let mut failed_at = match RUNNING.try_lock() {
+    let path = account.quota_path(home);
+    let slot = slot(&path);
+    let mut failed_at = match slot.try_lock() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::WouldBlock) if !force => return Outcome::Fresh,
-        Err(std::sync::TryLockError::WouldBlock) => RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
     };
-    let path = account.quota_path(home);
     let at = now();
     let reused = if force { younger_than(&path, at, FORCED_REUSE_S) } else { !stale(&path, at) || at - *failed_at < REUSE_S };
     if reused { return Outcome::Fresh; }
@@ -175,5 +183,27 @@ mod tests {
         std::fs::write(&version, "1.4.0").unwrap();
         assert_eq!(refresh(&program, &account, home.path(), &env, true, at(41.0)), Outcome::Failed("agy_usage_old_version", String::new()));
         assert_eq!(count(), 3, "agy antigo não recebe o /usage");
+    }
+
+    /// A conta sem login falha; a outra, lida logo depois, roda o `agy` e grava a cota dela, não a da primeira.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_in_one_account_does_not_hold_the_reading_of_another() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let first = Account::default();
+        let second = Account::extra(home.path().join(".antigravity-outra"));
+        for account in [&first, &second] { std::fs::create_dir_all(account.data_dir(home.path())).unwrap(); }
+        let output = home.path().join("usage.json");
+        std::fs::write(&output, "Error: Please sign in to continue").unwrap();
+        let program = home.path().join("agy");
+        std::fs::write(&program, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.19; exit 0; fi\ncat '{}'\n", output.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = ProcessEnv::default();
+        assert_eq!(refresh(&program, &first, home.path(), &env, false, || NOW), Outcome::SignedOut);
+        std::fs::write(&output, FIXTURE).unwrap();
+        assert_eq!(refresh(&program, &second, home.path(), &env, false, || NOW + 1.0), Outcome::Recorded);
+        assert!(crate::quota::read(&second.quota_path(home.path())).unwrap().is_some());
+        assert!(crate::quota::read(&first.quota_path(home.path())).unwrap().is_none(), "a cota lida é só da segunda");
     }
 }

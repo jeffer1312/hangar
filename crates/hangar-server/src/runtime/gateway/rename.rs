@@ -20,6 +20,16 @@ enum Kind {
     Other(Box<super::super::other_terminal::OtherTarget>),
     ClaudeHeadless,
     CodexHeadless,
+    AntigravityHeadless,
+}
+
+/// A reabertura de cada agente sem terminal: o `agy acp` volta pelo sidecar dele, nunca pelo do Claude.
+fn headless_kind(provider: &str) -> Kind {
+    match provider {
+        "codex" => Kind::CodexHeadless,
+        "antigravity" => Kind::AntigravityHeadless,
+        _ => Kind::ClaudeHeadless,
+    }
 }
 
 impl RuntimeRegistry {
@@ -63,13 +73,8 @@ impl RuntimeRegistry {
                 target.projection_dir.clone(),
             ),
             EntryHandle::Headless(_) => {
-                let kind = if provider == "codex" {
-                    Kind::CodexHeadless
-                } else {
-                    Kind::ClaudeHeadless
-                };
                 (
-                    kind,
+                    headless_kind(&provider),
                     super::super::codex_terminal::queue_files(&queue_dir, &key).0,
                     queue_dir,
                 )
@@ -176,6 +181,10 @@ impl RuntimeRegistry {
                 .open_parked(self, name)
                 .await
                 .ok_or_else(missing)??,
+            Kind::AntigravityHeadless => self
+                .open_antigravity_headless(name)
+                .await
+                .ok_or_else(missing)??,
         }
         Ok(())
     }
@@ -270,4 +279,16 @@ async fn rename_queue(
     })
     .await
     .map_err(|_| failure("queue_job"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_headless_agent_reopens_by_its_own_sidecar_after_a_rename() {
+        assert!(matches!(headless_kind("antigravity"), Kind::AntigravityHeadless));
+        assert!(matches!(headless_kind("codex"), Kind::CodexHeadless));
+        assert!(matches!(headless_kind("claude"), Kind::ClaudeHeadless));
+    }
 }

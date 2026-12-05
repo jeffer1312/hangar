@@ -67,9 +67,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   terminal; pedir terminal é 409 `erro_conta_antigravity_adicional`, e os Termos (tela do `agy` com terminal)
   ficam só na padrão. `agy models` e `/usage`, que não aceitam a pasta, rodam com o HOME de
   `Account::cli_home` (`~/.hangar/antigravity-home/<nome>`, com `.gemini` apontando para a conta, fora dela
-  para nada que a percorra entrar em laço). O login da conta adicional vai para arquivo pelo `SSH_CONNECTION`
-  falso de `env::process_env`
-  ([medição](#conta-adicional-do-antigravity-sem-terminal-04122026)). Login por `agy acp --login`,
+  para nada que a percorra entrar em laço). O login de toda conta, a padrão também, vai para o arquivo da pasta dela
+  pelo `SSH_CONNECTION` falso de `env::process_env`: o chaveiro é uma vaga só para todas as contas, e todo `agy` vivo
+  a regrava ao renovar o token ([medição](#conta-adicional-do-antigravity-sem-terminal-04122026),
+  [chaveiro trocando a conta](#login-da-conta-padrão-do-antigravity-no-arquivo-dela-04122026)). O e-mail da conta na
+  tela vem do log do `agy models` mais recente da pasta (`probe::signed_email`), só com login. Login por `agy acp --login`,
   com o link aberto e o código colado pela pessoa. O Hangar nunca lê o token, nunca chama endpoint
   do Google, nunca troca de conta sozinho e nunca aceita os Termos pela pessoa; a atualização
   automática do `agy` fica desligada. Abrir em "manual" com terminal é 409
@@ -103,7 +105,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `invocationNum` 0 (cada mensagem) a dica do navegador. A guarda `agy-guard-tmux` (`run_command|view_file|
   grep_search`) sempre sai 0 com `decision`: `{}` ou saída diferente de zero barram a ferramenta. A
   confirmação da fila tira o `/plan ` que o modo plano põe na mensagem e aceita o carimbo em segundos
-  inteiros do mesmo segundo do despacho. A cota da conta padrão vem da statusline do `agy`
+  inteiros do mesmo segundo do despacho. Cada conta tem a cota dela, no `hangar-quota.json` da pasta da conta, e a lista
+  de cotas lê o de cada uma. A cota da conta padrão vem também da statusline do `agy`
   (`agy-statusline`, `hangar-antigravity/src/quota.rs`): o Hangar ocupa o `statusLine` vazio com
   `stack_with_default` (a barra padrão, de onde o pane lê modo e modelo, continua), o `agy` passa a `quota` a
   cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada; a lista
@@ -111,12 +114,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   pessoa fica, e a conta fica sem cota. O `agy -p /usage --output-format json` (`hangar-antigravity/src/usage.rs`)
   grava no mesmo arquivo, só a pedido: o Atualizar das rotas `/api/cotas` e `/api/credenciais` (`forcar`; espera até
   3 s antes de responder; de novo só depois de 5 s), a troca por limite com a leitura guardada mais velha que 1 min e o
-  fim de turno do `agy acp` da conta padrão. A leitura comum dessas rotas só lê o arquivo: a pílula de conta do nativo
+  fim de turno do `agy acp` de qualquer conta. A leitura comum dessas rotas só lê o arquivo: a pílula de conta do nativo
   as relê a cada 5 min, e o `/usage` nelas virava consulta por relógio. A leitura interna de cotas (sonho, abertura,
   troca de conta) também só lê o arquivo. Toda consulta do `agy` em segundo plano (`--version`, `models`, `/usage`,
   logout) roda sem tela e com `BROWSER` mudo (`ProcessEnv::without_browser`): sem login guardado o `agy` abria o
-  login do Google no navegador da máquina sozinho; quem pede login é a pessoa, pela tela de contas. Uma chamada por vez no servidor (trava
-  em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min,
+  login do Google no navegador da máquina sozinho; quem pede login é a pessoa, pela tela de contas. Uma chamada por vez em cada conta (trava
+  em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min, só na conta que falhou,
   contado do fim dela; `agy` abaixo de `version::MIN` ou sem versão lida não recebe o `/usage`; nunca por relógio próprio. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
   Hangar apaga a cota guardada. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
@@ -6582,3 +6585,17 @@ sessão.
   `<app-data-dir>/antigravity-oauth-token`; o Hangar usa o `app-data-dir` padrão (`antigravity-cli`), o mesmo que o
   `HOME` próprio enxerga.
 - **`AGY_ACCOUNT`** do binário escolhe a conta de plugin (`gh` etc.), não a conta Google.
+
+## Login da conta padrão do Antigravity no arquivo dela (04/12/2026)
+
+- **Caso real (agy 1.5.24, Linux):** a padrão foi logada às 10:29 numa conta Google; uma sessão sem terminal aberta na
+  véspera, logada na outra conta, seguiu viva por 27 h e renovou o token às 19:24 (`token refreshed` no log dela).
+  A partir daí o `agy models`, o `/usage` e a sessão nova das 19:44 na padrão entraram na conta da véspera, já sem
+  cota; às 19:50 outra sessão renovou e a padrão voltou para a conta certa. A conta da padrão era a do último
+  processo que renovou, não a do último login. A conta adicional, com login em arquivo, não mudou em nenhum momento.
+- **Decisão:** a padrão também usa `SSH_CONNECTION` falso e `AGY_ACP_FORCE_FILE_STORAGE=1`, e o login dela fica no
+  arquivo do `~/.gemini`. Quem tinha só o login do chaveiro entra de novo uma vez pela tela de contas. O `agy` aberto
+  fora do Hangar continua no chaveiro.
+- **Cota e renomear:** a lista de cotas lia o arquivo da padrão em toda linha do Antigravity, e o rename de uma sessão
+  sem terminal reabria pelo sidecar do Claude (`runtime_binding`, sessão parada no nome antigo); agora cada conta lê o
+  arquivo dela e o rename reabre pelo sidecar do Antigravity.

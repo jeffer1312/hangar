@@ -82,6 +82,24 @@ fn answer(success: bool, text: &str) -> Option<bool> {
     (success && text.lines().any(|l| l.contains('\t'))).then_some(true)
 }
 
+/// O e-mail com que o `agy` da conta entrou, pelo log que ele mesmo grava (`authenticated successfully as …`) no
+/// `agy` sem `acp` mais recente da pasta: é o do `agy models` que confere o login. Só o log, nunca o token.
+pub fn signed_email(account: &Account, home: &Path) -> Option<String> {
+    const MARK: &str = "authenticated successfully as ";
+    const HEAD: u64 = 512 * 1024;
+    let newest = std::fs::read_dir(account.data_dir(home).join("log")).ok()?.flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with("cli-") && name.ends_with(".log")))
+        .filter_map(|entry| Some((entry.metadata().ok().filter(std::fs::Metadata::is_file)?.modified().ok()?, entry.path())))
+        .max_by_key(|(modified, _)| *modified)?.1;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(std::fs::File::open(newest).ok()?, HEAD), &mut text).ok()?;
+    text.lines().rev().find_map(|line| {
+        let email = line.split_once(MARK)?.1.split_whitespace().next()?;
+        let valid = email.contains('@') && email.chars().all(|c| c.is_ascii_alphanumeric() || "@._%+-".contains(c));
+        valid.then(|| email.to_owned())
+    })
+}
+
 /// Os Termos do Google aceitos nesta pasta (cache/onboarding.json). Pasta nova abre a tela de aceite na
 /// primeira sessão com terminal; quem aceita é a pessoa, nunca o Hangar.
 pub fn onboarding_complete(account: &Account, home: &Path) -> bool {
@@ -126,6 +144,28 @@ pub fn logout(program: &Path, cwd: &Path, account: &Account, env: &ProcessEnv, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_signed_email_comes_from_the_newest_cli_log_of_the_account() {
+        let home = tempfile::tempdir().unwrap();
+        let account = Account::extra(home.path().join(".antigravity-x"));
+        let log = account.data_dir(home.path()).join("log");
+        std::fs::create_dir_all(&log).unwrap();
+        assert_eq!(signed_email(&account, home.path()), None, "sem log não há e-mail");
+        let line = |email: &str| format!("I1204 19:24:34.190579 1 server_oauth.go:226] OAuth: authenticated successfully as {email}\n");
+        let put = |name: &str, text: &str, secs: u64| {
+            let path = log.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        };
+        put("cli-20261204_190000.log", &line("antiga@example.com"), 1_000);
+        put("cli-20261204_200000.log", &format!("começo\n{}", line("nova@example.com")), 2_000);
+        put("acp-server-20261204_210000-1.log", &line("sessao@example.com"), 3_000);
+        assert_eq!(signed_email(&account, home.path()).as_deref(), Some("nova@example.com"));
+        put("cli-20261204_220000.log", "You are not logged into Antigravity.\n", 4_000);
+        assert_eq!(signed_email(&account, home.path()), None, "o log mais novo sem login não herda o e-mail de antes");
+    }
 
     #[test]
     fn the_models_answer_says_if_there_is_a_login() {

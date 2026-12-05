@@ -482,7 +482,9 @@ fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_co
     let mut sign_in = None;
     let mut agy_terms = None;
     let email = c.login.as_ref().filter(|_| logged == Some(true) && matches!(c.kind.as_str(), "claude" | "codex"))
-        .and_then(|l| l.email.clone()).filter(|e| !e.is_empty());
+        .and_then(|l| l.email.clone())
+        .or_else(|| c.agy.as_ref().filter(|a| a.signed_in == Some(true)).and_then(|a| a.email.clone()))
+        .filter(|e| !e.is_empty());
     let initial =c.name.chars().find(|ch| ch.is_alphanumeric()).map(|ch| ch.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     let glyph = match c.kind.as_str() {
         "claude" => ("claude", "C".into()),
@@ -1943,8 +1945,8 @@ mod tests {
             "auth_method": "oauth", "path": path, "login": {"loggedIn": logged}, "gerenciada": true});
         let list = vec![credential(line("/h/.gemini", Value::Null)), credential(line("/h/.antigravity-trabalho", json!(true)))];
         let agy: Vec<super::antigravity::AgyAccount> = serde_json::from_value(json!([
-            {"id": "default", "padrao": true, "credencial": "antigravity:/h/.gemini", "logado": true, "termos_aceitos": true},
-            {"id": "trabalho", "padrao": false, "credencial": "antigravity:/h/.antigravity-trabalho", "logado": false, "termos_aceitos": false}]))
+            {"id": "default", "padrao": true, "credencial": "antigravity:/h/.gemini", "logado": true, "email": "padrao@example.com", "termos_aceitos": true},
+            {"id": "trabalho", "padrao": false, "credencial": "antigravity:/h/.antigravity-trabalho", "logado": false, "email": "velho@example.com", "termos_aceitos": false}]))
             .unwrap();
         let merged = super::antigravity::merge(&list, &agy);
         assert!(group_of(&merged[0], &Default::default()) == Some(Group::Subscriptions), "a assinatura Google entra no grupo Assinaturas");
@@ -1954,9 +1956,11 @@ mod tests {
         assert!(default.remove.is_none(), "a conta padrão do agy não se apaga pelo Hangar");
         assert!(matches!(&default.quota, QuotaView::Note(text) if *text == tr("accounts_agy_no_quota")));
         assert!(default.subtitle.1.iter().any(|(_, tone)| *tone == Tone::Good));
+        assert_eq!(default.email.as_deref(), Some("padrao@example.com"), "o e-mail com que o agy entrou aparece na linha");
         // A lista do agy vence o login guardado na lista de contas.
         let extra = build_row(&merged[1], &HashMap::new(), false, 0.);
         assert_eq!(extra.agy, Some(("trabalho".to_owned(), false)));
+        assert_eq!(extra.email, None, "sem login, nenhum e-mail");
         assert!(extra.sign_out.is_none());
         assert_eq!(extra.remove.as_ref().map(|r| r.0.clone()), Some(vec!["antigravity-contas".to_owned(), "trabalho".to_owned()]));
         assert!(!extra.subtitle.0.contains(&super::agy_terms::terms_tr("pending")), "os Termos não são da adicional");
