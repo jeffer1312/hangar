@@ -335,9 +335,7 @@ pub(super) fn run_label(family: Family, tool: Option<&str>, n: usize) -> String 
         Family::Create => "chip_title_create", Family::Run => "chip_title_run",
         Family::Other => return format!("{} ×{n}", rows::verb(tool)),
     };
-    let text = rows::counted(key, n);
-    let mut chars = text.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+    super::controls::capitalized(&rows::counted(key, n))
 }
 
 /// Linha de ferramenta ou pensamento na timeline contínua (sem caixas aninhadas).
