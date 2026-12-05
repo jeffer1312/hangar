@@ -9,18 +9,22 @@ import { PageHeader } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
 import { SettingsRow } from '../../src/features/config/SettingsRow';
 import { LastErrorSection } from '../../src/features/config/LastErrorSection';
+import { useSettingsColors } from '../../src/features/config/colors';
+import { SponsorLogo } from '../../src/ui/SponsorLogo';
 import { toast } from '../../src/ui/Toast';
 import { useServers } from '../../src/stores/servers';
 import * as m from '../../src/paraglide/messages';
 import { replayTour, setTipsOff, useTour } from '../../src/features/tour/store';
 const REPO = 'https://github.com/jeffer1312/hangar';
 const PRIVACY_URL = 'https://hangar.dev.br/privacy';
+const SPONSOR_URL = 'https://pmedico.com';
 // O backend expõe a versão dele em `somente_leitura`, mas o nome da chave já mudou de mão:
 // mostrar a primeira que vier evita uma tela muda a cada renomeação lá.
 const CHAVES_VERSAO = ['versao', 'version', 'commit'] as const;
 
 export default function Sobre() {
   const router = useRouter();
+  const c = useSettingsColors();
   const tipsOn = useTour((s) => !tourTipsOff(s.progress));
   const ativo = useServers((s) => s.servers.find((x) => x.id === s.activeId) ?? null);
   const [servidor, setServidor] = useState<string | null>(null);
@@ -79,6 +83,10 @@ export default function Sobre() {
           right={falhou ? <Text style={styles.erro}>{m.atualizar_procurar_falhou()}</Text> : null}
         />
         {servidor ? <SettingsRow title={m.atualizar_versao_servidor()} description={servidor} /> : null}
+      </SectionCard>
+      <SectionCard icon="Heart" title={m.native_settings_about_sponsor_group()}>
+        <SettingsRow title={m.native_settings_about_sponsored_by()} description={SPONSOR_URL.replace('https://', '')}
+          onPress={() => abrirLink(SPONSOR_URL)} right={<SponsorLogo color={c.muted} />} />
       </SectionCard>
     </Pagina>
   );

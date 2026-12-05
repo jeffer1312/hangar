@@ -7934,6 +7934,8 @@
   "native_settings_about_app": "App nativo",
   "native_settings_about_built": "build de {date}",
   "native_settings_about_local": "Com mudanças locais, fora de um commit.",
+  "native_settings_about_sponsor_group": "Patrocínio",
+  "native_settings_about_sponsored_by": "Patrocinado por",
   "native_settings_about_server_group": "Servidor",
   "native_settings_about_server": "Versão do servidor",
   "native_settings_about_reading": "Lendo…",

@@ -185,6 +185,7 @@ T = {
  'close_h2': ('Traga seus agentes pro mesmo hangar', 'Bring your agents under one roof'),
  'disclaimer': ('Ferramenta independente, licença MIT. Não é afiliada nem endossada pela Anthropic, OpenAI, Google, Moonshot AI ou pelo projeto Pi.',
                 'Independent tool, MIT licensed. Not affiliated with or endorsed by Anthropic, OpenAI, Google, Moonshot AI or the Pi project.'),
+ 'sponsored_by': ('Patrocinado por', 'Sponsored by'),
  'docs': ('Documentação', 'Docs'),
  'license': ('Licença', 'License'),
  'description': ('Claude Code, Codex, Antigravity, Pi, omp e Kimi Code numa janela nativa e no celular. Open source, self-hosted.',

@@ -79,6 +79,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Globe: 'globe',
   HardDrive: 'internaldrive',
   Hash: 'number',
+  Heart: 'heart',
   History: 'clock.arrow.circlepath',
   Hourglass: 'hourglass',
   House: 'house',

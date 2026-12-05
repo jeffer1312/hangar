@@ -68,6 +68,8 @@ pub const CONNECT_MARK_ARCS: [&str; 3] = ["brand/connect-mark-outer.svg", "brand
 pub const GROUP_GLYPH: &str = "brand/group-glyph.svg";
 pub const MACHINES_GLYPH: &str = "brand/machines.svg";
 pub const NO_TERMINAL: &str = "signals/no-terminal.svg";
+/// Logo de quem patrocina o Hangar (`assets/brand/sponsor.svg` da raiz), numa cor só, tingido pelo tema.
+pub const SPONSOR_LOGO: &str = "brand/sponsor.svg";
 
 /// Prints do guia de instalação nos aparelhos (`app::devices`), pelo caminho `install-guide/<arquivo>`.
 macro_rules! install_guide {
@@ -117,6 +119,7 @@ impl AssetSource for AppAssets {
         if path == CONNECT_MARK_ARCS[2] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-inner.svg")))); }
         if path == GROUP_GLYPH { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/group-glyph.svg")))); }
         if path == MACHINES_GLYPH { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/machines.svg")))); }
+        if path == SPONSOR_LOGO { return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/brand/sponsor.svg")))); }
         if path == NO_TERMINAL { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/signals/no-terminal.svg")))); }
         match path {
             "providers/claude.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/claude.svg")))),
