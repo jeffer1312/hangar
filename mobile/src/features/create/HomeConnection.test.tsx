@@ -77,6 +77,8 @@ vi.mock('react-native-keyboard-controller', async () => ({
   useKeyboardState: (select: (state: { isVisible: boolean; height: number }) => unknown) => select({ isVisible: false, height: 0 }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() }, Toaster: () => null }));
+// O ícone de saúde lê /api/status por conta própria; aqui só contam as leituras da Home.
+vi.mock('../status/HealthIcon', () => ({ HealthIcon: () => null }));
 
 import Home from '../../../app/index';
 import { useServers } from '../../stores/servers';

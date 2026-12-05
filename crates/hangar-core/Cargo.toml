@@ -26,6 +26,8 @@ qrcode = { version = "=0.14.1", default-features = false }
 regex.workspace = true
 ring.workspace = true
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
 serde = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
 sha1_smol.workspace = true

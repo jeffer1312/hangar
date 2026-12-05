@@ -565,6 +565,8 @@ impl Hangar {
         (self.worktrees.view, self.worktrees.open) = (None, None);
         self.close_reviews(window, cx);
         self.mission.open = false;
+        // O ícone de saúde sai da tela com a página: o popover dele fecharia sem desenho e voltaria ao fechar a página.
+        self.health_open = false;
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.
         let opening = self.settings.replace(page).is_none();
         // O Cofre relê a cada abertura, e a senha revelada não passa para a próxima.

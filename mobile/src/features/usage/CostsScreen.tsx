@@ -349,7 +349,7 @@ export function CostsScreen() {
         <KpiTile index={4} icon="Gauge" color={theme.tokens.status.warning} label={m.custos_custo_por_milhao()} value={raw && !unknownCost(total) ? money(total.cost / raw * 1e6) : '—'} caption={m.custos_por_milhao_novos({ valor: newTokens && !unknownCost(total) ? money(total.cost / newTokens * 1e6) : '—' })} />
         <KpiTile index={5} icon="Hourglass" color={theme.tokens.status.error} label={m.custos_cache_perdido()} value={report.cache_detalhado && !unknownCost(total) ? money(total.custo_regravado ?? 0) : '—'} caption={report.cache_detalhado ? m.custos_cache_perdido_pe({ tokens: compactNumber(total.regravado ?? 0) }) : m.custos_cache_sem_dado()} exact={<Copy muted>{m.custos_cache_perdido_ajuda()}</Copy>} />
       </View>
-      <WeekLimit server={weekServer} money={money} focused={focused} />
+      <WeekLimit server={weekServer} rate={brl && validRate ? report.usd_brl : null} focused={focused} />
       {raw === 0 && <Copy>{activeFilter ? m.custos_sem_dados_recorte() : m.custos_sem_dados_periodo()}</Copy>}
       {renderDaily()}
       <Panel title={m.custos_para_onde_dolar()} icon="CircleDollarSign"><Copy muted>{m.custos_tipo_token_conta()}</Copy><Composition label={m.custos_para_onde_dolar()} items={costParts(total)} />{renderTypes(total)}{!!labelPrice(total) && <Copy muted>{labelPrice(total)}</Copy>}</Panel>

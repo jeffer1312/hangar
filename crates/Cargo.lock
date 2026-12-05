@@ -1979,6 +1979,8 @@ dependencies = [
  "regex",
  "reqwest",
  "ring",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "sha1_smol",
@@ -2062,6 +2064,22 @@ dependencies = [
  "sha1_smol",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hangar-ext-channel"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2520,6 +2538,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-quota-history"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-registration"
 version = "0.1.0"
 dependencies = [
@@ -2681,6 +2708,7 @@ dependencies = [
  "hangar-desktop-theme",
  "hangar-docs",
  "hangar-dream",
+ "hangar-ext-channel",
  "hangar-group-store",
  "hangar-guest-accounts",
  "hangar-guest-schema",
@@ -2715,6 +2743,7 @@ dependencies = [
  "hangar-preview",
  "hangar-projects",
  "hangar-psmux",
+ "hangar-quota-history",
  "hangar-registration",
  "hangar-resource-catalog",
  "hangar-restart-intent",
@@ -6103,6 +6132,7 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
+ "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

@@ -604,10 +604,15 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `@cp_shortcut_key` no multiplexador: `close_all`/lista da sessão não o alcançam; clicar de novo
   reaproveita. A aba dele fica no painel de terminal de toda sessão. O estado chega pelo stream da
   lista (`shortcut_terminals`), nunca por SSE próprio; convidado não vê.
-- **Revisão de código:** revisão local e as verificações do projeto antes do PR; no PR, o app
-  CodeRabbit do GitHub revisa sozinho (`.coderabbit.yaml`); PR aberto antes da instalação só com
-  o comentário `@coderabbitai review`. Os comentários dele são achados a tratar, não ruído. A CLI
-  local do CodeRabbit continua fora deste repositório.
+- **Revisão de código: o PR nasce pronto para mesclar.** Antes do `gh pr create`, o autor mescla a
+  `origin/main`, roda `simplify` e depois `code-review high` no diff, confere as regras deste arquivo e
+  de `docs/decisoes/` que o diff toca e corrige o que achar. PR que muda uma regra muda o texto dela no
+  mesmo PR e a lista em `## Regras alteradas` na descrição, com o motivo; a descrição traz
+  `## Revisão local` com o commit em que a revisão rodou (o hook do `gh pr create` recusa o PR sem
+  ela). No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
+  até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. Quem mescla não muda o código do autor: achado
+  vira comentário no PR, e ele só mescla a `origin/main` na branch quando ela andou. A CLI local do
+  CodeRabbit continua fora deste repositório. [Motivo](docs/decisoes/plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).
 - **MCP `hangar` (`/mcp`) é do Rust (`crates/hangar-server/src/mcp/`); identidade do chamador vai no
   cabeçalho e o servidor resolve.** Assinatura da voz vence chave, chave vence pane, pane vence
   nome, pane ambíguo não resolve, nada resolvido é erro (nunca `cli`). O bearer do dono é conferido
@@ -893,9 +898,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   O registro de cada chamada guarda os passos do modelo, nunca o que as ferramentas devolvem; o
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
   [Medição](docs/decisoes/plataforma.md#sonho-da-memória-13112026).
-- **Tela de Status: um retrato do Rust, produtor só com tela aberta, motivo da parada gravado na
-  parada.** `GET /api/status` e o SSE `/api/status/events` (só do dono) entregam o
-  `StatusSnapshot` de `hangar-api`; bloco sem fonte vem ausente. O reinício recebe a intenção
+- **Tela de Status: um retrato do Rust, produtor só com assinante (a tela ou o ícone), motivo da parada
+  gravado na parada.** `GET /api/status` e o SSE `/api/status/events` (só do dono) entregam o
+  `StatusSnapshot` de `hangar-api`; bloco sem fonte vem ausente; quem não mostra a tela pede `?light=1`.
+  O número do ícone conta só problema sério de agora (`exits_crash` nunca). O reinício recebe a intenção
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
   servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
   primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha

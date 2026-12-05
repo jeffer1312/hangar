@@ -6278,7 +6278,7 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   SSE `/api/status/events` (evento `status`), só do dono. Bloco ausente = sem fonte; o cliente
   esconde ou mostra "—", nunca zero. A lista de atenção é montada no servidor
   (`hangar-status/attention.rs`); o texto sai no cliente por `status_attention_<code>`.
-- **Produtor só com assinante**, no molde do `ListHub`: servidor e máquina a cada 5 s, processos e
+- **Produtor só com assinante** (a tela; desde 04/12/2026 também o ícone, ver abaixo), no molde do `ListHub`: servidor e máquina a cada 5 s, processos e
   sessões a cada 15 s, peers a cada 30 s. O amostrador do processo roda sempre (60 pontos, um por
   minuto) para a média da última hora existir. As rotas da tela não entram na linha `api.servidor`
   do diário: a espera dela não pode aparecer como lentidão nos números que ela mesma mostra.
@@ -6322,6 +6322,47 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   mais cheio que antes.
 - **Fora:** "Python vivo" (o Python não sobe mais), `lan` dos peers (o servidor só chama o
   `base_url`), limpar restos pela tela (só conta).
+
+### Status v3: ícone vivo e tela em blocos (04/12/2026)
+
+Mock aprovado pelo Jefferson em 04/12/2026 (`docs/superpowers/specs/2026-12-04-status-v3-mock.html`):
+a marca do Hangar na barra vira um ícone com dois anéis e um popover rápido, e a tela passa a mostrar o
+consumo sessão por sessão, no nativo e no Expo.
+
+- **Produtor com assinante: a tela OU o ícone.** O ícone assina o mesmo SSE da tela, então com o app
+  aberto o produtor fica ligado; antes ele só ligava com a tela aberta. Custo: a leitura dos processos a
+  cada 15 s, que é a mesma da tela.
+- **Versão leve (`?light=1`).** Quem não mostra a tela (o ícone, o Expo na tela inicial) pede o retrato
+  leve: `pc.cpu_history` e o `cpu_series` de cada parte do Hangar vêm vazios; a série de cada sessão
+  fica, porque o popover desenha as que mais gastam. O hub serializa as duas versões uma vez por rodada
+  (`Frames`), e cada conexão só escolhe qual lê. Abrir ou fechar a tela troca a conexão entre as duas.
+- **Três faixas, calculadas no servidor** (`hangar-status/src/pc.rs`, função pura), em todo número de
+  consumo (anéis, popover, gráfico de CPU e treemap):
+  - **Hangar** = servidor + app nativo desta máquina (`AppReport` com o `machine_id` daqui) + canos +
+    tmux + auxiliares: os processos do Hangar do mesmo usuário, achados pelo nome do executável (o app
+    não manda pid), e tudo o que descende deles e do servidor fora das sessões (Chromium, WebView2,
+    reservas). Servidor e app já têm parte própria e só emprestam os filhos; o que entra nos auxiliares
+    sai dos programas de fora.
+  - **Agentes** = soma de `by_provider` − canos.
+  - **Resto do PC** = memória usada da máquina − Hangar − Agentes, com piso zero: o RSS somado conta
+    memória compartilhada e passaria do total.
+- **Unidades de CPU fixas no contrato.** Faixas (`Share.cpu_pct`, `BandPoint`) e `HostBlock.cpu_pct` em
+  porcentagem da máquina (0–100); sessões e partes do Hangar (`SessionUse.cpu_pct`, os `cpu_series`) em
+  porcentagem de um núcleo. A faixa amarela da tabela é 50 % de um núcleo. Uma casa decimal: o retrato vai
+  a cada 5 s, e a segunda casa não aparece.
+- **Histórico só em memória, guardado em `Parts`**, que nasce e morre com o produtor: um ponto por rodada
+  de sessões (15 s), até 1 h (240 pontos) das faixas e das partes, e 5 min (20 pontos) por sessão. Sem
+  24 h: precisaria de um amostrador de processos sempre ligado, com o custo de varrer os processos mesmo
+  com o app fechado; a tela oferece "5 min" e "1 h". Tela fechada e ícone fechado = histórico perdido.
+- **Memória do PC quase no fim** (`host_memory_full`, alvo `Host`): aviso a partir de 85 % de memória
+  usada, problema sério a partir de 93 %, com o programa de fora que mais gasta (o maior de `rest_top`).
+  O brilho amarelo do ícone acende a partir de 85 % de memória ou de CPU da máquina.
+- **O número vermelho do ícone conta só problema sério de agora** (`severity: bad`). A queda do servidor
+  que já passou (`exits_crash`) nunca acende o número: fica no popover e na tela. Servidor fora mostra
+  "!" com o anel de choque; aviso leve só aparece dentro do popover. A regra é uma só no core
+  (`healthOf`) e no nativo (`pulse::health`), presas aos mesmos casos (`statusHealth.fixtures.json`).
+- **"Corrigir com agente" só com o servidor caído.** Com ele de pé, o aviso traz "Ver no Status", que abre
+  a tela no bloco do problema.
 
 ## Revisão do trabalho (`work_review/v1`): capacidade do conector, releitura no fim do turno (18/11/2026)
 
@@ -6804,3 +6845,19 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   sugestão recusada ficavam sem ela. O dono decidiu preencher sozinho e respeitar só o que ele escreveu ou
   apagou, e aceitou mandar a conversa dos agentes sem executor próprio à conta Claude ou Codex padrão, porque
   sem isso esses agentes nunca teriam nome sugerido nem descrição.
+
+## O PR nasce pronto para mesclar (04/12/2026)
+
+- **Regra.** A revisão local é do autor e roda antes do `gh pr create`: mesclar a `origin/main`, `simplify`,
+  `code-review high` no diff e conferência das regras do `CLAUDE.md` e de `docs/decisoes/` que o diff toca.
+  Regra alterada muda no próprio PR e aparece em `## Regras alteradas` na descrição; `## Revisão local` diz o
+  commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) recusa o PR cuja
+  descrição (`--body`, heredoc ou `--body-file`) não tem `## Revisão local`, e a recusa repete os passos. Só
+  lembrar não bastava: o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
+- **Quem mescla não muda código.** A rodada do dono só confere, mescla a `origin/main` quando ela andou e mescla
+  o PR. Achado vira comentário no PR para o autor; mudança de regra listada em `## Regras alteradas` é a única
+  coisa que sobe ao dono.
+- **Por quê:** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
+  sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
+  frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
+  merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.

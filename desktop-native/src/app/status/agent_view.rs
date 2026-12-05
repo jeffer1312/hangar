@@ -167,7 +167,7 @@ impl Hangar {
         }).detach();
     }
 
-    fn agent_start(&mut self, agent: Agent, cx: &mut Context<Self>) {
+    pub(super) fn agent_start(&mut self, agent: Agent, cx: &mut Context<Self>) {
         if self.device.status.fix.as_ref().is_some_and(AgentRun::active) { return; }
         let Some(home) = std::env::home_dir() else { return };
         let Some(probe) = self.local_probe().cloned() else { return };
