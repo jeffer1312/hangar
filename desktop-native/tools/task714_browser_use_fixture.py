@@ -64,9 +64,10 @@ class Handler(BASE["Handler"]):
             PIN["auto"] = q.get("auto", ["0"])[0] == "1"
             PIN["local_app"] = q.get("local_app", ["1"])[0] == "1"
             with HOSTS_LOCK:
-                for wfile, lock, sessions in HOSTS:
-                    for s in sessions:
-                        ws_send(wfile, lock, 1, pin_frame(s))
+                targets = [(wfile, lock, list(sessions)) for wfile, lock, sessions in HOSTS]
+            for wfile, lock, sessions in targets:
+                for s in sessions:
+                    ws_send(wfile, lock, 1, pin_frame(s))
             self.send_json(PIN)
             return
         if url.path == "/api/browser-host":
@@ -100,7 +101,8 @@ class Handler(BASE["Handler"]):
                 print("HOST", json.dumps(msg, ensure_ascii=False), flush=True)
                 session = msg.get("session")
                 if msg.get("type") == "focus" and "browser_pin" in (msg.get("caps") or []):
-                    entry[2].add(session)
+                    with HOSTS_LOCK:
+                        entry[2].add(session)
                     ws_send(self.wfile, entry[1], 1, pin_frame(session))
                 elif msg.get("type") == "use":
                     print("USE", json.dumps(msg, ensure_ascii=False), flush=True)

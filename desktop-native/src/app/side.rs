@@ -1388,14 +1388,16 @@ impl Hangar {
                     Some(SideTab::Questions) => self.render_side_questions(window, cx),
                     Some(SideTab::Ports) => div().id("side-ports-scroll").flex_1().min_h_0().overflow_y_scroll()
                         .child(div().px_4().py(px(14.)).child(self.render_ports_tab(window, cx))).into_any_element(),
-                    Some(SideTab::Browser) => div().flex_1().min_h_0().flex().flex_col().children(self.render_browser_use(cx))
+                    Some(SideTab::Browser) => div().flex_1().min_h_0().flex().flex_col().children(self.browser_use_rows(cx))
                         .child(match self.remote_browser_shown() {
                             Some(remote) => div().flex_1().min_h_0().child(remote).into_any_element(),
                             None => match self.browser_key().and_then(|k| self.side.browsers.get(&k).cloned()) {
                                 Some(browser) => div().flex_1().min_h_0().child(browser).into_any_element(),
-                                // Sessão de outra máquina, com o agente no navegador deste app que ainda não abriu nada.
+                                // Sessão de outra máquina sem página neste app: diz onde o agente navega.
                                 None => div().flex_1().min_h_0().flex().items_center().justify_center().p_4().text_center()
-                                    .when(self.session_is_remote(), |el| el.child(super::costs::empty_state(tr("browser_use_here_empty")))).into_any_element(),
+                                    .when(self.session_is_remote(), |el| el.child(super::costs::empty_state(tr(
+                                        if self.pin_place() == Some(super::browser_use_view::Place::Other) { "browser_use_other_empty" } else { "browser_use_here_empty" }))))
+                                    .into_any_element(),
                             },
                         }).into_any_element(),
                     Some(SideTab::Context) => {

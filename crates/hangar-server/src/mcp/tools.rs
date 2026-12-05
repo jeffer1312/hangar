@@ -1288,8 +1288,9 @@ impl Tools {
         note_browser_verb("open");
         let me = self.me(headers, &a.sessao).await?;
         let (since, home) = (now_ms(), self.home());
-        let remote = self.remote_browser(&me, &home)?;
+        let remote = self.remote_browser(&me, &home);
         let notice = self.moved_notice(&me);
+        let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
         let opened = async {
             if remote {
                 // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
@@ -1441,8 +1442,9 @@ impl Tools {
             args = vec![dir.join(format!("{}.png", now_ms())).to_string_lossy().into_owned()];
         }
         let timeout = if verb == "login" { LOGIN_TIMEOUT } else { nav::VERB_TIMEOUT };
-        let remote = self.remote_browser(name, &home)?;
+        let remote = self.remote_browser(name, &home);
         let notice = self.moved_notice(name);
+        let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
         let answer = if remote { self.host_verb(name, verb, &args, tab, timeout).await }
             else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await.map(answered) };
         let answer = match answer.map_err(unavailable) { Ok(a) if !a.starts_with("erro:") => Ok(a), Ok(a) | Err(a) => Err(a) };

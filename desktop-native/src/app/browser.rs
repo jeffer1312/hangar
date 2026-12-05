@@ -3247,9 +3247,9 @@ impl Hangar {
     /// Linha Navegador do menu do painel: abre o navegador na primeira vez e leva à aba dele.
     pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_is_remote() {
-            // O agente usa o navegador deste app: a aba mostra o dele, não a tela da máquina da sessão.
-            let here = self.session_pin().is_some_and(|pin| pin.place == super::browser_host::Place::Here);
-            if here || self.remote_browser_for(cx).is_some() { self.show_browser_tab(window, cx); }
+            // O agente não usa a máquina da sessão: a aba mostra o navegador deste app, não a tela de lá.
+            let elsewhere = self.pin_place().is_some_and(|place| place != super::browser_use_view::Place::Session);
+            if elsewhere || self.remote_browser_for(cx).is_some() { self.show_browser_tab(window, cx); }
             return;
         }
         let Some(key) = self.browser_key() else { return };
@@ -3337,10 +3337,27 @@ impl Hangar {
         Some(remote)
     }
 
-    /// A tela remota da sessão aberta, quando ela é de outra máquina e já foi aberta.
+    /// A tela remota da sessão aberta, quando ela é de outra máquina, já foi aberta e o agente usa o navegador de lá
+    /// (ou o servidor ainda não disse onde ele está).
     pub(super) fn remote_browser_shown(&self) -> Option<Entity<super::remote_browser::RemoteBrowser>> {
-        if !self.session_is_remote() { return None; }
+        if !self.session_is_remote() || self.pin_place().is_some_and(|place| place != super::browser_use_view::Place::Session) { return None; }
         self.side.remote_browsers.get(&self.side_key()?).cloned()
+    }
+
+    /// Onde o agente da sessão aberta navega, quando o servidor dela disse.
+    pub(super) fn pin_place(&self) -> Option<super::browser_use_view::Place> {
+        #[cfg(not(target_os = "macos"))]
+        { self.session_pin().map(|pin| pin.place) }
+        #[cfg(target_os = "macos")]
+        { None }
+    }
+
+    /// A linha "O agente usa" e o aviso da troca, na aba Navegador de sessão de outra máquina.
+    pub(super) fn browser_use_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        #[cfg(not(target_os = "macos"))]
+        { self.render_browser_use(cx) }
+        #[cfg(target_os = "macos")]
+        { let _ = cx; Vec::new() }
     }
 
     /// A cada quadro da janela, antes das áreas guardadas desenharem.
@@ -3353,8 +3370,9 @@ impl Hangar {
             self.browser_hosts.shown = key;
             self.note_session_seen(cx);
         }
-        // Presa ao navegador da máquina da sessão (a queda deste app ou o botão em outro): a aba mostra a tela de lá.
-        if self.session_pin().is_some_and(|pin| pin.place == super::browser_host::Place::Session) && self.side_tab() == SideTab::Browser && self.remote_browser_shown().is_none() {
+        // Acabou de passar ao navegador da máquina da sessão: a aba aberta mostra a tela de lá, uma vez.
+        #[cfg(not(target_os = "macos"))]
+        if self.side_tab() == SideTab::Browser && self.side_key().is_some_and(|key| self.browser_hosts.remote_due.remove(&key)) {
             self.remote_browser_for(cx);
         }
         let (visible, covered) = self.browser_visible(window, cx);
@@ -3374,7 +3392,8 @@ impl Hangar {
                 let working = self.sessions_of(server).iter().any(|s| s.name == name && s.state == "working");
                 if browser.read(cx).session_working != working { browser.update(cx, |panel, cx| panel.set_session_working(working, cx)); }
             }
-            let shown = visible && mine;
+            // A tela remota na aba esconde a página deste app: no Windows ela é uma janela por cima de tudo.
+            let shown = visible && mine && remote.is_none();
             #[cfg(target_os = "windows")]
             if !browser.read(cx).released.is_empty() {
                 for image in browser.update(cx, |panel, _| std::mem::take(&mut panel.released)) { super::release_image(image, window, cx); }
@@ -3724,7 +3743,8 @@ impl Hangar {
                 remote.update(cx, |view, cx| view.set_shown(false, cx));
             }
             self.side.tabs.remove(&key);
-            self.browser_hosts.pins.remove(&key);
+            #[cfg(not(target_os = "macos"))]
+            { self.browser_hosts.pins.remove(&key); self.browser_hosts.remote_due.remove(&key); }
         }
     }
 }

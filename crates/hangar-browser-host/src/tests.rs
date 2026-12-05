@@ -404,7 +404,9 @@ async fn the_button_tells_each_app_where_the_agent_really_is() {
     let (mut b, mut b_rx) = registry.attach();
     a.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
     b.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
-    let _ = (request(&mut a_rx).await, request(&mut b_rx).await);
+    // O foco de B também avisa A: os dois já receberam o estado de antes do botão.
+    while a_rx.try_recv().is_ok() {}
+    while b_rx.try_recv().is_ok() {}
     b.text(r#"{"type":"use","session":"s","where":"here"}"#);
     assert_eq!(request(&mut b_rx).await["where"], "here");
     assert_eq!(request(&mut a_rx).await["where"], "other");
@@ -455,4 +457,25 @@ async fn a_drop_after_the_session_was_used_here_pins_nothing_and_says_nothing() 
     let (mut back, _back_rx) = registry.attach();
     back.text(r#"{"type":"seen","session":"s"}"#);
     assert!(registry.last_seen("s").is_some(), "o clique no app de lá segue trazendo o navegador");
+}
+
+#[tokio::test]
+async fn a_focus_that_changes_the_receiving_app_tells_the_others() {
+    let registry = Arc::new(Registry::default());
+    let (mut a, mut a_rx) = registry.attach();
+    a.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
+    assert_eq!(request(&mut a_rx).await["where"], "here");
+    let (mut b, _b_rx) = registry.attach();
+    b.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
+    assert_eq!(request(&mut a_rx).await["where"], "other", "o agente passou a usar B");
+}
+
+#[tokio::test]
+async fn the_choice_here_beats_a_local_focus_from_the_same_millisecond() {
+    let registry = Arc::new(Registry::with_local(|_| Local { open: true, focus: Some(u64::MAX - 1) }));
+    let (mut host, mut rx) = registry.attach();
+    host.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
+    assert_eq!(request(&mut rx).await["where"], "session");
+    host.text(r#"{"type":"use","session":"s","where":"here"}"#);
+    assert_eq!(request(&mut rx).await["where"], "here");
 }

@@ -9,6 +9,7 @@ use tokio::{io::{AsyncWrite, AsyncWriteExt}, time::timeout};
 
 use super::*;
 use super::ports_panel::owner_server;
+use super::browser_use_view::{Place, browser_use_labels, browser_use_moved, browser_use_row_with, browser_use_take};
 use crate::browser::control::{Reply, Secret};
 use crate::{api::route::blocked_url, ws};
 
@@ -54,6 +55,9 @@ pub(super) struct Hosts {
     pub(super) shown: Option<String>,
     /// Pela chave `servidor::sessão`. Sem entrada, o servidor é de antes da troca e a linha não aparece.
     pub(super) pins: HashMap<String, Pin>,
+    /// Sessões que acabaram de passar ao navegador da máquina delas: a aba abre a tela de lá uma vez, sem desfazer
+    /// depois uma página que a pessoa abrir aqui (Portas).
+    pub(super) remote_due: HashSet<String>,
 }
 
 /// O que o quadro faz com o canal que já existe; `[identidade, rota, token]` de antes e de agora.
@@ -70,15 +74,6 @@ fn lock(conn: &Mutex<Conn>) -> std::sync::MutexGuard<'_, Conn> { conn.lock().unw
 /// sem `browser_pin`, não manda o estado da troca de navegador.
 fn focus_text(session: &str) -> String { json!({"type": "focus", "session": session, "caps": ["fill_secret", "browser_pin"]}).to_string() }
 
-/// Onde o agente navega, visto deste app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Place {
-    Here,
-    /// O app de outra máquina, que não esta nem a da sessão.
-    Other,
-    Session,
-}
-
 /// Em qual navegador o agente da sessão trabalha, como o servidor dela disse (`pin`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Pin {
@@ -87,28 +82,6 @@ pub(super) struct Pin {
     pub(super) auto: bool,
     /// A máquina da sessão tem app aberto para assumir o navegador.
     pub(super) local_app: bool,
-}
-
-pub(crate) fn browser_use_labels() -> [String; 2] { [tr("browser_use_here"), tr("browser_use_session")] }
-
-/// A linha "O agente usa" com o seletor já montado: a aba Navegador e a novidade desenham a mesma.
-pub(crate) fn browser_use_row(picker: AnyElement) -> Stateful<Div> { browser_use_row_with(tr("browser_use_label"), picker) }
-
-fn browser_use_row_with(label: String, picker: AnyElement) -> Stateful<Div> {
-    div().id("browser-use").flex_shrink_0().relative().flex().items_center().gap_2().px_3().py(px(6.))
-        .border_b_1().border_color(theme::border())
-        .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme::muted()).child(label))
-        .child(picker)
-}
-
-pub(crate) fn browser_use_take() -> Button { Button::new("browser-use-take").outline().xsmall().label(tr("browser_use_take")) }
-
-/// O aviso da troca automática, com o "Trazer para cá".
-pub(crate) fn browser_use_moved(take: Button) -> Stateful<Div> {
-    div().id("browser-use-moved").flex_shrink_0().flex().items_center().gap_2().px_3().py(px(6.)).role(Role::Status)
-        .border_b_1().border_color(theme::border())
-        .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(theme::warning()).whitespace_normal().child(tr("browser_use_moved_auto")))
-        .child(take)
 }
 
 pub(super) fn pin_of(request: &Value) -> Option<(String, Pin)> {
@@ -385,22 +358,15 @@ impl Hangar {
     }
 
     /// O "O agente usa" da aba Navegador: `session_machine` prende a sessão ao navegador da máquina dela; senão, o traz
-    /// para este app. A tela troca na hora; o servidor confirma pelo `pin`.
+    /// para este app. A tela só troca com o `pin` do servidor: escolha que não chegou lá não aparece como feita.
     pub(super) fn browser_use(&mut self, session_machine: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(server), Some(name), Some(key)) = (self.session_server().map(|s| servers::norm(&s)),
-            self.selected.as_ref().map(|s| s.name.clone()), self.side_key()) else { return };
+        let (Some(server), Some(name)) = (self.session_server().map(|s| servers::norm(&s)), self.selected.as_ref().map(|s| s.name.clone()))
+            else { return };
         let place = if session_machine { "session" } else { "here" };
         let sent = self.browser_hosts.out(&server)
             .is_some_and(|out| out.try_send(Out::Text(json!({"type": "use", "session": name, "where": place}).to_string())).is_ok());
         // Sem canal com o servidor da sessão a troca não sai: a tela fica como está e diz por quê.
         if !sent { return window.push_notification(Notification::error(tr("browser_use_offline")), cx); }
-        let place = if session_machine { Place::Session } else { Place::Here };
-        if let Some(pin) = self.browser_hosts.pins.get_mut(&key) { (pin.place, pin.auto) = (place, false); }
-        if session_machine {
-            self.remote_browser_for(cx);
-        } else if let Some(remote) = self.side.remote_browsers.remove(&key) {
-            remote.update(cx, |view, cx| view.set_shown(false, cx));
-        }
         self.show_browser_tab(window, cx);
     }
 
@@ -440,8 +406,12 @@ impl Hangar {
 
     fn host_execute(&mut self, server: String, mut request: Value, window: &mut Window, cx: &mut Context<Self>) {
         if request["type"] == "pin" {
-            if let Some((session, pin)) = pin_of(&request)
-                && self.browser_hosts.pins.insert(format!("{server}::{session}"), pin) != Some(pin) { cx.notify(); }
+            if let Some((session, pin)) = pin_of(&request) {
+                let key = format!("{server}::{session}");
+                let before = self.browser_hosts.pins.insert(key.clone(), pin);
+                if pin.place == Place::Session && before.is_none_or(|b| b.place != Place::Session) { self.browser_hosts.remote_due.insert(key); }
+                if before != Some(pin) { cx.notify(); }
+            }
             return;
         }
         // O prazo de quem pediu corre desde aqui, não desde a vez do verbo no navegador.

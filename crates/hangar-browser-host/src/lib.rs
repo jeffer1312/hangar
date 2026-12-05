@@ -222,10 +222,17 @@ impl Inner {
             "auto": self.pinned.get(session).copied().unwrap_or(false), "local_app": local.open}).to_string())
     }
 
-    /// Os apps com a sessão em foco que mostram a troca (`only`: só este).
-    fn listeners(&self, session: &str, only: Option<u64>) -> Vec<u64> {
+    /// Os apps com a sessão em foco que mostram a troca.
+    fn listeners(&self, session: &str) -> Vec<u64> {
         let Some(hosts) = self.focus.get(session) else { return Vec::new() };
-        hosts.keys().copied().filter(|id| only.is_none_or(|only| only == *id) && self.hosts.get(id).is_some_and(|h| h.pin)).collect()
+        hosts.keys().copied().filter(|id| self.hosts.get(id).is_some_and(|h| h.pin)).collect()
+    }
+
+    /// Prende a sessão ao navegador daqui. Com o teto cheio recusa em vez de soltar outra presa.
+    fn pin(&mut self, session: String, auto: bool) -> bool {
+        if !self.pinned.contains_key(&session) && self.pinned.len() >= MAX_SESSIONS { return false; }
+        self.pinned.insert(session, auto);
+        true
     }
 
     /// Uma troca que o agente ainda não soube; a mais nova vale, para nenhuma ficar sem aviso.
@@ -287,11 +294,11 @@ impl Registry {
     fn local(&self, session: &str) -> Local { self.local.as_ref().map(|probe| probe(session)).unwrap_or_default() }
 
     /// O estado da troca aos apps que o mostram, cada um com o seu `where`.
-    fn announce(&self, session: &str, only: Option<u64>) {
-        if self.lock().listeners(session, only).is_empty() { return; }
+    fn announce(&self, session: &str) {
+        if self.lock().listeners(session).is_empty() { return; }
         let local = self.local(session);
         let inner = self.lock();
-        for id in inner.listeners(session, only) {
+        for id in inner.listeners(session) {
             let frame = inner.pin_frame(session, local, id);
             if let Some(host) = inner.hosts.get(&id) { let _ = host.out.send(frame); }
         }
@@ -301,16 +308,17 @@ impl Registry {
     /// fica sabendo no comando seguinte. Sem app aqui, segue a recusa até um app voltar.
     fn settle(&self, session: &str) {
         let grace = GRACE.as_millis() as u64;
-        let expired = self.lock().lost.get(session).is_some_and(|ms| now_ms().saturating_sub(*ms) >= grace);
-        if !expired { return; }
+        let Some(at) = self.lock().lost.get(session).copied().filter(|ms| now_ms().saturating_sub(*ms) >= grace) else { return };
         let local = self.local(session);
         if !local.open { return; }
         let mut inner = self.lock();
-        if inner.lost.remove(session).is_none() { return; }
+        // Outra queda durante a sonda tem os 20 s dela.
+        if inner.lost.get(session) != Some(&at) { return; }
+        inner.lost.remove(session);
         // Usada aqui depois da queda: o agente já está no navegador daqui, nada a prender nem a avisar.
         if !inner.remote(session, local) { return; }
+        if !inner.pin(session.to_owned(), true) { return; }
         inner.seen.remove(session);
-        bounded(&mut inner.pinned, session.to_owned(), true);
         inner.set_moved(session.to_owned(), Moved::Lost);
     }
 
@@ -469,7 +477,7 @@ impl Registry {
     /// A pessoa usou a sessão no app de lá (clique ou tecla): ele passa a receber o navegador. Reconectar só manda
     /// `focus`, que não mexe nesta hora.
     fn seen(&self, host: u64, session: String) {
-        if self.claim(host, session.clone()) { self.announce(&session, None); }
+        if self.claim(host, session.clone()) { self.announce(&session); }
     }
 
     /// O `seen` sem o aviso aos apps; `false` quando a sessão está presa ao navegador daqui.
@@ -494,12 +502,14 @@ impl Registry {
         if here {
             self.lock().pinned.remove(&session);
             self.claim(host, session.clone());
+            // A escolha vence o foco daqui já gravado, mesmo no mesmo milissegundo.
+            let mut inner = self.lock();
+            if let (Some(seen), Some(focus)) = (inner.seen.get_mut(&session), local.focus) && *seen <= focus { *seen = focus + 1; }
         } else if local.open {
             // Sem app aqui a sessão não fica presa a um navegador que não existe: o app recebe o estado de agora.
             self.focus(host, session.clone());
             let mut inner = self.lock();
-            inner.seen.remove(&session);
-            bounded(&mut inner.pinned, session.clone(), false);
+            if inner.pin(session.clone(), false) { inner.seen.remove(&session); }
         }
         {
             let mut inner = self.lock();
@@ -508,7 +518,7 @@ impl Registry {
                 inner.set_moved(session.clone(), if after.0 { Moved::Taken } else { Moved::Released });
             }
         }
-        self.announce(&session, None);
+        self.announce(&session);
     }
 
     fn set_state(&self, session: String, url: Option<String>, tab: Option<Value>) {
@@ -589,7 +599,8 @@ impl Connection {
             (Some("focus"), Some(session)) => {
                 self.registry.set_caps(self.id, msg.get("caps"));
                 self.registry.focus(self.id, session.clone());
-                return self.registry.announce(&session, Some(self.id));
+                // O foco pode mudar o app que recebe o navegador: todos os que mostram a troca recebem o estado.
+                return self.registry.announce(&session);
             }
             (Some("use"), Some(session)) => {
                 let here = match msg.get("where").and_then(Value::as_str) { Some("here") => true, Some("session") => false, _ => return };
