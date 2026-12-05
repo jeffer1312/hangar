@@ -244,7 +244,7 @@ fn pills(machines: &[Pill], down: bool, wave: Option<f32>) -> Option<AnyElement>
         let color = match pill.state {
             _ if down && pill.this => theme::danger(),
             MachineState::Ok => theme::success(),
-            MachineState::Down => theme::danger(),
+            MachineState::Down => theme::warning(),
             MachineState::Unknown => theme::faint(),
         };
         let text = match &pill.latency { Some(ms) => format!("{} {ms}", pill.label), None => pill.label.clone() };
