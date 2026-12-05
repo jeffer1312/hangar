@@ -402,3 +402,17 @@ async fn the_app_coming_back_after_the_switch_learns_it_was_automatic() {
     assert_eq!(request(&mut rx).await, json!({"type": "pin", "session": "s", "where": "session", "auto": true, "local_app": true}));
     assert!(old_rx.try_recv().is_err(), "app sem a capacidade não recebe o estado");
 }
+
+#[tokio::test]
+async fn the_button_does_not_pin_the_session_here_without_an_app_here() {
+    let registry = Arc::new(Registry::default());
+    let (mut host, mut rx) = registry.attach();
+    host.text(r#"{"type":"focus","session":"s","caps":["browser_pin"]}"#);
+    assert_eq!(request(&mut rx).await, json!({"type": "pin", "session": "s", "where": "here", "auto": false, "local_app": false}));
+    host.text(r#"{"type":"use","session":"s","where":"session"}"#);
+    assert_eq!(request(&mut rx).await["where"], "here", "o app recebe o estado de agora");
+    assert_eq!(registry.take_moved("s"), None);
+    let call = spawn(&registry, "s", json!({"verbo": "url"}));
+    assert_eq!(request(&mut rx).await["verbo"], "url", "o verbo segue para o app de lá");
+    call.abort();
+}

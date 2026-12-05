@@ -209,7 +209,7 @@ impl Inner {
         }
     }
 
-    /// Uma troca que o agente ainda não soube; a oposta de uma pendente a desfaz.
+    /// Uma troca que o agente ainda não soube. Duas seguidas se anulam: cada troca leva o navegador ao outro lado.
     fn toggle_moved(&mut self, session: String, moved: Moved) {
         if self.moved.remove(&session).is_none() { bounded(&mut self.moved, session, moved); }
     }
@@ -279,7 +279,7 @@ impl Registry {
         if inner.lost.remove(session).is_none() { return; }
         inner.seen.remove(session);
         bounded(&mut inner.pinned, session.to_owned(), true);
-        bounded(&mut inner.moved, session.to_owned(), Moved::Lost);
+        inner.toggle_moved(session.to_owned(), Moved::Lost);
     }
 
     /// A troca que o agente ainda não soube, uma vez só.
@@ -382,16 +382,16 @@ impl Registry {
 
     /// Quando (ms) um app de outra máquina mostrou esta sessão por último; quem a mostrou depois, ele ou o app desta
     /// máquina, recebe o navegador.
-    pub fn last_seen(&self, session: &str) -> Option<u64> {
-        self.settle(session);
-        self.lock().seen.get(session).copied()
-    }
+    pub fn last_seen(&self, session: &str) -> Option<u64> { self.route(session).0 }
 
     /// Algum app de outra máquina ligado está com a sessão em foco, e ela não está presa ao navegador daqui.
-    pub fn has_host(&self, session: &str) -> bool {
+    pub fn has_host(&self, session: &str) -> bool { self.route(session).1 }
+
+    /// `last_seen` e `has_host` numa leitura só, com a troca automática resolvida uma vez.
+    pub fn route(&self, session: &str) -> (Option<u64>, bool) {
         self.settle(session);
         let inner = self.lock();
-        !inner.pinned.contains_key(session) && inner.chosen(session).is_some()
+        (inner.seen.get(session).copied(), !inner.pinned.contains_key(session) && inner.chosen(session).is_some())
     }
 
     /// O app que receberia o `fill_secret` agora o aceita. Conferido antes de ler o cofre: a recusa depois da aprovação
@@ -455,12 +455,13 @@ impl Registry {
             let was = self.lock().pinned.remove(&session).is_some();
             self.seen(host, session.clone());
             if was { self.lock().toggle_moved(session.clone(), Moved::Taken); }
-        } else {
+        } else if local {
             self.focus(host, session.clone());
             let mut inner = self.lock();
             inner.seen.remove(&session);
             if bounded(&mut inner.pinned, session.clone(), false).is_none() { inner.toggle_moved(session.clone(), Moved::Released); }
         }
+        // Sem app aqui a sessão não fica presa a um navegador que não existe: o app recebe o estado de agora.
         self.lock().tell(&session, local, None);
     }
 
@@ -536,8 +537,10 @@ impl Connection {
         match (msg.get("type").and_then(Value::as_str), session) {
             (Some("focus"), Some(session)) => {
                 self.registry.set_caps(self.id, msg.get("caps"));
-                let local = self.registry.local_app();
                 self.registry.focus(self.id, session.clone());
+                // A sonda lê o disco: só para o app que mostra a troca.
+                if !self.registry.lock().hosts.get(&self.id).is_some_and(|h| h.pin) { return; }
+                let local = self.registry.local_app();
                 return self.registry.lock().tell(&session, local, Some(self.id));
             }
             (Some("use"), Some(session)) => {

@@ -1267,8 +1267,8 @@ impl Tools {
     /// O navegador fica no app que mostrou a sessão por último: o de outra máquina quando ele a mostrou depois do app
     /// desta (ou este não existe). Se o de lá desligou, a `browser-cmd` recusa em vez de cair num navegador daqui.
     fn remote_browser(&self, name: &str, home: &std::path::Path) -> Result<bool, String> {
-        let host = &self.st.browser_host;
-        nav::browser_is_remote(host.last_seen(name), host.has_host(name), || nav::local_focus(home, name), || nav::local_app(home),
+        let (seen, attached) = self.st.browser_host.route(name);
+        nav::browser_is_remote(seen, attached, || nav::local_focus(home, name), || nav::local_app(home),
             || nav::local_app_dead(home)).map_err(unavailable)
     }
 
@@ -1300,12 +1300,10 @@ impl Tools {
             self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(&me)), Some(json!({"url": a.url}))).await?;
             nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(unavailable)
         }.await;
-        match (opened, notice) {
-            (Ok(url), None) => Ok(dict(json!({"ok": true, "url": url}))),
-            (Ok(url), Some(notice)) => Ok(dict(json!({"ok": true, "url": url, "aviso": notice}))),
-            (Err(e), Some(notice)) => Err(format!("{e}\n{notice}")),
-            (Err(e), None) => Err(e),
-        }
+        let url = opened.map_err(|e| noted(e, notice.as_deref()))?;
+        let mut out = json!({"ok": true, "url": url});
+        if let Some(notice) = notice { out["avisos"] = json!([notice]); }
+        Ok(dict(out))
     }
 
     /// Sem nada a informar, lê; com etapa, nota ou evidências, relata. As duas pelas rotas de Tickets.
@@ -1448,9 +1446,7 @@ impl Tools {
         let answer = if remote { self.host_verb(name, verb, &args, tab, timeout).await }
             else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await.map(answered) };
         let answer = match answer.map_err(unavailable) { Ok(a) if !a.starts_with("erro:") => Ok(a), Ok(a) | Err(a) => Err(a) };
-        // Depois da resposta: a primeira linha segue sendo a do verbo (o `shot` lê o caminho dela).
-        let Some(notice) = notice else { return answer };
-        answer.map(|a| format!("{a}\n{notice}")).map_err(|e| format!("{e}\n{notice}"))
+        with_notice(answer, notice.as_deref())
     }
 
     async fn browser(&self, headers: &HeaderMap, a: Browser) -> Outcome {
@@ -1804,6 +1800,15 @@ fn fill_failure(answer: &str) -> String {
 
 /// Resposta do app ao `fill-secret`. Só texto diz o que houve: outra coisa chegou depois de o quadro com o valor sair,
 /// e ele pode já estar na página.
+/// A troca de navegador depois da resposta: a primeira linha segue sendo a do verbo (o `shot` lê o caminho dela).
+fn noted(text: String, notice: Option<&str>) -> String {
+    match notice { Some(notice) => format!("{text}\n{notice}"), None => text }
+}
+
+fn with_notice(answer: Result<String, String>, notice: Option<&str>) -> Result<String, String> {
+    answer.map(|a| noted(a, notice)).map_err(|e| noted(e, notice))
+}
+
 fn host_fill_answer(reply: hangar_browser_host::Reply) -> String {
     match reply {
         hangar_browser_host::Reply::Text(text) | hangar_browser_host::Reply::Error(_, text) => text,

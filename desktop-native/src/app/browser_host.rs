@@ -368,14 +368,20 @@ impl Hangar {
         }
     }
 
+    /// A troca da sessão aberta, quando ela é de outra máquina e o servidor dela a informou.
+    pub(super) fn session_pin(&self) -> Option<Pin> {
+        if !self.session_is_remote() { return None; }
+        self.browser_hosts.pins.get(&self.side_key()?).copied()
+    }
+
     /// O "O agente usa" da aba Navegador: `session_machine` prende a sessão ao navegador da máquina dela; senão, o traz
     /// para este app. A tela troca na hora; o servidor confirma pelo `pin`.
     pub(super) fn browser_use(&mut self, session_machine: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(server), Some(name), Some(key)) = (self.session_server().map(|s| servers::norm(&s)),
             self.selected.as_ref().map(|s| s.name.clone()), self.side_key()) else { return };
-        let Some(link) = self.browser_hosts.links.get(&server) else { return };
+        let Some(out) = self.browser_hosts.out(&server) else { return };
         let place = if session_machine { "session" } else { "here" };
-        let _ = link.out.try_send(Out::Text(json!({"type": "use", "session": name, "where": place}).to_string()));
+        let _ = out.try_send(Out::Text(json!({"type": "use", "session": name, "where": place}).to_string()));
         if let Some(pin) = self.browser_hosts.pins.get_mut(&key) { (pin.session, pin.auto) = (session_machine, false); }
         if session_machine {
             self.remote_browser_for(cx);
@@ -388,8 +394,7 @@ impl Hangar {
     /// A linha "O agente usa" e, depois da troca automática, o aviso com "Trazer para cá". Só em sessão de outra máquina
     /// cujo servidor conhece a troca.
     pub(super) fn render_browser_use(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(pin) = self.session_is_remote().then(|| self.side_key()).flatten().and_then(|key| self.browser_hosts.pins.get(&key).copied())
-            else { return Vec::new() };
+        let Some(pin) = self.session_pin() else { return Vec::new() };
         let picker = super::settings::segments_where("browser-use", &browser_use_labels(),
             &[tr("browser_use_here_hint"), tr("browser_use_session_hint")], pin.session as usize, &[true, pin.local_app || pin.session], false,
             tr("browser_use_session_off"), |this: &mut Hangar, n, window, cx| this.browser_use(n == 1, window, cx), cx);
@@ -418,10 +423,8 @@ impl Hangar {
 
     fn host_execute(&mut self, server: String, mut request: Value, window: &mut Window, cx: &mut Context<Self>) {
         if request["type"] == "pin" {
-            if let Some((session, pin)) = pin_of(&request) {
-                self.browser_hosts.pins.insert(format!("{server}::{session}"), pin);
-                cx.notify();
-            }
+            if let Some((session, pin)) = pin_of(&request)
+                && self.browser_hosts.pins.insert(format!("{server}::{session}"), pin) != Some(pin) { cx.notify(); }
             return;
         }
         // O prazo de quem pediu corre desde aqui, não desde a vez do verbo no navegador.

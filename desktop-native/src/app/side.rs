@@ -1395,8 +1395,7 @@ impl Hangar {
                                 Some(browser) => div().flex_1().min_h_0().child(browser).into_any_element(),
                                 // Sessão de outra máquina, com o agente no navegador deste app que ainda não abriu nada.
                                 None => div().flex_1().min_h_0().flex().items_center().justify_center().p_4().text_center()
-                                    .text_size(px(12.)).text_color(theme::muted()).whitespace_normal()
-                                    .when(self.session_is_remote(), |el| el.child(tr("browser_use_here_empty"))).into_any_element(),
+                                    .when(self.session_is_remote(), |el| el.child(super::costs::empty_state(tr("browser_use_here_empty")))).into_any_element(),
                             },
                         }).into_any_element(),
                     Some(SideTab::Context) => {
