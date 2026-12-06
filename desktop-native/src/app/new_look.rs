@@ -94,8 +94,9 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::appearance::ThemeMode;
+    // Sem `use super::*`: o glob traz o `test` do gpui, e o `#[test]` vira recursão.
+    use super::{kept_current, kept_new, reverted, should_offer, trying};
+    use crate::appearance::{Appearance, ThemeMode};
 
     #[test]
     fn trying_and_going_back_restores_exactly() {
