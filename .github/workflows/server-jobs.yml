@@ -44,10 +44,17 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      SCCACHE_RW: &sccache-rw ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' }}
     # `actions: write` apaga as cópias antigas do cache que este job grava.
     permissions:
       contents: read
       actions: write
+    # A chave de escrita do sccache só existe no ambiente sccache-rw, que aceita só a main. Fora do push da main o
+    # nome fica vazio e o job lê o cache com a chave do repositório; sem deployment para não registrar deploy a cada push.
+    # O SCCACHE_RW do env repete a mesma condição: o nome do ambiente não lê o contexto env.
+    environment: &sccache-rw-env
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && 'sccache-rw' || '' }}
+      deployment: false
     defaults:
       run:
         working-directory: crates
@@ -119,11 +126,11 @@ jobs:
         env:
           SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
           SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
-          AWS_ACCESS_KEY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ env.SCCACHE_RW == 'true' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || env.SCCACHE_RW != 'true' && secrets.SCCACHE_R2_RO_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.SCCACHE_RW == 'true' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || env.SCCACHE_RW != 'true' && secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY || '' }}
         run: |
           if [ -f "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ]; then
-            bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.branch != 'main') && '--read-only' || '' }}
+            bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ env.SCCACHE_RW != 'true' && '--read-only' || '' }}
           fi
       - run: |
           if [ "$RUNNER_OS" = Linux ]; then
@@ -195,10 +202,12 @@ jobs:
       cancel-in-progress: true
     env:
       CARGO_INCREMENTAL: "0"
+      SCCACHE_RW: *sccache-rw
       PERFIL: ${{ inputs.branch == 'main' && 'dist' || 'release' }}
     permissions:
       contents: read
       actions: write
+    environment: *sccache-rw-env
     defaults:
       run:
         working-directory: crates
@@ -238,11 +247,11 @@ jobs:
         env:
           SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
           SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
-          AWS_ACCESS_KEY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ env.SCCACHE_RW == 'true' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || env.SCCACHE_RW != 'true' && secrets.SCCACHE_R2_RO_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.SCCACHE_RW == 'true' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || env.SCCACHE_RW != 'true' && secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY || '' }}
         run: |
           if [ -f "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ]; then
-            bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.branch != 'main') && '--read-only' || '' }}
+            bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ env.SCCACHE_RW != 'true' && '--read-only' || '' }}
           fi
       - run: &build-perfil cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --locked --profile "$PERFIL" -p hangar-server -p hangar-cano -p hangar-auth --bin hangar-server --bin hangar-cano --lib ${{ matrix.target && format('--target {0}{1}', matrix.target, matrix.zigbuild && '.2.28' || '') || '' }}
       - name: Estatísticas do sccache
