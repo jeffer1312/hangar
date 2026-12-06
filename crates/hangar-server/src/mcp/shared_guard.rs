@@ -112,7 +112,7 @@ struct Policy {
 /// Leitura e integrações: qualquer outra máquina conta, porque daqui não se confere o que ela compartilha.
 const UNSHARED: Policy = Policy { remote: |_, link| has_remote_member(link), record: record_is_shared };
 
-/// A mudança de máquina: só o que outra pessoa alcança. Grupo com outras máquinas do dono passa: ele vai junto (decisão 3A).
+/// A mudança de máquina: só o que outra pessoa alcança. Grupo com outras máquinas do dono passa: ele vai junto com a sessão.
 const MOVABLE: Policy = Policy {
     remote: |st, link| outside_member(link, &st.peers.ids()),
     record: |record, _| record_has_outside(record),

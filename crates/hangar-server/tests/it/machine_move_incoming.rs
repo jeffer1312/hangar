@@ -309,6 +309,55 @@ async fn machine_move_recovery_undoes_an_open_in_flight_and_drops_expired_offers
     assert!(!b.record_path("t6move2").exists(), "a oferta vencida sai na subida");
 }
 
+/// O pedido de mudança que vem de uma sessão (hangar-send ou MCP), mesmo sem dizer quem é, passa pela guarda da
+/// sessão compartilhada; o do dono pelo app não.
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_move_a_request_from_hangar_send_gets_the_sharing_guard() {
+    let b = B::start_with(|state| { state.share = None; state.share_unavailable = true; }).await;
+    let ask = |agent: Option<&'static str>| {
+        let mut request = reqwest::Client::new().post(format!("http://{}/api/sessions/s1/move", b.addr)).bearer_auth(OWNER)
+            .header("content-type", "application/json").body(json!({"machine": "lab"}).to_string());
+        if let Some(agent) = agent { request = request.header("user-agent", agent); }
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap_or(Value::Null))
+        }
+    };
+    let (status, body) = ask(Some("hangar-send")).await;
+    assert_eq!((status, code(&body)), (503, "machine_move_shared_session"), "{body}");
+    let (_, body) = ask(None).await;
+    assert_ne!(code(&body), "machine_move_shared_session", "o dono pelo app não passa pela guarda: {body}");
+}
+
+/// A abertura incerta não reserva o nome para sempre: o abort forçado de A a dá por desfeita sem apagar nada.
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_move_a_forced_abort_lets_an_uncertain_open_go() {
+    let b = B::start().await;
+    let (a, _) = b.repos();
+    assert_eq!(b.call(reqwest::Method::POST, "", Some(b.offer_body(ID, &a))).await.0, 200);
+    b.edit_record(ID, |r| { r["record"]["phase"] = json!("opening"); r["uncertain"] = json!(true); });
+    let (status, body) = b.call(reqwest::Method::POST, &format!("/{ID}/abort"), None).await;
+    assert_eq!((status, code(&body)), (409, "machine_move_opening"), "sem força, segue segurando: {body}");
+    let (status, body) = b.call(reqwest::Method::POST, &format!("/{ID}/abort"), Some(json!({"force": true}))).await;
+    assert_eq!((status, body["phase"].as_str()), (200, Some("undone")), "{body}");
+    assert!(body["detail"].as_str().is_some_and(|d| !d.is_empty()), "o aviso do que ficou: {body}");
+    let (status, body) = b.call(reqwest::Method::POST, "", Some(b.offer_body("t6move2", &a))).await;
+    assert_eq!(status, 200, "o nome foi solto: {body}");
+}
+
+/// Abertura incerta cuja sessão não existe aqui: a subida a conclui desfeita.
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_move_recovery_ends_an_uncertain_open_with_no_session() {
+    let b = B::start().await;
+    let (a, _) = b.repos();
+    assert_eq!(b.call(reqwest::Method::POST, "", Some(b.offer_body(ID, &a))).await.0, 200);
+    b.edit_record(ID, |r| { r["record"]["phase"] = json!("opening"); r["uncertain"] = json!(true); });
+    hangar_server::machine_move::incoming::recover(&b.state).await;
+    let (_, state) = b.call(reqwest::Method::GET, &format!("/{ID}"), None).await;
+    assert_eq!(state["phase"].as_str(), Some("undone"), "{state}");
+}
+
 /// Sem a vida da sessão lançada (sem o verificador de vidas) e sem fechá-la pelo nome, a subida não desfaz a
 /// pasta nem a conversa: a abertura fica incerta, e A nunca a lê como desfeita.
 #[tokio::test(flavor = "multi_thread")]

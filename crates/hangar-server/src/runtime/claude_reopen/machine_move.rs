@@ -1,4 +1,4 @@
-//! Parar a origem para a mudança de máquina (#788) pelos caminhos da transferência: a parada confirma a
+//! Parar a origem para a mudança de máquina pelos caminhos da transferência: a parada confirma a
 //! saída da árvore de processos antes de a conversa ser lida.
 use super::*;
 use super::super::gateway::EntryHandle;

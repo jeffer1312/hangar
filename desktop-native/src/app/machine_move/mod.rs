@@ -301,13 +301,13 @@ impl Hangar {
         let (done, result) = tokio::sync::oneshot::channel();
         let path_id = id.clone();
         self.runtime.spawn(async move {
-            let _ = done.send(api.server_send(reqwest::Method::POST, &["machine-moves", &path_id, "back"], Some(json!({"force": force})), 30).await);
+            let _ = done.send(api.machine_move_back(&path_id, force, 30).await);
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Err(error) = result.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) else { return };
+            let Err((error, refusal)) = result.await.unwrap_or_else(|_| Err((Failure::local("network_error"), None))) else { return };
             let _ = this.update_in(cx, |this, window, cx| {
                 let text = Self::fetch_failure(&error);
-                if force || !back_can_force(&error) { window.push_notification(Notification::error(text), cx); return; }
+                if force || !back_can_force(refusal.as_ref()) { window.push_notification(Notification::error(text), cx); return; }
                 let weak = cx.entity().downgrade();
                 chrome::confirm_alert(window, cx, tr("machine_move_back_title"),
                     tr("machine_move_back_force").replace("{error}", &text).replace("{machine}", &this.machine_move_target_name(&server, &id)),
@@ -396,10 +396,10 @@ impl Hangar {
     }
 }
 
-/// Voltar sem a confirmação de lá só quando a máquina da sessão admite (`params.force`, que ela manda só com a outra muda).
-// ponytail: o `Failure` não guarda `params`; nesta rota o `force` sai só com este código. Ler `params` quando o `Failure` os trouxer.
-fn back_can_force(error: &Failure) -> bool {
-    error.status == Some(409) && error.code.as_deref() == Some("machine_move_peer_unreachable")
+/// Voltar sem a confirmação de lá só quando a máquina da sessão admite: `params.force` na recusa, com a outra muda ou
+/// sem saber se abriu.
+fn back_can_force(refusal: Option<&Value>) -> bool {
+    refusal.is_some_and(|body| body["detail"]["params"]["force"] == true)
 }
 
 #[cfg(test)]
@@ -409,12 +409,14 @@ mod tests {
 
     #[test]
     fn back_offers_the_forced_return_only_when_the_server_marks_it() {
-        let failure = |status: Option<u16>, code: Option<&str>| Failure { status, code: code.map(str::to_owned), ..Failure::local("x") };
-        assert!(back_can_force(&failure(Some(409), Some("machine_move_peer_unreachable"))));
-        for refused in [failure(Some(409), Some("machine_move_back_refused")), failure(Some(503), None), failure(None, None),
-            failure(Some(409), Some("machine_move_already_opened"))] {
-            assert!(!back_can_force(&refused), "{refused:?}");
+        let refusal = |code: &str, params: Value| json!({"detail": {"code": code, "msg": "x", "params": params}});
+        for forced in [refusal("machine_move_peer_unreachable", json!({"force": true})), refusal("machine_move_back_refused", json!({"force": true}))] {
+            assert!(back_can_force(Some(&forced)), "{forced}");
         }
+        for refused in [refusal("machine_move_back_refused", json!({})), refusal("machine_move_already_opened", json!({})), json!({"detail": "x"})] {
+            assert!(!back_can_force(Some(&refused)), "{refused}");
+        }
+        assert!(!back_can_force(None), "sem corpo (rede, 503)");
     }
 
     fn row(handoff: Value) -> SessionInfo {

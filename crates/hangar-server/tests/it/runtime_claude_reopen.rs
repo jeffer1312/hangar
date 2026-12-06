@@ -2001,7 +2001,7 @@ async fn transfer_on_asleep_is_refused() {
 #[path = "conversation_transfer.rs"]
 mod conversation_transfer;
 
-/// Mudança de máquina parada (#788): nem a subida nem uma mensagem sobem o Claude sem terminal aqui; o texto
+/// Mudança de máquina parada: nem a subida nem uma mensagem sobem o Claude sem terminal aqui; o texto
 /// entra na fila dele, que vai no pacote ou no repasse do fechamento, e o resto recusa com 409.
 #[tokio::test]
 async fn a_session_moving_to_another_machine_is_never_raised_here() {
@@ -2032,7 +2032,7 @@ async fn a_session_moving_to_another_machine_is_never_raised_here() {
     fx.finish();
 }
 
-/// Depois de a sessão ir para outra máquina (#788), escrever aqui no nome dela não cria fila nova que ninguém
+/// Depois de a sessão ir para outra máquina, escrever aqui no nome dela não cria fila nova que ninguém
 /// leva: a recusa diz para onde ela foi, enquanto o registro existir.
 #[tokio::test]
 async fn writing_to_a_session_that_moved_says_where_it_went() {

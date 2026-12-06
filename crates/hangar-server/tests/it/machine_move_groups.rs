@@ -1,4 +1,4 @@
-//! Sessão que muda de máquina (#788) dentro de um grupo: o membro troca de máquina na dona, com os
+//! Sessão que muda de máquina dentro de um grupo: o membro troca de máquina na dona, com os
 //! vínculos de pai e filha, e o grupo só desta máquina vira grupo entre máquinas pela entrada de sempre.
 //! Mesmas três máquinas no processo do `groups_federation.rs` (`casa`, `lab`, `vm`).
 #![cfg(unix)]

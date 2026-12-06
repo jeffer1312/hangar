@@ -492,6 +492,18 @@ fn origin_never_fetched_refuses() {
     assert!(err.detail.contains("nunca buscado"), "{}", err.detail);
 }
 
+/// Os retratos (índice e pasta) vão só no pacote: o .git da origem não ganha objeto nenhum.
+#[test]
+fn export_writes_no_object_into_the_origin() {
+    let w = World::new();
+    write(&w.a.join("novo.txt"), "novo\n");
+    let export = w.export(&w.a);
+    for object in [&export.manifest.worktree, &export.manifest.index] {
+        let found = Command::new("git").arg("-C").arg(&w.a).args(["cat-file", "-e", object]).status().unwrap();
+        assert!(!found.success(), "{object} ficou no .git da origem");
+    }
+}
+
 /// A pasta do pacote nasce no export: nenhum chamador precisa lembrar de criá-la.
 #[test]
 fn export_makes_its_own_package_folder() {

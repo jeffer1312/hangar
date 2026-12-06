@@ -1056,7 +1056,7 @@ pub(crate) const ALREADY_OPEN: &str = "restore_already_open";
 /// O agente que demora fica para a reconferência; a continuação do turno cortado é de quem chama (`continue_later`).
 pub(crate) async fn restore_one(host: &super::server::ServerHost, st: &crate::routes::AppState, program: &std::ffi::OsStr, key: &str, entry: &Entry,
                                 orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
-    // A sessão pode estar viva na outra máquina (#788): nunca as duas.
+    // A sessão pode estar viva na outra máquina: nunca as duas.
     if crate::machine_move::guard::blocks(super::open::OpenHost::home(host), &entry.name) {
         return Err(crate::machine_move::guard::BUSY.into());
     }

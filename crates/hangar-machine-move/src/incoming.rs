@@ -293,6 +293,11 @@ async fn open_steps(host: &Arc<dyn Receiver>, home: &Path, id: &str) -> Result<V
         let folder = cwd.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let (h, s) = (home.to_owned(), stem(record.plan.branch.as_deref(), &name));
         cwd = blocking(move || planned_cwd(&h, &folder, &s)).await.map_err(at("git"))?;
+        // omp e Kimi só retomam a conversa inteira na mesma pasta: ocupada entre a renovação e a abertura, recusa.
+        let native = |there: &Path| crate::mode::mode(record.plan.provider, Path::new(&manifest.source.cwd), there) == crate::mode::ConversationMode::Native;
+        if matches!(manifest.conversation, Conversation::Native { .. }) && !native(&cwd) {
+            return Err(at("git")(OpenError::new(409, "machine_move_folder_taken", format!("a pasta {} desta máquina foi ocupada; a conversa não iria inteira", record.plan.cwd))));
+        }
     }
     let (h, i, git_manifest, bundle, dest, repo) = (home.to_owned(), id.to_owned(), manifest.git.clone(),
         unpacked.join(crate::PACKAGE_BUNDLE), cwd.clone(), PathBuf::from(&root));
@@ -377,6 +382,7 @@ fn failed(record: &mut Incoming, failure: Failure, detail: String, uncertain: bo
     } else if advance(record, IncomingPhase::Undone).is_err() {
         return;
     }
+    record.uncertain = uncertain;
     record.record.error = Some(failure);
     record.detail = Some(detail);
 }
@@ -432,9 +438,15 @@ pub async fn recover(host: Arc<dyn Receiver>) {
     let h = home.clone();
     let opening = blocking(move || {
         let _guard = lock();
-        Ok(sweep(&h).into_iter().filter(|r| r.record.phase == IncomingPhase::Opening && !r.uncertain).map(|r| r.record.id).collect::<Vec<_>>())
+        Ok(sweep(&h).into_iter().filter(|r| r.record.phase == IncomingPhase::Opening).collect::<Vec<_>>())
     }).await.unwrap_or_default();
-    for id in opening {
+    for record in opening {
+        let id = record.record.id;
+        // Incerta só se desfaz quando a sessão de fato não existe aqui: aí nada sai debaixo dela.
+        if record.uncertain {
+            let (host2, n, i) = (host.clone(), record.record.session.clone(), id.clone());
+            if blocking(move || host2.name_free(&n, &i)).await.is_err() { continue; }
+        }
         let (not_undone, alive) = undo_all(&host, &home, &id, false, true).await;
         let (h, i) = (home.clone(), id.clone());
         let failure = Failure { stage: "recovery".into(), code: "machine_move_interrupted".into(), not_undone };

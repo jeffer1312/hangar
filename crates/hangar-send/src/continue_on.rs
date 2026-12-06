@@ -4,7 +4,7 @@ use std::io::Write;
 
 use serde_json::{Value, json};
 
-use crate::{Ctx, identity, missing, parse, path_segment, text, unreadable};
+use crate::{Ctx, identity, identity_headers, missing, parse, path_segment, text, unreadable};
 
 const USAGE: &str = "uso: hangar-send --continuar-em <máquina>  (esta sessão; a máquina é o id do peers.json)";
 
@@ -28,7 +28,11 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     }
     let route = format!("/api/sessions/{}/move", path_segment(&me));
     let body = json!({"machine": machine}).to_string();
-    let raw = match cx.api(&cx.local(), "POST", &route, Some(&body), err) {
+    // Quem pede é a sessão, não a tela do dono: a rota confere se ela é compartilhada antes de mudá-la.
+    let mut headers = identity_headers(cx);
+    headers.push(("user-agent", "hangar-send".to_owned()));
+    let endpoint = cx.local();
+    let raw = match crate::http::report(&endpoint, cx.fetch_with(&endpoint, "POST", &route, Some(&body), &headers), err) {
         Ok(raw) => raw,
         Err(code) => return code,
     };

@@ -49,13 +49,12 @@ fn managed(home: &Path, git_cwd: &str) -> Option<String> {
         .then(|| hangar_workspace::worktrees::main_repo_of(git_cwd))
 }
 
-/// Tudo que recusa antes de qualquer efeito. `agent`: quem pede é uma sessão; a compartilhada recusa.
-pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, name: &str, machine: &str, agent: bool) -> Result<Checked, OpenError> {
+/// Tudo que recusa antes de qualquer efeito.
+pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, name: &str, machine: &str) -> Result<Checked, OpenError> {
     if machine == st.current_server_id() { return Err(OpenError::new(422, "machine_move_same_machine", "a sessão já está nesta máquina")); }
     if st.peers.base_url(machine).is_none() { return Err(OpenError::new(404, "machine_move_unknown_machine", format!("a máquina {machine} não é conhecida"))); }
     let home = st.accounts.env.home.clone();
     if super::guard::active(&home, name) { return Err(super::guard::refusal(name)); }
-    if agent { crate::mcp::shared_guard::ensure_movable(st, name).await?; }
     let rows = st.list.discover(None).await.map_err(|_| OpenError::new(503, "machine_move_list_unavailable", "a lista de sessões não respondeu"))?;
     let row = rows.iter().find(|r| r.name == name).cloned().ok_or_else(|| OpenError::new(404, "erro_sessao_inexistente", "sessão não encontrada"))?;
     if row.owner.is_some() { return Err(OpenError::new(409, "machine_move_guest", "sessão de convidado não muda de máquina")); }
@@ -161,9 +160,11 @@ async fn numbers_once(home: &Path, git_cwd: &str, sized: bool) -> Result<Arc<Num
     Ok(numbers)
 }
 
+/// `agent`: quem pede é uma sessão; a compartilhada recusa.
 async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Value {
+    if agent && let Err(error) = crate::mcp::shared_guard::ensure_movable(st, name).await { return refusal(machine, &error); }
     let runtime = match super::outgoing::runtime_of(st) { Ok(runtime) => runtime, Err(error) => return refusal(machine, &error) };
-    let checked = match check(st, &runtime, name, machine, agent).await { Ok(checked) => checked, Err(error) => return refusal(machine, &error) };
+    let checked = match check(st, &runtime, name, machine).await { Ok(checked) => checked, Err(error) => return refusal(machine, &error) };
     let home = st.accounts.env.home.clone();
     let numbers = match numbers_once(&home, &checked.origin.git_cwd, !checked.origin.managed_worktree).await {
         Ok(numbers) => numbers,
@@ -218,7 +219,7 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let Some(machine) = crate::auth::query_param(request.uri().query(), "machine").filter(|m| !m.is_empty()) else {
         return json_response(StatusCode::UNPROCESSABLE_ENTITY, crate::session_write::detail_body("erro_corpo_invalido", "falta a máquina", json!({})));
     };
-    let agent = crate::mcp::identity::presented(request.headers());
+    let agent = super::from_agent(request.headers());
     json_response(StatusCode::OK, preview(&st, &name, &machine, agent).await)
 }
 

@@ -753,14 +753,14 @@ impl RuntimeRegistry {
         self.rewake.lock().unwrap_or_else(|e|e.into_inner()).insert(name.to_owned());
         Some(key)
     }
-    /// A sessão pode estar viva na outra máquina (#788): nada a revive aqui. `Some` traz a chave da fila dela
+    /// A sessão pode estar viva na outra máquina: nada a revive aqui. `Some` traz a chave da fila dela
     /// quando o registro a diz.
     pub(crate) fn moving_away(&self,name:&str) -> Option<Option<String>> {
         let moving = crate::machine_move::guard::blocking(&self.policy.codex_environment().home,name);
         if moving.is_some() { tracing::warn!(session=%name,code=crate::machine_move::guard::BUSY,"a sessão está mudando de máquina; não revive aqui"); }
         moving
     }
-    /// Para onde a sessão foi, se ela saiu daqui para outra máquina (#788).
+    /// Para onde a sessão foi, se ela saiu daqui para outra máquina.
     pub(crate) fn moved_to(&self,name:&str) -> Option<String> { crate::machine_move::guard::moved(&self.policy.codex_environment().home,name) }
     /// Acorda a sessão adormecida numa tarefa própria e volta na hora: quem escreveu pode desistir sem
     /// interromper. Um acordar por sessão; o segundo pedido no meio dele não faz nada.

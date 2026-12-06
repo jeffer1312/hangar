@@ -11,7 +11,7 @@ fn as_session(home: &Home, args: &[&str]) -> Outcome {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("eu.json"), "{\n  \"name\": \"eu\",\n  \"key\": \"k1\"\n}\n").unwrap();
     let dir = dir.to_string_lossy().into_owned();
-    home.run(args, &[("HANGAR_HEADLESS_DIR", dir.as_str()), ("CP_SESSION_KEY", "k1")], &plain_host())
+    home.run(args, &[("HANGAR_HEADLESS_DIR", dir.as_str()), ("CP_SESSION_KEY", "k1"), ("TMUX_PANE", "%3"), ("CP_SESSION_NAME", "eu")], &plain_host())
 }
 
 #[test]
@@ -24,6 +24,10 @@ fn this_session_asks_the_move_route_and_hears_it_runs_after_the_turn() {
     assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("POST", "/api/sessions/eu/move"));
     assert_eq!(requests[0].header("authorization"), Some("Bearer tok"));
     assert_eq!(serde_json::from_slice::<Value>(&requests[0].body).unwrap(), json!({"machine": "lab"}));
+    // A rota confere se a sessão é compartilhada para quem pede pelo agente: a identidade dela vai junto.
+    assert_eq!((requests[0].header("x-hangar-key"), requests[0].header("x-hangar-pane"), requests[0].header("x-hangar-session")),
+        (Some("k1"), Some("%3"), Some("eu")));
+    assert!(requests[0].header("user-agent").is_some_and(|agent| agent.starts_with("hangar-send")), "{:?}", requests[0].header("user-agent"));
 }
 
 #[test]

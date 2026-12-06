@@ -162,6 +162,13 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
         // A repetida renova a reserva: o prazo conta do último contato de A, que pode esperar o turno por horas.
         if matches!(existing.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
             existing.record.phase_at = now();
+            // A pasta planejada ocupada desde a oferta: a primeira livre ao lado, que A confere antes de parar.
+            let cwd = PathBuf::from(&existing.plan.cwd);
+            if cwd.exists() {
+                let folder = cwd.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let planned = planned_cwd(&home, &folder, &stem(existing.plan.branch.as_deref(), &existing.record.session))?;
+                existing.plan.cwd = planned.to_string_lossy().into_owned();
+            }
             store.save(&body.id, &existing).map_err(record_error)?;
         }
         return Ok((StatusCode::OK, view(&existing)));
@@ -299,15 +306,29 @@ pub async fn commit(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 /// `POST …/{id}/abort`: desfaz antes de abrir; depois de `opened` só se anda para frente.
 pub async fn abort(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath(id): UrlPath<String>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    // `force`: A voltou sem a confirmação daqui; a abertura incerta solta o nome e deixa tudo como estava.
+    let raw = to_bytes(request.into_body(), 4096).await.unwrap_or_default();
+    let force = serde_json::from_slice::<Value>(&raw).ok().and_then(|body| body["force"].as_bool()).unwrap_or(false);
     let home = home_of(&st);
     reply(blocking(move || {
+        let mut kept = false;
         let body = change(&home, &id, |record| match record.record.phase {
             IncomingPhase::Undone => Ok(view(record)),
             IncomingPhase::Offered | IncomingPhase::Received => { advance(record, IncomingPhase::Undone)?; Ok(view(record)) }
+            IncomingPhase::Opening if force && record.uncertain => {
+                advance(record, IncomingPhase::Undone)?;
+                let left = "a pasta, a conversa e a sessão que pode ter nascido aqui ficaram como estavam".to_owned();
+                record.record.error = Some(hangar_machine_move::record::Failure { stage: "opening".into(), code: "machine_move_back_forced".into(), not_undone: vec![left] });
+                record.detail = Some("a outra máquina voltou com a sessão sem a confirmação daqui; confira se ficou uma cópia aqui".into());
+                record.uncertain = false;
+                kept = true;
+                Ok(view(record))
+            }
             IncomingPhase::Opening => Err(OpenError::new(409, "machine_move_opening", "a sessão está abrindo aqui; consulte o estado")),
             IncomingPhase::Opened | IncomingPhase::Committed => Err(OpenError::new(409, "machine_move_already_opened", "a sessão já abriu aqui")),
         })?.ok_or_else(|| unknown(&id))?;
-        if body["phase"] == "undone" { let _ = std::fs::remove_dir_all(package_dir(&home, &id)); }
+        // A cópia velha da conversa mora no pacote: com a abertura incerta, ela fica.
+        if body["phase"] == "undone" && !kept { let _ = std::fs::remove_dir_all(package_dir(&home, &id)); }
         Ok((StatusCode::OK, body))
     }).await)
 }

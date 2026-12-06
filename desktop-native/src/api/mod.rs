@@ -1178,6 +1178,23 @@ impl Api {
         r.json().await.map_err(|_| Failure::transport(true))
     }
 
+    /// "Voltar aqui" da mudança de máquina: a recusa 409 volta com o corpo, que diz em `params.force` se dá para voltar
+    /// sem a confirmação da outra máquina.
+    pub async fn machine_move_back(&self, id: &str, force: bool, seconds: u64) -> Result<Value, (Failure, Option<Value>)> {
+        let r = self.client.post(self.server_url(&["machine-moves", id, "back"], &[])).json(&serde_json::json!({"force": force}))
+            .timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| (Failure::lost("POST", &e, true), None))?;
+        if r.status() == StatusCode::CONFLICT {
+            let body = r.json::<Value>().await.ok();
+            let code = envelope_code(body.as_ref());
+            let failure = Failure { status: Some(409), detail: failure_detail(body.clone(), 409).chars().take(500).collect(), retry_after: None,
+                uncertain: false, code };
+            return Err((failure, body));
+        }
+        let r = self.checked_as(r, true, "POST").await.map_err(|failure| (failure, None))?;
+        if r.status() == StatusCode::NO_CONTENT { return Ok(Value::Null); }
+        r.json().await.map_err(|_| (Failure::transport(true), None))
+    }
+
     /// DELETE de conta: o 409 de conta em uso com a lista do que a prende volta como `Removed::Held`.
     pub async fn remove_account(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Removed, Failure> {
         let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await

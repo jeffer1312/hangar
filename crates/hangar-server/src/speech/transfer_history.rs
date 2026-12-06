@@ -1378,6 +1378,8 @@ impl LiveContext {
         if let Some(filter) = self.resolve_transfer(path)? { return Ok(Some(filter)); }
         // A sessão que chegou de outra máquina só tem o envelope do primeiro turno a tirar, em qualquer provedor.
         let Some(record) = latest_machine_move(&self.home, &self.name)? else { return Ok(None) };
+        // Outra vida com o mesmo nome (a que voltou ou uma nova) não é a sessão que chegou.
+        if self.lifecycle_id.is_some() && !inline_life_matches(&record["destination_meta"], self.lifecycle_id.as_deref()) { return Ok(None); }
         let id = required(&record, "id")?;
         Ok(Some(LiveFilter {
             provider: record["destination_meta"]["provider"].as_str().unwrap_or_default().into(),

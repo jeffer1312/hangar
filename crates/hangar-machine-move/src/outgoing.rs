@@ -130,12 +130,13 @@ pub trait Source: Send + Sync {
     fn show(&self, rec: &Outgoing);
 }
 
-/// `retry`: primeira espera do reteste de B mudo além do prazo, que dobra até `retry_cap` e para depois de `retry_for`.
-pub struct Timing { pub poll: Duration, pub open_deadline: Duration, pub retry: Duration, pub retry_cap: Duration, pub retry_for: Duration }
+/// `retry`: primeira espera do reteste de B mudo além do prazo, que dobra até `retry_cap`; `retry_for` o encerra
+/// (`None`: só quando B responde).
+pub struct Timing { pub poll: Duration, pub open_deadline: Duration, pub retry: Duration, pub retry_cap: Duration, pub retry_for: Option<Duration> }
 
 /// Clone até 660 s e abertura até 150 s, como na criação noutra máquina.
 pub const TIMING: Timing = Timing { poll: Duration::from_secs(2), open_deadline: Duration::from_secs(660 + 150),
-    retry: Duration::from_secs(30), retry_cap: Duration::from_secs(600), retry_for: Duration::from_secs(24 * 3600) };
+    retry: Duration::from_secs(30), retry_cap: Duration::from_secs(30 * 60), retry_for: None };
 
 pub fn store(home: &Path) -> Store { Store::outgoing(&crate::records_dir(home)) }
 
@@ -237,7 +238,15 @@ async fn renew(dst: &dyn Target, rec: &mut Outgoing) -> Result<(), Remote> {
     if !matches!(view["phase"].as_str(), None | Some("offered" | "received")) {
         return Err(Remote::Refused { status: 409, code: Some("machine_move_offer_lost".into()), detail: "a outra máquina já não guarda a oferta".into() });
     }
-    if let Some(cwd) = view["cwd"].as_str() { rec.cwd_there = cwd.to_owned(); }
+    if let Some(cwd) = view["cwd"].as_str() {
+        // omp e Kimi só levam a conversa inteira para a mesma pasta: a de lá que mudou recusa antes de parar.
+        let native = |there: &str| crate::mode::mode(rec.origin.provider, Path::new(&rec.origin.cwd), Path::new(there)) == crate::mode::ConversationMode::Native;
+        if native(&rec.cwd_there) && !native(cwd) {
+            return Err(Remote::Refused { status: 409, code: Some("machine_move_folder_taken".into()),
+                detail: format!("a pasta {} da outra máquina foi ocupada; a conversa não iria inteira", rec.cwd_there) });
+        }
+        rec.cwd_there = cwd.to_owned();
+    }
     Ok(())
 }
 
@@ -389,7 +398,7 @@ pub async fn drive(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, ti
     drive_once(home, id, src, dst, timing).await;
     let unsure = || load(home, id).ok().flatten().is_some_and(|rec| rec.uncertain && rec.record.phase == OutgoingPhase::Opening);
     let (started, mut wait) = (tokio::time::Instant::now(), timing.retry);
-    while started.elapsed() < timing.retry_for && unsure() {
+    while timing.retry_for.is_none_or(|limit| started.elapsed() < limit) && unsure() {
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(timing.retry_cap);
         drive_once(home, id, src, dst, timing).await;
@@ -549,7 +558,8 @@ async fn recover_one(home: &Path, src: &dyn Source, dst: &dyn Target, item: Late
                 rec.uncertain = mute;
                 persist(home, &rec);
                 src.show(&rec);
-                if !mute { return Some(id); }
+                // Abrindo lá ou muda, segue sendo perguntada em segundo plano: nada mais pergunta por ela.
+                return Some(id);
             }
         }
         OutgoingPhase::ClosingSource => closing(home, &mut rec, src, dst).await,
@@ -582,7 +592,12 @@ pub async fn back(home: &Path, id: &str, force: bool, src: &dyn Source, dst: &dy
         // Abertura incerta lá: só com a escolha explícita, como B mudo.
         Err(Remote::Refused { code: Some(code), .. }) if force && code == "machine_move_opening" => {
             failure.code = "machine_move_back_forced".into();
-            failure.not_undone.push("a outra máquina ainda não sabe se abriu a sessão: pode ter ficado uma cópia lá".into());
+            // B solta o nome sem apagar a pasta nem a conversa; sem resposta, a reserva lá segue.
+            let note = match dst.call(&rec.record.target, "POST", incoming(id, "abort"), Some(json!({"force": true}))).await {
+                Ok(_) => "a outra máquina soltou o nome e deixou a pasta e a conversa como estavam: pode ter ficado uma cópia lá",
+                Err(_) => "a outra máquina ainda não sabe se abriu a sessão: pode ter ficado uma cópia lá",
+            };
+            failure.not_undone.push(note.into());
         }
         Err(error @ Remote::Refused { .. }) => {
             let code = remote_code(&error);

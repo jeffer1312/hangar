@@ -1003,6 +1003,26 @@ fn machine_move_record_only_strips_the_envelope_and_never_adds_a_handoff_divider
     assert!(published_history(home, "sess-kimi", &info, 20).unwrap().is_none());
 }
 
+/// A mudança de máquina de uma vida antiga com o mesmo nome não vale para a sessão de agora.
+#[test]
+fn a_machine_move_of_another_life_with_the_name_is_not_this_session() {
+    use hangar_conversation_transfer::{MACHINE_MOVE_LIFE, Store, TransferPhase, TransferRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let path = home.join("session.jsonl");
+    std::fs::write(&path, b"{}\n").unwrap();
+    let id = "66666666-6666-4666-8666-666666666666";
+    Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {
+        id: id.into(), name: "chegou".into(), source_life: format!("{MACHINE_MOVE_LIFE}{id}"), phase: TransferPhase::Complete, source: None,
+        origin_meta: json!({"provider": "pi"}), destination_meta: Some(json!({"provider": "pi", "key": "key-velha"})),
+        boundary: None, error_code: None, inline_pending: None,
+    }).unwrap();
+    let other = LiveContext::new(home.to_owned(), "chegou".into()).with_lifecycle(Some("k:key-nova".into()));
+    assert!(other.filter(&path).unwrap().is_none(), "outra vida com o nome");
+    let same = LiveContext::new(home.to_owned(), "chegou".into()).with_lifecycle(Some("k:key-velha".into()));
+    assert!(same.filter(&path).unwrap().is_some());
+}
+
 #[test]
 fn live_context_keeps_the_absence_only_until_a_transfer_is_written() {
     use hangar_conversation_transfer::{MACHINE_MOVE_LIFE, Store, TransferPhase, TransferRecord};

@@ -205,7 +205,7 @@ impl ServerSource {
                 Err(_) => left.push("a conversa ficou no Arquivo daqui".into()),
             }
         }
-        // Só a worktree do Hangar: a pasta principal nunca. Arquivos ignorados saem junto (decisão 4A).
+        // Só a worktree do Hangar: a pasta principal nunca. Os arquivos ignorados saem junto: a prévia já avisou dos que não voltam.
         if rec.origin.managed_worktree && let Some(repo) = rec.origin.repo.clone() {
             match crate::worktree_routes::fresh_context(st).await {
                 Err(error) => left.push(format!("a worktree ficou: {error:?}")),
@@ -363,7 +363,7 @@ struct MoveBody { machine: String }
 /// `POST /api/sessions/{name}/move`: confere, reserva em B e responde 202; a mudança corre em tarefa própria.
 pub async fn start_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath(name): UrlPath<String>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
-    let agent = crate::mcp::identity::presented(request.headers());
+    let agent = super::from_agent(request.headers());
     let parsed = axum::body::to_bytes(request.into_body(), 16 * 1024).await.ok().and_then(|raw| serde_json::from_slice::<MoveBody>(&raw).ok());
     let Some(body) = parsed else {
         return json_response(StatusCode::UNPROCESSABLE_ENTITY, detail_body("erro_corpo_invalido", "pedido de mudança inválido", json!({})));
@@ -375,8 +375,9 @@ pub async fn start_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
 
 /// `agent`: quem pede é uma sessão (tool ou `hangar-send`), não a tela do dono.
 async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Result<(StatusCode, Value), OpenError> {
+    if agent { crate::mcp::shared_guard::ensure_movable(st, name).await?; }
     let runtime = runtime_of(st)?;
-    let checked = super::preview::check(st, &runtime, name, machine, agent).await?;
+    let checked = super::preview::check(st, &runtime, name, machine).await?;
     let home = st.accounts.env.home.clone();
     let id = hangar_core::ids::random_hex(16);
     let mut rec = Outgoing::new(&id, name, machine, checked.origin.clone(), "", now());

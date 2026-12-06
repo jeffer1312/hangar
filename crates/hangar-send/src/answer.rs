@@ -6,7 +6,7 @@ use std::io::Write;
 use serde_json::{Value, json};
 
 use crate::http::Failure;
-use crate::{Ctx, identity, parse, path_segment};
+use crate::{Ctx, identity, identity_headers, parse, path_segment};
 
 const USAGE: &str = "uso: hangar-send --responder <filha> <interaction_id> <n.º da opção | \"texto:resposta livre\">... (uma resposta por item da pergunta)";
 const MAY_HAVE_LEFT: &str = "a resposta pode ter saído: não repita; confira a filha (child_status ou --list)";
@@ -51,13 +51,6 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         }
         Ok((status, raw)) => outcome(child, status, &raw, out, err),
     }
-}
-
-/// Os cabeçalhos que o MCP lê para saber quem chama (`mcp::identity::resolve`).
-fn identity_headers(cx: &Ctx) -> Vec<(&'static str, String)> {
-    let key = cx.var("CP_SESSION_KEY").or_else(|| cx.var("HANGAR_CANO_KEY"));
-    [("x-hangar-key", key), ("x-hangar-pane", cx.var("TMUX_PANE")), ("x-hangar-session", cx.var("CP_SESSION_NAME"))]
-        .into_iter().filter_map(|(name, value)| Some((name, value?.to_owned()))).collect()
 }
 
 fn usage(err: &mut dyn Write) -> u8 {

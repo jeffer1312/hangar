@@ -17,7 +17,7 @@ fn home() -> tempfile::TempDir { tempfile::Builder::new().prefix("t7-").tempdir(
 
 fn timing() -> Timing {
     Timing { poll: Duration::from_millis(5), open_deadline: Duration::from_millis(300), retry: Duration::from_millis(5),
-        retry_cap: Duration::from_millis(10), retry_for: Duration::from_millis(30) }
+        retry_cap: Duration::from_millis(10), retry_for: Some(Duration::from_millis(30)) }
 }
 
 fn record(id: &str, phase: OutgoingPhase) -> Outgoing {
@@ -52,7 +52,8 @@ fn mute() -> Remote { Remote::Unreachable("casa inacessível".into()) }
 
 impl Target for FakeB {
     fn call<'a>(&'a self, _machine: &'a str, method: &'a str, path: String, _body: Option<Value>) -> BoxFuture<'a, Result<Value, Remote>> {
-        let text = _body.as_ref().and_then(|b| b["text"].as_str()).map(|t| format!(" {t}")).unwrap_or_default();
+        let mut text = _body.as_ref().and_then(|b| b["text"].as_str()).map(|t| format!(" {t}")).unwrap_or_default();
+        if _body.as_ref().is_some_and(|b| b["force"] == true) { text.push_str(" force"); }
         self.calls.lock().unwrap().push(format!("{method} {path}{text}"));
         Box::pin(async move {
             if path.ends_with("/abort") {
@@ -352,7 +353,7 @@ async fn a_mute_b_is_asked_again_until_it_answers() {
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
     b.mute_gets.store(20, SeqCst);
     let slow = Timing { poll: Duration::from_millis(1), open_deadline: Duration::from_millis(3), retry: Duration::from_millis(2),
-        retry_cap: Duration::from_millis(8), retry_for: Duration::from_secs(5) };
+        retry_cap: Duration::from_millis(8), retry_for: Some(Duration::from_secs(5)) };
     save(home.path(), &record("m1", OutgoingPhase::Opening)).unwrap();
     drive(home.path(), "m1", &a, &b, &slow).await;
     assert_eq!(load(home.path(), "m1").unwrap().unwrap().record.phase, OutgoingPhase::Complete);
@@ -459,4 +460,43 @@ async fn the_startup_reopens_here_before_talking_to_b() {
     assert!(b.calls().is_empty(), "o abort a B fica para depois");
     recover_there(home.path(), &a, &b, later).await;
     assert!(b.called("/abort"));
+}
+
+/// B fora do ar na subida, com a mudança abrindo lá: ela volta à consulta em segundo plano, não fica esquecida.
+#[tokio::test]
+async fn a_mute_b_after_a_restart_is_asked_again() {
+    let home = home();
+    let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    b.opens = Opens::Mute;
+    save(home.path(), &record("m1", OutgoingPhase::Opening)).unwrap();
+    assert_eq!(recover(home.path(), &a, &b).await, vec!["m1".to_owned()]);
+    assert!(load(home.path(), "m1").unwrap().unwrap().uncertain);
+}
+
+/// "Voltar aqui" forçado com a abertura incerta lá: B é avisado e solta o nome, sem apagar o que ficou.
+#[tokio::test]
+async fn a_forced_back_over_an_uncertain_open_asks_b_to_let_go() {
+    let home = home();
+    let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    (b.opens, b.aborts) = (Opens::Uncertain, Aborts::Opening);
+    let mut rec = record("m1", OutgoingPhase::Opening);
+    rec.uncertain = true;
+    save(home.path(), &rec).unwrap();
+    assert!(back(home.path(), "m1", true, &a, &b).await.is_ok());
+    assert!(b.called("/abort force"), "{:?}", b.calls());
+    assert_eq!(a.count("reopen"), 1);
+}
+
+/// omp e Kimi só levam a conversa inteira para a mesma pasta: a pasta de lá que mudou recusa antes de parar.
+#[tokio::test]
+async fn an_omp_whose_folder_there_changed_fails_before_parking() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    let mut rec = record("m1", OutgoingPhase::WaitingIdle);
+    (rec.origin.provider, rec.origin.cwd, rec.cwd_there) = (Provider::Omp, "/b/repo".into(), "/b/repo".into());
+    save(home.path(), &rec).unwrap();
+    drive(home.path(), "m1", &a, &b, &timing()).await;
+    let done = load(home.path(), "m1").unwrap().unwrap();
+    assert_eq!((done.record.phase, done.record.error.map(|e| e.code)), (OutgoingPhase::Failed, Some("machine_move_folder_taken".to_owned())));
+    assert_eq!(a.count("park"), 0);
 }

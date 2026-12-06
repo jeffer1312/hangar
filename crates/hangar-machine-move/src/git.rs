@@ -227,10 +227,10 @@ fn without_userinfo(url: &str) -> String {
     }
 }
 
-fn snapshot_commit(cwd: &Path, index: &Path, parent: &str, message: &str) -> Result<String> {
-    let tree = ok(git(cwd).env("GIT_INDEX_FILE", index).arg("write-tree"))?;
+fn snapshot_commit(git: &dyn Fn() -> Command, index: &Path, parent: &str, message: &str) -> Result<String> {
+    let tree = ok(git().env("GIT_INDEX_FILE", index).arg("write-tree"))?;
     // Identidade fixa: a origem pode não ter user.email, e o retrato não é commit de ninguém.
-    ok(git(cwd)
+    ok(git()
         .env("GIT_AUTHOR_NAME", "Hangar").env("GIT_AUTHOR_EMAIL", "hangar@localhost")
         .env("GIT_COMMITTER_NAME", "Hangar").env("GIT_COMMITTER_EMAIL", "hangar@localhost")
         .args(["commit-tree", "--no-gpg-sign", &tree, "-p", parent, "-m", message]))
@@ -265,17 +265,22 @@ pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64
     fs::create_dir_all(out_dir).map_err(|e| fail(FAILED, format!("criar a pasta do pacote: {e}")))?;
     // Sobra de uma tentativa anterior com o mesmo id (processo que caiu no meio).
     git_ok(git_cwd, &["update-ref", "-d", &out_ref(id)])?;
+    let [index, real] = <[PathBuf; 2]>::try_from(git_paths(git_cwd, &["index", "objects"])?)
+        .map_err(|_| fail(FAILED, "git rev-parse --git-path respondeu fora do esperado"))?;
     let job = ExportJob {
         cwd: git_cwd,
         id,
         max_bytes,
         temp_index: out_dir.join(format!("{id}.index")),
         bundle: out_dir.join(format!("{id}.bundle")),
+        objects: out_dir.join(format!("{id}.objects")),
+        real,
     };
-    let index = git_paths(git_cwd, &["index"])?.remove(0);
+    fs::create_dir_all(&job.objects).map_err(|e| fail(FAILED, format!("criar a pasta dos objetos: {e}")))?;
     fs::copy(&index, &job.temp_index).map_err(|e| fail(FAILED, format!("copiar o índice: {e}")))?;
     let result = job.run();
     let _ = fs::remove_file(&job.temp_index);
+    let _ = fs::remove_dir_all(&job.objects);
     if result.is_err() {
         let _ = fs::remove_file(&job.bundle);
     }
@@ -288,6 +293,9 @@ struct ExportJob<'a> {
     max_bytes: u64,
     temp_index: PathBuf,
     bundle: PathBuf,
+    /// Os objetos dos retratos: numa pasta à parte que lê os da origem, porque só o pacote os leva.
+    objects: PathBuf,
+    real: PathBuf,
 }
 
 /// A branch aberta; `None` = HEAD solto.
@@ -304,29 +312,37 @@ pub fn branch_of(cwd: &Path) -> Result<Option<String>> {
 }
 
 impl ExportJob<'_> {
+    /// O git da origem com os objetos novos na pasta à parte.
+    fn git(&self) -> Command {
+        let mut c = git(self.cwd);
+        c.env("GIT_OBJECT_DIRECTORY", &self.objects).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &self.real);
+        c
+    }
+
     fn run(&self) -> Result<Export> {
         let (cwd, id, temp_index, bundle) = (self.cwd, self.id, self.temp_index.as_path(), &self.bundle);
+        let git = || self.git();
         let origin = origin_url(cwd)?;
         let tip = git_ok(cwd, &["rev-parse", "HEAD^{commit}"])?;
         let branch = branch_of(cwd)?;
-        let index = snapshot_commit(cwd, temp_index, &tip, &format!("hangar machine move {id} index"))?;
-        ok(git(cwd).env("GIT_INDEX_FILE", temp_index).args(["add", "--all", "--", ":/"]))?;
+        let index = snapshot_commit(&git, temp_index, &tip, &format!("hangar machine move {id} index"))?;
+        ok(git().env("GIT_INDEX_FILE", temp_index).args(["add", "--all", "--", ":/"]))?;
         // Pasta com repositório próprio dentro entra como submódulo no retrato.
-        if has_gitlink(&ok(git(cwd).env("GIT_INDEX_FILE", temp_index).args(["ls-files", "-s", "-z"]))?) {
+        if has_gitlink(&ok(git().env("GIT_INDEX_FILE", temp_index).args(["ls-files", "-s", "-z"]))?) {
             return Err(fail(SUBMODULE, "há um repositório git dentro da pasta"));
         }
-        let worktree = snapshot_commit(cwd, temp_index, &index, &format!("hangar machine move {id} worktree"))?;
+        let worktree = snapshot_commit(&git, temp_index, &index, &format!("hangar machine move {id} worktree"))?;
         let reference = out_ref(id);
-        git_ok(cwd, &["update-ref", &reference, &worktree, ""])?;
-        let created = ok(git(cwd).args(["bundle", "create", "-q"]).arg(bundle)
+        ok(git().args(["update-ref", &reference, &worktree, ""]))?;
+        let created = ok(git().args(["bundle", "create", "-q"]).arg(bundle)
             .args([reference.as_str(), "--not", "--remotes=origin"]));
-        let dropped = git_ok(cwd, &["update-ref", "-d", &reference, &worktree]);
+        let dropped = ok(git().args(["update-ref", "-d", &reference, &worktree]));
         created?;
         dropped?;
         let bytes = fs::metadata(bundle).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?.len();
         if bytes > self.max_bytes {
             let mut e = fail(TOO_BIG, format!("pacote de {bytes} bytes passa do teto de {}", self.max_bytes));
-            e.largest = largest_new(cwd, &worktree)?;
+            e.largest = largest_new(&git, &worktree)?;
             return Err(e);
         }
         let bundle_sha256 = crate::archive::sha256_file(bundle).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?;
@@ -338,10 +354,10 @@ impl ExportJob<'_> {
 }
 
 /// Os maiores arquivos de W cujo conteúdo vai no pacote (ainda não publicado no origin).
-fn largest_new(cwd: &Path, worktree: &str) -> Result<Vec<LargeFile>> {
-    let objects = git_ok(cwd, &["rev-list", "--objects", worktree, "--not", "--remotes=origin"])?;
+fn largest_new(git: &dyn Fn() -> Command, worktree: &str) -> Result<Vec<LargeFile>> {
+    let objects = ok(git().args(["rev-list", "--objects", worktree, "--not", "--remotes=origin"]))?;
     let new: std::collections::HashSet<&str> = objects.lines().filter_map(|l| l.split(' ').next()).collect();
-    let tree = git_ok(cwd, &["ls-tree", "-r", "-l", "-z", worktree])?;
+    let tree = ok(git().args(["ls-tree", "-r", "-l", "-z", worktree]))?;
     let mut files: Vec<LargeFile> = tree.split('\0').filter_map(|entry| {
         let (meta, path) = entry.split_once('\t')?;
         let mut parts = meta.split_whitespace();

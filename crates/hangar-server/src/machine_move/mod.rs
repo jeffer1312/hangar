@@ -1,4 +1,4 @@
-//! Continuar a sessão em outra máquina (#788): o lado que manda (`outgoing`), o que recebe (`incoming`),
+//! Continuar a sessão em outra máquina: o lado que manda (`outgoing`), o que recebe (`incoming`),
 //! a prévia e a trava que impede reviver a sessão enquanto ela pode estar na outra.
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
@@ -19,6 +19,13 @@ pub(crate) fn reply(result: Result<(StatusCode, Value), OpenError>) -> Response 
         Ok((status, body)) => crate::session_write::json_response(status, body),
         Err(error) => crate::session_open::server::reply(&error),
     }
+}
+
+/// O pedido vem de uma sessão (tool do MCP, `hangar-send` ou cabeçalho de identidade), não da tela do dono: a
+/// compartilhada não muda de máquina por ele.
+pub(crate) fn from_agent(headers: &axum::http::HeaderMap) -> bool {
+    let agent = headers.get(axum::http::header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    crate::mcp::identity::presented(headers) || agent.starts_with("hangar-send") || agent.starts_with("hangar-mcp")
 }
 
 /// As rotas de A e de B que o Rust atende sem repassar (`owned_routes`).

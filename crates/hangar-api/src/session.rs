@@ -57,7 +57,7 @@ pub struct Handoff {
     pub account: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    /// Mudança de máquina (#788): o id da máquina de destino. Presente = não é troca de agente.
+    /// Mudança de máquina: o id da máquina de destino. Presente = não é troca de agente.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

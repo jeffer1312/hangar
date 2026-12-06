@@ -186,6 +186,13 @@ impl Ctx<'_> {
     }
 }
 
+/// Os cabeçalhos que o MCP e as rotas leem para saber que sessão chama (`mcp::identity::resolve`).
+pub(crate) fn identity_headers(cx: &Ctx) -> Vec<(&'static str, String)> {
+    let key = cx.var("CP_SESSION_KEY").or_else(|| cx.var("HANGAR_CANO_KEY"));
+    [("x-hangar-key", key), ("x-hangar-pane", cx.var("TMUX_PANE")), ("x-hangar-session", cx.var("CP_SESSION_NAME"))]
+        .into_iter().filter_map(|(name, value)| Some((name, value?.to_owned()))).collect()
+}
+
 /// O corpo como o `json.loads` do Python o leria.
 pub(crate) fn parse(body: &[u8]) -> Option<Value> {
     hangar_core::pycompat::pyjson::loads_lossless(&String::from_utf8_lossy(body))
