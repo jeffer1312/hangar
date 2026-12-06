@@ -137,7 +137,8 @@ function PairAccessSheet({ open, serverId, name, pair, onClose }: {
 export function PairAccessRequestBanner({ serverId, name }: { serverId: string; name: string }) {
   const pairs = useOwnPairs(useRow(serverId, name));
   const { busy, run } = usePairAction<string>();
-  const asking = pairs.filter((p) => p.requested);
+  // O servidor decide por máquina (alias): um cartão por alias, mesmo com duas sessões dela pareadas.
+  const asking = pairs.filter((p, i) => p.requested && pairs.findIndex((q) => q.requested && q.alias === p.alias) === i);
   if (asking.length === 0) return null;
 
   const act = (p: PairExternal, allow: boolean) => run(p.alias, async () => {

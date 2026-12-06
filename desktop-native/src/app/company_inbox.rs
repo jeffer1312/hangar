@@ -16,7 +16,8 @@ const POLL_EVERY: Duration = Duration::from_secs(20);
 fn new_invites(seen: Option<&HashSet<String>>, incoming: &[OrgSessionInvite], since: f64) -> Vec<OrgSessionInvite> {
     match seen {
         Some(seen) => incoming.iter().filter(|i| !seen.contains(&i.id)).cloned().collect(),
-        None => incoming.iter().filter(|i| i.created_at >= since).cloned().collect(),
+        // Folga para o relógio do Connect e o desta máquina não baterem: um convite que já esperava pode tocar uma vez.
+        None => incoming.iter().filter(|i| i.created_at >= since - 120.).cloned().collect(),
     }
 }
 
