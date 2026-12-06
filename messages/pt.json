@@ -7609,7 +7609,6 @@
   "native_footer_agents_pill": "{n} agentes",
   "native_footer_agents_running_1": "1 subagente em execução",
   "native_footer_agents_running": "{n} subagentes em execução",
-  "native_footer_drawer_minimize": "Minimizar gaveta",
   "native_footer_steps_toggle": "Mostrar ou esconder passos",
   "native_footer_agents_toggle": "Mostrar ou esconder subagentes",
   "native_table_show_chart": "Gráfico",

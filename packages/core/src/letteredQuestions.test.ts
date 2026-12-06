@@ -18,6 +18,12 @@ describe('perguntas com letras', () => {
     expect(text.slice(ends[0], ends[1])).toBe('\n2. Segunda?\n**A) X**\n**B) Y**\nFim.');
   });
 
+  it('as letras na linha da pergunta levam junto a linha que continua a última opção', () => {
+    const text = '1. Qual? A) manter; B) trocar\ncontinuação da opção B\n\nDepois.';
+    const [[end]] = letteredCuts(text);
+    expect(text.slice(0, end)).toBe('1. Qual? A) manter; B) trocar\ncontinuação da opção B\n');
+  });
+
   it('compõe pelo número ou só a letra', () => {
     expect(composeLettered(new Map([[2, 'B'], [1, 'A']]))).toBe('1A 2B');
     expect(composeLettered(new Map([[null, 'B']]))).toBe('B');
