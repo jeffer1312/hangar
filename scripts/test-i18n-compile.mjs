@@ -21,6 +21,8 @@ fs.cpSync(path.join(raiz, "messages"), path.join(tmp, "messages"), { recursive: 
 const args = (out, ...extra) => ["--project", path.join(tmp, "project.inlang"), "--outdir", out,
     "--strategy", "baseLocale", "--output-structure", "locale-modules", ...extra];
 const roda = (out, ...extra) => execFileSync("node", [wrapper, "compile", ...args(out, ...extra)], { cwd: raiz, stdio: "pipe" });
+// Os mesmos argumentos com caminhos relativos a outra pasta, como o core e o app compilam a mesma saída.
+const rodaDe = (cwd, out) => execFileSync("node", [wrapper, "compile", ...args(out).map((a) => (path.isAbsolute(a) ? path.relative(cwd, a) : a))], { cwd, stdio: "pipe" });
 const direto = (out) => execFileSync(path.join(raiz, "node_modules/.bin/paraglide-js"), ["compile", ...args(out)], { cwd: raiz, stdio: "pipe" });
 
 // Conteúdo e caminho de cada arquivo, menos o carimbo do wrapper.
@@ -49,6 +51,10 @@ try {
     const saida = roda(outW).toString();
     if (mtimes(outW) !== antes) falha("segunda chamada sem mudança regravou a saída");
     if (!saida.includes("sem mudança")) falha(`segunda chamada não avisou que pulou: "${saida.trim()}"`);
+
+    const deOutraPasta = rodaDe(path.join(raiz, "scripts"), outW).toString();
+    if (mtimes(outW) !== antes) falha("mesma saída com caminhos relativos a outra pasta regravou");
+    if (!deOutraPasta.includes("sem mudança")) falha(`caminhos relativos a outra pasta não pularam: "${deOutraPasta.trim()}"`);
 
     const en = path.join(tmp, "messages/en.json");
     const msgs = JSON.parse(fs.readFileSync(en, "utf8"));
