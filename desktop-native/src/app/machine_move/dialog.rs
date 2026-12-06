@@ -89,7 +89,7 @@ impl MoveDialog {
         let muted = |text: String| div().text_color(theme::muted()).whitespace_normal().child(text);
         let branch = match &preview.branch {
             Some(branch) => div().font_family(theme::MONO).child(branch.clone()).into_any_element(),
-            None => div().child(tr("machine_move_detached")).into_any_element(),
+            None => div().child(tr_shared("machine_move_detached", &[])).into_any_element(),
         };
         div().flex().flex_col().gap(px(4.))
             .child(div().flex().flex_wrap().items_center().gap(px(4.)).text_color(theme::muted()).child(branch)
@@ -106,12 +106,12 @@ impl MoveDialog {
 
 impl Render for MoveDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = |key: &str| div().font_weight(FontWeight::SEMIBOLD).child(tr(key));
+        let title = |key: &str| div().font_weight(FontWeight::SEMIBOLD).child(tr_shared(key, &[]));
         let body = div().id("machine-move").flex().flex_col().gap(px(8.)).text_size(px(13.));
         let cancel = Button::new("machine-move-cancel").outline().small().label(tr("cancel"))
             .on_click(cx.listener(|_, _, window, cx| window.close_dialog(cx)));
         if self.machines.is_empty() {
-            return body.child(div().id("machine-move-empty").role(Role::Status).text_color(theme::muted()).whitespace_normal().child(tr("machine_move_none")))
+            return body.child(div().id("machine-move-empty").role(Role::Status).text_color(theme::muted()).whitespace_normal().child(tr_shared("machine_move_empty", &[])))
                 .child(div().flex().justify_end().child(cancel));
         }
         let rows = self.machines.iter().enumerate().map(|(index, machine)| {
@@ -134,16 +134,16 @@ impl Render for MoveDialog {
         }).collect::<Vec<_>>();
         let preview = self.picked.and_then(|i| self.machines.get(i)).and_then(|m| match &m.offer { Offer::Ready(p) => Some(p.clone()), _ => None });
         let retry = self.machines.iter().any(|m| matches!(m.offer, Offer::Failed(_))) && self.api.is_some();
-        body.child(title("machine_move_machine"))
-            .child(div().id("machine-move-machines").role(Role::Group).aria_label(tr("machine_move_machine")).flex().flex_col().gap(px(6.)).children(rows))
-            .when_some(preview, |el, preview| el.child(div().pt(px(6.)).child(title("machine_move_what_goes"))).child(Self::preview_lines(&preview)))
+        body.child(title("machine_move_machines"))
+            .child(div().id("machine-move-machines").role(Role::Group).aria_label(tr_shared("machine_move_machines", &[])).flex().flex_col().gap(px(6.)).children(rows))
+            .when_some(preview, |el, preview| el.child(div().pt(px(6.)).child(title("machine_move_goes"))).child(Self::preview_lines(&preview)))
             .children(self.error.clone().map(|error| div().id("machine-move-error").role(Role::Alert).text_color(theme::danger()).whitespace_normal().child(error)))
             .child(div().pt(px(8.)).flex().items_center().justify_end().gap(px(10.))
                 .when(retry, |el| el.child(Button::new("machine-move-retry").ghost().small().label(tr("retry"))
                     .on_click(cx.listener(|this, _, window, cx| this.load(window, cx)))))
                 .child(div().flex_1())
                 .child(cancel)
-                .child(Button::new("machine-move-go").primary().small().label(tr(if self.starting { "machine_move_starting" } else { "machine_move_go" }))
+                .child(Button::new("machine-move-go").primary().small().label(if self.starting { tr("machine_move_starting") } else { tr_shared("machine_move_go", &[]) })
                     .loading(self.starting).disabled(self.starting || self.picked.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))))
     }
@@ -151,6 +151,6 @@ impl Render for MoveDialog {
 
 /// Mesma moldura da "Etiqueta do grupo".
 pub(in crate::app) fn show(view: Entity<MoveDialog>, window: &mut Window, cx: &mut App) {
-    let title = tr("machine_move_title");
+    let title = tr_shared("machine_move_title", &[]);
     window.open_dialog(cx, move |dialog, _, _| popup::dialog(dialog).w(px(520.)).title(title.clone()).child(view.clone()));
 }

@@ -46,13 +46,14 @@ fn until_next_step(t: f32) -> f32 {
     [PICK, DIALOG, READY, PRESS, WAITING, SENDING, OPENING, MOVED, CYCLE].into_iter().filter(|b| *b > t).fold(CYCLE, f32::min) - t
 }
 
-/// A fase na linha, com o texto que a lista mostra (`row_busy` + a fase).
+/// A fase na linha, com o texto que a lista mostra (`machine_move_line` + a fase).
 fn phase_text(phase: &str, machine: &str) -> String {
     let phase = match phase {
         "sent" => tr("machine_move_phase_sent_size").replace("{size}", &format!("1{}8 MB", tr("decimal"))),
-        other => tr(&format!("machine_move_phase_{other}")),
+        "waiting_idle" => tr_shared("machine_move_phase_waiting", &[]),
+        other => tr_shared(&format!("machine_move_phase_{other}"), &[]),
     };
-    tr("machine_move_row_busy").replace("{machine}", machine).replace("{phase}", &phase)
+    tr_shared("machine_move_line", &[("machine", machine), ("phase", &phase)])
 }
 
 /// A linha como a barra a desenha: marca do agente, nome e a segunda linha.
@@ -66,7 +67,7 @@ fn row(id: &str, name: String, working: bool, sub: Option<(String, Hsla)>) -> St
 
 /// O menu da linha com o visual do `menu_style`; o item novo acende quando escolhido.
 fn menu(name: String, picked: bool, cx: &App) -> Div {
-    let items = [tr("sidebar_rename"), tr("sidebar_hide"), format!("{}…", tr("machine_move_menu"))];
+    let items = [tr("sidebar_rename"), tr("sidebar_hide"), tr_shared("machine_move_menu", &[])];
     let last = items.len() - 1;
     let items = items.into_iter().enumerate().map(|(i, label)| {
         div().flex().items_center().h(app::menu_item_height()).text_color(cx.theme().foreground).refine_style(&app::menu_item_look())
@@ -91,12 +92,12 @@ fn machine(i: usize, name: String, color: Hsla, status: String, usable: bool, on
 
 /// A janela "Continuar em outra máquina" na amostra: o destino, a outra que clonaria e a que está fora do ar.
 fn dialog(width: f32, there: &str, ready: bool, pressing: bool) -> Div {
-    let checking = tr("machine_move_checking");
-    let sessions = |n: usize| tr("machine_move_sessions").replace("{n}", &n.to_string());
+    let checking = tr_shared("machine_move_status_checking", &[]);
+    let sessions = |n: usize| tr_shared("machine_move_status_sessions", &[("n", &n.to_string())]);
     let (first, second) = if ready {
-        (format!("{} · {}", tr("machine_move_has_repo"), sessions(3)), format!("{} · {}", tr("machine_move_will_clone"), sessions(1)))
+        (format!("{} · {}", tr_shared("machine_move_status_has_repo", &[]), sessions(3)), format!("{} · {}", tr_shared("machine_move_status_clone", &[]), sessions(1)))
     } else { (checking.clone(), checking) };
-    let title = |key: &str| div().font_weight(FontWeight::SEMIBOLD).child(tr(key));
+    let title = |key: &str| div().font_weight(FontWeight::SEMIBOLD).child(tr_shared(key, &[]));
     let muted = |text: String| div().text_color(theme::muted()).whitespace_normal().child(text);
     let files = tr("machine_move_files").replace("{changed}", "5").replace("{staged}", "2").replace("{untracked}", "2")
         .replace("{size}", &format!("1{}8 MB", tr("decimal")));
@@ -106,18 +107,18 @@ fn dialog(width: f32, there: &str, ready: bool, pressing: bool) -> Div {
             .child(format!("· {}", tr("machine_move_local_commits").replace("{n}", "3"))))
         .child(muted(files))
         .child(muted(tr("machine_move_conv_native")))
-        .child(div().text_color(theme::danger()).whitespace_normal().child(tr("machine_move_deleted").replace("{files}", ".env, dados-locais.sqlite")));
+        .child(div().text_color(theme::danger()).whitespace_normal().child(tr_shared("machine_move_deleted", &[("files", ".env, dados-locais.sqlite")])));
     let foot = div().pt(px(6.)).flex().items_center().justify_end().gap(px(10.))
         .child(Button::new("news-machine-move-cancel").outline().small().label(tr("cancel")).tab_stop(false))
-        .child(Button::new("news-machine-move-go").primary().small().label(tr(if pressing { "machine_move_starting" } else { "machine_move_go" }))
+        .child(Button::new("news-machine-move-go").primary().small().label(if pressing { tr("machine_move_starting") } else { tr_shared("machine_move_go", &[]) })
             .loading(pressing).disabled(!ready).tab_stop(false));
     let card = div().w(px(width)).p(px(16.)).flex().flex_col().gap(px(7.)).text_size(px(13.))
-        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(tr("machine_move_title")))
-        .child(title("machine_move_machine"))
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child(tr_shared("machine_move_title", &[])))
+        .child(title("machine_move_machines"))
         .child(machine(0, there.to_owned(), theme::server_color("news-notebook"), first, ready, ready))
         .child(machine(1, tr_shared("news_tags_sample_machine", &[]), theme::server_color("news-vps"), second, ready, false))
-        .child(machine(2, tr_shared("news_connect_sample_machine", &[]), theme::faint(), tr("machine_move_offline"), false, false))
-        .when(ready, |el| el.child(div().pt(px(4.)).child(title("machine_move_what_goes"))).child(lines))
+        .child(machine(2, tr_shared("news_connect_sample_machine", &[]), theme::faint(), tr_shared("machine_move_status_offline", &[]), false, false))
+        .when(ready, |el| el.child(div().pt(px(4.)).child(title("machine_move_goes"))).child(lines))
         .child(foot);
     div().child(chrome::popover(card.into_any_element(), false))
 }

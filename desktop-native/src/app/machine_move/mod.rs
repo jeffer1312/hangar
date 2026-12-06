@@ -36,18 +36,17 @@ pub(super) fn cancellable(h: &Handoff) -> bool { moving(h) && matches!(h.move_ph
 
 fn phase_text(phase: &str, bytes: Option<u64>) -> String {
     match phase {
-        "checking" => tr("machine_move_phase_checking"),
-        "waiting_idle" => tr("machine_move_phase_waiting_idle"),
+        "checking" => tr_shared("machine_move_phase_checking", &[]),
+        "waiting_idle" => tr_shared("machine_move_phase_waiting", &[]),
         "parked" => tr("machine_move_phase_parked"),
-        "packed" => tr("machine_move_phase_packed"),
+        "packed" => tr_shared("machine_move_phase_packing", &[]),
         "sent" => match bytes {
             Some(bytes) => tr("machine_move_phase_sent_size").replace("{size}", &super::device::size_text(bytes)),
-            None => tr("machine_move_phase_sent"),
+            None => tr_shared("machine_move_phase_sending", &[]),
         },
-        "opening" => tr("machine_move_phase_opening"),
-        "closing_source" => tr("machine_move_phase_closing_source"),
+        "opening" => tr_shared("machine_move_phase_opening", &[]),
+        "closing_source" => tr_shared("machine_move_phase_closing", &[]),
         "complete" => tr("machine_move_phase_complete"),
-        "restoring" => tr("machine_move_phase_restoring"),
         _ => tr("machine_move_phase_other"),
     }
 }
@@ -68,19 +67,19 @@ pub(super) fn code_text(code: &str) -> String {
 pub(super) fn row_phase(h: &Handoff, machine: &str, bytes: Option<u64>) -> Option<RowPhase> {
     h.machine.as_ref()?;
     if failed(h) {
-        let reason = h.code.as_deref().filter(|c| !c.is_empty()).map_or_else(|| tr("machine_move_failed_unknown"), code_text);
-        let mut text = tr("machine_move_row_failed").replace("{reason}", &reason);
+        let reason = h.code.as_deref().filter(|c| !c.is_empty()).map_or_else(|| tr_shared("machine_move_failed_unknown", &[]), code_text);
+        let mut text = tr_shared("machine_move_failed", &[("reason", &reason)]);
         if !h.not_undone.is_empty() {
-            text = format!("{text} · {}", tr("machine_move_not_undone").replace("{items}", &h.not_undone.join(", ")));
+            text = format!("{text} · {}", tr_shared("machine_move_not_undone", &[("items", &h.not_undone.join(", "))]));
         }
         return Some(RowPhase { text, tone: Tone::Failed, back: None });
     }
     if h.uncertain {
-        return Some(RowPhase { text: tr("machine_move_row_silent").replace("{machine}", machine), tone: Tone::Silent, back: h.move_id.clone() });
+        return Some(RowPhase { text: tr_shared("machine_move_uncertain", &[("machine", machine)]), tone: Tone::Silent, back: h.move_id.clone() });
     }
     let phase = h.move_phase.as_deref().unwrap_or("checking");
-    let text = if phase == "restoring" { tr("machine_move_row_back").replace("{phase}", &phase_text(phase, bytes)) }
-        else { tr("machine_move_row_busy").replace("{phase}", &phase_text(phase, bytes)).replace("{machine}", machine) };
+    let text = if phase == "restoring" { tr_shared("machine_move_restoring", &[]) }
+        else { tr_shared("machine_move_line", &[("machine", machine), ("phase", &phase_text(phase, bytes))]) };
     Some(RowPhase { text, tone: Tone::Busy, back: None })
 }
 
@@ -162,7 +161,7 @@ impl Preview {
 
     /// Os ignorados que somem com a pasta (`.env`, banco local): a linha em vermelho.
     pub(super) fn deleted_line(&self) -> Option<String> {
-        (!self.ignored_deleted.is_empty()).then(|| tr("machine_move_deleted").replace("{files}", &self.ignored_deleted.join(", ")))
+        (!self.ignored_deleted.is_empty()).then(|| tr_shared("machine_move_deleted", &[("files", &self.ignored_deleted.join(", "))]))
     }
 
     /// Os ignorados que não vão e se refazem lá (`node_modules`), com o tamanho.
@@ -172,7 +171,7 @@ impl Preview {
             Some(bytes) => format!("{} ({})", l.path, super::device::size_text(bytes)),
             None => l.path.clone(),
         }).collect();
-        Some(tr("machine_move_left").replace("{files}", &files.join(", ")))
+        Some(tr_shared("machine_move_left", &[("files", &files.join(", "))]))
     }
 }
 
@@ -184,14 +183,14 @@ impl Offer {
     /// O texto cinza à direita e se a máquina pode ser escolhida.
     pub(super) fn status(&self, sessions: usize) -> (String, bool) {
         match self {
-            Offer::Loading => (tr("machine_move_checking"), false),
-            Offer::Offline => (tr("machine_move_offline"), false),
-            Offer::Outdated => (tr("machine_move_outdated"), false),
+            Offer::Loading => (tr_shared("machine_move_status_checking", &[]), false),
+            Offer::Offline => (tr_shared("machine_move_status_offline", &[]), false),
+            Offer::Outdated => (tr_shared("machine_move_status_old", &[]), false),
             Offer::Failed(text) => (text.clone(), false),
-            Offer::Ready(p) if !p.usable() => (p.refusal.as_ref().map_or_else(|| tr("machine_move_failed_unknown"), Notice::text), false),
+            Offer::Ready(p) if !p.usable() => (p.refusal.as_ref().map_or_else(|| tr_shared("machine_move_failed_unknown", &[]), Notice::text), false),
             Offer::Ready(p) => {
-                let repo = tr(if p.clone { "machine_move_will_clone" } else { "machine_move_has_repo" });
-                (format!("{repo} · {}", tr("machine_move_sessions").replace("{n}", &sessions.to_string())), true)
+                let repo = tr_shared(if p.clone { "machine_move_status_clone" } else { "machine_move_status_has_repo" }, &[]);
+                (format!("{repo} · {}", tr_shared("machine_move_status_sessions", &[("n", &sessions.to_string())])), true)
             }
         }
     }
@@ -234,9 +233,9 @@ impl Hangar {
         }
         let (hangar, target) = (hangar.clone(), target.clone());
         Some(match session.handoff.as_ref().filter(|h| moving(h)) {
-            None => PopupMenuItem::new(format!("{}…", tr("machine_move_menu")))
+            None => PopupMenuItem::new(tr_shared("machine_move_menu", &[]))
                 .on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| this.open_machine_move(target.clone(), window, cx)); }),
-            Some(h) if cancellable(h) => PopupMenuItem::new(tr("machine_move_cancel").replace("{machine}", &self.machine_name_of_id(h.machine.as_deref().unwrap_or_default())))
+            Some(h) if cancellable(h) => PopupMenuItem::new(tr_shared("machine_move_cancel", &[]))
                 .on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| this.cancel_machine_move(target.clone(), window, cx)); }),
             Some(_) => PopupMenuItem::new(tr("machine_move_menu_busy")).disabled(true),
         })
@@ -252,7 +251,7 @@ impl Hangar {
                 let server = target.server.clone();
                 el.child(div().flex_shrink_0().child("·"))
                     .child(div().id(SharedString::from(format!("machine-move-back-{}", target.id()))).flex_shrink_0().underline().cursor_pointer()
-                    .role(Role::Button).child(tr("machine_move_back"))
+                    .role(Role::Button).child(tr_shared("machine_move_back", &[]))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.machine_move_back(server.clone(), id.clone(), false, window, cx);
@@ -309,9 +308,10 @@ impl Hangar {
                 let text = Self::fetch_failure(&error);
                 if force || !back_can_force(refusal.as_ref()) { window.push_notification(Notification::error(text), cx); return; }
                 let weak = cx.entity().downgrade();
-                chrome::confirm_alert(window, cx, tr("machine_move_back_title"),
-                    tr("machine_move_back_force").replace("{error}", &text).replace("{machine}", &this.machine_move_target_name(&server, &id)),
-                    tr("machine_move_back_force_ok"), ButtonVariant::Danger, move |window, cx| {
+                let machine = this.machine_move_target_name(&server, &id);
+                chrome::confirm_alert(window, cx, tr_shared("machine_move_back_force_title", &[("machine", &machine)]),
+                    tr("machine_move_back_force").replace("{error}", &text).replace("{machine}", &machine),
+                    tr_shared("machine_move_back_force", &[]), ButtonVariant::Danger, move |window, cx| {
                         let _ = weak.update(cx, |this, cx| this.machine_move_back(server.clone(), id.clone(), true, window, cx));
                         true
                     });
