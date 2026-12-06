@@ -39,7 +39,7 @@ WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 WAIT_PART = re.compile(r"(\d+)\s*(" + "|".join(WAIT_UNITS) + ")")
 SUMMARY_QUERY = """
 query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
-  comments(first:100){nodes{author{login} body}}}}}
+  comments(first:100){nodes{author{login} body updatedAt}}}}}
 """
 TAKEOVER = re.compile(r"^pr-review-auto: assumido por \S+", re.M)
 
@@ -80,14 +80,16 @@ def graphql(query, owner, repo, number):
     )
 
 
-def summary_wait(owner, repo, number):
+def summary_wait(owner, repo, number, since):
     """The wait CodeRabbit edits into its summary comment and later edits out."""
     out = graphql(SUMMARY_QUERY, owner, repo, number)
     data = json.loads(out.stdout or "{}", strict=False)
     if out.returncode != 0 or data.get("errors"):
         raise RuntimeError((out.stderr.strip() or str(data.get("errors")))[:300])
     nodes = data["data"]["repository"]["pullRequest"]["comments"]["nodes"]
-    waits = [rate_limit_wait(c["body"]) for c in nodes if (c["author"] or {}).get("login") == BOT]
+    # A wait written before this head's rate-limited check ended belongs to an older head.
+    waits = [rate_limit_wait(c["body"]) for c in nodes
+             if (c["author"] or {}).get("login") == BOT and epoch(c["updatedAt"]) >= since - 60]
     return next((w for w in reversed(waits) if w), None)
 
 
@@ -286,7 +288,7 @@ def watch(a, owner, repo):
         rate_limited = s["coderabbit"] == "NEUTRAL" and s["_rate_limited_at"] is not None
         if rate_limited and (st.get("review_due") or {}).get("head") != s["head"]:
             try:
-                wait, read = summary_wait(owner, repo, a.pr), True
+                wait, read = summary_wait(owner, repo, a.pr, s["_rate_limited_at"]), True
             except Exception:  # retried on the next poll; the rest of the watch goes on
                 wait, read = None, False
             # The wait can be edited into the summary late: keep reading while the local wait is open.
