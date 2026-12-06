@@ -40,9 +40,10 @@ jobs:
     concurrency:
       group: server-testes-${{ inputs.branch }}-${{ matrix.platform }}
       cancel-in-progress: true
-    # O incremental não serve entre runs; a depuração reduzida vem do perfil dev do crates/Cargo.toml.
+    # O incremental não serve entre runs; debug=0 alinha as flags com o Portão para o sccache dar cache hit nos PRs.
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     # `actions: write` apaga as cópias antigas do cache que este job grava.
     permissions:
       contents: read
@@ -114,6 +115,13 @@ jobs:
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
       # O lib e o lib test do hangar-server compilados juntos estouram a memória do runner Linux.
       # No Linux, o build roda sob `mold -run` e a execução abaixo roda limpa, sem LD_PRELOAD nos testes.
+      - name: Configurar sccache (R2)
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ inputs.branch == 'main' && github.event_name != 'pull_request' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ inputs.branch == 'main' && github.event_name != 'pull_request' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ (inputs.branch != 'main' || github.event_name == 'pull_request') && '--read-only' || '' }}
       - run: |
           if [ "$RUNNER_OS" = Linux ]; then
             mold -run cargo test --locked --workspace --lib --no-run
@@ -127,6 +135,9 @@ jobs:
       # para ela; job estourado sai cancelado e seguraria o portão.
       - run: cargo test --locked --workspace --no-fail-fast
         timeout-minutes: 60
+      - name: Estatísticas do sccache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
       # A poda tira o que é do workspace (recompila a cada push) e fica só o que o cache poupa.
       - if: &grava-dev inputs.branch == 'main' && steps.cache-dev.outputs.cache-hit != 'true'
         run: ../scripts/podar-target --cache target
@@ -220,7 +231,17 @@ jobs:
           install -m 755 /tmp/cargo-zigbuild-x86_64-unknown-linux-gnu/cargo-zigbuild "$HOME/.cargo/bin/cargo-zigbuild"
       # Compila só os três artefatos publicados (sem fixtures de teste no LTO). O sufixo .2.28 fixa a glibc
       # mínima; o diretório de saída continua sem ele (target/<triplo>/<perfil>).
+      - name: Configurar sccache (R2)
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ inputs.branch == 'main' && github.event_name != 'pull_request' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ inputs.branch == 'main' && github.event_name != 'pull_request' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ (inputs.branch != 'main' || github.event_name == 'pull_request') && '--read-only' || '' }}
       - run: &build-perfil cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --locked --profile "$PERFIL" -p hangar-server -p hangar-cano -p hangar-auth --bin hangar-server --bin hangar-cano --lib ${{ matrix.target && format('--target {0}{1}', matrix.target, matrix.zigbuild && '.2.28' || '') || '' }}
+      - name: Estatísticas do sccache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
       # Guarda: se o zigbuild deixar de fixar a glibc, o binário passa a exigir mais que o prometido.
       - name: glibc máxima exigida
         if: matrix.zigbuild

@@ -19,8 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 # Mudou o próprio portão: tudo roda, senão um portão quebrado passaria sem ser exercitado.
-GATE = ("scripts/gate-areas.py", "scripts/rule-tests.py", "scripts/rust-pr-tests.py", "scripts/test_ci_areas.py",
-        "scripts/test_rust_pr_tests.py", ".github/workflows/gate.yml")
+GATE = ("scripts/gate-areas.py", "scripts/rule-tests.py", "scripts/rust-pr-tests.py", "scripts/setup-sccache.sh",
+        "scripts/test_ci_areas.py", "scripts/test_rust_pr_tests.py", ".github/workflows/gate.yml")
 
 # O que pode derrubar as travas do scripts/rule-tests.py; o resto é das suítes do push.
 CRATES = ROOT / "crates"

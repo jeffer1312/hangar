@@ -41,9 +41,19 @@ jobs:
       - name: Reaproveitar o vendor do cache
         if: steps.cache-check.outputs.cache-hit == 'true'
         run: git ls-files -z vendor | xargs -0 touch -t 200001010000
+      - name: Configurar sccache (R2)
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ github.ref == 'refs/heads/main' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ github.ref != 'refs/heads/main' && '--read-only' || '' }}
       - run: |
           mold -run cargo build --locked
           mold -run cargo test --locked --no-run
+      - name: Estatísticas do sccache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
       - run: cargo test --locked
       - if: &grava-check github.ref == 'refs/heads/main' && steps.cache-check.outputs.cache-hit != 'true'
         run: ../scripts/podar-target --cache target
