@@ -76,8 +76,8 @@ pub trait OpenFacts {
     /// `limit-spent.json`: pasta de conta Claude → prazo e momento do limite que ela bateu.
     fn spent_accounts(&self) -> SpentAccounts;
     /// Contas desligadas da troca automática (`disabled_accounts` de `limit-switch.json`, `claude:<pasta>`):
-    /// a abertura também nunca as escolhe no lugar de outra.
-    fn limit_switch_off(&self) -> Vec<String>;
+    /// a abertura também nunca as escolhe no lugar de outra. `None` = configuração ilegível.
+    fn limit_switch_off(&self) -> Option<Vec<String>>;
     /// A abertura seguiu sem saber a cota da conta: vai ao log e ao diário, nunca à tela.
     fn quota_unknown(&self, name: &str, account: &str);
     /// A pasta com `~` expandido, se ela existe.
@@ -371,19 +371,22 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     if quota_rule {
         let name = request.name.as_deref().unwrap_or_default();
         let current = if provider == AgentProvider::Codex { codex_account.as_deref().or(Some("default")) } else { config_dir.as_deref() };
-        // Conta Claude que ninguém escolheu (omitida ou herdada) vai para a de folga que vira antes; retomar fica na dona da conversa.
+        // Conta Claude que ninguém escolheu (omitida ou herdada) vai para a de mais folga por hora até o reset; retomar fica na dona da conversa.
         let rotate = provider == AgentProvider::Claude && !explicit && !request.resume_existing;
         let switch = match quota_check(provider, current, facts, reads, rotate) {
             QuotaCheck::Room => None,
-            QuotaCheck::Sooner { current, best } =>
-                Some((format!("a conta {} tem mais folga por hora até o reset semanal que a {}; a sessão nasceu nela", best.label, current.label), best)),
+            // Rotação é o comportamento normal, não falha: vai ao log, não aos avisos da tela.
+            QuotaCheck::Sooner { current, best } => {
+                tracing::info!(session = name, from = %current.id, to = %best.id, "conta com mais folga por hora até o reset semanal escolhida");
+                Some((None, best))
+            }
             QuotaCheck::Exhausted { current, .. } if request.force_account => {
                 warnings.push(format!("conta {} com {:.0}% de uso; aberta nela a pedido", current.label, current.usage.unwrap_or(100.0)));
                 None
             }
             // Ninguém escolheu a conta: nascer numa de cota lida evita gastar às cegas uma que pode estar no fim.
             QuotaCheck::Unknown { current, best: Some(best) } if !explicit =>
-                Some((format!("cota da conta {} não pôde ser lida; a sessão nasceu em {}", current.label, best.label), best)),
+                Some((Some(format!("cota da conta {} não pôde ser lida; a sessão nasceu em {}", current.label, best.label)), best)),
             // A escolhida fica. Nenhuma conta com cota lida: decisão em aberto com o usuário, fica na pedida.
             QuotaCheck::Unknown { current, .. } => {
                 if !reads.unknown_reported.replace(true) { facts.quota_unknown(name, &current.id); }
@@ -395,16 +398,18 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
                 None
             }
             QuotaCheck::Exhausted { current, best: Some(best) } =>
-                Some((format!("conta {} com {:.0}% de uso; a sessão nasceu em {}", current.label, current.usage.unwrap_or(100.0), best.label), best)),
+                Some((Some(format!("conta {} com {:.0}% de uso; a sessão nasceu em {}", current.label, current.usage.unwrap_or(100.0), best.label)), best)),
         };
         // A troca nunca faz a abertura falhar: conta Codex que recusa a escolha do pedido é "nenhuma melhor".
         let switch = switch.filter(|(_, best)| provider != AgentProvider::Codex || codex_fits(request, &best.choice, facts)
             || { tracing::warn!(code = "open_quota_switch_refused", session = name, account = %best.id,
                 "a conta de mais folga recusa a escolha do pedido; a sessão segue na pedida"); false });
         if let Some((warning, best)) = switch {
-            tracing::warn!("create_session {name}: {warning}");
             if provider == AgentProvider::Codex { codex_account = Some(best.choice) } else { config_dir = Some(best.choice) }
-            warnings.push(warning);
+            if let Some(warning) = warning {
+                tracing::warn!("create_session {name}: {warning}");
+                warnings.push(warning);
+            }
             source = AccountSource::Quota;
         }
     }
@@ -590,7 +595,7 @@ struct QuotaAccount {
 
 #[derive(Debug)]
 enum QuotaCheck { Room, Unknown { current: QuotaAccount, best: Option<QuotaAccount> }, Exhausted { current: QuotaAccount, best: Option<QuotaAccount> },
-    /// Abaixo do limite, mas a folga de outra vira antes: só para a conta que ninguém escolheu.
+    /// Abaixo do limite, mas outra tem mais folga por hora até o reset: só para a conta que ninguém escolheu.
     Sooner { current: QuotaAccount, best: QuotaAccount } }
 
 /// Uso conhecido: a janela mais cheia da leitura (a guardada de antes do token vencer também vale) e
@@ -683,7 +688,10 @@ fn quota_verdict(provider: AgentProvider, current: Option<&str>, rows: &[Value],
 
 /// A regra pelo cache; sem cota conhecida da conta, uma leitura curta da rede antes de desistir.
 fn quota_check(provider: AgentProvider, current: Option<&str>, facts: &dyn OpenFacts, reads: &QuotaReads, rotate: bool) -> QuotaCheck {
-    let (spent, off) = if provider == AgentProvider::Claude { (facts.spent_accounts(), facts.limit_switch_off()) } else { Default::default() };
+    let (spent, off) = if provider == AgentProvider::Claude { (facts.spent_accounts(), facts.limit_switch_off()) } else { (Default::default(), Some(Vec::new())) };
+    // Sem saber quais contas o dono desligou, a conta que ninguém escolheu não gira.
+    let rotate = rotate && off.is_some();
+    let off = off.unwrap_or_default();
     match quota_verdict(provider, current, &facts.quotas(false), &spent, &off, facts, rotate) {
         QuotaCheck::Unknown { .. } => quota_verdict(provider, current, reads.network.get_or_init(|| facts.quotas(true)), &spent, &off, facts, rotate),
         known => known,

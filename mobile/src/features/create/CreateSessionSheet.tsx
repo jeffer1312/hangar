@@ -258,7 +258,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // cota esgotada vai como a que a tela mostra: a regra é a mesma do servidor.
   const [accountChosen, setAccountChosen] = useState(false);
   const [accountSuggested, setAccountSuggested] = useState(false);
-  // A conta que o servidor sugere (`/api/cotas/sugestao`): a de folga semanal que vira antes.
+  // A conta que o servidor sugere (`/api/cotas/sugestao`): a de mais folga por hora até o reset semanal.
   const [suggestedConfig, setSuggestedConfig] = useState<string | null>(null);
   const suggestionApplied = useRef(false);
   // Conta (caminho) que a troca por cota deixou para trás; a linha acima da pílula oferece abrir nela.
@@ -694,10 +694,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     if (suggestionApplied.current || provider !== 'claude' || engine || accountTouched.current || switchedFrom || configsLoading) return;
     if (!suggestedConfig || !configs.some((c) => c.path === suggestedConfig)) return;
     suggestionApplied.current = true;
+    // Trocar a conta relê o catálogo e limpa modelo e subagente: com a escolha feita, a sugestão chegou tarde.
+    if (choiceTouched.current || subagente) return;
     if (suggestedConfig === selectedConfig) return;
     setSelectedConfig(suggestedConfig);
     setAccountSuggested(true);
-  }, [provider, engine, configs, suggestedConfig, selectedConfig, configsLoading, switchedFrom]);
+  }, [provider, engine, configs, suggestedConfig, selectedConfig, configsLoading, switchedFrom, subagente]);
 
   // A lista de máquinas muda de identidade a cada leitura: dependência dela refaria a varredura do seletor de pasta.
   const machinesRef = useRef(machines);

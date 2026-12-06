@@ -4503,7 +4503,7 @@ defeitos achados nele (todos consertados no Rust, decisão do usuário) estão n
 
   Nos testes, a leitura pela rede é desligada (`disable_open_network_read`, `HANGAR_QUOTA_NETWORK=0`).
 
-## Conta Claude não escolhida vai para a folga semanal que vira antes (05/12/2026)
+## Conta Claude não escolhida vai para a de mais folga por hora até o reset (05/12/2026)
 
 O usuário notou que as sessões novas nasciam na conta cujo reset semanal estava a três dias, com
 outra virando em nove horas: a escolha olhava só a folga (`100 − janela mais cheia`), e a folga da
@@ -4514,18 +4514,23 @@ virando em 3 dias; a regra antiga escolhia B.
   (a cópia em TypeScript fica em `packages/core/src/cotaResumo.ts` e muda junto): abaixo de 95% em todas as janelas gerais, vale
   a folga dos 7 dias dividida pelas horas até o reset (mínimo 1 h, máximo 168 h; reset desconhecido
   ou já passado conta como 168 h). No exemplo, A = 30/9 ≈ 3,3 e B = 60/72 ≈ 0,8. A 95% ou mais,
-  a conta vem depois de todas abaixo, ordenadas só pela folga. Na sugestão e na abertura, empate fica
-  com a ativa; na troca por limite, com a primeira da lista.
+  a conta vem depois de todas abaixo, ordenadas só pela folga. Na abertura a conta atual só cede a vez
+  a uma de prioridade estritamente maior; entre as outras candidatas, e na sugestão, o empate fica com
+  a ativa; na troca por limite, com a primeira da lista.
 - Vale para as contas Claude, nos três pontos: a sugestão da nova conversa (`/api/cotas/sugestao`,
   `--conta auto`), a abertura sem conta escolhida (omitida ou herdada da criadora, inclusive MCP e
   `hangar-send`, e o `claude` digitado num terminal sem `CLAUDE_CONFIG_DIR`) e o destino da troca ao
   bater o limite. Codex e os outros agentes seguem pelo uso.
 - Conta desligada da troca automática (`disabled_accounts` de `limit-switch.json`) também não recebe
-  sessão nova pela rotação nem aparece na sugestão: quem a desliga quer guardá-la.
+  sessão nova pela rotação nem aparece na sugestão: quem a desliga quer guardá-la. `/api/cotas` a marca
+  com `limit_switch_off`, para as telas não a escolherem no lugar de uma conta a 95% ou mais. Com o
+  arquivo ilegível, a abertura não gira a conta e a sugestão responde 404 `troca-automatica-ilegivel`.
+- Rotação não é aviso de tela: a abertura grava no log, e a resposta diz `account_source` `quota`.
 - A janela de 5h só pesa a partir de 95%, decisão do usuário: abaixo disso a conta com reset semanal
   próximo ganha mesmo com as 5h quase cheias, e a troca por limite resolve quando elas enchem.
-- A conta escolhida (`config_dir` no pedido) fica; a retomada (`resume_existing`) fica na dona da
-  conversa. As telas só mandam `config_dir` quando a pessoa escolheu, a sugestão trocou ou a cota
+- A conta escolhida (`config_dir` no pedido) fica enquanto estiver abaixo de 95%; a 95% ou mais vale
+  a regra de 28/10 acima (sai para outra com menos uso, salvo `force_account`). A retomada
+  (`resume_existing`) fica na dona da conversa. As telas só mandam `config_dir` quando a pessoa escolheu, a sugestão trocou ou a cota
   tirou a conta; sem ele, quem decide é o servidor.
 - Custo aceito: a conta escolhida pode bater o limite semanal antes do reset; a troca por limite
   leva a sessão para a próxima.

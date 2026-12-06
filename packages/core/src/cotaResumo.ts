@@ -60,16 +60,24 @@ export function janelaEsgotada(c: CotaContaResumo | undefined): string | null {
 /** Uso a partir do qual a conta cede a vez: o `QUOTA_LIMIT` do servidor (`hangar_quota_priority`). */
 export const COTA_LIMITE = 95;
 
-type CotaUso = { id: string; estado: string; janelas: { rotulo?: string; pct: number; reset_ts?: number | null; por_modelo?: boolean }[] };
+type CotaUso = {
+  id: string; estado: string; janelas: { rotulo?: string; pct: number; reset_ts?: number | null; por_modelo?: boolean }[];
+  /** Desligada da troca automática: nunca é destino de troca. */
+  limit_switch_off?: boolean;
+};
 type Priority = [belowLimit: boolean, value: number];
 const WEEK_H = 168;
 
 /** A ordem do servidor (`hangar_quota_priority`): abaixo de COTA_LIMITE vale a folga dos 7 dias por hora até
  *  o reset, porque a folga que vira logo se perde sem uso; a partir dele, depois de todas, só a folga. null sem
  *  janela geral. */
-function accountPriority(c: CotaUso, agora: number): Priority | null {
-  const gerais = c.janelas.filter((j) => !j.por_modelo && typeof j.pct === 'number' && isFinite(j.pct))
+function generalWindows(c: CotaUso, agora: number) {
+  return c.janelas.filter((j) => !j.por_modelo && typeof j.pct === 'number' && isFinite(j.pct))
     .map((j) => ({ j, pct: typeof j.reset_ts === 'number' && j.reset_ts <= agora ? 0 : j.pct }));
+}
+
+function accountPriority(c: CotaUso, agora: number): Priority | null {
+  const gerais = generalWindows(c, agora);
   if (!gerais.length) return null;
   const uso = Math.max(...gerais.map((g) => g.pct));
   if (uso >= COTA_LIMITE) return [false, 100 - uso];
@@ -106,9 +114,10 @@ export function contaComFolga(
   for (const conta of contas) {
     // Destino só com leitura atual, como no servidor: a guardada de conta expirada vale só para a atual.
     const cota = conta.path === atual ? undefined : cotaDaConta(cotas, conta.path);
-    const uso = cota?.estado === 'lida' ? usoDaConta(cota, agora) : null;
-    // Sem janela geral não há prioridade: como no servidor, a conta não é destino.
-    const priority = cota && uso !== null && uso < usoAtual ? accountPriority(cota, agora) : null;
+    if (!cota || cota.estado !== 'lida' || cota.limit_switch_off) continue;
+    // Destino pelas janelas gerais, como no servidor; sem elas não há prioridade e a conta não é destino.
+    const gerais = generalWindows(cota, agora);
+    const priority = gerais.length && Math.max(...gerais.map((g) => g.pct)) < usoAtual ? accountPriority(cota, agora) : null;
     if (!priority) continue;
     const ativa = !!conta.active;
     if (!best || ranksBefore(priority, best.priority) || (!ranksBefore(best.priority, priority) && ativa && !best.ativa)) {

@@ -203,8 +203,8 @@ struct FixtureFacts {
     fresh_quotas: Option<Vec<Value>>, spent: crate::session_write::limit_switch::SpentAccounts,
     network_reads: std::sync::Mutex<u32>, unknown_quota: std::sync::Mutex<Vec<String>>,
     now: f64,
-    /// `disabled_accounts` da troca automática.
-    off: Vec<String>,
+    /// `disabled_accounts` da troca automática; `None` = configuração ilegível.
+    off: Option<Vec<String>>,
     /// Pasta de conta Codex cujo catálogo recusa a escolha do pedido.
     refused_codex_home: Option<String>,
 }
@@ -231,7 +231,7 @@ impl FixtureFacts {
             network_reads: Default::default(),
             unknown_quota: Default::default(),
             now: 0.0,
-            off: Vec::new(),
+            off: Some(Vec::new()),
             refused_codex_home: None,
         }
     }
@@ -316,7 +316,7 @@ impl resolve::OpenFacts for FixtureFacts {
 
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts { self.spent.clone() }
 
-    fn limit_switch_off(&self) -> Vec<String> { self.off.clone() }
+    fn limit_switch_off(&self) -> Option<Vec<String>> { self.off.clone() }
 
     fn quota_unknown(&self, _name: &str, account: &str) { self.unknown_quota.lock().unwrap().push(account.to_owned()); }
 
@@ -3710,7 +3710,8 @@ fn a_full_model_window_does_not_switch_the_account() {
 }
 
 /// Conta que ninguém escolheu (padrão ou herdada) abaixo dos 95% vai para a de folga semanal que vira
-/// antes; a escolhida, a retomada, a outra a 95% ou mais e a desligada da troca automática não mudam nada.
+/// antes, sem aviso de tela; a escolhida, a retomada, a outra a 95% ou mais, a desligada da troca automática e a
+/// configuração da troca ilegível não mudam nada.
 #[test]
 fn an_unchosen_account_goes_to_the_week_that_resets_first() {
     let row = |dir: &str, label: &str, active: bool, week: f64, reset_h: f64| json!({"id": format!("claude:<ROOT>/home/{dir}"),
@@ -3723,7 +3724,7 @@ fn an_unchosen_account_goes_to_the_week_that_resets_first() {
         fixture["scenario"]["fakes"]["quotas"] = rows.clone();
         let resolved = open_with(&fixture, &FixtureFacts { now: 0.0, ..FixtureFacts::of(&fixture) }).unwrap();
         assert_eq!((resolved.spec.account, resolved.spec.account_source), (b.clone(), AccountSource::Quota), "{name}");
-        assert_eq!(resolved.warnings, ["a conta b tem mais folga por hora até o reset semanal que a default; a sessão nasceu nela"], "{name}");
+        assert!(resolved.warnings.is_empty(), "rotação não é aviso de tela: {name} {:?}", resolved.warnings);
     }
 
     let mut fixture = fixture_named("create_quota_switch");
@@ -3738,9 +3739,11 @@ fn an_unchosen_account_goes_to_the_week_that_resets_first() {
     assert_eq!((resolved.spec.account, resolved.warnings), (Account::Default, vec![]), "a 95% ou mais não recebe");
 
     fixture["scenario"]["fakes"]["quotas"] = rows.clone();
-    let facts = FixtureFacts { now: 0.0, off: vec!["claude:<ROOT>/home/.claude-b".into()], ..FixtureFacts::of(&fixture) };
+    let facts = FixtureFacts { now: 0.0, off: Some(vec!["claude:<ROOT>/home/.claude-b".into()]), ..FixtureFacts::of(&fixture) };
     let resolved = open_with(&fixture, &facts).unwrap();
     assert_eq!((resolved.spec.account, resolved.warnings), (Account::Default, vec![]), "a desligada da troca automática não recebe");
+    let facts = FixtureFacts { now: 0.0, off: None, ..FixtureFacts::of(&fixture) };
+    assert_eq!(open_with(&fixture, &facts).unwrap().spec.account, Account::Default, "configuração da troca ilegível: não gira");
 
     let mut chosen = fixture_named("create_quota_explicit_account_moves");
     chosen["scenario"]["fakes"]["quotas"] = rows;

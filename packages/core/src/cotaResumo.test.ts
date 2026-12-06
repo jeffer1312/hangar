@@ -69,7 +69,11 @@ describe('contaComFolga', () => {
     expect(contaComFolga('/a', [{ path: '/a' }, { path: '/c', active: true }, { path: '/e' }], cotas)).toBe('/c');
     expect(contaComFolga('/a', [{ path: '/a' }, { path: '/e' }, { path: '/c', active: true }], cotas)).toBe('/c');
   });
-  it('entre as de destino, vence a folga semanal que vira antes', () => {
+  it('a desligada da troca automática não é destino; janela de um modelo não tira o destino', () => {
+    expect(contaComFolga('/a', contas('/a', '/b', '/c'), [usada('/a', 97), { ...usada('/b', 10), limit_switch_off: true }, usada('/c', 50)])).toBe('/c');
+    expect(contaComFolga('/a', contas('/a', '/b'), [usada('/a', 97), cota('/b', [{ rotulo: '7d', pct: 40 }, { rotulo: '7d opus', pct: 100, por_modelo: true }])])).toBe('/b');
+  });
+  it('entre as de destino, vence a de mais folga por hora até o reset semanal', () => {
     const semana = (path: string, pct: number, horas: number) => cota(path, [{ rotulo: '7d', pct, reset_ts: horas * 3600 }]);
     expect(contaComFolga('/a', contas('/a', '/b', '/c'), [usada('/a', 97), semana('/b', 40, 72), semana('/c', 70, 9)], 0)).toBe('/c');
   });

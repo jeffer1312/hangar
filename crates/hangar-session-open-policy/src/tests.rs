@@ -54,8 +54,8 @@ impl OpenFacts for KimiFacts {
     fn spent_accounts(&self) -> SpentAccounts {
         Default::default()
     }
-    fn limit_switch_off(&self) -> Vec<String> {
-        vec![]
+    fn limit_switch_off(&self) -> Option<Vec<String>> {
+        Some(vec![])
     }
     fn quota_unknown(&self, _: &str, _: &str) {}
     fn existing_dir(&self, path: &str) -> Option<String> {
