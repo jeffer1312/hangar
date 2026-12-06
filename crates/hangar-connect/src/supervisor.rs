@@ -452,9 +452,9 @@ impl Supervisor {
         Ok((linked, true))
     }
 
-    pub async fn publish_guest(&self) -> Result<(), ConnectError> {
+    pub async fn publish_guest(&self) -> Result<Linked, ConnectError> {
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_guest_port_closed", format!("a porta do convite ({GUEST_PORT}) não abriu neste servidor"));
-        self.publish(&self.guest_port, closed, |linked| &mut linked.guest_published).await.map(|_| ())
+        self.publish(&self.guest_port, closed, |linked| &mut linked.guest_published).await.map(|(linked, _)| linked)
     }
 
     /// Devolve o host da prévia e se quem chama ainda precisa esperar o site abrir de fora. Vale até a primeira

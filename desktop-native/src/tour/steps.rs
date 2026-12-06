@@ -127,6 +127,7 @@ pub const TIPS: [Tip; 35] = [
     sighted(step("agy-account", anchors::CREATE_AGY_ACCOUNT, "tour_tip_agy_account_title", "tour_tip_agy_account_body")),
     sighted(step("costs-week", anchors::COSTS_WEEK, "tour_tip_costs_week_title", "tour_tip_costs_week_body")),
     sighted(step("health-icon", anchors::HEALTH_ICON, "tour_tip_health_icon_title", "tour_tip_health_icon_body")),
+    sighted(step("company", anchors::COMPANY, "tour_tip_company_title", "tour_tip_company_body")),
     sighted(step("context-card", anchors::CONTEXT_CARD, "tour_tip_context_card_title", "tour_tip_context_card_body")),
     sighted(step("themes", anchors::THEMES_GALLERY, "tour_tip_themes_title", "tour_tip_themes_body")),
 ];

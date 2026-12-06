@@ -11,6 +11,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('../company/OrgColleaguePicker', () => ({ OrgColleaguePicker: () => null }));
 vi.mock('../../paraglide/messages', () => Object.fromEntries([
   'native_par_titulo_sessao', 'pair_level_title', 'pair_level_full', 'pair_level_full_hint', 'pair_level_view', 'pair_level_view_hint',
   'pair_opens_sessions', 'native_par_convidar', 'share_reach_checking', 'share_reach_retry', 'acesso_copiar', 'toast_copiado',

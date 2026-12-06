@@ -168,6 +168,24 @@ async fn create(State(st): St, Path(name): Path<String>, RawQuery(query): RawQue
     json_response(StatusCode::OK, json!({"id": s.id, "link": format!("{base}/convite/{code}"), "expires_at": s.code_expires_at}))
 }
 
+/// Convite de compartilhamento forçando a entrada `--guest` do Connect (para a caixa da empresa).
+pub(crate) async fn create_connect_share(st: &OwnerShareState, name: &str, ttl: f64) -> Result<(String, String, f64), Response> {
+    let share = &st.share;
+    let Some(life) = share.lives.life(name, true).await else {
+        return Err(detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({})));
+    };
+    if st.owner_port == GUEST_PORT {
+        let msg = format!("o app roda na porta do convite ({GUEST_PORT}): troque CP_PORT no backend/.env e reinicie");
+        return Err(detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", &msg, json!({"port": GUEST_PORT})));
+    }
+    let base = share.open_connect_guest_url().await.map_err(prereq_error)?;
+    let (s, code) = share.store.create_with_ttl(name, Some(life), Kind::Share, false, ttl).map_err(io_failed)?;
+    if let Some(refusal) = reach_or_revoke(st, &base, format!("/convite/{code}"), &s.id).await {
+        return Err(refusal);
+    }
+    Ok((s.id, format!("{base}/convite/{code}"), s.code_expires_at))
+}
+
 async fn list(State(st): St, Path(name): Path<String>) -> Response {
     let shares: Vec<Value> = st.share.store.list_for(&name).into_iter().map(|s| json!({
         "id": s.id, "device": s.device, "created_at": s.created_at, "redeemed_at": s.redeemed_at,

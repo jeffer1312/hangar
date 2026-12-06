@@ -56,3 +56,98 @@ fn one_skill_that_fails_does_not_stop_the_others() {
     assert_eq!(fs::read_link(bridge.join("c")).unwrap(), c);
     assert!(fs::symlink_metadata(bridge.join("b")).is_err());
 }
+
+fn write_registry(home: &Path, plugins: &[(&str, &Path)]) {
+    let entries: serde_json::Map<String, Value> = plugins
+        .iter()
+        .map(|(id, path)| ((*id).to_owned(), json!([{"scope": "user", "installPath": path}])))
+        .collect();
+    fs::create_dir_all(home.join(".claude/plugins")).unwrap();
+    fs::write(home.join(".claude/plugins/installed_plugins.json"), json!({"plugins": entries}).to_string()).unwrap();
+}
+
+fn names(bridge: &Path) -> Vec<String> {
+    children(bridge)
+        .unwrap()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// A cópia do PPC no cliente: a marca e as skills que ela já traz.
+fn mark_ppc_copy(copy: &Path, skills: &[&str]) {
+    for name in skills {
+        skill(&copy.join("skills").join(name));
+    }
+    fs::write(copy.join(".pmedico-copia.json"), "{}").unwrap();
+}
+
+/// Uma casa com a skill pessoal, uma do plugin pmedico e uma de outro plugin, e as pastas das três pontes.
+fn ppc_home() -> (tempfile::TempDir, AccountEnvironment, PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let env = AccountEnvironment::from_pairs([("HOME", h.to_string_lossy().to_string()), ("PATH", String::new())]);
+    let repo = h.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    skill(&h.join(".claude/skills/pessoal"));
+    let pmedico = h.join(".claude/plugins/cache/pmedico-marketplace/pmedico/abc");
+    let other = h.join(".claude/plugins/cache/m/outro/1.0.0");
+    skill(&pmedico.join("skills/help"));
+    skill(&pmedico.join("skills/nova"));
+    skill(&other.join("skills/glab-outro"));
+    write_registry(h, &[("pmedico@pmedico-marketplace", &pmedico), ("outro@m", &other)]);
+    fs::create_dir_all(agy_bridge(h)).unwrap();
+    fs::create_dir_all(h.join(".kimi-code")).unwrap();
+    fs::create_dir_all(h.join(".pi/agent")).unwrap();
+    (home, env, repo)
+}
+
+/// O atalho antigo sai sem apagar o destino, e a ponte do Pi não muda.
+#[test]
+fn the_ppc_copy_keeps_the_pmedico_skills_out_of_the_agy_and_kimi_bridges() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    // Atalho de uma passada anterior, de quando a ponte ainda levava o pmedico.
+    let old = h.join(".claude/plugins/cache/pmedico-marketplace/pmedico/abc/skills/help");
+    dir_link(&old, &agy_bridge(h).join("help"));
+    // A cópia ainda não tem a skill `nova`, que o plugin acabou de ganhar.
+    for copy in [".gemini/config/plugins/pmedico", ".kimi-code/plugins/managed/pmedico"] {
+        mark_ppc_copy(&h.join(copy), &["help"]);
+    }
+    let report = rebuild_report(&env, &repo, false);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "nova", "pessoal"]);
+    assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "nova", "pessoal"]);
+    assert_eq!(names(&h.join(".pi/agent/skills-bridge")), ["glab-outro", "help", "nova", "pessoal"]);
+    assert!(old.join("SKILL.md").is_file(), "o destino do atalho fica");
+}
+
+#[test]
+fn without_the_ppc_copy_the_pmedico_skills_stay_in_the_bridges() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    let report = rebuild_report(&env, &repo, false);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "help", "nova", "pessoal"]);
+    assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "help", "nova", "pessoal"]);
+}
+
+#[test]
+fn the_agy_repair_respects_the_ppc_copy() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    mark_ppc_copy(&h.join(".gemini/config/plugins/pmedico"), &["help", "nova"]);
+    rebuild_agy(&env, &repo).unwrap();
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "pessoal"]);
+}
+
+#[test]
+fn a_skill_the_ppc_copy_has_leaves_the_bridge_whatever_source_won_the_name() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    // Fonte pessoal com o mesmo nome de uma skill do pmedico: ela vence a do plugin na varredura.
+    skill(&h.join(".claude/skills/help"));
+    mark_ppc_copy(&h.join(".gemini/config/plugins/pmedico"), &["help", "nova"]);
+    rebuild_agy(&env, &repo).unwrap();
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "pessoal"]);
+}

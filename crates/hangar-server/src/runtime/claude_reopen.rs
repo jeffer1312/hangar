@@ -654,6 +654,7 @@ impl RuntimeRegistry {
     /// O spec que a sessão Claude `name` roda agora (gravado ⊕ observado), sem conferir se está parada.
     /// `None` = não é sessão Claude daqui.
     pub async fn claude_spec(&self,name:&str) -> Option<Result<SessionSpec,RuntimeError>> {
+        if self.entry_provider(name).await.is_some_and(|provider| provider != "claude") { return None; }
         match self.claude_sidecar(name).await {
             Err(error)=>return Some(Err(error)),
             Ok(Some(_))=>{},
@@ -680,7 +681,13 @@ impl RuntimeRegistry {
                 .await
                 .map_err(|_| refused("session_spec_read", "a leitura do registro da sessão foi interrompida"));
             match read {
-                Ok(Ok(Some(spec))) => return Some(Ok(spec)),
+                Ok(Ok(Some(spec))) if spec.provider.name() == provider => return Some(Ok(spec)),
+                Ok(Ok(Some(_))) => {
+                    return Some(Err(refused(
+                        "session_spec_provider_mismatch",
+                        "o registro da sessão pertence a outro provedor",
+                    )));
+                }
                 Ok(Err(_)) | Err(_) => return Some(Err(refused("session_spec_read", "o registro da sessão não foi lido"))),
                 Ok(Ok(None)) => {}
             }

@@ -1,0 +1,75 @@
+# Descrição do PR editada: reexecuta só o job description do último run do Portão (gate.yml) no mesmo commit, e com
+# ele o merge-gate, que depende dele. Os outros jobs ficam com o resultado que já tinham. Não é o gate.yml rodando em
+# `edited`: o merge-gate desse run, com os jobs pesados pulados, substituiria o verdadeiro no mesmo commit.
+name: Descrição do PR
+
+on:
+  pull_request:
+    types: [edited]
+
+# Só edições do corpo dividem o grupo: edição do título não cancela a reexecução que ainda falta.
+concurrency:
+  group: pr-description-${{ github.event.pull_request.number }}-${{ github.event.changes.body && 'body' || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+jobs:
+  rerun:
+    if: github.event.changes.body
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-local-review.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          pr="$(gh api "repos/$REPO/pulls/$PR")"
+          # Commit novo: o run dele lê a descrição atual.
+          if [ "$(jq -r .head.sha <<< "$pr")" != "$HEAD_SHA" ]; then
+            echo "o PR ganhou commit novo; o run dele confere a descrição"
+            exit 0
+          fi
+          code=0
+          PR_BODY="$(jq -r '.body // ""' <<< "$pr")" GITHUB_ACTIONS= python3 -I scripts/check-local-review.py 2>/dev/null || code=$?
+          case $code in
+            0) expected=success ;;
+            1) expected=failure ;;
+            *) echo "::error::check-local-review.py saiu com $code"; exit 1 ;;
+          esac
+          # O mesmo commit pode estar em outro PR: o run tem de ser deste.
+          run="$(gh api "repos/$REPO/actions/workflows/gate.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" \
+            --jq '[.workflow_runs[] | select(any(.pull_requests[]; .number == (env.PR | tonumber)))][0].id // empty')"
+          [ -n "$run" ] || { echo "::warning::nenhum run do Portão deste PR em $HEAD_SHA (PR de fork não aparece na busca): o próximo push confere a descrição"; exit 0; }
+          while :; do
+            job="$(gh api "repos/$REPO/actions/runs/$run/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | select(.name == "description") | "\(.id) \(.status) \(.conclusion)"')"
+            id= status= conclusion=
+            read -r id status conclusion <<< "$job" || true
+            # Sem o job: run de antes do check (PR aberto antes dele precisa de push). Job na fila: ao começar ele
+            # lê a descrição atual. Job que terminou batendo com ela: nada muda.
+            if [ -z "$id" ] || { [ "$status" != completed ] && [ "$status" != in_progress ]; } \
+              || { [ "$status" = completed ] && [ "$conclusion" = "$expected" ]; }; then
+              echo "job description do run $run: ${status:-ausente} ${conclusion:-}; nada a reexecutar"
+              exit 0
+            fi
+            # Job rodando pode ter lido a descrição antiga; só se reexecuta job de run terminado.
+            [ "$status" = completed ] && [ "$(gh api "repos/$REPO/actions/runs/$run" --jq .status)" = completed ] && break
+            sleep 30
+          done
+          if ! gh api -X POST "repos/$REPO/actions/jobs/$id/rerun" >/dev/null; then
+            echo "::error::não consegui reexecutar o job description do run $run (PR de fork tem token só de leitura): faça um push ou reexecute o job pela tela do PR"
+            exit 1
+          fi
+          echo "job description do run $run reexecutado (esperado: $expected)"
