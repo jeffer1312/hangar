@@ -32,6 +32,91 @@ impl Hangar {
         self.refresh_backdrop(window, cx);
     }
 
+    /// Clique num tema da galeria: o visual que só existe na Aparência é guardado antes, ou a pessoa decide.
+    fn choose_theme(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let now = appearance::get();
+        match themes::keep_look(now, appearance::trial(), themes::customized(&now)) {
+            themes::KeepLook::Nothing => self.apply_theme(id, window, cx),
+            themes::KeepLook::Backup(look) => {
+                self.back_up_look(look, window, cx);
+                self.apply_theme(id, window, cx);
+            }
+            themes::KeepLook::Ask => self.ask_keep_look(id, now, window, cx),
+        }
+    }
+
+    /// Tema aplicado sem a pessoa na galeria (agente, importação): o visual em uso é guardado sem perguntar.
+    pub(in crate::app) fn apply_theme_keeping_look(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let now = appearance::get();
+        if themes::find(id).is_some() {
+            match themes::keep_look(now, appearance::trial(), themes::customized(&now)) {
+                themes::KeepLook::Nothing => {}
+                themes::KeepLook::Backup(look) => self.back_up_look(look, window, cx),
+                themes::KeepLook::Ask => self.back_up_look(now, window, cx),
+            }
+        }
+        self.apply_theme(id, window, cx);
+    }
+
+    /// Guarda o visual como tema do usuário; o mesmo visual já na galeria não vira cópia.
+    pub(in crate::app) fn back_up_look(&mut self, look: Appearance, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { themes::save_backup(&tr("themes_previous_name"), &look) }).await;
+            let _ = this.update_in(cx, |_, window, cx| match result {
+                Ok(None) => {}
+                Ok(Some((id, _))) => {
+                    themes::load_fonts(cx);
+                    let name = themes::find(&id).map_or(id, |theme| theme.name.clone());
+                    window.push_notification(Notification::success(tr("themes_previous_saved").replace("{name}", &name)), cx);
+                    cx.notify();
+                }
+                Err(reason) => window.push_notification(Notification::error(tr("themes_previous_failed").replace("{reason}", &reason)), cx),
+            });
+        }).detach();
+    }
+
+    fn ask_keep_look(&mut self, id: &'static str, now: Appearance, window: &mut Window, cx: &mut Context<Self>) {
+        let current = themes::entry_for(themes::active_id(&now)).name.clone();
+        let target = themes::find(id).map_or_else(|| id.to_owned(), |theme| theme.name.clone());
+        let body = tr("themes_keep_body").replace("{name}", &current).replace("{target}", &target);
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(tr("themes_keep_default_name").replace("{name}", &current)));
+        let entity = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (save, discard, input) = (entity.clone(), entity.clone(), name.clone());
+            popup::dialog(dialog).w(px(460.)).title(tr("themes_keep_title"))
+                .child(div().flex().flex_col().gap(px(12.))
+                    .child(div().text_size(px(12.5)).line_height(px(18.)).text_color(theme::muted()).whitespace_normal().child(body.clone()))
+                    .child(Input::new(&name).small())
+                    .child(div().flex().items_center().gap(px(8.)).child(div().flex_1())
+                        .child(Button::new("theme-keep-discard").outline().label(tr("themes_keep_discard")).on_click(move |_, window, cx| {
+                            let _ = discard.update(cx, |this, cx| this.apply_theme(id, window, cx));
+                            window.close_dialog(cx);
+                        }))
+                        .child(Button::new("theme-keep-save").primary().label(tr("themes_keep_save")).on_click(move |_, window, cx| {
+                            let typed = input.read(cx).value().trim().to_owned();
+                            let _ = save.update(cx, |this, cx| this.save_look_then_apply(typed, now, id, window, cx));
+                            window.close_dialog(cx);
+                        }))))
+        });
+    }
+
+    /// Salva o visual com o nome dado e só então aplica o tema escolhido: falhou, o visual continua na tela.
+    fn save_look_then_apply(&mut self, name: String, look: Appearance, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let name = if name.is_empty() { tr("themes_previous_name") } else { name };
+        cx.spawn_in(window, async move |this, cx| {
+            let saved_name = name.clone();
+            let result = cx.background_executor().spawn(async move { themes::save_current_as(&saved_name, &look) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    themes::load_fonts(cx);
+                    this.apply_theme(id, window, cx);
+                    window.push_notification(Notification::success(tr("themes_keep_saved").replace("{name}", &name)), cx);
+                }
+                Err(reason) => window.push_notification(Notification::error(tr("themes_save_failed").replace("{reason}", &reason)), cx),
+            });
+        }).detach();
+    }
+
     fn open_save_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_ui.theme_save_open = true;
         self.settings_ui.theme_save_name.update(cx, |input, cx| {
@@ -69,7 +154,7 @@ impl Hangar {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok((id, warnings)) => {
                     themes::load_fonts(cx);
-                    this.apply_theme(&id, window, cx);
+                    this.apply_theme_keeping_look(&id, window, cx);
                     let name = themes::find(&id).map_or(id, |theme| theme.name.clone());
                     let mut text = tr("themes_imported").replace("{name}", &name);
                     for warning in warnings { text.push('\n'); text.push_str(&warning); }
@@ -162,7 +247,7 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().truncate().font_family(family).text_size(px(13.)).font_weight(FontWeight::MEDIUM)
                     .text_color(theme::text()).child(entry.name.clone()))
                 .children(mark))
-            .on_click(cx.listener(move |this, _, window, cx| this.apply_theme(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.choose_theme(id, window, cx)))
             .into_any_element()
     }
 

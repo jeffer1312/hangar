@@ -457,7 +457,7 @@ fn watch_disk(window: &mut Window, cx: &mut Context<Hangar>) -> Task<()> {
                 if themes_changed { crate::themes::load_fonts(cx); }
                 if let Some(read) = read { this.receive_disk_appearance(read, window, cx); }
                 match request {
-                    Some(id) => this.apply_theme(&id, window, cx),
+                    Some(id) => this.apply_theme_keeping_look(&id, window, cx),
                     None if themes_changed || accent_changed => {
                         theme::sync_kit(Some(window), cx);
                         this.restyle_conversation(cx);

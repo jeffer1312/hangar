@@ -343,6 +343,42 @@ pub(crate) fn build_user_theme(name: &str, a: &Appearance, base: &ThemeFile, tak
     })
 }
 
+/// O que trocar de tema faz com o visual em uso.
+#[derive(Debug, PartialEq)]
+pub(crate) enum KeepLook {
+    /// O visual é um tema da galeria, sem mudança: nada a guardar.
+    Nothing,
+    /// O visual de antes dos temas (em uso ou deixado pela experiência), que tema nenhum reproduz: guardado sem perguntar.
+    Backup(Appearance),
+    /// Tema mexido depois de aplicado: a pessoa decide se guarda e com que nome.
+    Ask,
+}
+
+pub(crate) fn keep_look(now: Appearance, trial: Option<Appearance>, customized: bool) -> KeepLook {
+    match trial {
+        Some(before) => KeepLook::Backup(before),
+        None if now.before_themes => KeepLook::Backup(now),
+        None if customized => KeepLook::Ask,
+        None => KeepLook::Nothing,
+    }
+}
+
+/// Os dois temas desenham igual, qualquer que seja o nome.
+pub(crate) fn same_look(saved: &ThemeFile, look: &ThemeFile) -> bool {
+    ThemeFile { id: look.id.clone(), name: look.name.clone(), description: look.description.clone(), author: look.author.clone(), ..saved.clone() } == *look
+}
+
+/// Bloqueante. Guarda o visual que uma troca de tema perderia; `None` quando um tema do usuário já desenha igual.
+pub fn save_backup(name: &str, a: &Appearance) -> Result<Option<(String, Vec<String>)>, String> {
+    let look = build_user_theme(name, a, &entry_for(active_id(a)), &[])?;
+    let entries = all();
+    if entries.iter().any(|entry| entry.is_user() && same_look(entry, &look)) { return Ok(None); }
+    let mut unique = name.to_owned();
+    let mut n = 2;
+    while entries.iter().any(|entry| entry.name == unique) { unique = format!("{name} {n}"); n += 1; }
+    save_current_as(&unique, a).map(Some)
+}
+
 /// Bloqueante. Salva a Aparência personalizada atual como um novo tema do usuário na galeria.
 pub fn save_current_as(name: &str, a: &Appearance) -> Result<(String, Vec<String>), String> {
     let root = dir().ok_or("sem pasta de configuração")?;
@@ -497,6 +533,28 @@ mod tests {
         let dup = build_user_theme("Dark", &a, builtin::get(builtin::NEUTRAL).unwrap(), &[]).unwrap();
         assert_eq!(dup.id, "dark-2");
         assert_eq!(slugify_theme_id("  Café & Código  "), "cafe-codigo");
+    }
+
+    #[test]
+    fn switching_themes_keeps_a_look_that_only_lives_in_the_appearance() {
+        let tokyo = applied(builtin::get("tokyo-night").unwrap(), Appearance::default());
+        assert_eq!(keep_look(tokyo, None, false), KeepLook::Nothing);
+        assert_eq!(keep_look(tokyo, None, true), KeepLook::Ask);
+        let before = Appearance { before_themes: true, text_size: 114, ..Appearance::default() };
+        assert_eq!(keep_look(before, None, false), KeepLook::Backup(before), "visual de antes dos temas é guardado sem perguntar");
+        let trying = Appearance { before_themes: false, ..before };
+        assert_eq!(keep_look(trying, Some(before), true), KeepLook::Backup(before), "na experiência, guarda o de antes dela");
+    }
+
+    #[test]
+    fn the_same_look_under_another_name_counts_as_already_saved() {
+        let neutral = builtin::get(builtin::NEUTRAL).unwrap();
+        let a = Appearance { text_size: 120, ..applied(neutral, Appearance::default()) };
+        let first = build_user_theme("Meu visual anterior", &a, neutral, &[]).unwrap();
+        let again = build_user_theme("Outro nome", &a, neutral, &[first.id.clone()]).unwrap();
+        assert!(same_look(&first, &again));
+        let other = build_user_theme("Outro nome", &Appearance { text_size: 90, ..a }, neutral, &[]).unwrap();
+        assert!(!same_look(&first, &other));
     }
 
     #[test]
