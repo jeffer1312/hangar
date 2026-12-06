@@ -38,6 +38,7 @@ mod password_vault;
 mod placement_suggest;
 mod plugins;
 mod questions_panel;
+mod ready_themes;
 mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
@@ -173,6 +174,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "empresa-connect" => Some(company_connect::render),
         "antes-e-depois-da-tela" => Some(visual_screens::render),
         "cartao-em-chips" => Some(context_chips::render),
+        "temas-prontos" => Some(ready_themes::render),
         _ => None,
     }
 }

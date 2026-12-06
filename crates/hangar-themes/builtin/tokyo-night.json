@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "id": "tokyo-night",
+  "name": "Tokyo Night",
+  "description": "Escuro azulado e frio, destaque lavanda, Geist e Geist Mono.",
+  "author": "Hangar",
+  "dark": {
+    "background": "#0e0f13",
+    "sidebar": "#14161c",
+    "surface": "#161820",
+    "inset": "#0b0c10",
+    "hover": "#1c1f29",
+    "user_bubble": "#1e2030",
+    "selected": "#1b1c2a",
+    "popover": "#1a1c24",
+    "raised": "#1d202b",
+    "text": "#e5e7f0",
+    "text_muted": "#b3b6c3",
+    "text_faint": "#8a8ea0",
+    "accent": "#8b8cf8",
+    "on_accent": "#0b0c16",
+    "line": "#ecedf2",
+    "border": "#292d3a",
+    "border_strong": "#3c4257",
+    "accent_soft": "#8b8cf829",
+    "accent_text": "#a9aafc",
+    "tab_text": "#b3b6c3",
+    "link": "#a9aafc",
+    "code_background": "#1f2230",
+    "code_text": "#c4d4f8",
+    "success": {
+      "color": "#3dd68c",
+      "background": "#3dd68c1f"
+    },
+    "warning": {
+      "color": "#f5b94a",
+      "background": "#f5b94a21"
+    },
+    "danger": {
+      "color": "#f2617a",
+      "background": "#f2617a21"
+    },
+    "info": {
+      "color": "#6cb6ff",
+      "background": "#6cb6ff21"
+    },
+    "syntax": {
+      "keyword": "#c49bff",
+      "function": "#7fb2ff",
+      "type": "#f4c77a",
+      "string": "#9ee0a0",
+      "comment": "#8d94ab"
+    }
+  },
+  "fonts": {
+    "ui": "Geist",
+    "mono": "Geist Mono"
+  },
+  "radii": {
+    "panel": 12,
+    "control": 8
+  },
+  "settings": {
+    "panels": "attached",
+    "navigation": "bottom_tabs",
+    "background": "plain",
+    "tool_look": "terminal",
+    "column": 100
+  }
+}

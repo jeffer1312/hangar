@@ -487,9 +487,7 @@ impl Hangar {
                 .into_any_element(),
         };
         let header = div().flex().items_center().gap(px(10.))
-            .child(ProgressCircle::new(SharedString::from(format!("{row}-ring"))).size(px(16.))
-                .color(ring_color).value(100. * done as f32 / tasks.len().max(1) as f32)
-                .accessibility_label(format!("{done}/{}", tasks.len())))
+            .child(steps_progress_ring(format!("{row}-ring"), 16., ring_color, done, tasks.len()))
             .child(heading)
             .child(Button::new(SharedString::from(format!("{row}-minimize"))).ghost().xsmall()
                 .icon(chrome::small_icon(if minimized { IconName::ChevronDown } else { IconName::Minus }, 14., theme::muted()))
@@ -783,6 +781,20 @@ fn line_piece<'a>(markdown: &'a str, starts: &[usize], from: usize, to: usize) -
     let end = starts.get(to).map_or(markdown.len(), |&at| at.saturating_sub(1)).max(start).min(markdown.len());
     let slice = &markdown[start..end];
     slice.strip_suffix('\r').unwrap_or(slice)
+}
+
+/// Anel de progresso da lista de passos: em 0% desenha o contorno em contraste legível (a trilha padrão de 20% some no escuro).
+pub(super) fn steps_progress_ring(id: impl Into<SharedString>, size: f32, color: Hsla, done: usize, total: usize) -> AnyElement {
+    let id: SharedString = id.into();
+    if done == 0 && !theme::before_themes() {
+        // O contorno leva o mesmo papel e rótulo do anel, para o leitor de tela continuar dizendo "0/N".
+        return div().id(id).role(Role::ProgressIndicator).aria_label(format!("{done}/{total}"))
+            .flex_shrink_0().size(px(size)).rounded_full().border_2().border_color(color.opacity(0.68)).into_any_element();
+    }
+    ProgressCircle::new(id).size(px(size)).color(color)
+        .value(100. * done as f32 / total.max(1) as f32)
+        .accessibility_label(format!("{done}/{total}"))
+        .into_any_element()
 }
 
 /// Quantas colunas de passos cabem na largura útil da conversa sem espremer os títulos.

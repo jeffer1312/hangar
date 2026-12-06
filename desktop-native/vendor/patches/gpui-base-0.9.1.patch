@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/MODIFICADO.md gpui-base-0.9.1/MODIFICADO.md
 --- gpui-base-0.9.1/MODIFICADO.md
 +++ gpui-base-0.9.1/MODIFICADO.md
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,65 @@
 +# Cópia modificada do gpui-base 0.9.1
 +
 +Origem: crate `gpui-base` 0.9.1 do crates.io (repositório `longbridge/gpui-kit`), checksum `f3e9ae5237737cfd110d0ff513fcd9c20f97d98ebabd0a73164068177f0aca4f`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -64,6 +64,9 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +mudança real de largura (>= 1 pixel físico) ou de escala e desvio de altura voltam a montar todos; diferenças menores
 +que 1 pixel físico entre a largura crua do Taffy e a largura arredondada dos bounds não marcam a coluna como `stale`
 +nem reescalam a altura.
++
++- `src/text/inline_flow.rs` e `src/text/inline_object.rs`: o tamanho e a entrelinha medidos (que já trazem o deslocamento global do texto do `gpui-pre`, `text_offset`) voltam ao estilo sem ele, por `gpui::without_text_offset`. Sem isso o deslocamento entrava duas vezes: o trecho era pintado maior que a medida, e o código na linha ficava por cima do texto vizinho.
++- `src/text/inline.rs`: o tamanho fixo do código na linha (`with_inline_code_style` com `text_size`) recebe o deslocamento, para crescer junto com a prosa. `src/text/node.rs`: a tabela tira o deslocamento do tamanho do corpo antes de reduzi-lo e reaplicá-lo, senão ele entrava duas vezes e a tabela ficava maior que o corpo.
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/button.rs gpui-base-0.9.1/src/button.rs
 --- gpui-base-0.9.1/src/button.rs
 +++ gpui-base-0.9.1/src/button.rs
@@ -892,6 +895,49 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let typography = request_layout.typography.clone();
          let text_style = &typography.text_style;
          let mut elements = Vec::with_capacity(layout.fragments.len());
+@@ -659,9 +670,12 @@
+                     // fragment's size, on one line. Fragments are already
+                     // wrapped, so this leaf must not wrap independently.
+                     let mut fragment_style = text_style.clone();
+-                    fragment_style.font_size = font_size.into();
+-                    fragment_style.line_height =
+-                        (fragment_size.height - insets.top - insets.bottom).into();
++                    // Hangar: medida já com o deslocamento do texto; o `with_text_style` abaixo o soma de novo.
++                    fragment_style.font_size = gpui::without_text_offset(font_size).into();
++                    fragment_style.line_height = gpui::without_text_offset(
++                        fragment_size.height - insets.top - insets.bottom,
++                    )
++                    .into();
+                     fragment_style.white_space = WhiteSpace::Nowrap;
+                     let element = Inline::new(
+                         state,
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/inline_object.rs gpui-base-0.9.1/src/text/inline_object.rs
+--- gpui-base-0.9.1/src/text/inline_object.rs
++++ gpui-base-0.9.1/src/text/inline_object.rs
+@@ -137,8 +137,9 @@
+             div()
+                 .w(self.metrics.size.width)
+                 .h(self.metrics.size.height)
+-                .text_size(self.font_size)
+-                .line_height(self.metrics.size.height)
++                // Hangar: medida já com o deslocamento do texto, que a pintura soma de novo.
++                .text_size(gpui::without_text_offset(self.font_size))
++                .line_height(gpui::without_text_offset(self.metrics.size.height))
+                 .whitespace_nowrap()
+                 .overflow_hidden()
+                 .child(text)
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/inline.rs gpui-base-0.9.1/src/text/inline.rs
+--- gpui-base-0.9.1/src/text/inline.rs
++++ gpui-base-0.9.1/src/text/inline.rs
+@@ -59,6 +59,8 @@
+             .and_then(|style| style.text.font_size)
+             .map(|size| size.to_pixels(rem_size))
+             .filter(|size| size.as_f32().is_finite() && *size > Pixels::ZERO)
++            // Hangar: `body` já traz o deslocamento global do texto; o tamanho fixo do código cresce junto.
++            .map(|size| size + px(gpui::text_offset()))
+             .unwrap_or(body * self.font_size_scale.unwrap_or(1.))
+     }
+ 
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/mod.rs gpui-base-0.9.1/src/text/mod.rs
 --- gpui-base-0.9.1/src/text/mod.rs
 +++ gpui-base-0.9.1/src/text/mod.rs
@@ -1376,7 +1422,18 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              )
              .into_any_element()
          } else {
-@@ -6009,6 +6122,7 @@
+@@ -4672,7 +4785,9 @@
+                 // columns are measured while rendering, so they are measured
+                 // at the same size the cells are laid out with; the actions
+                 // row below keeps the body size.
+-                let text_size = body_font_size(node_cx, window) * (14. / 15.);
++                // Hangar: sem o deslocamento do texto, que `with_text_style` e o `text_size` da tabela somam de novo.
++                let text_size =
++                    gpui::without_text_offset(body_font_size(node_cx, window)) * (14. / 15.);
+                 window.with_text_style(
+                     Some(TextStyleRefinement {
+                         font_size: Some(text_size.into()),
+@@ -6009,6 +6124,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1384,7 +1441,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let unselected_item = BlockNode::ListItem {
-@@ -6018,6 +6132,7 @@
+@@ -6018,6 +6134,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1392,7 +1449,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let list = BlockNode::List {
-@@ -6036,6 +6151,7 @@
+@@ -6036,6 +6153,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1400,7 +1457,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let list = BlockNode::List {
-@@ -6102,6 +6218,7 @@
+@@ -6102,6 +6220,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1408,7 +1465,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6109,6 +6226,7 @@
+@@ -6109,6 +6228,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1416,7 +1473,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6131,6 +6249,7 @@
+@@ -6131,6 +6251,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1424,7 +1481,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6138,6 +6257,7 @@
+@@ -6138,6 +6259,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1432,7 +1489,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6161,6 +6281,7 @@
+@@ -6161,6 +6283,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1440,7 +1497,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6168,6 +6289,7 @@
+@@ -6168,6 +6291,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1448,7 +1505,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6182,6 +6304,7 @@
+@@ -6182,6 +6306,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1456,7 +1513,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6189,6 +6312,7 @@
+@@ -6189,6 +6314,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1464,7 +1521,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6211,6 +6335,7 @@
+@@ -6211,6 +6337,7 @@
                      spread: true,
                      checked: None,
                      task_marker: None,
@@ -1472,7 +1529,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6218,6 +6343,7 @@
+@@ -6218,6 +6345,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1480,7 +1537,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6242,6 +6368,7 @@
+@@ -6242,6 +6370,7 @@
                  spread: false,
                  checked: None,
                  task_marker: None,
@@ -1488,7 +1545,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  span: None,
              }],
          };
-@@ -6255,6 +6382,7 @@
+@@ -6255,6 +6384,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1496,7 +1553,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6262,6 +6390,7 @@
+@@ -6262,6 +6392,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1504,7 +1561,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6284,6 +6413,7 @@
+@@ -6284,6 +6415,7 @@
                      spread: false,
                      checked: Some(true),
                      task_marker: None,
@@ -1512,7 +1569,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6291,6 +6421,7 @@
+@@ -6291,6 +6423,7 @@
                      spread: false,
                      checked: Some(false),
                      task_marker: None,
@@ -1520,7 +1577,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6747,6 +6878,7 @@
+@@ -6747,6 +6880,7 @@
                              spread: false,
                              checked: None,
                              task_marker: None,
@@ -1528,7 +1585,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                              span: None,
                          },
                          BlockNode::ListItem {
-@@ -6754,6 +6886,7 @@
+@@ -6754,6 +6888,7 @@
                              spread: false,
                              checked: None,
                              task_marker: None,

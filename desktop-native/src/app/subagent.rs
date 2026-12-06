@@ -514,7 +514,7 @@ impl SubConversation {
                         if cap_summary.actions == 0 {
                             let mut trace = div().id(SharedString::from(format!("sub-capsule-trace-{id}")))
                                 .pl(px(37.)).pr(px(4.)).pt(px(2.)).pb(px(6.))
-                                .max_h(px(super::capsule_look::THOUGHT_MAX_H)).overflow_y_scroll()
+                                .max_h(px(if theme::before_themes() { super::capsule_look::BEFORE_THEMES_THOUGHT_MAX_H } else { super::capsule_look::THOUGHT_MAX_H })).overflow_y_scroll()
                                 .flex().flex_col().gap(px(10.));
                             for t in &tools {
                                 let ev = &self.events[t.call];

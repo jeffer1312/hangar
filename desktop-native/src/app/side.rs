@@ -883,8 +883,10 @@ impl Hangar {
             };
             let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(30.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
                 .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
-            let bar = div().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.)).bg(theme::border_strong())
-                .child(div().h_full().rounded(px(3.)).bg(theme::accent()).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)));
+            let before = theme::before_themes();
+            let bar = div().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.))
+                .map(|el| if before { el.bg(theme::border_strong()) } else { el.bg(theme::inset()).border_1().border_color(theme::border()) })
+                .child(div().h_full().rounded(px(if before { 3. } else { 2. })).bg(theme::accent()).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)));
             let _ = (cost, width, cx);
             return div().flex().flex_col().child(beta_title(tr("beta_side_context")))
                 .child(div().flex().items_baseline().gap(px(10.)).min_w_0().child(number)
@@ -1241,7 +1243,7 @@ impl Hangar {
             let tone = match live.state { hangar_live::TileState::Running => Some((theme::success(), 0.45)), hangar_live::TileState::Asking => Some((theme::warning(), 0.55)), _ => None };
             let fill = tone.map_or_else(|| theme::raised().opacity(0.5), |(color, _)| color.opacity(0.08));
             let text_tone = match live.state { hangar_live::TileState::Running => Some(theme::success_text()), hangar_live::TileState::Asking => Some(theme::warning_text()), _ => None };
-            let edge = tone.map_or_else(theme::border, |(color, alpha)| color.opacity(alpha));
+            let edge = tone.map_or_else(theme::control_border, |(color, alpha)| color.opacity(alpha));
             let accessible = if live.line.is_empty() { label.clone() } else { format!("{label} · {}", live.line) };
             if beta {
                 let icon = match &shortcut {
@@ -1517,7 +1519,7 @@ impl Hangar {
         let floating = theme::is_floating();
         Some(div().w(px(width)).h_full().flex_shrink_0().relative()
             .child(chrome::glass_panel(div().size_full().flex().flex_col().bg(theme::chrome()).overflow_hidden()
-                .map(|el| if floating { el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
+                .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                     else { el.border_l_1().border_color(theme::border()) })
                 .child(header)
                 .children(self.render_subagent_tabs(cx))
@@ -1561,7 +1563,7 @@ impl Hangar {
                         tr("beta_side_footer").replace("{agent}", &agent_label(&session.provider)).replace("{server}", &server)
                     } else { format!("{} · {server}", agent_label(&session.provider)) }))
                     .when(queued > 0, |el| el.child(div().flex_shrink_0().text_color(theme::muted()).child(tr("side_queued").replace("{n}", &queued.to_string()))))),
-                px(if floating { theme::PANEL_RADIUS } else { 0. })))
+                px(if floating { theme::panel_radius() } else { 0. })))
             .child(handle)
             .into_any_element())
     }

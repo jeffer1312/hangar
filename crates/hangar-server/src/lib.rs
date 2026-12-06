@@ -73,6 +73,7 @@ pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
 pub mod notice_ignores;
+pub mod themes_routes;
 pub mod notice_actions;
 mod sidecar_prune;
 pub mod tags;

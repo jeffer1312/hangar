@@ -201,6 +201,41 @@ struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ThemeArgs { action: String, #[serde(default)] id: Option<String>, #[serde(default)] theme: Option<Value>,
+    #[serde(default)] fonts: Option<Map<String, Value>>, #[serde(default)] path: Option<String>, #[serde(default)] apply: Option<bool>,
+    #[serde(default)] server: Option<String> }
+
+/// A rota de cada ação do `theme`, sem efeito. Instalar aplica, salvo `apply: false`.
+fn theme_request(a: ThemeArgs) -> Result<(Method, String, Option<Value>), String> {
+    const ROOT: &str = "/api/themes";
+    let action = a.action.as_str();
+    let id = || a.id.as_deref().filter(|id| !id.is_empty()).map(segment)
+        .ok_or_else(|| format!("theme {action}: informe `id` (o de `list`)"));
+    Ok(match action {
+        "schema" => (Method::GET, format!("{ROOT}/schema"), None),
+        "list" => (Method::GET, ROOT.to_owned(), None),
+        "install" => {
+            if a.theme.is_some() == a.path.is_some() {
+                return Err("theme install: mande `theme` (o JSON do tema) ou `path` (arquivo .hangar-theme ou .json desta máquina), um dos dois".into());
+            }
+            let mut body = json!({"apply": a.apply.unwrap_or(true)});
+            if let Some(theme) = a.theme { body["theme"] = theme; }
+            if let Some(fonts) = a.fonts { body["fonts"] = Value::Object(fonts); }
+            if let Some(path) = a.path { body["path"] = json!(path); }
+            (Method::POST, ROOT.to_owned(), Some(body))
+        }
+        "apply" => (Method::POST, format!("{ROOT}/{}/apply", id()?), None),
+        "export" => match a.path.as_deref().filter(|p| !p.is_empty()) {
+            Some(path) => (Method::POST, format!("{ROOT}/{}/export", id()?), Some(json!({"path": path}))),
+            None => (Method::GET, format!("{ROOT}/{}", id()?), None),
+        },
+        "remove" => (Method::DELETE, format!("{ROOT}/{}", id()?), None),
+        other => return Err(format!("theme: ação '{other}' desconhecida; use schema, list, install, apply, export ou remove")),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OrgMembersArgs {
     #[serde(default)]
     org: Option<String>,
@@ -717,6 +752,7 @@ impl Tools {
             "request_secret" => match args(name, raw) { Ok(a) => self.request_secret(headers, a).await, Err(e) => Err(e) },
             "mission" => match args(name, raw) { Ok(a) => self.mission(headers, a).await, Err(e) => Err(e) },
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
+            "theme" => match args(name, raw) { Ok(a) => self.theme(headers, a).await, Err(e) => Err(e) },
             "session_description" => match args(name, raw) { Ok(a) => self.session_description(headers, a).await, Err(e) => Err(e) },
             "vault_list" => self.vault_list(headers).await,
             "vault_exec" => match args(name, raw) { Ok(a) => self.vault_exec(headers, a).await, Err(e) => Err(e) },
@@ -1061,6 +1097,21 @@ impl Tools {
         let (method, path, body) = scheduled_request(a, &me, voice)
             .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
         self.answer(Some(&me), method, &path, body, coded).await.map(dict)
+    }
+
+    /// Temas do app nativo pelas rotas do dono; `server` leva a outra máquina do `peers.json`, onde o app de lá aplica.
+    async fn theme(&self, headers: &HeaderMap, mut a: ThemeArgs) -> Outcome {
+        let (me, _) = self.caller(headers).await?;
+        // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
+        let own = self.st.current_server_id();
+        let server = a.server.take().filter(|s| !s.is_empty() && *s != own);
+        let (method, path, body) = theme_request(a)
+            .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
+        match server {
+            Some(server) => self.st.peers.call(&server, method, &path, body.as_ref()).await
+                .map(|value| dict(value.unwrap_or(Value::Null))).map_err(|e| peer_failed(&e, &server)),
+            None => self.answer(Some(&me), method, &path, body, coded).await.map(dict),
+        }
     }
 
     async fn new_session(&self, headers: &HeaderMap, mut a: NewSession) -> Outcome {
@@ -2068,7 +2119,7 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 24] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 25] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
             "org_members", "org_pair_request"];
@@ -2116,6 +2167,28 @@ mod tests {
         let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
         let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "session_description").unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["texto"]));
+    }
+
+    #[test]
+    fn theme_maps_each_action_to_its_owner_route() {
+        let call = |raw: Value| theme_request(args::<ThemeArgs>("theme", raw.as_object().unwrap().clone()).unwrap())
+            .map(|(method, path, body)| (method.to_string(), path, body));
+        assert_eq!(call(json!({"action": "schema"})).unwrap(), ("GET".into(), "/api/themes/schema".into(), None));
+        assert_eq!(call(json!({"action": "list"})).unwrap().1, "/api/themes");
+        let (method, path, body) = call(json!({"action": "install", "theme": {"id": "meu"}})).unwrap();
+        assert_eq!((method.as_str(), path.as_str(), body.unwrap()), ("POST", "/api/themes", json!({"theme": {"id": "meu"}, "apply": true})),
+            "instalar aplica por padrão");
+        assert_eq!(call(json!({"action": "install", "path": "/tmp/t.hangar-theme", "apply": false})).unwrap().2.unwrap(),
+            json!({"path": "/tmp/t.hangar-theme", "apply": false}));
+        assert!(call(json!({"action": "install"})).is_err(), "sem tema nem arquivo");
+        assert!(call(json!({"action": "install", "theme": {}, "path": "/x"})).is_err(), "os dois");
+        assert_eq!(call(json!({"action": "apply", "id": "fiorde"})).unwrap().1, "/api/themes/fiorde/apply");
+        assert_eq!(call(json!({"action": "export", "id": "meu"})).unwrap().0, "GET");
+        assert_eq!(call(json!({"action": "export", "id": "meu", "path": "/tmp"})).unwrap().2, Some(json!({"path": "/tmp"})));
+        assert_eq!(call(json!({"action": "remove", "id": "meu"})).unwrap().0, "DELETE");
+        assert!(call(json!({"action": "apply"})).unwrap_err().contains("`id`"));
+        assert!(call(json!({"action": "pintar"})).is_err());
+        assert!(args::<ThemeArgs>("theme", json!({"action": "list", "tema": 1}).as_object().unwrap().clone()).is_err(), "campo desconhecido");
     }
 
     #[test]

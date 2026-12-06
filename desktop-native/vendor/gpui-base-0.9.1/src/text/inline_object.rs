@@ -137,8 +137,9 @@ impl MeasuredInlineObject {
             div()
                 .w(self.metrics.size.width)
                 .h(self.metrics.size.height)
-                .text_size(self.font_size)
-                .line_height(self.metrics.size.height)
+                // Hangar: medida já com o deslocamento do texto, que a pintura soma de novo.
+                .text_size(gpui::without_text_offset(self.font_size))
+                .line_height(gpui::without_text_offset(self.metrics.size.height))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .child(text)

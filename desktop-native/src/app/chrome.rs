@@ -546,8 +546,11 @@ pub fn brain_badge(size_px: f32, icon_size: f32, live: Option<AnyElement>) -> Di
     let base = div().flex_none().size(px(size_px)).rounded(px(7.)).flex().items_center().justify_center();
     match live {
         Some(slot) => base.child(slot),
-        None => base.bg(theme::accent().alpha(0.16)).border_1().border_color(theme::accent().alpha(0.24))
+        // Parado acompanha a superfície do tema (sem tingir de azul no Neutro); ao vivo o pulso ganha a cor de destaque.
+        None if theme::before_themes() => base.bg(theme::accent().alpha(0.16)).border_1().border_color(theme::accent().alpha(0.24))
             .child(small_icon(IconName::Brain, icon_size, theme::accent_text())),
+        None => base.bg(theme::raised()).border_1().border_color(theme::border_strong())
+            .child(small_icon(IconName::Brain, icon_size, theme::muted())),
     }
 }
 
@@ -639,12 +642,15 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tip: String, cx: &A
         .w(px(28.)).h(px(28.)).rounded(px(6.))
 }
 
-/// Pílula de seletor do compositor: 26 de altura; só a caixa solta tem fundo de destaque, colado é texto quieto.
+/// Pílula de seletor do compositor: 26 de altura; respeita `composer_pills: "ghost"` (sem caixa/borda em repouso,
+/// mantendo o hover) e, fora dele, usa destaque suave na caixa solta e contorno a 3:1 nos temas novos.
 pub fn pill_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let fill = if theme::is_floating() { theme::accent_dim() } else { transparent_black() };
+    let ghost = appearance::get().composer_pills == appearance::ComposerPills::Ghost;
+    let fill = if !ghost && theme::is_floating() { theme::accent_dim() } else { transparent_black() };
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text())
         .hover(theme::hover()).active(theme::hover()))
         .bg(fill).h(px(26.)).px(px(8.)).rounded(px(6.)).text_size(px(12.5))
+        .when(!ghost && !theme::legacy(), |el| el.border_1().border_color(theme::control_border()))
 }
 
 /// Tecla de atalho mostrada ao lado de uma ação.
@@ -1043,9 +1049,9 @@ pub fn meter(pct: f64) -> AnyElement {
         .into_any_element()
 }
 
-/// Anel de uso do rodapé (caixa de 16 px, anel de 14, traço 2), com a cor do `meter`. Só quads: o `PathBuilder` soma
-/// alfa na janela transparente. O trilho é um quad só de borda, na tinta do texto para aparecer sobre qualquer fundo; o
-/// arco, pontos redondos opacos que se cobrem. Sem dado, só o trilho.
+/// Anel de uso do rodapé (caixa de 16 px, anel de 14, traço 2), com a cor do `meter`. O trilho é um quad SDF só de
+/// borda na tinta do texto; o arco usa `PathBuilder::stroke` com ponta redonda (ou quad SDF quando fecha a volta)
+/// para antialiasing contínuo sem serrilhado. Sem dado, só o trilho.
 pub fn ring(pct: Option<f64>) -> AnyElement { ring_sized(pct, 16., 14., 2.) }
 
 /// O mesmo anel em outra medida: `side` é a caixa, `diameter` o anel e `stroke` o traço.
@@ -1086,14 +1092,36 @@ pub(crate) fn paint_ring_on(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, 
     let ring = Bounds::centered_at(bounds.center(), size(px(diameter), px(diameter)));
     window.paint_quad(outline(ring, track, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
     let (center, radius) = (bounds.center(), (diameter - stroke) / 2.);
-    for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {
-        // Um ponto a cada meio pixel de arco, do topo em sentido horário.
-        let steps = (std::f32::consts::TAU * radius * share / 0.5).ceil().max(1.) as usize;
-        for step in 0..=steps {
-            let angle = std::f32::consts::TAU * (start + share * step as f32 / steps as f32) - std::f32::consts::FRAC_PI_2;
-            let at = point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
-            window.paint_quad(fill(Bounds::centered_at(at, size(px(stroke), px(stroke))), color).corner_radii(px(stroke / 2.)));
+    if theme::before_themes() {
+        for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {
+            // Um ponto a cada meio pixel de arco, do topo em sentido horário.
+            let steps = (std::f32::consts::TAU * radius * share / 0.5).ceil().max(1.) as usize;
+            for step in 0..=steps {
+                let angle = std::f32::consts::TAU * (start + share * step as f32 / steps as f32) - std::f32::consts::FRAC_PI_2;
+                let at = point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
+                window.paint_quad(fill(Bounds::centered_at(at, size(px(stroke), px(stroke))), color).corner_radii(px(stroke / 2.)));
+            }
         }
+        return;
+    }
+    if radius <= 0. { return; }
+    let options = StrokeOptions::default().with_line_width(stroke).with_line_cap(LineCap::Round);
+    for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {
+        let share = share.min(1.);
+        if share >= 0.999 {
+            window.paint_quad(outline(ring, color, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
+            continue;
+        }
+        // Arco único vetorizado do topo em sentido horário: antialiasing contínuo de GPU, sem carimbar micro-quads.
+        let at = |frac: f32| {
+            let angle = std::f32::consts::TAU * frac - std::f32::consts::FRAC_PI_2;
+            point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()))
+        };
+        let steps = (share * 96.).ceil().max(3.) as usize;
+        let mut path = PathBuilder::stroke(px(stroke)).with_style(PathStyle::Stroke(options));
+        path.move_to(at(start));
+        for step in 1..=steps { path.line_to(at(start + share * step as f32 / steps as f32)); }
+        if let Ok(path) = path.build() { window.paint_path(path, color); }
     }
 }
 
