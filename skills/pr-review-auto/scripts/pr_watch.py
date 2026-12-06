@@ -29,6 +29,7 @@ query($o:String!,$r:String!,$n:Int!){viewer{login}
 BOT = "coderabbitai"
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
+TAKEOVER = re.compile(r"^pr-review-auto: assumido por \S+", re.M)
 
 # Windows pipes default to the ANSI codepage, which cannot encode emoji in bot comments.
 sys.stdout.reconfigure(encoding="utf-8")
@@ -95,6 +96,9 @@ def snapshot(me, pr):
         {"id": c["databaseId"], "url": c["url"], "text": preview(c["body"])}
         for c in pr["comments"]["nodes"] if (c["author"] or {}).get("login") == BOT
     ]
+    # Only the newest takeover line counts: whoever posted it last is the one watching.
+    takeovers = [(c["author"] or {}).get("login") for c in pr["comments"]["nodes"] if TAKEOVER.search(c["body"] or "")]
+    taken_over_by = takeovers[-1] if takeovers and takeovers[-1] != me else None
     checks, coderabbit = [], None
     rollup = (pr["commits"]["nodes"] or [{}])[0].get("commit", {}).get("statusCheckRollup") or {}
     contexts = rollup.get("contexts") or {}
@@ -113,6 +117,7 @@ def snapshot(me, pr):
     return {
         "head": head, "state": pr["state"], "draft": pr["isDraft"], "mergeable": pr["mergeable"],
         "coderabbit": coderabbit, "threads": threads, "me": me,
+        "taken_over_by": taken_over_by,
         "viewer_permission": pr.get("viewerPermission"),
         "reviews_on_head": reviews, "bot_comments": bot_comments[-3:],
         "failed": sorted({n for n, s in checks if s not in OK and s not in PENDING}),
@@ -139,12 +144,17 @@ def local_review_file(owner, repo, pr):
 
 def locally_reviewed_head(owner, repo, pr):
     try:
-        return local_review_file(owner, repo, pr).read_text().strip()
+        text = local_review_file(owner, repo, pr).read_text().strip()
     except OSError:
         return None
+    try:
+        mark = json.loads(text)
+    except ValueError:  # plain head written by an earlier version
+        return text
+    return mark.get("head") if isinstance(mark, dict) else None
 
 
-def ready(s, reviewed_head=None):
+def ready(s, reviewed_head):
     # NEUTRAL: CodeRabbit concluded without reviewing this head; only a local review replaces it.
     reviewed = s["coderabbit"] == "SUCCESS" or (s["coderabbit"] == "NEUTRAL" and reviewed_head == s["head"])
     return (s["state"] == "OPEN" and not s["draft"] and s["mergeable"] == "MERGEABLE"
@@ -163,7 +173,7 @@ def load_state(path):
 
 
 def save_state(path, st):
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(st))
     os.replace(tmp, path)
 
@@ -176,7 +186,7 @@ def watch(a, owner, repo):
     save_state(state_file, st)
 
     window_end = time.time() + a.window
-    failures, stable_since, stable_sig, ready_sent = 0, 0.0, None, None
+    failures, stable_since, stable_sig, ready_sent = 0, 0.0, None, st.get("ready_sent")
     while True:
         now = time.time()
         if now - st["started"] > a.duration:
@@ -205,6 +215,10 @@ def watch(a, owner, repo):
             state_file.unlink(missing_ok=True)
             emit({"event": "closed", "pr": a.pr, "state": s["state"], "url": s["url"]})
             return
+        if s["taken_over_by"]:
+            state_file.unlink(missing_ok=True)
+            emit({"event": "taken_over", "pr": a.pr, "by": s["taken_over_by"], "url": s["url"]})
+            return
 
         # A bot reply in a thread already resolved never shows up in `threads`: track its last note.
         tails = {tid: t["last_id"] for tid, t in s["_bot_tails"].items()}
@@ -222,18 +236,21 @@ def watch(a, owner, repo):
             st["bot_tails"] = tails
             save_state(state_file, st)
 
-        full = sig + json.dumps([s["pending"], s["mergeable"], len(s["threads"])])
+        full = sig + json.dumps([s["pending"], s["mergeable"], len(s["threads"]), s["viewer_permission"]])
         is_ready = ready(s, locally_reviewed_head(owner, repo, a.pr))
         if is_ready:
             if full != stable_sig:
                 stable_sig, stable_since = full, now
             elif now - stable_since >= a.stable and ready_sent != full:
-                # Deduped in memory only: a re-arm after a lost turn must announce `ready` again.
+                # Kept on disk only for non-admins, whose watch keeps running after telling the user.
                 ready_sent = full
+                if s["viewer_permission"] != "ADMIN":
+                    st["ready_sent"] = full
+                    save_state(state_file, st)
                 emit({"event": "ready", "pr": a.pr, "head": s["head"], "url": s["url"]})
         else:
             stable_sig = None
-        time.sleep(min(a.interval, 30) if is_ready else a.interval)
+        time.sleep(min(a.interval, 30) if is_ready and ready_sent != full else a.interval)
 
 
 def main():
@@ -261,11 +278,12 @@ def main():
     if a.mark_local_review is not None:
         marker = local_review_file(owner, repo, a.pr)
         marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(a.mark_local_review)
+        save_state(marker, {"head": a.mark_local_review})
         return
     if a.once:
         s = snapshot(*fetch(owner, repo, a.pr))
-        s["ready"] = ready(s, locally_reviewed_head(owner, repo, a.pr))
+        s["local_review"] = locally_reviewed_head(owner, repo, a.pr)
+        s["ready"] = ready(s, s["local_review"])
         emit({k: v for k, v in s.items() if not k.startswith("_")})
         return
     watch(a, owner, repo)

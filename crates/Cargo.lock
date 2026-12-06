@@ -2373,6 +2373,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-org"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "hangar-orq"
 version = "0.1.0"
 dependencies = [
@@ -2672,6 +2679,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hangar-core",
+ "hangar-org",
  "hangar-session-open-fields",
  "percent-encoding",
  "proptest",
@@ -2717,6 +2725,7 @@ dependencies = [
  "hangar-computer-control-setup",
  "hangar-config-bundle",
  "hangar-connect",
+ "hangar-connect-client",
  "hangar-connectors",
  "hangar-conversation-transfer",
  "hangar-core",
@@ -2747,6 +2756,7 @@ dependencies = [
  "hangar-open-cli",
  "hangar-opencode-cookie",
  "hangar-optional-skills",
+ "hangar-org",
  "hangar-orq",
  "hangar-other-terminal-policy",
  "hangar-package",

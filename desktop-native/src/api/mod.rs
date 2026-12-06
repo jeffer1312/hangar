@@ -2,6 +2,7 @@ pub mod dto;
 pub mod device_install;
 pub mod download;
 pub mod diary;
+pub mod orgs;
 mod local;
 mod recent;
 pub use recent::RecentFailure;

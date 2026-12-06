@@ -85,12 +85,15 @@ mod rows;
 mod run;
 mod share;
 mod files;
+mod plugin_expanded;
 mod settings;
 mod mention;
 mod server_config;
 mod scheduled;
 mod worktree_settings;
 mod limit_switch;
+mod company;
+mod company_inbox;
 mod placement;
 mod auto_hide;
 mod invite;
@@ -1029,6 +1032,10 @@ pub struct Hangar {
     /// Listas de tarefas extraídas da faixa via contrato genérico `hangar:tasks:v1:`.
     plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
     plugin_context_cards: Vec<crate::plugin_ui::ContextCardSpec>,
+    /// Tela grande do cartão de contexto aberta (`plugin_expanded.rs`).
+    plugin_expanded: Option<plugin_expanded::PluginExpanded>,
+    /// Última árvore desenhada dos painéis que a tela grande do cartão mostra (`expand_panes`), por id do painel.
+    plugin_pane_trees: HashMap<String, Value>,
     /// Painéis que os mods abriram e o terminal desenhou, do mesmo SSE.
     plugin_panes: Vec<Value>,
     /// Painel na frente segundo o servidor (`shown_id`); `None` quando o servidor não manda.
@@ -1064,6 +1071,7 @@ pub struct Hangar {
     plugin_tabs_waits: u8,
     /// Trechos dos mods (escopo de hover ou cartão absoluto) com o ponteiro em cima: lugar e caminho na árvore.
     plugin_hovered: HashSet<String>,
+    plugin_open_steps: HashSet<String>,
     /// Campos (`Input`) dos mods, por `plugin_ui::field_id`: nascem quando a árvore os traz e saem com ela.
     plugin_fields: HashMap<String, crate::plugin_ui::Field>,
     /// Quantos eventos `plugin_ui` chegaram: separa o desenho novo do mod do redesenho do app, para os campos.
@@ -1154,6 +1162,8 @@ pub struct Hangar {
     /// A entrada pela conta do Connect no cartão de conexão: conta, convidado e a liberação deste computador.
     sign_in: sign_in::SignIn,
     connect: connect::Connect,
+    company: company::CompanySettings,
+    company_inbox: company_inbox::CompanyInbox,
     devices: devices::Devices,
     shared: shared_config::SharedConfig,
     machines: machines::Machines,
@@ -1511,7 +1521,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -1523,7 +1533,7 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), placement: Default::default(), auto_hide: Default::default(),
+            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
@@ -1658,7 +1668,7 @@ impl Hangar {
         self.chat.events.iter().rev().find(|e| e.kind == "assistant_msg").map(|e| e.body())
     }
 
-    fn failure(error: &Failure) -> String {
+    pub(crate) fn failure(error: &Failure) -> String {
         match error.status {
             // Rota fora da sessão do convite não é login perdido: o convidado segue autenticado.
             Some(403) if error.detail == "erro_fora_do_convite" => tr_shared("erro_fora_do_convite", &[]),
@@ -2051,6 +2061,8 @@ impl Hangar {
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
         self.plugin_context_cards.clear();
+        self.plugin_expanded = None;
+        self.plugin_pane_trees.clear();
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -2061,6 +2073,7 @@ impl Hangar {
         self.plugin_external_tab = None;
         self.plugin_tabs_seen = None;
         self.plugin_hovered.clear();
+        self.plugin_open_steps.clear();
         self.plugin_fields.clear();
         self.close_recent();
         self.command_panel = false;
@@ -3361,6 +3374,8 @@ impl Hangar {
         self.plugin_band = Value::Null;
         self.plugin_tasks.clear();
         self.plugin_context_cards.clear();
+        self.plugin_expanded = None;
+        self.plugin_pane_trees.clear();
         self.footer_dock_hash = 0;
         self.plugin_panes.clear();
         self.plugin_shown = None;
@@ -3371,6 +3386,7 @@ impl Hangar {
         self.plugin_external_tab = None;
         self.plugin_tabs_seen = None;
         self.plugin_hovered.clear();
+        self.plugin_open_steps.clear();
         self.plugin_fields.clear();
         self.controls.on_select();
         self.reset_details();
@@ -3571,6 +3587,8 @@ impl Hangar {
                 let cards_changed = self.plugin_context_cards != s.context_cards;
                 self.plugin_context_cards = s.context_cards;
                 self.plugin_panes = s.panes;
+                let expand_ids: Vec<String> = self.plugin_context_cards.iter().flat_map(|card| card.expand_panes.iter().cloned()).collect();
+                crate::plugin_ui::keep_drawn_trees(&mut self.plugin_pane_trees, &self.plugin_panes, &expand_ids);
                 if let Some(key) = self.selected_key() {
                     let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
                     let scrolls = self.plugin_body_scrolls.entry(key.clone()).or_default();
@@ -3582,6 +3600,7 @@ impl Hangar {
                 self.plugin_columns = s.columns;
                 self.plugin_source = s.source;
                 self.plugin_caps = s.caps;
+                self.keep_expanded_tab();
                 self.plugin_draws += 1;
                 self.keep_plugin_hovered();
                 self.sync_working_row(cx);
@@ -3835,6 +3854,8 @@ impl Hangar {
                 self.footer_dock_hash = 0;
                 let had_cards = !self.plugin_context_cards.is_empty();
                 self.plugin_context_cards.clear();
+                self.plugin_expanded = None;
+                self.plugin_pane_trees.clear();
                 if had_cards && !self.in_tab_preview {
                     self.redraw(panes::Area::Side, cx);
                 }
@@ -3846,6 +3867,7 @@ impl Hangar {
                 self.plugin_local_tab = None;
                 self.plugin_tabs_seen = None;
                 self.plugin_hovered.clear();
+                self.plugin_open_steps.clear();
                 self.plugin_fields.clear();
                 if let Some(task) = self.history_task.take() { task.abort(); }
                 let had_rows = !self.chat.events.is_empty() || !self.row_ids.is_empty();
@@ -6489,6 +6511,7 @@ impl Hangar {
 
     fn render_options(&mut self, busy: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_plan_review(window, cx);
+        self.ensure_company_inbox_poll(cx);
         if self.plan_review_available() { return self.render_plan_review_card(false, busy, window, cx); }
         let state = &self.chat.state;
         if state.claude_plan_pending.is_some() { return None; }
@@ -8616,6 +8639,8 @@ impl Hangar {
                 .child(self.row_editor_button("sidebar-row-layout", cx)))
             .children(filter)
             .children(chips_row)
+            .when(!self.company_inbox.incoming.is_empty() || !self.company_inbox.outgoing.is_empty(), |el| el.child(div().flex_shrink_0().px(px(8.)).pb(px(6.)).flex().flex_wrap().gap_1()
+                .children(self.render_company_invite_chips(false, cx))))
             .child(list)
             .when_some(self.list_error.clone(), |el, text| el.child(div().px_4().py_1().flex().items_center().gap_2().text_xs().text_color(theme::warning())
                 .child(div().flex_1().min_w_0().child(text))
@@ -8719,7 +8744,8 @@ impl Hangar {
             .children(self.keyring_keys().iter().filter_map(|key| self.render_keyring_notice(key, true, cx)).collect::<Vec<_>>())
             .children(self.render_vault_chips(false, cx))
             .children(self.render_integration_chips(false, cx))
-            .children(self.render_whatsapp_chips(false, cx)),
+            .children(self.render_whatsapp_chips(false, cx))
+            .children(self.render_company_invite_chips(false, cx)),
             px(if floating { theme::PANEL_RADIUS } else { 0. }))
     }
 
@@ -10018,19 +10044,39 @@ impl Hangar {
         let active = self.active_plugin_pane(&ids).filter(|id| Some(id.as_str()) != gone);
         let pane = active.as_deref()
             .and_then(|id| self.plugin_panes.iter().find(|p| p["id"].as_str() == Some(id)).map(|p| (id, &p["tree"])));
-        let band = crate::plugin_ui::visible_band(&self.plugin_band, appearance::get().task_list);
+        // A mesma faixa do desenho: sem as linhas que um cartão substitui, os caminhos batem com os desenhados.
+        let band = crate::plugin_ui::shown_band(&self.plugin_band, appearance::get().task_list,
+            &crate::plugin_ui::replaced_strips(&self.plugin_context_cards));
         let places: Vec<(&str, &Value)> = band.as_deref().map(|tree| (crate::plugin_ui::BAND_SITE, tree)).into_iter().chain(pane).collect();
         crate::plugin_ui::keep_hovered(&mut self.plugin_hovered, &places);
     }
 
-    /// Hover dos mods: o app guarda os trechos com o ponteiro e redesenha só a área de baixo quando muda.
+    /// Trilha de etapas aberta ou fechada pela pessoa, por painel; troca de sessão a fecha.
+    fn plugin_toggle_steps(&self, cx: &mut Context<Self>) -> crate::plugin_ui::Hover {
+        let view = cx.entity().downgrade();
+        std::rc::Rc::new(move |id: &str, open: bool, _: &mut Window, cx: &mut App| {
+            let id = id.to_owned();
+            let _ = view.update(cx, |this, cx| {
+                if open { this.plugin_open_steps.insert(id); } else { this.plugin_open_steps.remove(&id); }
+                // A trilha mora no painel de baixo e na tela grande, que é da raiz.
+                this.redraw(panes::Area::Bottom, cx);
+                if this.plugin_expanded_shown() { this.notify_areas(panes::AreaSet::NONE, cx); }
+            });
+        })
+    }
+
+    /// Hover dos mods: o app guarda os trechos com o ponteiro e redesenha a área de baixo quando muda (e a raiz, que
+    /// desenha a tela grande do cartão).
     fn plugin_hover(&self, cx: &mut Context<Self>) -> crate::plugin_ui::Hover {
         let view = cx.entity().downgrade();
         std::rc::Rc::new(move |id: &str, on: bool, _: &mut Window, cx: &mut App| {
             let id = id.to_owned();
             let _ = view.update(cx, |this, cx| {
                 let changed = if on { this.plugin_hovered.insert(id) } else { this.plugin_hovered.remove(&id) };
-                if changed { this.redraw(panes::Area::Bottom, cx); }
+                if changed {
+                    this.redraw(panes::Area::Bottom, cx);
+                    if this.plugin_expanded_shown() { this.notify_areas(panes::AreaSet::NONE, cx); }
+                }
             });
         })
     }
@@ -10137,7 +10183,10 @@ impl Hangar {
             .is_some_and(|view| view.reserves_panel(!ids.is_empty()));
         crate::plugin_ui::View { press: self.plugin_press(cx), panes: &self.plugin_panes, minimize: (!self.plugin_panes.is_empty()).then(|| self.plugin_minimize(cx)).flatten(), show, toggle, active, expanded, tabs_scroll: &self.plugin_tabs_scroll, columns: self.plugin_columns,
             body_scrolls: self.selected_key().as_ref().and_then(|key| self.plugin_body_scrolls.get(key)),
-            hover: Some(self.plugin_hover(cx)), hovered: &self.plugin_hovered, fields: &self.plugin_fields, submit }
+            hover: Some(self.plugin_hover(cx)), hovered: &self.plugin_hovered, fields: &self.plugin_fields, submit,
+            replaced_strips: crate::plugin_ui::replaced_strips(&self.plugin_context_cards),
+            still: !chrome::motion_allowed(cx), open_steps: &self.plugin_open_steps,
+            toggle_steps: Some(self.plugin_toggle_steps(cx)) }
     }
 
     fn active_plugin_pane(&self, ids: &[String]) -> Option<String> {
@@ -10381,10 +10430,15 @@ impl Hangar {
         let ids = if readable { crate::plugin_ui::pane_ids(&self.plugin_panes) } else { Vec::new() };
         let active = self.active_plugin_pane(&ids);
         let key = self.selected_key();
+        // O cartão só substitui a linha minimizada com ele à vista: painel direito aberto na aba Contexto.
+        let card_shown = self.side_shown(window) && !self.side_menu_shown() && !self.subagent_tab_open()
+            && self.side_tab() == crate::appearance::SideTab::Context;
         let mut default = Presentation::default();
         let presentation = key.map(|key| self.plugin_presentations.entry(key).or_default()).unwrap_or(&mut default);
         let display = match presentation.display(active.is_some(), question.is_some()) {
             Display::Panel if docked => Display::Minimized,
+            // O cartão da aba Contexto já abre esses painéis na tela grande: a linha minimizada só o repetiria.
+            Display::Minimized if card_shown && crate::plugin_ui::cards_cover_panes(&self.plugin_context_cards, &ids) => Display::None,
             display => display,
         };
         let reserve = presentation.reserves_panel(active.is_some());
@@ -10392,7 +10446,13 @@ impl Hangar {
         let changed = self.plugin_question_seen != next_question;
         self.plugin_question_seen = next_question;
         if changed {
-            if question.is_some() { self.plugin_question_focus.focus(window, cx); }
+            if question.is_some() {
+                // A tela grande do cartão cobriria a pergunta: ela fecha, e a pessoa a reabre pelo cartão depois.
+                if self.plugin_expanded.is_some() {
+                    cx.defer_in(window, |this, _, cx| if this.plugin_expanded.take().is_some() { this.notify_areas(panes::AreaSet::NONE, cx); });
+                }
+                self.plugin_question_focus.focus(window, cx);
+            }
             // Indo ao painel, o campo da pergunta é o mesmo e segue com o foco: mandá-lo ao compositor tiraria o cursor.
             else if !docked && self.plugin_question_focus.contains_focused(window, cx) {
                 if self.selected.as_ref().is_some_and(|session| session.takes_messages()) {
@@ -10400,7 +10460,8 @@ impl Hangar {
                 } else { self.root_focus.focus(window, cx); }
             }
         }
-        if display != Display::Panel { self.keep_plugin_hovered_without(active.as_deref()); }
+        // A tela grande desenha o painel ativo na raiz: o hover dele continua valendo.
+        if display != Display::Panel && !self.plugin_expanded_shown() { self.keep_plugin_hovered_without(active.as_deref()); }
         let height = plugin_space_height(window);
         let space = match display {
             Display::Question => question.map(|question| {
@@ -10557,6 +10618,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
+        if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         self.tour.show_news(note);
         cx.notify();
@@ -10739,6 +10801,7 @@ impl Render for Hangar {
                 .font_family(theme::SANS).children(self.render_backdrop(window)).child(curtain).into_any_element();
         }
         self.sync_plan_review(window, cx);
+        self.ensure_company_inbox_poll(cx);
         self.rail_frame(window);
         let selected_name = self.selected.as_ref().map(|s| s.name.clone());
         let floating = theme::is_floating();
@@ -10877,12 +10940,13 @@ impl Render for Hangar {
             .when(page.is_none() && !self.new_chat_screen(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
             .children(self.render_terminal(window, cx))
             .children(self.render_file_view(window, cx))
+            .children(self.render_plugin_expanded(window, cx))
             .children(vault_float)
             .children(integration_float)
             // Depois das áreas: lê onde elas desenharam o campo, a linha da fila e a bolha.
             .children(self.render_send_flight(window, cx));
-        // Visor de arquivos expandido: sem a lista de sessões e sem o painel direito.
-        let files_expanded = self.files_expanded();
+        // Visor de arquivos ou cartão de contexto expandido: sem a lista de sessões e sem o painel direito.
+        let files_expanded = self.main_expanded();
         let list_hidden = page.is_some() || costs_page || tool_page || files_expanded;
         // Lista fora da tela (página, abas, trilho, outro agrupamento): as posições guardadas envelhecem, e na volta ela
         // deslizaria do lugar antigo. Esquecidas, ela volta parada.
@@ -10988,6 +11052,9 @@ impl Render for Hangar {
                 this.note_session_seen(cx);
             }))
             .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.note_session_seen(cx)))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.plugin_expanded_key(event, window, cx) { cx.stop_propagation(); }
+            }))
             // Sessão solta fora da lista: nada acontece, só termina o arrasto.
             .on_drop(cx.listener(|this, _: &grouping::SessionDrag, _, cx| this.end_session_drag(cx)))
             .bg(if !chat_background { theme::window_fill() }
@@ -11020,6 +11087,8 @@ impl Render for Hangar {
                 let page_open = this.page_open();
                 if !this.connection_dialog && !page_open && (this.selected.as_ref().is_some_and(SessionInfo::takes_messages)
                     || this.selected.is_none() && this.api.is_some()) {
+                    // A tela grande cobre o campo: sem fechá-la, o texto iria para um campo escondido.
+                    if this.plugin_expanded.take().is_some() { cx.notify(); }
                     this.composer.update(cx, |input, cx| input.focus(window, cx));
                 }
             }))
@@ -11116,6 +11185,7 @@ impl Render for Hangar {
                     return;
                 }
                 if this.side_menu_escape(cx) { cx.stop_propagation(); return; }
+                if this.plugin_expanded_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.files_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.terminal.is_some() && (this.settings.is_none() || this.settings_live()) {
                     this.close_terminal(true, window, cx);

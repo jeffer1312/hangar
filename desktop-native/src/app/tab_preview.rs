@@ -85,6 +85,8 @@ conversation_slot! {
     plugin_band: Value,
     plugin_tasks: Vec<crate::plugin_ui::PluginTaskList>,
     plugin_context_cards: Vec<crate::plugin_ui::ContextCardSpec>,
+    plugin_expanded: Option<plugin_expanded::PluginExpanded>,
+    plugin_pane_trees: HashMap<String, Value>,
     footer_drawer_preview: footer_bar::FooterDrawer,
     tasks_in_footer: bool,
     plugin_panes: Vec<Value>,
@@ -98,6 +100,7 @@ conversation_slot! {
     plugin_tabs_seen: Option<String>,
     plugin_tabs_waits: u8,
     plugin_hovered: HashSet<String>,
+    plugin_open_steps: HashSet<String>,
     plugin_fields: HashMap<String, crate::plugin_ui::Field>,
 }
 
@@ -115,10 +118,10 @@ impl ConversationSlot {
             stats: None, composer, composer_placeholder: String::new(), ask_form: AskForm::default(), ask_scroll: Default::default(),
             plan_scroll: Default::default(), plan_view: None, plan_review: Default::default(), suggest_pick: 0, slash_open: false,
             suggest_dismissed: None, mention: Default::default(), command_panel: false, context_card: false, confirm: None,
-            confirm_no_ask: false, terminal_suggestion: String::new(), recent: None, plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, tasks_in_footer: true, plugin_panes: Vec::new(),
+            confirm_no_ask: false, terminal_suggestion: String::new(), recent: None, plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, tasks_in_footer: true, plugin_panes: Vec::new(),
             plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None,
             plugin_question_seen: None, plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(),
-            plugin_fields: HashMap::new(),
+            plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(),
         }
     }
 

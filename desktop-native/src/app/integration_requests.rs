@@ -446,7 +446,7 @@ impl Hangar {
     }
 
     fn integration_origin_matches(&self, key: &str, origin: &str) -> bool {
-        if self.page_open() || self.files_expanded() {
+        if self.page_open() || self.main_expanded() {
             return false;
         }
         let Some(name) = self.selected.as_ref().map(|s| s.name.as_str()) else {

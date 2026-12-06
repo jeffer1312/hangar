@@ -11,6 +11,7 @@ import { Icon } from '../../ui/Icon';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { RowLayoutButton } from '../rowLayout/RowLayoutButton';
 import { HealthIcon } from '../status/HealthIcon';
+import { CompanyInvitesButton } from '../company/CompanyInvitesBanner';
 import { SessionsBar } from './SessionsBar';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
@@ -58,6 +59,7 @@ export function TabletShell({ selected, children, active = true }: Props) {
           accessibilityLabel={m.tablet_bar_expand()} accessibilityState={{ expanded: false }} style={styles.button}>
           <Icon name="PanelLeft" size={20} color={theme.tokens.text.secondary} />
         </Pressable> : null}
+        {collapsed && placement !== 'left' ? <CompanyInvitesButton style={styles.button} /> : null}
         <Pressable onPress={() => router.dismissTo('/')} accessibilityRole="button" accessibilityLabel={m.chat_ir_inicio()} style={styles.brand}>
           <HangarMark size={24} color={theme.tokens.accent.base} />
           <Text style={styles.brandName}>{m.native_brand()}</Text>

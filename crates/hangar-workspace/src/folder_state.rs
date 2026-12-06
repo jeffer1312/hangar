@@ -48,12 +48,8 @@ fn normalize(text: &str, windows: bool) -> String {
 
 /// O estado de `root`, uma raiz de [`git_root`]. Falha do git é erro, nunca "limpo".
 pub fn read(root: &Path) -> Result<GitFolder> {
-    let status = run(root, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal"], TIMEOUT)?;
-    if status.code != 0 {
-        return Err(unavailable(status.reason("git status falhou")));
-    }
-    let parsed = Status::parse(&status.stdout);
-    let dirty = parsed.untracked || (parsed.changed && (parsed.initial || differs_beyond_eol(root)?));
+    let parsed = status(root, false)?;
+    let dirty = parsed.untracked > 0 || (parsed.changed > 0 && (parsed.initial || differs_beyond_eol(root)?));
     let pending = if dirty {
         Some(Pending::Dirty)
     } else if parsed.branch.is_none() || !parsed.tracked {
@@ -68,6 +64,17 @@ pub fn read(root: &Path) -> Result<GitFolder> {
     Ok(GitFolder { root: root.to_path_buf(), origin, branch: parsed.branch, pending })
 }
 
+/// O `git status` de `root`, uma raiz de [`git_root`]. Falha do git é erro, nunca "limpo". `each_untracked` conta cada
+/// arquivo de uma pasta nova, não a pasta.
+pub(crate) fn status(root: &Path, each_untracked: bool) -> Result<Status> {
+    let untracked = if each_untracked { "--untracked-files=all" } else { "--untracked-files=normal" };
+    let out = run(root, &["status", "--porcelain=v2", "--branch", untracked], TIMEOUT)?;
+    if out.code != 0 {
+        return Err(unavailable(out.reason("git status falhou")));
+    }
+    Ok(Status::parse(&out.stdout))
+}
+
 /// `core.autocrlf` no Windows marca arquivo como mudado só pelo `\r`; isso não é trabalho a perder.
 fn differs_beyond_eol(root: &Path) -> Result<bool> {
     let out = run(root, &["diff", "HEAD", "--ignore-cr-at-eol", "--quiet"], TIMEOUT)?;
@@ -78,18 +85,40 @@ fn differs_beyond_eol(root: &Path) -> Result<bool> {
     }
 }
 
+/// Quantos arquivos mudam além do fim de linha; a resposta de sim ou não fica com o `--quiet`, que para no primeiro. A lista
+/// de nomes, não o `--numstat`: rename, modo e arquivo vazio também saem `0 0` nele.
+fn changed_beyond_eol(root: &Path) -> Result<u64> {
+    let out = run(root, &["diff", "HEAD", "--ignore-cr-at-eol", "--name-only"], TIMEOUT)?;
+    if out.code != 0 {
+        return Err(unavailable(out.reason("git diff falhou")));
+    }
+    Ok(out.stdout.lines().filter(|line| !line.is_empty()).count() as u64)
+}
+
 #[derive(Default)]
-struct Status {
-    branch: Option<String>,
+pub(crate) struct Status {
+    pub(crate) branch: Option<String>,
     /// Upstream configurado e presente (`branch.ab` só sai assim).
     tracked: bool,
     ahead: u64,
     initial: bool,
-    changed: bool,
-    untracked: bool,
+    /// Arquivos rastreados mudados.
+    changed: u64,
+    /// Arquivos novos ou em conflito.
+    pub(crate) untracked: u64,
 }
 
 impl Status {
+    /// Os rastreados mudados, sem os que só diferem no fim de linha; sem commit não há `HEAD` a comparar, e contam todos.
+    pub(crate) fn changed_beyond_eol(&self, root: &Path) -> Result<u64> {
+        // ponytail: o arquivo em conflito também sai no diff; o teto em `changed` evita contá-lo duas vezes.
+        Ok(match self.changed {
+            0 => 0,
+            n if self.initial => n,
+            n => changed_beyond_eol(root)?.min(n),
+        })
+    }
+
     fn parse(out: &str) -> Self {
         let mut s = Self::default();
         for line in out.lines() {
@@ -101,9 +130,9 @@ impl Status {
                 s.tracked = true;
                 s.ahead = ab.split_whitespace().next().and_then(|a| a.strip_prefix('+')).and_then(|a| a.parse().ok()).unwrap_or(0);
             } else if line.starts_with("? ") || line.starts_with("u ") {
-                s.untracked = true;
+                s.untracked += 1;
             } else if line.starts_with("1 ") || line.starts_with("2 ") {
-                s.changed = true;
+                s.changed += 1;
             }
         }
         s

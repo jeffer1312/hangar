@@ -149,7 +149,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_sessao_esperando_resposta", "erro_sessao_indisponivel", "erro_sessao_inexistente", "erro_sessao_iniciando",
     "erro_sessao_nao_encontrada", "erro_sessao_nao_encontrada_detalhe", "erro_sessao_nao_pareada",
     "erro_sessao_ocupada", "erro_sessao_opcao_nao_enviada", "erro_sessao_orq", "erro_sessao_parada",
-    "erro_sessao_recado_nao_enfileirado", "erro_sessao_sem_grupo", "erro_sessao_tmux_em_uso",
+    "erro_sessao_recado_nao_enfileirado", "erro_sessao_sem_grupo", "erro_sessao_substituida", "erro_sessao_tmux_em_uso",
     "erro_sessao_trabalhando", "erro_sessao_usa_conta", "erro_session_id_invalido", "erro_shell_criacao_falhou",
     "erro_shortcut_export_invalido", "erro_shortcut_falhou", "erro_shortcut_hangar_convidado",
     "erro_shortcut_import_invalido", "erro_shortcut_io", "erro_shortcut_mux_indisponivel", "erro_shortcut_pasta",
@@ -170,6 +170,12 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_upload_inexistente", "erro_upload_interrompido", "erro_usuario_em_uso", "erro_workflow_inexistente",
     "erro_x", "other_terminal_starting",
     "erro_retomada_convidado_mover", "launch_cwd_missing", "launch_cwd_not_dir", "session_cwd_unreadable",
+    "erro_compartilhar_indisponivel", "erro_org_accept_maquina_remota", "erro_org_agente_so_view",
+    "erro_org_gravar_compartilhamento",
+    "erro_org_ambigua", "erro_org_codigo_invalido", "erro_org_conflito", "erro_org_convite_vencido",
+    "erro_org_display_name_invalido", "erro_org_ja_existe", "erro_org_ja_membro", "erro_org_nao_encontrado",
+    "erro_org_nome_invalido", "erro_org_nota_invalida", "erro_org_papel_invalido", "erro_org_sem_empresa",
+    "erro_org_sem_permissao", "erro_org_sessao_compartilhada", "erro_org_slug_invalido", "erro_org_tipo_convite", "erro_org_ultimo_admin",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.
@@ -258,6 +264,7 @@ pub const WARN_CODES: &[&str] = &[
     "keyring_default_skipped_stuck", "keyring_default_task_failed", "keyring_default_unread_gave_up",
     "keyring_no_runtime", "keyring_read_failed", "keyring_restart_failed", "keyring_state_unread",
     "keyring_unlock_busy", "keyring_unlock_out_of_time", "keyring_watch_ended", "keyring_watch_failed",
+    "org_invite_complete_failed",
     "keyring_watch_ready", "kimi_approval_no_display", "kimi_persona_failed", "kimi_tool_result_sem_id",
     "kimi_wire_cut", "kimi_wire_read", "launch_cwd_moved", "launcher_source_missing", "leitura_custos", "lifecycle_event_lagged",
     "limit_spent_read_failed", "limit_spent_write_failed", "limit_switch_config_unreadable", "list_collision", "list_config_dirs_unreadable",
@@ -383,7 +390,7 @@ pub const WARN_MODULES: &[&str] = &[
     "update_news", "update_notes", "uploads", "usage_cli", "usage_diary", "vault", "vault_keys", "video", "voice",
     "watchdog", "whatsapp", "whatsapp_outbox", "whatsapp_update", "work_review", "work_review_watch", "workflows",
     "workspace", "workspace_http", "workspace_routes", "worktree_context", "worktree_fetch", "worktree_policy",
-    "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub",
+    "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um
@@ -497,7 +504,8 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/sessions/{}/git/discard", "sessions.git.discard"), ("/api/sessions/{}/git/files", "sessions.git.files"),
     ("/api/sessions/{}/git/last-message", "sessions.git.last_message"),
     ("/api/sessions/{}/git/log", "sessions.git.log"), ("/api/sessions/{}/git/path-diff", "sessions.git.path_diff"),
-    ("/api/sessions/{}/git/push", "sessions.git.push"), ("/api/sessions/{}/git/reset", "sessions.git.reset"),
+    ("/api/sessions/{}/git/push", "sessions.git.push"), ("/api/sessions/{}/git/repos", "sessions.git.repos"),
+    ("/api/sessions/{}/git/reset", "sessions.git.reset"),
     ("/api/sessions/{}/git/revert", "sessions.git.revert"), ("/api/sessions/{}/git/tag", "sessions.git.tag"),
     ("/api/sessions/{}/keys", "sessions.keys"), ("/api/sessions/{}/kimi/model", "sessions.kimi.model"),
     ("/api/sessions/{}/kimi/models", "sessions.kimi.models"), ("/api/sessions/{}/limits", "sessions.limits"),
@@ -527,6 +535,8 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/voice/memory/{}", "voice.memory.item"), ("/api/whatsapp/{}", "whatsapp.item"),
     ("/api/worktrees/{}", "worktrees.item"), ("/api/archive/{}/{}", "archive.item"),
     ("/api/codex-contas/{}/{}", "codex_contas.item"), ("/api/hangar-terminals/{}/{}", "hangar_terminals.item"),
+    ("/api/sessions/{}/org-share", "sessions.org_share"), ("/api/sessions/{}/org-pair", "sessions.org_pair"),
+    ("/api/sessions/{}/org-pair-request", "sessions.org_pair_request"),
     ("/api/sessions/{}/{}", "sessions.item"),
     ("/api/sessions/{}/git/commit/{}/branches", "sessions.git.commit.branches"),
     ("/api/sessions/{}/git/commit/{}/diff", "sessions.git.commit.diff"),
@@ -545,4 +555,11 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/claude/commands", "claude.commands"), ("/api/harness/conserto/{}", "harness.conserto.item"),
     ("/api/dream/runs/{}/calls", "dream.runs.calls"), ("/api/dream/runs/{}/undo", "dream.runs.undo"),
     ("/api/sessions/{}/model/options", "sessions.model.options"), ("/api/archive/{}/{}/history", "archive.history"),
+    ("/api/orgs", "orgs"), ("/api/orgs/profile", "orgs.profile"), ("/api/orgs/join", "orgs.join"),
+    ("/api/orgs/invites", "orgs.invites"), ("/api/orgs/{}/members", "orgs.members"),
+    ("/api/orgs/{}/members/{}", "orgs.members.item"), ("/api/orgs/{}/join-invites", "orgs.join_invites"),
+    ("/api/orgs/{}/join-invites/{}", "orgs.join_invites.item"), ("/api/orgs/invites/{}", "orgs.invites.item"),
+    ("/api/orgs/invites/{}/link", "orgs.invites.link"), ("/api/orgs/invites/{}/complete", "orgs.invites.complete"),
+    ("/api/orgs/invites/{}/decline", "orgs.invites.decline"), ("/api/orgs/invites/{}/accept-pair", "orgs.invites.accept_pair"),
+    ("/api/orgs/invites/{}/revoke-local", "orgs.invites.revoke_local"),
 ];
