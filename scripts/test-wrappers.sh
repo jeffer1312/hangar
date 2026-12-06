@@ -12,7 +12,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 # A prova usa o executável compilado desta árvore, nunca o da instalação pessoal.
-WRAPPER_SERVER_BIN="$REPO/crates/target/debug/hangar-server"
+WRAPPER_SERVER_BIN="${CP_RUST_SERVER_BIN:-$REPO/crates/target/debug/hangar-server}"
 if [ ! -x "$WRAPPER_SERVER_BIN" ]; then
     printf '%s\n' 'compile antes: scripts/cargo-pinned build -p hangar-server' >&2
     exit 1

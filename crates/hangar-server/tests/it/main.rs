@@ -274,6 +274,7 @@ mod provider_hooks;
 mod runtime_diagnostics;
 #[cfg(unix)]
 mod scope_retry;
+mod shell_contracts;
 mod stats_agents;
 mod tail_agents;
 mod terminal_refusal_log;
