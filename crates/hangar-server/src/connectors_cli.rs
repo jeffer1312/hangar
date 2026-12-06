@@ -16,8 +16,8 @@ pub fn cli(args: &[String]) -> std::process::ExitCode {
             (Target::Local(Host::new(Registry::new(std::path::PathBuf::from(path)), HostOptions::default())), rest)
         }
         [flag, ..] if flag == "--registry" => { eprintln!("{USAGE}"); return 2.into(); }
-        _ => match server() {
-            Ok(target) => (target, args),
+        _ => match local_server() {
+            Ok((base, token)) => (Target::Server { base, token }, args),
             Err(error) => { eprintln!("hangar-server connectors: {error}"); return 1.into(); }
         },
     };
@@ -29,8 +29,8 @@ pub fn cli(args: &[String]) -> std::process::ExitCode {
     code.into()
 }
 
-/// O servidor desta máquina pelo loopback, salvo quando ele escuta só num IP da rede.
-fn server() -> Result<Target, String> {
+/// O servidor desta máquina (endereço e senha do dono) pelo loopback, salvo quando ele escuta só num IP da rede.
+pub fn local_server() -> Result<(String, String), String> {
     let home = std::env::home_dir().unwrap_or_default();
     let backend = crate::session_open::cli::backend_dir();
     let snapshot = SettingsSnapshot::capture(&home, backend.as_deref(), SettingsEnvironment::capture())
@@ -41,5 +41,5 @@ fn server() -> Result<Target, String> {
         bind if bind.contains(':') => format!("[{bind}]"),
         bind => bind.to_owned(),
     };
-    Ok(Target::Server { base: format!("http://{host}:{}", settings.port), token: settings.token })
+    Ok((format!("http://{host}:{}", settings.port), settings.token))
 }

@@ -584,7 +584,7 @@ impl Hangar {
                 if !self.validate_preview_binding() { cx.notify(); return; }
                 match update {
                     Update::Online=>{
-                        let installed=self.with_tab_preview_slot(cx,|this,_|{this.chat_online=true;this.history_installed}).unwrap_or(false);
+                        let installed=self.with_tab_preview_slot(cx,|this,_|{this.chat_online=true;this.chat.new_connection();this.history_installed}).unwrap_or(false);
                         if installed {if let Some(preview)=self.tab_preview.as_mut() {preview.error=None;}}
                         else {self.fetch_tab_preview(cx);}
                     }
@@ -597,7 +597,7 @@ impl Hangar {
                     Update::Frames(batch)=>{
                         let applied=self.with_tab_preview_slot(cx,|this,cx|{
                             let mut ok=true;
-                            for (event,data) in batch.frames { if !this.accept_chat_frame(&event,data,window,cx).0 {ok=false; break;} }
+                            for crate::api::sse::Wire{event,data,id} in batch.frames { if !this.accept_chat_frame(&event,data,&id,window,cx).0 {ok=false; break;} }
                             ok
                         }).unwrap_or(false);
                         let _=batch.applied.send(applied);
@@ -605,7 +605,7 @@ impl Hangar {
                     Update::Frame(frame)=>{
                         if frame.event=="reset" {self.reset_preview_history(window,cx);let _=frame.applied.send(true);}
                         else {
-                            let applied=self.with_tab_preview_slot(cx,|this,cx|this.accept_chat_frame(&frame.event,frame.data,window,cx).0).unwrap_or(false);
+                            let applied=self.with_tab_preview_slot(cx,|this,cx|this.accept_chat_frame(&frame.event,frame.data,&frame.id,window,cx).0).unwrap_or(false);
                             let _=frame.applied.send(applied);
                         }
                     }
