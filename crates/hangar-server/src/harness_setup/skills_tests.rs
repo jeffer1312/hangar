@@ -56,3 +56,82 @@ fn one_skill_that_fails_does_not_stop_the_others() {
     assert_eq!(fs::read_link(bridge.join("c")).unwrap(), c);
     assert!(fs::symlink_metadata(bridge.join("b")).is_err());
 }
+
+fn write_registry(home: &Path, plugins: &[(&str, &Path)]) {
+    let entries: serde_json::Map<String, Value> = plugins
+        .iter()
+        .map(|(id, path)| ((*id).to_owned(), json!([{"scope": "user", "installPath": path}])))
+        .collect();
+    fs::create_dir_all(home.join(".claude/plugins")).unwrap();
+    fs::write(home.join(".claude/plugins/installed_plugins.json"), json!({"plugins": entries}).to_string()).unwrap();
+}
+
+fn names(bridge: &Path) -> Vec<String> {
+    children(bridge)
+        .unwrap()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Uma casa com a skill pessoal, uma do plugin pmedico e uma de outro plugin, e as pastas das três pontes.
+fn ppc_home() -> (tempfile::TempDir, AccountEnvironment, PathBuf) {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let env = AccountEnvironment::from_pairs([("HOME", h.to_string_lossy().to_string()), ("PATH", String::new())]);
+    let repo = h.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    skill(&h.join(".claude/skills/pessoal"));
+    let pmedico = h.join(".claude/plugins/cache/pmedico-marketplace/pmedico/abc");
+    let other = h.join(".claude/plugins/cache/m/outro/1.0.0");
+    skill(&pmedico.join("skills/help"));
+    skill(&other.join("skills/glab-outro"));
+    write_registry(h, &[("pmedico@pmedico-marketplace", &pmedico), ("outro@m", &other)]);
+    fs::create_dir_all(agy_bridge(h)).unwrap();
+    fs::create_dir_all(h.join(".kimi-code")).unwrap();
+    fs::create_dir_all(h.join(".pi/agent")).unwrap();
+    (home, env, repo)
+}
+
+/// Com a cópia do PPC no cliente, a ponte dele fica sem as skills do pmedico e solta o atalho antigo.
+#[test]
+fn the_ppc_copy_keeps_the_pmedico_skills_out_of_the_agy_and_kimi_bridges() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    // Atalho de uma passada anterior, de quando a ponte ainda levava o pmedico.
+    let old = h.join(".claude/plugins/cache/pmedico-marketplace/pmedico/abc/skills/help");
+    dir_link(&old, &agy_bridge(h).join("help"));
+    for copy in [".gemini/config/plugins/pmedico", ".kimi-code/plugins/managed/pmedico"] {
+        fs::create_dir_all(h.join(copy)).unwrap();
+        fs::write(h.join(copy).join(".pmedico-copia.json"), "{}").unwrap();
+    }
+    let report = rebuild_report(&env, &repo, false);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "pessoal"]);
+    assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "pessoal"]);
+    assert_eq!(names(&h.join(".pi/agent/skills-bridge")), ["glab-outro", "help", "pessoal"]);
+    assert!(old.join("SKILL.md").is_file(), "o destino do atalho fica");
+}
+
+/// Sem a marca da cópia, o pmedico segue na ponte do Antigravity e do Kimi.
+#[test]
+fn without_the_ppc_copy_the_pmedico_skills_stay_in_the_bridges() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    let report = rebuild_report(&env, &repo, false);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "help", "pessoal"]);
+    assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "help", "pessoal"]);
+}
+
+/// O conserto que liga a ponte do Antigravity também respeita a cópia do PPC.
+#[test]
+fn the_agy_repair_respects_the_ppc_copy() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    let copy = h.join(".gemini/config/plugins/pmedico");
+    fs::create_dir_all(&copy).unwrap();
+    fs::write(copy.join(".pmedico-copia.json"), "{}").unwrap();
+    rebuild_agy(&env, &repo).unwrap();
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "pessoal"]);
+}

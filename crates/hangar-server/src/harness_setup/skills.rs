@@ -2,7 +2,8 @@
 use crate::accounts::environment::AccountEnvironment;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -37,7 +38,12 @@ pub(crate) fn skills(path: &Path) -> std::io::Result<Vec<PathBuf>> {
         .filter(|p| p.join("SKILL.md").is_file())
         .collect())
 }
-fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// Plugin que o PPC instala adaptado no Antigravity e no Kimi, com a marca da cópia na pasta dele.
+const PPC_PLUGIN: &str = "pmedico";
+const PPC_COPY_MARK: &str = ".pmedico-copia.json";
+
+/// Skills dos plugins instalados no Claude Code, com o nome do plugin (o id sem o `@marketplace`).
+fn installed_skills(home: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
     let registry = home.join(".claude/plugins/installed_plugins.json");
     let bytes = match fs::read(&registry) {
         Ok(bytes) => bytes,
@@ -65,6 +71,7 @@ fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
     };
     let mut found = Vec::new();
     for (id, entries) in plugins {
+        let plugin = id.split('@').next().unwrap_or(id);
         let entries = entries
             .as_array()
             .ok_or_else(|| invalid(format!("{id} não é uma lista")))?;
@@ -82,18 +89,20 @@ fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
         paths.sort_by_key(|(project, _)| *project);
         for (_, path) in paths {
             let path = Path::new(path);
-            if path.starts_with(&cache) {
-                found.extend(skills(&path.join("skills"))?);
-                continue;
-            }
-            let canonical = match fs::canonicalize(path) {
-                Ok(path) => path,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
+            let skills_dir = if path.starts_with(&cache) {
+                path.join("skills")
+            } else {
+                let canonical = match fs::canonicalize(path) {
+                    Ok(path) => path,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
+                let Ok(relative) = canonical.strip_prefix(&canonical_cache) else {
+                    continue;
+                };
+                cache.join(relative).join("skills")
             };
-            if let Ok(relative) = canonical.strip_prefix(&canonical_cache) {
-                found.extend(skills(&cache.join(relative).join("skills"))?);
-            }
+            found.extend(skills(&skills_dir)?.into_iter().map(|skill| (plugin.to_owned(), skill)));
         }
     }
     Ok(found)
@@ -115,7 +124,7 @@ pub fn sources(
     for (i, root) in roots(env, repo).iter().enumerate() {
         let mut found = Vec::new();
         match i {
-            2 => found = installed_skills(&env.home)?,
+            2 => found = installed_skills(&env.home)?.into_iter().map(|(_, skill)| skill).collect(),
             3 => {
                 for market in children(root)? {
                     found.extend(skills(&market.join("skills"))?);
@@ -164,6 +173,42 @@ fn managed(path: &Path, roots: &[PathBuf]) -> bool {
         path.parent().unwrap().join(link)
     });
     roots.iter().any(|root| link.starts_with(normalized(root)))
+}
+/// Pasta onde o PPC instala a cópia adaptada do plugin no cliente da ponte.
+fn ppc_copy_dir(home: &Path, target: &str) -> Option<PathBuf> {
+    match target {
+        "kimi" => Some(home.join(".kimi-code/plugins/managed").join(PPC_PLUGIN)),
+        "antigravity" => Some(
+            hangar_antigravity::Account::default()
+                .gemini_dir(home)
+                .join("config/plugins")
+                .join(PPC_PLUGIN),
+        ),
+        _ => None,
+    }
+}
+/// As fontes da ponte do cliente. Com a cópia do PPC nele, as skills do plugin ficam de fora: o
+/// cliente as listaria duas vezes, e o atalho abre a versão sem as adaptações da cópia.
+fn bridge_sources<'a>(
+    home: &Path,
+    sources: &'a BTreeMap<String, PathBuf>,
+    target: &str,
+) -> std::io::Result<Cow<'a, BTreeMap<String, PathBuf>>> {
+    if !ppc_copy_dir(home, target).is_some_and(|dir| dir.join(PPC_COPY_MARK).is_file()) {
+        return Ok(Cow::Borrowed(sources));
+    }
+    let copied: BTreeSet<PathBuf> = installed_skills(home)?
+        .into_iter()
+        .filter(|(plugin, _)| plugin == PPC_PLUGIN)
+        .map(|(_, skill)| skill)
+        .collect();
+    Ok(Cow::Owned(
+        sources
+            .iter()
+            .filter(|(_, source)| !copied.contains(*source))
+            .map(|(name, source)| (name.clone(), source.clone()))
+            .collect(),
+    ))
 }
 /// Os links da pasta que apontam para dentro das fontes; o resto é da pessoa.
 pub(crate) fn managed_links(bridge: &Path, roots: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
@@ -351,7 +396,8 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
             continue;
         }
         let bridge = parent.join("skills-bridge");
-        let outcome = rebuild_one(&bridge, &sources, &roots, dry);
+        let outcome = bridge_sources(&env.home, &sources, target)
+            .and_then(|sources| rebuild_one(&bridge, &sources, &roots, dry));
         let ran = outcome.is_ok();
         result[target] = record(target, &bridge, outcome, &mut errors);
         if ran {
@@ -374,7 +420,8 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
     // Só a pasta que já existe: ligar é o conserto, a subida nunca a cria.
     let (target, bridge) = ("antigravity", agy_bridge(&env.home));
     if bridge.is_dir() {
-        let outcome = rebuild_one(&bridge, &sources, &roots, dry);
+        let outcome = bridge_sources(&env.home, &sources, target)
+            .and_then(|sources| rebuild_one(&bridge, &sources, &roots, dry));
         result[target] = record(target, &bridge, outcome, &mut errors);
         tracing::info!(target,stats=%result[target],"Skills conferidas");
     }
@@ -390,7 +437,8 @@ pub fn rebuild_agy(env: &AccountEnvironment, repo: &Path) -> Result<Value, Strin
     }
     let bridge = agy_bridge(&env.home);
     fs::create_dir_all(&bridge).map_err(|error| format!("{}: {error}", bridge.display()))?;
-    let (stats, failures) = rebuild_one(&bridge, &sources, &roots(env, repo), false)
+    let (stats, failures) = bridge_sources(&env.home, &sources, "antigravity")
+        .and_then(|sources| rebuild_one(&bridge, &sources, &roots(env, repo), false))
         .map_err(|error| format!("{}: {error}", bridge.display()))?;
     if failures.is_empty() {
         Ok(stats)
