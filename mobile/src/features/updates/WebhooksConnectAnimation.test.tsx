@@ -17,7 +17,7 @@ it('movimento reduzido mostra a ponte ativa com o 502 capturado e o reenvio 200 
   act(() => root.render(createElement(WebhooksConnectAnimation, { width: 340 })));
   try {
     const text = container.textContent ?? '';
-    expect(text).toContain('Stripe local');
+    expect(text).toContain(m.webhooks_field_name_ph());
     expect(text).toContain('pc--hook.conta.hangar.dev.br');
     expect(text).toContain(m.webhooks_inspector_replay_badge());
     expect(text).toContain('200');

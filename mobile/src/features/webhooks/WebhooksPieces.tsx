@@ -74,7 +74,7 @@ export function WebhookCard({
           ) : null}
           {onInspect ? (
             <Pressable onPress={onInspect} style={[styles.btn, { backgroundColor: theme.tokens.accent.base, borderColor: 'transparent' }]} accessibilityRole="button">
-              <Text style={[styles.btnText, { color: INK.onAccent, fontWeight: '600' }]}>{m.webhooks_inspect()}</Text>
+              <Text style={[styles.btnTextStrong, { color: INK.onAccent }]}>{m.webhooks_inspect()}</Text>
             </Pressable>
           ) : null}
         </View>
@@ -138,15 +138,16 @@ const styles = StyleSheet.create((theme) => ({
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
   titleWrap: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], flex: 1, minWidth: 0 },
   badges: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
-  pill: { borderRadius: theme.base.radius.full, paddingHorizontal: 7, paddingVertical: 2 },
-  pillText: { fontSize: 11, fontWeight: '600' },
+  pill: { borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5] },
+  pillText: { fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.semibold },
   name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, flexShrink: 1 },
   meta: { fontSize: theme.base.text.xs },
-  mono: { fontSize: 11.5, fontFamily: 'monospace' },
-  method: { fontSize: 11.5, fontFamily: 'monospace', fontWeight: '700' },
-  urlBox: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: 8, paddingVertical: 5, flexDirection: 'row', alignItems: 'center' },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2], paddingTop: 2 },
-  btn: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: 10, paddingVertical: 6 },
+  mono: { fontSize: theme.base.text.xxs, fontFamily: 'monospace' },
+  method: { fontSize: theme.base.text.xxs, fontFamily: 'monospace', fontWeight: theme.base.weight.bold },
+  urlBox: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[1.5], flexDirection: 'row', alignItems: 'center' },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2], paddingTop: theme.base.space[0.5] },
+  btn: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5] },
   btnText: { fontSize: theme.base.text.xs },
-  reqRow: { borderBottomWidth: 1, paddingVertical: theme.base.space[2], gap: 4 },
+  btnTextStrong: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
+  reqRow: { borderBottomWidth: 1, paddingVertical: theme.base.space[2], gap: theme.base.space[1] },
 }));

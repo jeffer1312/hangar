@@ -14061,6 +14061,7 @@
   "webhooks_delete_confirm_body": "A URL pública deixará de responder na hora.",
   "webhooks_field_name": "Nome",
   "webhooks_field_name_ph": "Stripe local",
+  "webhooks_invalid_input": "Informe nome e porta válidos.",
   "webhooks_field_port": "Porta local",
   "webhooks_field_path": "Caminho-alvo local (opcional)",
   "webhooks_field_path_ph": "/api/webhooks/stripe",

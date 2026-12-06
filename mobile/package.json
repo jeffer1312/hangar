@@ -90,7 +90,7 @@
     "web": "expo start --web",
     "pretypecheck": "npm run i18n:compile",
     "prei18n:compile": "node scripts/build-terminal-document.cjs",
-    "typecheck": "flock -w 900 /tmp/hangar-verificacao.lock tsc --noEmit",
+    "typecheck": "NODE_OPTIONS=--max-old-space-size=6144 flock -w 900 /tmp/hangar-verificacao.lock tsc --noEmit",
     "test": "npm run i18n:compile && flock -w 900 /tmp/hangar-verificacao.lock vitest run",
     "i18n:compile": "node ../scripts/i18n-compile.mjs compile --project ../project.inlang --outdir ./src/paraglide --strategy baseLocale --output-structure locale-modules",
     "prebuild": "expo prebuild --platform android"

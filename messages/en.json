@@ -14061,6 +14061,7 @@
   "webhooks_delete_confirm_body": "The public URL will stop responding immediately.",
   "webhooks_field_name": "Name",
   "webhooks_field_name_ph": "Local Stripe",
+  "webhooks_invalid_input": "Enter a valid name and port.",
   "webhooks_field_port": "Local port",
   "webhooks_field_path": "Local target path (optional)",
   "webhooks_field_path_ph": "/api/webhooks/stripe",

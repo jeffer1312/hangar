@@ -5,6 +5,7 @@ import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
+import * as m from '../../paraglide/messages';
 import { WebhookCard, WebhookRequestRow } from '../webhooks/WebhooksPieces';
 import { useScriptStep } from './scriptStep';
 
@@ -55,7 +56,7 @@ export function WebhooksConnectAnimation({ width }: { width: number }) {
       ]}
     >
       <WebhookCard
-        name="Stripe local"
+        name={m.webhooks_field_name_ph()}
         target="127.0.0.1:3000/api/webhooks/stripe"
         url="https://pc--hook.conta.hangar.dev.br/wh_9fK3xQ8mP2vL"
         paused={false}

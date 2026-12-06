@@ -103,7 +103,7 @@ export default function WebhooksScreen() {
     if (!server || busy) return;
     const p = Number.parseInt(port.trim(), 10);
     if (!name.trim() || !Number.isFinite(p) || p < 1 || p > 65535) {
-      toast.erro('Informe nome e porta válidos.');
+      toast.erro(m.webhooks_invalid_input());
       return;
     }
     setBusy(true);
@@ -204,14 +204,14 @@ export default function WebhooksScreen() {
       <Pagina>
         <View style={styles.topRow}>
           <Pressable onPress={() => setMode({ kind: 'inspector', bridge })} style={styles.linkBtn}>
-            <Text style={{ color: theme.tokens.accent.base, fontWeight: '600' }}>← {bridge.name}</Text>
+            <Text style={[styles.linkText, { color: theme.tokens.accent.base }]}>← {bridge.name}</Text>
           </Pressable>
           <Pressable
             onPress={() => void handleReplay(bridge, req)}
             disabled={replaying}
             style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base }]}
           >
-            <Text style={{ color: INK.onAccent, fontWeight: '600', fontSize: 12 }}>
+            <Text style={[styles.primaryBtnText, { color: INK.onAccent }]}>
               {replaying ? m.webhooks_inspector_replaying() : m.webhooks_inspector_replay()}
             </Text>
           </Pressable>
@@ -227,14 +227,14 @@ export default function WebhooksScreen() {
                 onPress={() => setDetailTab(t)}
                 style={[styles.tabBtn, detailTab === t && { backgroundColor: theme.tokens.accent.base }]}
               >
-                <Text style={{ color: detailTab === t ? INK.onAccent : c.text, fontSize: 12, fontWeight: '600' }}>
+                <Text style={[styles.tabText, { color: detailTab === t ? INK.onAccent : c.text }]}>
                   {t === 'req' ? m.webhooks_inspector_tab_req() : t === 'res' ? m.webhooks_inspector_tab_res() : m.webhooks_inspector_tab_curl()}
                 </Text>
               </Pressable>
             ))}
           </View>
           {detailTab === 'curl' ? (
-            <View style={{ gap: 8 }}>
+            <View style={styles.stackGap}>
               <Pressable
                 onPress={() => {
                   void Clipboard.setStringAsync(curl);
@@ -242,12 +242,12 @@ export default function WebhooksScreen() {
                 }}
                 style={[styles.outlineBtn, { borderColor: c.border }]}
               >
-                <Text style={{ color: c.text, fontSize: 12 }}>{m.webhooks_inspector_copy_curl()}</Text>
+                <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_inspector_copy_curl()}</Text>
               </Pressable>
               <Text selectable style={[styles.code, { backgroundColor: c.inset, color: c.text }]}>{curl}</Text>
             </View>
           ) : (
-            <View style={{ gap: 8 }}>
+            <View style={styles.stackGap}>
               <Text style={[styles.label, { color: c.muted }]}>{m.webhooks_inspector_headers()}</Text>
               {(detailTab === 'req' ? req.request_headers : req.response_headers).map(([k, v], idx) => (
                 <Text key={`${k}-${idx}`} style={[styles.mono, { color: c.text }]}>{k}: {v}</Text>
@@ -269,11 +269,11 @@ export default function WebhooksScreen() {
       <Pagina>
         <View style={styles.topRow}>
           <Pressable onPress={() => setMode({ kind: 'list' })} style={styles.linkBtn}>
-            <Text style={{ color: theme.tokens.accent.base, fontWeight: '600' }}>← {m.webhooks_back_list()}</Text>
+            <Text style={[styles.linkText, { color: theme.tokens.accent.base }]}>← {m.webhooks_back_list()}</Text>
           </Pressable>
           <View style={styles.rowGap}>
             <Pressable onPress={() => void openInspector(bridge)} style={[styles.outlineBtn, { borderColor: c.border }]}>
-              <Text style={{ color: c.text, fontSize: 12 }}>{m.webhooks_refresh()}</Text>
+              <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_refresh()}</Text>
             </Pressable>
             <Pressable
               onPress={() => {
@@ -282,7 +282,7 @@ export default function WebhooksScreen() {
               }}
               style={[styles.outlineBtn, { borderColor: c.border }]}
             >
-              <Text style={{ color: c.text, fontSize: 12 }}>{m.webhooks_inspector_clear()}</Text>
+              <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_inspector_clear()}</Text>
             </Pressable>
           </View>
         </View>
@@ -291,7 +291,7 @@ export default function WebhooksScreen() {
           {reqLoading ? (
             <ActivityIndicator color={c.muted} />
           ) : requests.length === 0 ? (
-            <Text style={{ color: c.muted, fontSize: 13 }}>{m.webhooks_inspector_empty()}</Text>
+            <Text style={[styles.bodyMuted, { color: c.muted }]}>{m.webhooks_inspector_empty()}</Text>
           ) : (
             requests.map((r) => (
               <WebhookRequestRow
@@ -324,7 +324,7 @@ export default function WebhooksScreen() {
           onPress={() => setShowCreate((v) => !v)}
           style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base }]}
         >
-          <Text style={{ color: INK.onAccent, fontWeight: '600', fontSize: 12 }}>+ {m.webhooks_new()}</Text>
+          <Text style={[styles.primaryBtnText, { color: INK.onAccent }]}>+ {m.webhooks_new()}</Text>
         </Pressable>
       </View>
 
@@ -359,7 +359,7 @@ export default function WebhooksScreen() {
             disabled={busy}
             style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, alignSelf: 'flex-start' }]}
           >
-            <Text style={{ color: INK.onAccent, fontWeight: '600', fontSize: 13 }}>
+            <Text style={[styles.primaryBtnTextMd, { color: INK.onAccent }]}>
               {busy ? m.webhooks_creating() : m.webhooks_create()}
             </Text>
           </Pressable>
@@ -374,12 +374,12 @@ export default function WebhooksScreen() {
         </SectionCard>
       ) : status && !status.connect_linked ? (
         <SectionCard title={m.webhooks_connect_off_title()}>
-          <Text style={{ color: c.muted, fontSize: 13 }}>{m.webhooks_connect_off_body()}</Text>
+          <Text style={[styles.bodyMuted, { color: c.muted }]}>{m.webhooks_connect_off_body()}</Text>
           <Pressable
             onPress={() => router.push('/connect' as never)}
             style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, alignSelf: 'flex-start' }]}
           >
-            <Text style={{ color: INK.onAccent, fontWeight: '600', fontSize: 13 }}>{m.webhooks_open_connect()}</Text>
+            <Text style={[styles.primaryBtnTextMd, { color: INK.onAccent }]}>{m.webhooks_open_connect()}</Text>
           </Pressable>
         </SectionCard>
       ) : (
@@ -388,17 +388,17 @@ export default function WebhooksScreen() {
             <SectionCard title={m.webhooks_status_ready()}>
               <Text style={[styles.mono, { color: c.text }]}>https://{status.hook_host}</Text>
               {!status.hook_published ? (
-                <Text style={{ color: c.muted, fontSize: 12 }}>{m.webhooks_status_first()}</Text>
+                <Text style={[styles.outlineBtnText, { color: c.muted }]}>{m.webhooks_status_first()}</Text>
               ) : null}
             </SectionCard>
           ) : null}
 
           <SectionCard title={m.webhooks_section_machine()}>
             {machineHooks.length === 0 ? (
-              <Text style={{ color: c.muted, fontSize: 13 }}>{m.webhooks_empty_machine()}</Text>
+              <Text style={[styles.bodyMuted, { color: c.muted }]}>{m.webhooks_empty_machine()}</Text>
             ) : (
               machineHooks.map((w) => (
-                <View key={w.id} style={{ gap: 6 }}>
+                <View key={w.id} style={styles.bridgeWrap}>
                   <WebhookCard
                     name={w.name}
                     target={`127.0.0.1:${w.port}${w.target_path}`}
@@ -411,13 +411,13 @@ export default function WebhooksScreen() {
                   />
                   <View style={styles.rowGap}>
                     <Pressable onPress={() => void handleTogglePause(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
-                      <Text style={{ color: c.text, fontSize: 12 }}>{w.paused ? m.webhooks_resume() : m.webhooks_pause()}</Text>
+                      <Text style={[styles.outlineBtnText, { color: c.text }]}>{w.paused ? m.webhooks_resume() : m.webhooks_pause()}</Text>
                     </Pressable>
                     <Pressable onPress={() => void handleRotate(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
-                      <Text style={{ color: c.text, fontSize: 12 }}>{m.webhooks_rotate()}</Text>
+                      <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_rotate()}</Text>
                     </Pressable>
                     <Pressable onPress={() => handleDelete(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
-                      <Text style={{ color: theme.tokens.status.error, fontSize: 12 }}>{m.webhooks_delete()}</Text>
+                      <Text style={[styles.outlineBtnText, { color: theme.tokens.status.error }]}>{m.webhooks_delete()}</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -427,7 +427,7 @@ export default function WebhooksScreen() {
 
           <SectionCard title={m.webhooks_section_session()}>
             {sessionHooks.length === 0 ? (
-              <Text style={{ color: c.muted, fontSize: 13 }}>{m.webhooks_empty_session()}</Text>
+              <Text style={[styles.bodyMuted, { color: c.muted }]}>{m.webhooks_empty_session()}</Text>
             ) : (
               sessionHooks.map((w) => (
                 <WebhookCard
@@ -455,14 +455,22 @@ const styles = StyleSheet.create((theme) => ({
   topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
   subtitle: { flex: 1, fontSize: theme.base.text.xs },
   rowGap: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
-  linkBtn: { paddingVertical: 6 },
-  primaryBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: theme.base.radius.sm },
-  outlineBtn: { borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: theme.base.radius.sm },
-  input: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13 },
-  mono: { fontSize: 12, fontFamily: 'monospace' },
-  meta: { fontSize: 11.5 },
-  label: { fontSize: 12, fontWeight: '600' },
-  code: { padding: 10, borderRadius: theme.base.radius.sm, fontFamily: 'monospace', fontSize: 11.5 },
-  tabs: { flexDirection: 'row', gap: 6, marginVertical: 4 },
-  tabBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: theme.base.radius.sm },
+  stackGap: { gap: theme.base.space[2] },
+  bridgeWrap: { gap: theme.base.space[1.5] },
+  linkBtn: { paddingVertical: theme.base.space[1.5] },
+  linkText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
+  primaryBtn: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], borderRadius: theme.base.radius.sm },
+  primaryBtnText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
+  primaryBtnTextMd: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
+  outlineBtn: { borderWidth: 1, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5], borderRadius: theme.base.radius.sm },
+  outlineBtnText: { fontSize: theme.base.text.xxs },
+  bodyMuted: { fontSize: theme.base.text.xs },
+  input: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], fontSize: theme.base.text.xs },
+  mono: { fontSize: theme.base.text.xxs, fontFamily: 'monospace' },
+  meta: { fontSize: theme.base.text.xxxs },
+  label: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
+  code: { padding: theme.base.space[3], borderRadius: theme.base.radius.sm, fontFamily: 'monospace', fontSize: theme.base.text.xxxs },
+  tabs: { flexDirection: 'row', gap: theme.base.space[1.5], marginVertical: theme.base.space[1] },
+  tabBtn: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5], borderRadius: theme.base.radius.sm },
+  tabText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
 }));
