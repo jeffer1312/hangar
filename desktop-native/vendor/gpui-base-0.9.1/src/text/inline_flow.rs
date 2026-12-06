@@ -670,9 +670,12 @@ impl Element for InlineFlow {
                     // fragment's size, on one line. Fragments are already
                     // wrapped, so this leaf must not wrap independently.
                     let mut fragment_style = text_style.clone();
-                    fragment_style.font_size = font_size.into();
-                    fragment_style.line_height =
-                        (fragment_size.height - insets.top - insets.bottom).into();
+                    // Hangar: medida já com o deslocamento do texto; o `with_text_style` abaixo o soma de novo.
+                    fragment_style.font_size = gpui::without_text_offset(font_size).into();
+                    fragment_style.line_height = gpui::without_text_offset(
+                        fragment_size.height - insets.top - insets.bottom,
+                    )
+                    .into();
                     fragment_style.white_space = WhiteSpace::Nowrap;
                     let element = Inline::new(
                         state,

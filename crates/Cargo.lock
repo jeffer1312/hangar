@@ -2850,11 +2850,13 @@ dependencies = [
  "hangar-terminal-monitor",
  "hangar-terminal-pty",
  "hangar-terminal-shadow",
+ "hangar-themes",
  "hangar-ticket-actions",
  "hangar-transcript",
  "hangar-update-news",
  "hangar-usage-diary",
  "hangar-vault-keys",
+ "hangar-visual",
  "hangar-whatsapp",
  "hangar-work-review",
  "hangar-workflows",
@@ -3095,6 +3097,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-themes"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
+]
+
+[[package]]
 name = "hangar-ticket-actions"
 version = "0.1.0"
 dependencies = [
@@ -3174,6 +3186,18 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "libloading",
+]
+
+[[package]]
+name = "hangar-visual"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

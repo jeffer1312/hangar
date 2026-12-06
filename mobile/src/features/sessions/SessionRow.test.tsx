@@ -85,6 +85,7 @@ import { ROW_OPTIONS, type RowOption } from '@hangar/core';
 import * as msg from '../../paraglide/messages';
 import { HANGAR_MARK_ARCS } from '../../ui/HangarMark';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
+import { useVisualStore, visualKey } from '../visual/entries';
 
 // O tema de teste não traz as pílulas de estado, que pintam a marca da linha.
 useUnistyles().theme.tokens.pill = {
@@ -457,6 +458,18 @@ describe('SessionRow', () => {
     expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename delete');
     expect(container.querySelector('[aria-label="sessao_excluir_curto"]')).toBeNull();
     act(() => root.unmount());
+  });
+
+  it('interruptor das telas desligado, sem revisão do conector: o menu ainda abre a folha', async () => {
+    const onWorkReview = vi.fn();
+    useVisualStore.setState({ entries: { [visualKey('s1', 'api')]: { listing: { enabled: false, session: false, pairs: [] }, error: null, loading: false } } });
+    try {
+      const { container, root } = await render({ ...base, name: 'api', provider: 'claude' }, { onWorkReview });
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename visual delete');
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
+      expect(onWorkReview).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
+      act(() => root.unmount());
+    } finally { useVisualStore.setState({ entries: {} }); }
   });
 
   it.each([

@@ -57,6 +57,41 @@ pub fn highlight_theme(dark: bool) -> Arc<HighlightTheme> {
     THEMES[dark as usize].get_or_init(|| build(dark)).clone()
 }
 
+/// Nomes do tree-sitter que cada família do arquivo de tema (`syntax.keyword`, …) pinta.
+const FAMILIES: [(&str, &[&str]); 12] = [
+    ("keyword", &["keyword", "punctuation.special", "punctuation.list_marker"]),
+    ("function", &["function", "link_text"]),
+    ("type", &["type", "constructor", "enum"]),
+    ("string", &["string", "string.special.symbol", "text.literal", "text.code.span"]),
+    ("comment", &["comment", "comment.doc", "link_uri"]),
+    ("number", &["number", "boolean"]),
+    ("constant", &["constant", "variant", "string.special"]),
+    ("variable", &["variable", "property"]),
+    ("operator", &["operator"]),
+    ("punctuation", &["punctuation", "punctuation.bracket", "punctuation.delimiter"]),
+    ("tag", &["tag", "tag.doctype", "title"]),
+    ("attribute", &["attribute"]),
+];
+
+/// A paleta Pierre com as famílias que o tema ativo define (`0xrrggbb`); as outras ficam com a do app.
+pub fn themed(dark: bool, overrides: &[(&'static str, u32)]) -> Arc<HighlightTheme> {
+    if overrides.is_empty() { return highlight_theme(dark); }
+    type Key = (bool, Vec<(&'static str, u32)>);
+    static LAST: std::sync::Mutex<Option<(Key, Arc<HighlightTheme>)>> = std::sync::Mutex::new(None);
+    let key: Key = (dark, overrides.to_vec());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((hit, theme)) = last.as_ref() && *hit == key { return theme.clone(); }
+    let base = highlight_theme(dark);
+    let mut value = serde_json::to_value(&*base).expect("tema de destaque serializável");
+    for (family, color) in overrides {
+        let Some((_, names)) = FAMILIES.iter().find(|(name, _)| name == family) else { continue };
+        for name in *names { value["style"]["syntax"][*name] = json!({ "color": format!("#{color:06x}") }); }
+    }
+    let theme = serde_json::from_value(value).map(Arc::new).unwrap_or(base);
+    *last = Some((key, theme.clone()));
+    theme
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -71,5 +106,16 @@ mod tests {
             assert_eq!(color("variable.parameter"), color("variable"));
             assert_eq!(theme.style.editor_background, if dark { super::HighlightTheme::default_dark() } else { super::HighlightTheme::default_light() }.style.editor_background);
         }
+    }
+
+    #[test]
+    fn a_theme_family_repaints_every_name_it_covers() {
+        let theme = super::themed(true, &[("keyword", 0xc49bff), ("comment", 0x7f8599)]);
+        let color = |name: &str| theme.style(name).and_then(|style| style.color);
+        let expected = |hex: u32| Some(gpui_kit::Hsla::from(gpui_kit::rgb(hex)));
+        assert_eq!(color("keyword"), expected(0xc49bff));
+        assert_eq!(color("comment.doc"), expected(0x7f8599));
+        // O que o tema não define continua com a paleta do app.
+        assert_eq!(color("string"), super::highlight_theme(true).style("string").and_then(|s| s.color));
     }
 }

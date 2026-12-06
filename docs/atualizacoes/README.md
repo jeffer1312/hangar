@@ -112,7 +112,10 @@ fast-forward, troca o `frontend/dist` pelo build do CI, `npm ci` quando o
 `package-lock.json` mudou (e só onde já existe `node_modules`), no Linux o `install-chromium.sh`
 quando há um chrome-headless-shell baixado (ele não se atualiza como o Chrome da distro), reinício
 do serviço/tarefa e prova de vida por pid. Todo o resto só acontece quando um commit declara o passo aqui — e o pre-commit e
-o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-de-atualizacao.sh`).
+o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-de-atualizacao.sh`). No pre-commit,
+o commit de merge de uma única branch que um remoto deste clone já tem só é cobrado pelo que difere do merge
+automático do git (o que nasceu na resolução); merge de branch só local ou de várias de uma vez é cobrado inteiro.
+O CI confere o intervalo do push e pula os commits de merge, então resolução feita com `--no-verify` não é cobrada.
 
 | O que mudou | `comando` no Linux | `comando` no Windows |
 |---|---|---|

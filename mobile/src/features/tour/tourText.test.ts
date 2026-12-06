@@ -37,6 +37,11 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a do antes e depois aponta o cartão do fim do turno e fala do toque que abre a comparação', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'visual-card', anchor: 'visual-card', need: 'none', screen: 'chat' });
+    expect(tourText('visual-card')).toEqual({ title: m.mobile_tour_tip_visual_title(), body: m.mobile_tour_tip_visual_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

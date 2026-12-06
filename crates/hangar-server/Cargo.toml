@@ -109,6 +109,7 @@ hangar-auto-continue.workspace = true
 hangar-telemetry.workspace = true
 hangar-ticket-actions.workspace = true
 hangar-work-review.workspace = true
+hangar-visual.workspace = true
 hangar-workflows.workspace = true
 hangar-http-file.workspace = true
 hangar-desktop-theme.workspace = true
@@ -137,6 +138,7 @@ hangar-package = { path = "../hangar-package" }
 # O que cada atualização trouxe e o que cada aparelho já viu (`update_arrived`).
 hangar-update-news = { path = "../hangar-update-news" }
 hangar-notice-ignores = { path = "../hangar-notice-ignores" }
+hangar-themes.workspace = true
 hangar-quota-history = { path = "../hangar-quota-history" }
 # Contas de convidado que esta máquina guarda e entrega no login (`login_guests/`).
 hangar-guest-accounts.workspace = true

@@ -102,6 +102,7 @@ export * from './scheduledTasks';
 export * from './dream';
 export * from './status';
 export * from './workReview';
+export * from './visual';
 export * from './integrations';
 export * from './placement';
 export * from './orgs';

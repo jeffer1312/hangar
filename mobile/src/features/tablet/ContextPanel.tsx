@@ -12,6 +12,8 @@ import { useWorkReview, type WorkReviewController } from '../workReview/useWorkR
 import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewView, hasWorkReview } from '../workReview/WorkReviewSection';
 import { badgeColor, toneColors } from '../workReview/tones';
+import { useVisual } from '../visual/store';
+import { VisualReviewSection, hasVisualPairs } from '../visual/VisualReviewSection';
 import { ContextTab } from './ContextTab';
 import { usePanelTabRequest, type PanelTab } from './panelTab';
 import * as m from '../../paraglide/messages';
@@ -42,8 +44,12 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
   const summary = useWorkReviewSummary(serverId, name);
   const review = useWorkReview(serverId, name, !!summary || selected === 'review' || requested === 'review');
   const reviewShown = hasWorkReview(review);
+  // Os prints de antes e depois também abrem a aba, mesmo sem revisão do conector.
+  const visual = useVisual(serverId, name);
+  // Com a conversa desligada a aba fica, para ela poder ser religada no tablet.
+  const reviewTab = reviewShown || hasVisualPairs(visual) || visual?.listing?.enabled === false;
   // A escolha fica: sem a revisão (lista religando, revisão acabou) mostra o Contexto, e a Revisão volta quando reaparecer.
-  const tab = selected === 'review' && !reviewShown ? 'context' : selected;
+  const tab = selected === 'review' && !reviewTab ? 'context' : selected;
   const paused = useContext(WorkingMarkPaused);
   const ready = useServers((s) => s.ready);
   const server = useServers((s) => s.servers.find((item) => item.id === serverId));
@@ -51,7 +57,7 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
   return (
     <Glass variant="panel" style={styles.panel}>
       <View style={styles.tabs} accessibilityRole="tablist">
-        {tabs.filter((item) => item.value !== 'review' || reviewShown).map((item) => <Pressable key={item.value}
+        {tabs.filter((item) => item.value !== 'review' || reviewTab).map((item) => <Pressable key={item.value}
           accessibilityRole="tab" accessibilityLabel={item.label()}
           accessibilityValue={item.value === 'review' && review.summary?.badge ? { text: review.summary.badge.text } : undefined}
           accessibilityState={{ selected: tab === item.value }} onPress={() => setSelection({ key: sessionKey, tab: item.value })}
@@ -66,7 +72,10 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
         {tab === 'context' ? <ContextTab serverId={serverId} name={name} onPick={onPick} />
           : tab === 'review' ? <ScrollView style={styles.body} contentContainerStyle={styles.review} keyboardShouldPersistTaps="handled">
             <WorkingMarkPaused.Provider value={paused || !focused}>
-              <WorkReviewView state={review} name={name} tall />
+              <View style={styles.reviewBody}>
+                {reviewShown ? <WorkReviewView state={review} name={name} tall /> : null}
+                <VisualReviewSection serverId={serverId} name={name} entry={visual} divided={reviewShown} />
+              </View>
             </WorkingMarkPaused.Provider>
           </ScrollView>
           : !ready ? <View style={styles.feedback}><ActivityIndicator accessibilityLabel={m.comum_carregando()} /></View>
@@ -115,6 +124,7 @@ const styles = StyleSheet.create((theme) => ({
   check: { ...theme.type.badge },
   body: { flex: 1, minHeight: 0 },
   review: { padding: theme.base.space[4] },
+  reviewBody: { gap: theme.base.space[4] },
   feedback: { flex: 1, padding: theme.base.space[4], alignItems: 'center', justifyContent: 'center' },
   error: { fontSize: theme.base.text.xs, color: theme.tokens.status.error },
 }));

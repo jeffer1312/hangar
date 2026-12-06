@@ -1,11 +1,9 @@
 import { ActionSheetIOS, Alert, Platform } from 'react-native';
-import { formataErro, groupShowTargets, showSession } from '@hangar/core';
+import { errorText, groupShowTargets, showSession } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { toast } from '../../ui/Toast';
-
-const errorText = (e: unknown): string => formataErro(e) ?? (e instanceof Error ? e.message : String(e));
 
 // A linha só perde a marca na lista seguinte: outro envio até lá não repete o pedido nem a pergunta.
 // ponytail: janela fixa no lugar de acompanhar a lista; cobre o tique de 1,5 s com folga.

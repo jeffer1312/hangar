@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "id": "classic",
+  "name": "Clássico",
+  "description": "O tema de sempre do Hangar: grafite quente no escuro e papel no claro, destaque índigo.",
+  "author": "Hangar",
+  "dark": {
+    "background": "#121013",
+    "sidebar": "#18151a",
+    "surface": "#1f1b20",
+    "inset": "#0e0c0f",
+    "hover": "#262127",
+    "user_bubble": "#2a272c",
+    "selected": "#2c262d",
+    "popover": "#2c262d",
+    "raised": "#262127",
+    "text": "#e6e0e2",
+    "text_muted": "#a39a9e",
+    "text_faint": "#8a8186",
+    "accent": "#7c87e8",
+    "on_accent": "#fdf8f9",
+    "line": "#fff8f4",
+    "floating_background": "#0d0c12",
+    "floating_sidebar": "#1a181d",
+    "floating_surface": "#26242c",
+    "floating_bubble": "#343038"
+  },
+  "light": {
+    "background": "#fffdfa",
+    "sidebar": "#f6f3ee",
+    "surface": "#fffefc",
+    "inset": "#f0ebe3",
+    "hover": "#ebe5dc",
+    "user_bubble": "#ebe7e1",
+    "selected": "#e6e0d6",
+    "popover": "#fffefc",
+    "raised": "#f0ebe3",
+    "text": "#221d1b",
+    "text_muted": "#5f564f",
+    "text_faint": "#6f6660",
+    "accent": "#5b6ad0",
+    "on_accent": "#fffdfa",
+    "line": "#322823",
+    "floating_background": "#f8f6f2",
+    "floating_sidebar": "#fffdfa",
+    "floating_surface": "#fffefc",
+    "floating_bubble": "#e8e5e0"
+  },
+  "fonts": {
+    "ui": "Geist",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "panel": 24
+  }
+}

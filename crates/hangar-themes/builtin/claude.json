@@ -1,0 +1,82 @@
+{
+  "format": 1,
+  "id": "claude",
+  "name": "Claude",
+  "description": "Papel creme quente anti-ofuscante, destaque terracota, Instrument Sans na interface e Source Serif 4 nas respostas.",
+  "author": "Hangar",
+  "light": {
+    "background": "#f2efe6",
+    "sidebar": "#ede9de",
+    "surface": "#f7f4ec",
+    "inset": "#e4ded0",
+    "hover": "#e7e2d5",
+    "user_bubble": "#e8e3d6",
+    "selected": "#ebd9cc",
+    "popover": "#f9f7f0",
+    "raised": "#e9e4d7",
+    "text": "#1f1d1a",
+    "text_muted": "#46423b",
+    "text_faint": "#575249",
+    "accent": "#aa492b",
+    "on_accent": "#fdfbf7",
+    "line": "#1f1d1a",
+    "border": "#cfc9b8",
+    "border_strong": "#81796b",
+    "accent_soft": "#aa492b22",
+    "accent_text": "#8f3d26",
+    "tab_text": "#46423b",
+    "tab_active_background": "#ebd9cc",
+    "tab_active_border": "#aa492b",
+    "tab_background": "#f7f4ec",
+    "tab_border": "#847b6d",
+    "composer_background": "#f7f4ec",
+    "composer_border": "#9e6b58",
+    "link": "#964028",
+    "code_background": "#e4ded0",
+    "code_text": "#7c331e",
+    "success": {
+      "color": "#3b6329",
+      "background": "#e0ead6"
+    },
+    "warning": {
+      "color": "#7e500d",
+      "background": "#efe3c9"
+    },
+    "danger": {
+      "color": "#9f2f23",
+      "background": "#f1ddd7"
+    },
+    "info": {
+      "color": "#3c5b87",
+      "background": "#dde4ee"
+    },
+    "syntax": {
+      "keyword": "#8c3721",
+      "function": "#2f4f77",
+      "type": "#6c4e0e",
+      "string": "#325b21",
+      "comment": "#575249"
+    }
+  },
+  "fonts": {
+    "ui": "Instrument Sans",
+    "reading": "Source Serif 4",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "panel": 16,
+    "control": 10,
+    "pill": true
+  },
+  "accent_source": "fixed",
+  "settings": {
+    "background": "plain",
+    "column": 100,
+    "composer_button": "circle",
+    "line_height": 105,
+    "navigation": "bottom_tabs",
+    "panels": "attached",
+    "text_size": 112,
+    "tool_look": "claude_desktop"
+  }
+}

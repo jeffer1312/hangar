@@ -3,13 +3,14 @@
 //! As páginas de configuração usam a navegação lateral e mostram o conteúdo do servidor conectado.
 use super::*;
 use std::{cell::Cell, rc::Rc};
-use crate::appearance::{self, AnswerButtons, Appearance, AskHighlight, Background, BackgroundScope, CodeFont, DesktopText, Font, Hex, Navigation, Palette, Panels, Reading, SidebarHeight, SurfaceMaterial, Swatch,
+use crate::appearance::{self, AnswerButtons, Appearance, AskHighlight, Background, BackgroundScope, CodeFont, DesktopText, Font, Hex, Navigation, Panels, Reading, SidebarHeight, SurfaceMaterial, Swatch,
     ThemeMode, ToolLook, Wallpaper};
 use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState}, slider::{Slider, SliderEvent, SliderState}, tooltip::Tooltip,
     IndexPath, select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
 
 mod appearance_page;
+mod themes_gallery;
 mod row_layout_box;
 mod beta_page;
 pub(crate) mod memory_dream;
@@ -82,10 +83,10 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 42] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
-    ("settings_panels", Some("settings_panels_floating_desc")), ("settings_palette", Some("settings_palette_desc")),
+    ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
     ("settings_accent", None), ("settings_tint", Some("settings_tint_desc")), ("settings_tint_strength", None),
     ("settings_text_color", Some("settings_text_color_desc")), ("settings_background", None),
     ("settings_background_scope", None), ("settings_image", Some("settings_image_desc")),
@@ -93,11 +94,12 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 42] = [
     ("settings_transparency", Some("settings_transparency_desc")), ("settings_surface_material", Some("settings_surface_material_desc")), ("settings_solidity", None),
     ("settings_blur", Some("settings_blur_hint")), ("settings_wallpaper", Some("settings_wallpaper_desc")),
     ("settings_reading", Some("settings_reading_desc")), ("settings_sheet_solidity", None), ("settings_contrast", None),
-    ("settings_font", Some("settings_font_desc")), ("settings_text_size", None), ("settings_code_font", Some("settings_code_font_desc")),
+    ("settings_font", Some("settings_font_desc")), ("settings_text_size", None), ("settings_ui_text", Some("settings_ui_text_desc")), ("settings_code_font", Some("settings_code_font_desc")),
     ("settings_code_size", None), ("settings_terminal_font", Some("settings_terminal_font_desc")),
     ("settings_terminal_size", None), ("settings_line_height", None), ("settings_column", None),
     ("settings_tool_calls", None), ("settings_task_list", None), ("settings_thinking_collapsed", Some("settings_thinking_collapsed_hint")), ("settings_table_chart", None),
     ("settings_ask_highlight", Some("settings_ask_highlight_desc")), ("settings_answer_buttons", Some("settings_answer_buttons_desc")),
+    ("settings_composer_pills", Some("settings_composer_pills_desc")), ("settings_composer_button", Some("settings_composer_button_desc")),
     ("settings_collapsed_nav", None), ("settings_sidebar_density", Some("settings_sidebar_density_hint")), ("settings_sidebar_height", Some("settings_only_floating")),
     ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")), ("settings_row_layout", Some("settings_row_layout_hint")),
     ("settings_session_order", Some("settings_session_order_hint")),
@@ -273,26 +275,31 @@ impl Knob {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Area { Text, Code, Terminal }
 
+/// Base do 100% do texto, maior opção e teto do "Personalizado", em px. Antes dos temas o 100% dizia 14 px.
+fn text_scale() -> (f32, u16, f32) {
+    if theme::before_themes() { (14., 20, 21.) } else { (super::CONVERSATION_BASE_PX, 19, 19.5) }
+}
+
 impl Area {
     const ALL: [Area; 3] = [Area::Text, Area::Code, Area::Terminal];
 
-    /// Tamanhos oferecidos, como o arquivo os grava: texto em % de 14 px, código em meio pixel, terminal em px.
+    /// Tamanhos oferecidos, como o arquivo os grava: texto em % da base de `text_scale`, código em meio pixel, terminal em px.
     fn sizes(self) -> Vec<u16> {
         match self {
-            Area::Text => (9..=20).map(|px| (px as f32 * 100. / 14.).round() as u16).collect(),
+            Area::Text => { let (base, top, _) = text_scale(); (9..=top).map(|px| (px as f32 * 100. / base).round() as u16).collect() }
             Area::Code => (20..=36).collect(),
             Area::Terminal => (8..=24).collect(),
         }
     }
 
     fn px(self, stored: u16) -> f32 {
-        match self { Area::Text => 14. * stored as f32 / 100., Area::Code => stored as f32 / 2., Area::Terminal => stored as f32 }
+        match self { Area::Text => text_scale().0 * stored as f32 / 100., Area::Code => stored as f32 / 2., Area::Terminal => stored as f32 }
     }
 
     /// O tamanho digitado em "Personalizado", preso na faixa que o arquivo aceita (`Appearance::clamped`).
     fn stored(self, px: f32) -> u16 {
         match self {
-            Area::Text => (px.clamp(7., 21.) * 100. / 14.).round() as u16,
+            Area::Text => { let (base, _, max) = text_scale(); (px.clamp(7., max) * 100. / base).round() as u16 }
             Area::Code => (px.clamp(8., 24.) * 2.).round() as u16,
             Area::Terminal => px.clamp(8., 24.).round() as u16,
         }
@@ -385,6 +392,9 @@ pub(super) struct SettingsUi {
     /// Cor livre de Destaque e de Tinta.
     accent_picker: Entity<ColorPickerState>,
     tint_picker: Entity<ColorPickerState>,
+    /// Campo inline de "Salvar como tema" na galeria de Temas.
+    pub(super) theme_save_open: bool,
+    pub(super) theme_save_name: Entity<InputState>,
     search: Entity<InputState>,
     /// Resultados da busca, refeitos quando o texto muda; o desenho só lê.
     found: Vec<Found>,
@@ -427,13 +437,36 @@ pub(super) struct SettingsUi {
 
 /// Aparência gravada por fora com o app aberto (configuração compartilhada): sem reler, o próximo ajuste aqui
 /// gravaria por cima o valor antigo da memória.
+/// Na mesma volta: a pasta de temas (o agente instala por ela), o pedido de aplicar deixado pelo servidor e a cor de
+/// destaque do sistema, que o tema Vidro acompanha.
 fn watch_disk(window: &mut Window, cx: &mut Context<Hangar>) -> Task<()> {
     cx.spawn_in(window, async move |this, cx| {
+        // Começa sem leitura: a primeira cor do sistema pode chegar entre o `sync_kit` da abertura e este laço.
+        let mut accent = None;
         loop {
             cx.background_executor().timer(Duration::from_secs(3)).await;
-            let read = cx.background_executor().spawn(async { appearance::changed_on_disk().then(appearance::load) }).await;
-            let Some(read) = read else { continue };
-            if this.update_in(cx, |this, window, cx| this.receive_disk_appearance(read, window, cx)).is_err() { break; }
+            let (read, themes_changed, request) = cx.background_executor().spawn(async {
+                // O pedido vem logo depois da instalação: sem releitura forçada, o tema novo pode ainda não estar na lista.
+                let request = crate::themes::take_request();
+                let themes_changed = crate::themes::rescan(request.is_some());
+                (appearance::changed_on_disk().then(appearance::load), themes_changed, request)
+            }).await;
+            let accent_changed = std::mem::replace(&mut accent, crate::system_accent::get()) != accent;
+            if read.is_none() && !themes_changed && request.is_none() && !accent_changed { continue; }
+            let alive = this.update_in(cx, |this, window, cx| {
+                if themes_changed { crate::themes::load_fonts(cx); }
+                if let Some(read) = read { this.receive_disk_appearance(read, window, cx); }
+                match request {
+                    Some(id) => this.apply_theme(&id, window, cx),
+                    None if themes_changed || accent_changed => {
+                        theme::sync_kit(Some(window), cx);
+                        this.restyle_conversation(cx);
+                        cx.notify();
+                    }
+                    None => {}
+                }
+            });
+            if alive.is_err() { break; }
         }
     })
 }
@@ -533,6 +566,10 @@ impl SettingsUi {
         };
         let accent_picker = picker(Custom::Accent, cx);
         let tint_picker = picker(Custom::Tint, cx);
+        let theme_save_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("themes_save_name")));
+        subscriptions.push(cx.subscribe_in(&theme_save_name, window, |this: &mut Hangar, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) { this.confirm_save_theme(window, cx); }
+        }));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("settings_search")));
         subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
@@ -547,7 +584,7 @@ impl SettingsUi {
             _ => {}
         }));
         Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
-            accent_picker, tint_picker, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
+            accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
             reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
@@ -710,19 +747,32 @@ impl Hangar {
 
     pub(super) fn live_dragging(&self) -> bool { self.settings_ui.drag.is_some() }
 
+    /// Limpa o cache de markdown/código e remede a conversa quando tema, cores ou tipografia mudam.
+    pub(super) fn restyle_conversation(&mut self, cx: &mut Context<Self>) {
+        self.rich.clear();
+        self.chat.invalidate();
+        self.sync_rows(cx);
+        self.list_state.remeasure();
+        self.restyle_subagent(cx);
+        self.restyle_tab_preview(cx);
+    }
+
     /// Aplica na hora (o tema lê a cada desenho) e grava fora da thread da janela quando `save`.
     pub(super) fn apply_appearance(&mut self, next: Appearance, save: bool, cx: &mut Context<Self>) {
         let before = appearance::get();
         appearance::set(next);
         theme::sync_kit(None, cx);
-        // Quem muda as linhas ou o desenho delas refaz a conversa: a lista guarda a altura de cada linha.
-        if (before.tool_look, before.task_list, before.thinking_tools, before.thinking_collapsed, before.table_chart, before.code_font, before.code_size, before.conversation_beta)
-            != (next.tool_look, next.task_list, next.thinking_tools, next.thinking_collapsed, next.table_chart, next.code_font, next.code_size, next.conversation_beta) {
-            self.chat.invalidate();
-            self.sync_rows(cx);
-            self.list_state.remeasure();
-            self.restyle_subagent(cx);
-            self.restyle_tab_preview(cx);
+        // Quem muda as linhas, o tema ou a tipografia refaz a conversa: a lista guarda a altura e o código destacado de cada linha.
+        let rows_changed = (before.tool_look, before.task_list, before.thinking_tools, before.thinking_collapsed,
+            before.table_chart, before.code_font, before.code_size, before.conversation_beta)
+            != (next.tool_look, next.task_list, next.thinking_tools, next.thinking_collapsed,
+                next.table_chart, next.code_font, next.code_size, next.conversation_beta);
+        let look_changed = (before.theme_id, before.palette, before.theme, before.font,
+            before.ui_text_offset, before.text_size, before.line_height)
+            != (next.theme_id, next.palette, next.theme, next.font,
+                next.ui_text_offset, next.text_size, next.line_height);
+        if rows_changed || look_changed {
+            self.restyle_conversation(cx);
         }
         if !next.tab_preview || !next.navigation.tabs() { self.close_tab_preview(cx); }
         if before.keep_in_tray != next.keep_in_tray { self.sync_tray(cx); }
@@ -978,7 +1028,7 @@ impl Hangar {
             .text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(label);
         let server = self.render_server_picker(cx);
         let nav =div().w(px(284.)).flex_shrink_0().h_full().flex().flex_col().px(px(10.)).bg(theme::chrome())
-            .map(|el| if floating { el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
+            .map(|el| if floating { el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()) }
                 else { el.border_r_1().border_color(theme::border()) })
             .child(div().h(px(44.)).flex_shrink_0().px(px(6.)).flex().items_center().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("settings")))
             // Setas escolhem o resultado antes do campo andar o cursor; Esc limpa ou fecha.
@@ -1064,10 +1114,10 @@ impl Hangar {
         let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().max_h(relative(0.3)).overflow_y_scroll().border_t_1().border_color(theme::border())
             .bg(theme::settings_header_bg()).child(column().py(px(12.)).child(footer)));
         // Com o material Vidro, os dois painéis desfocam o que está atrás, como a barra da conversa.
-        let radius = px(if floating { theme::PANEL_RADIUS } else { 0. });
+        let radius = px(if floating { theme::panel_radius() } else { 0. });
         // O conteúdo é o painel irmão da navegação: a mesma superfície, e na caixa solta o mesmo canto, borda e sombra.
         let panel = div().flex_1().min_w_0().h_full().flex().flex_col().bg(theme::settings_panel())
-            .when(floating, |el| el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
+            .when(floating, |el| el.rounded(px(theme::panel_radius())).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
             .child(header).child(middle).children(footer);
         div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
     }
@@ -1438,7 +1488,7 @@ impl RenderOnce for Disclosure {
 
 /// Faixa de abas em pílula fora da rolagem: as seções da Aparência e as categorias do Manual.
 fn tab_strip(id: &'static str) -> Stateful<Div> {
-    div().id(id).max_w_full().flex().gap(px(4.)).p(px(3.)).rounded(px(10.)).border_1()
+    div().id(id).max_w_full().flex().gap(px(4.)).p(px(3.)).rounded(px(theme::tab_radius(10., 34.))).border_1()
         .border_color(theme::border()).bg(theme::inset()).overflow_x_scroll()
 }
 
@@ -1446,7 +1496,7 @@ fn strip_tab(id: impl Into<ElementId>, label: String, on: bool, cx: &App) -> But
     Button::new(id)
         .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
             .foreground(if on { theme::accent_text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-        .small().h(px(28.)).px(px(11.)).rounded(px(7.)).flex_shrink_0().label(label)
+        .small().h(px(28.)).px(px(11.)).rounded(px(theme::tab_radius(7., 28.))).flex_shrink_0().label(label)
         .when(on, |el| el.bg(theme::accent_dim()))
 }
 
@@ -1537,6 +1587,24 @@ fn segment_button(id: &str, n: usize, count: usize, label: &str, on: bool, enabl
 #[cfg(test)]
 mod tests {
     use super::{fold, matching};
+
+    #[test]
+    fn text_sizes_keep_the_old_labels_before_the_themes() {
+        use crate::appearance::{Appearance, with_test_appearance};
+        use super::Area;
+        let new = Appearance::default();
+        with_test_appearance(Appearance { before_themes: true, ..new }, || {
+            assert_eq!(Area::Text.sizes().len(), 12, "9 a 20 px");
+            assert_eq!(Area::Text.px(100), 14.);
+            assert_eq!(Area::Text.stored(15.), 107);
+            assert!(Area::Text.sizes().contains(&107));
+            assert_eq!(Area::Text.stored(30.), 150, "personalizado até 21 px");
+        });
+        with_test_appearance(new, || {
+            assert_eq!(Area::Text.sizes().len(), 11, "9 a 19 px");
+            assert_eq!(Area::Text.px(100), 13.);
+        });
+    }
 
     #[test]
     fn search_ignores_accents_and_case_and_reads_descriptions() {

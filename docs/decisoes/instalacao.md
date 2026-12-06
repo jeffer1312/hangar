@@ -152,7 +152,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **O botão Atualizar NÃO roda o instalador.** Sozinho ele faz dist do CI, `uv sync`, `npm ci` por
   hash do lock, restart e prova de vida por **pid** (HTTP o processo velho também responde).
   Wrapper/tarefa/statusline só chegam por passo em `docs/atualizacoes/` — o pre-commit e o CI
-  recusam commit em `install.*`/`scripts/`/`hooks/` sem passo (`HANGAR_SEM_PASSO=1` é o escape).
+  recusam commit em `install.*`/`scripts/`/`hooks/` sem passo (`HANGAR_SEM_PASSO=1` é o escape); no
+  pre-commit, o merge de uma única branch já num remoto só é cobrado pelo que difere do merge automático
+  do git (a resolução), e o CI pula commits de merge.
   Falha do instalador vai pra tela pela marca `##HANGAR-FALHA##`, nunca pela cauda.
   O `install-native` roda na etapa `nativo`, como o `install-chromium`: script estreito, só com a
   marca, na main e com a API que cabe; falha é aviso. Roda depois da prova de vida, inclusive na

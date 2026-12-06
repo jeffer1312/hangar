@@ -1,0 +1,75 @@
+{
+  "format": 1,
+  "id": "vidro",
+  "name": "Vidro",
+  "description": "Vidro fosco sobre o papel de parede, com a cor de destaque do sistema; Manrope e JetBrains Mono.",
+  "author": "Hangar",
+  "accent_source": "system",
+  "dark": {
+    "background": "#0e1016",
+    "sidebar": "#16181f",
+    "surface": "#1f2126",
+    "inset": "#0a0c10",
+    "hover": "#272a32",
+    "user_bubble": "mix(accent 22%, #1a1c22)",
+    "selected": "mix(accent 22%, #181c24)",
+    "popover": "#252832",
+    "raised": "#23262e",
+    "text": "#eaeef5",
+    "text_muted": "#aeb5c4",
+    "text_faint": "#8d95a6",
+    "accent": "#3d8bfd",
+    "line": "#ffffff",
+    "border": "#ffffff1a",
+    "border_strong": "#ffffff29",
+    "accent_soft": "mix(accent 20%, transparent)",
+    "accent_text": "mix(accent 62%, #ffffff)",
+    "link": "mix(accent 55%, #ffffff)",
+    "code_background": "#0a0c1080",
+    "code_text": "mix(accent 20%, #e6ebf5)",
+    "success": {
+      "color": "#4ade95",
+      "background": "#4ade9521"
+    },
+    "warning": {
+      "color": "#ffc266",
+      "background": "#ffc26624"
+    },
+    "danger": {
+      "color": "#ff7a85",
+      "background": "#ff7a8524"
+    },
+    "info": {
+      "color": "#7cb8ff",
+      "background": "#7cb8ff24"
+    },
+    "syntax": {
+      "keyword": "#d7a6ff",
+      "function": "mix(accent 55%, #ffffff)",
+      "type": "#ffd08a",
+      "string": "#9be7b4",
+      "comment": "#9198a8"
+    }
+  },
+  "fonts": {
+    "ui": "Manrope",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "panel": 12,
+    "control": 9
+  },
+  "settings": {
+    "panels": "attached",
+    "navigation": "bottom_tabs",
+    "background": "desktop",
+    "background_scope": "everywhere",
+    "wallpaper": "glass",
+    "surface_material": "glass",
+    "transparency": 14,
+    "solidity": 74,
+    "tool_look": "terminal",
+    "column": 100,
+    "composer_button": "circle"
+  }
+}

@@ -59,6 +59,8 @@ impl InlineHighlight {
             .and_then(|style| style.text.font_size)
             .map(|size| size.to_pixels(rem_size))
             .filter(|size| size.as_f32().is_finite() && *size > Pixels::ZERO)
+            // Hangar: `body` já traz o deslocamento global do texto; o tamanho fixo do código cresce junto.
+            .map(|size| size + px(gpui::text_offset()))
             .unwrap_or(body * self.font_size_scale.unwrap_or(1.))
     }
 

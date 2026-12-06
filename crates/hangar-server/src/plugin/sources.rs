@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::interactions::InteractionBinding;
 use crate::routes::AppState;
 use crate::terminal_input::{CommandRequest, ProcessIo, TerminalBinding, TerminalIo};
-use super::routes::{Discovery, Identity, MeasuredContext, SourceFuture, Sources, Unowned};
+use super::routes::{Discovery, Identity, MeasuredContext, SourceFuture, Sources, Unowned, VisualMoment};
 use super::{PermissionGate, ServiceError};
 
 /// Medidas exatas de uma vida: as últimas chamadas (tokens, segundos, fim no relógio de parede) e a
@@ -216,6 +216,52 @@ impl Sources for NativeSources {
             Ok(adopted)
         })
     }
+    fn visual<'a>(&'a self, identity: &'a Identity, moment: VisualMoment) -> SourceFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let state = self.state()?;
+            let name = &identity.name;
+            Ok(match moment {
+                VisualMoment::Start => { state.visual.reset(name); None }
+                VisualMoment::Before => {
+                    // O plugin desiste em 12 s e a edição segue: um antes tirado depois disso já mostraria a mudança. O
+                    // print segue noutra tarefa para a página sempre descongelar; passado o prazo, ele não fica pendente.
+                    let abandon = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let task = {
+                        let (state, name, abandon) = (state.clone(), name.clone(), abandon.clone());
+                        tokio::spawn(async move {
+                            let lock = crate::visual::nav_lock(&state, &name);
+                            let _held = lock.lock().await;
+                            state.visual.before(&crate::visual::ServerBrowser(&state), &name, crate::visual::Origin::Auto, None, Some(abandon)).await
+                        })
+                    };
+                    let taken = match tokio::time::timeout(std::time::Duration::from_secs(10), task).await {
+                        Ok(Ok(taken)) => taken,
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(_) => { abandon.store(true, std::sync::atomic::Ordering::Release); Err("o print de antes passou do prazo".into()) }
+                    };
+                    // Sem print de antes o turno segue igual: a falha vai ao diário, nunca à edição.
+                    if let Err(error) = taken {
+                        tracing::warn!(session = %name, %error, "print de antes falhou");
+                        state.diag.report("visual.before", name, "visual_before_failed", "o print de antes da tela falhou");
+                    }
+                    None
+                }
+                VisualMoment::After => {
+                    let pairs = {
+                        let lock = crate::visual::nav_lock(&state, name);
+                        let _held = lock.lock().await;
+                        state.visual.after(&crate::visual::ServerBrowser(&state), name, None).await
+                    };
+                    for error in pairs.iter().filter_map(|p| p.as_ref().err()) {
+                        tracing::warn!(session = %name, %error, "print de depois falhou");
+                        state.diag.report("visual.after", name, "visual_after_failed", "o print de depois da tela falhou");
+                    }
+                    state.visual.report(name, &pairs)
+                }
+            })
+        })
+    }
+
     fn unowned<'a>(&'a self, key: &'a str) -> SourceFuture<'a, Unowned> {
         Box::pin(async move {
             let state = self.state()?;

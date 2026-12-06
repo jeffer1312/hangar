@@ -164,5 +164,5 @@ impl Hangar {
 /// Cartão do Hangar no material do compositor: borda, cantos de 12 e a fonte da interface.
 fn linked_frame() -> Div {
     div().w_full().mb(px(4.)).rounded(px(12.)).border_1().border_color(theme::border_strong()).bg(theme::hover()).overflow_hidden()
-        .font_family(theme::SANS).text_size(px(13.)).line_height(px(18.)).text_color(theme::text())
+        .font_family(theme::ui_font()).text_size(px(13.)).line_height(px(18.)).text_color(theme::text())
 }

@@ -16,6 +16,9 @@ impl hangar_provider_hooks::Host for ServerHost {
     fn group_protocol(&self, pair_dir: &Path) -> Option<String> {
         crate::groups::context_cmd::protocol_text(pair_dir, "antigravity")
     }
+    fn provider_from_argv(&self, argv: &[String]) -> Option<&'static str> {
+        crate::list::discover::provider_from_argv(argv)
+    }
 }
 
 pub fn run(mode: &str) -> ExitCode {

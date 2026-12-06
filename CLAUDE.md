@@ -297,6 +297,12 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
   [Decisão](docs/decisoes/frontend.md#configurações-do-nativo-painel-de-vidro-unificado-29112026).
+- **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
+  `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
+  embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
+  tool `theme` do MCP (rotas `/api/themes*`, só do dono), e o app aplica pelo `apply-request.json` que o laço da
+  Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
+  constante. [Decisão](docs/decisoes/plataforma.md#temas-do-nativo-como-dado-05122026).
 - **Configurações do Expo usam listas de ajustes agrupados.** Cada linha mostra o nome e o
   valor atual; o toque edita ou abre os detalhes. Agrupe opções relacionadas, com rótulos únicos
   e explicações curtas quando ajudarem a decidir. Ações frequentes ficam à vista; diagnóstico
@@ -961,6 +967,14 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [envio](docs/decisoes/plataforma.md#whatsapp-envio-por-rascunho-aprovado-24112026) e
   [edição](docs/decisoes/plataforma.md#whatsapp-foto-conversa-e-edição-no-cartão-26112026) e
   [atualização](docs/decisoes/plataforma.md#whatsapp-atualiza-sozinho-26112026).
+- **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
+  O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
+  NotebookEdit) só com página local aberta; sempre ligado, sem interruptor geral, e só o da conversa (no
+  Contexto) desliga. O depois sai no `classic.Stop`, recarrega, volta à rolagem, congela animações por CSS e
+  compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A diferença volta
+  ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
+  `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
+  máscaras mudam; os clientes só exibem. [Decisão](docs/decisoes/plataforma.md#prints-de-antes-e-depois-da-tela-05122026).
 - **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
   SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
@@ -982,7 +996,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   Exceções: `hangar-connect-client`, crate folha compartilhado com o `desktop-native`, que não pode
   depender do `hangar-core` ([motivo](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026));
   `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`);
-  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`; e
+  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`;
+  `hangar-themes`, crate folha do formato de tema compartilhado com o `desktop-native`; e
   `hangar-history-cli`, comando de diagnóstico que só fala HTTP com o servidor e recebe dele endereço e senha.
 - **Motores, login de convidados e peers são do Rust.** Catálogo, CLIProxy, espelhos e instalação
   ficam em `engines/`, `harness_setup/` e `codex_setup/`; identidade, permissões, raízes e lista do

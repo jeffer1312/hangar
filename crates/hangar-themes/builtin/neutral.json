@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "id": "neutral",
+  "name": "Neutro",
+  "description": "Cinzas sem matiz e destaque azul, nos dois modos.",
+  "author": "Hangar",
+  "dark": {
+    "background": "#171717",
+    "sidebar": "#1c1c1c",
+    "surface": "#222222",
+    "inset": "#121212",
+    "hover": "#272727",
+    "user_bubble": "#262626",
+    "selected": "#2a2a2a",
+    "popover": "#2a2a2a",
+    "raised": "#242424",
+    "text": "#ebebeb",
+    "text_muted": "#a0a0a0",
+    "text_faint": "#8a8a8a",
+    "accent": "#459bf7",
+    "on_accent": "#ffffff",
+    "line": "#ebebeb",
+    "floating_background": "#171717",
+    "floating_sidebar": "#1c1c1c",
+    "floating_surface": "#262626",
+    "floating_bubble": "#303030"
+  },
+  "light": {
+    "background": "#ffffff",
+    "sidebar": "#f7f7f7",
+    "surface": "#ffffff",
+    "inset": "#f2f2f2",
+    "hover": "#ececec",
+    "user_bubble": "#ececec",
+    "selected": "#e8e8e8",
+    "popover": "#ffffff",
+    "raised": "#efefef",
+    "text": "#2b2b2b",
+    "text_muted": "#5e5e5e",
+    "text_faint": "#6f6f6f",
+    "accent": "#0863c4",
+    "on_accent": "#ffffff",
+    "line": "#2b2b2b",
+    "floating_background": "#f7f7f7",
+    "floating_sidebar": "#ffffff",
+    "floating_surface": "#ffffff",
+    "floating_bubble": "#e8e8e8"
+  },
+  "fonts": {
+    "ui": "Geist",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "panel": 24
+  }
+}
