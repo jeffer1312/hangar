@@ -564,7 +564,14 @@ impl Store {
         )
     }
 }
+/// Começo do `source_life` do registro de mudança de máquina: só leva o envelope ao primeiro turno da sessão
+/// que chegou, sem origem nem fronteira. A marca fica na vida porque o metadado tem lista fechada de campos.
+pub const MACHINE_MOVE_LIFE: &str = "machine_move:";
+
 impl TransferRecord {
+    pub fn is_machine_move(&self) -> bool {
+        self.source_life.starts_with(MACHINE_MOVE_LIFE)
+    }
     pub fn validate(&mut self) -> Result<()> {
         self.id = canonical_id(&self.id)?;
         if self.name.is_empty()
@@ -734,7 +741,7 @@ fn invalid() -> TransferError {
     TransferError::new("session_transfer_invalid_record")
 }
 fn valid_source_provider(provider: &str) -> bool {
-    matches!(provider, "claude" | "antigravity" | "codex" | "kimi")
+    matches!(provider, "claude" | "antigravity" | "codex" | "kimi" | "pi" | "omp")
 }
 fn valid_digest(v: &str) -> bool {
     v.len() == 64

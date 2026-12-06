@@ -334,9 +334,6 @@ fn find_inline_pending_id(
     provider: &str,
     key: &str,
 ) -> Option<String> {
-    if !matches!(provider, "antigravity" | "kimi") {
-        return None;
-    }
     let base = home.join(".hangar/conversation-transfers");
     let index_path = base.join("indexes").join(format!(
         "session-{}.json",
@@ -363,7 +360,7 @@ fn find_inline_pending_id(
     None
 }
 
-/// Aplica a entrega inline única para destinos Antigravity/Kimi:
+/// Aplica a entrega inline única (destinos Antigravity/Kimi e sessão que chegou de outra máquina):
 /// - `/clear` limpa `inline_pending` (descartando o contexto antigo) sem prefixar;
 /// - qualquer outro `/...` mantém `inline_pending` pendente sem prefixar;
 /// - primeira mensagem real consome atomicamente `inline_pending` e devolve `InlineClaim` para
@@ -429,9 +426,6 @@ async fn prepare_inline_delivery_async(
     key: &str,
     text: &str,
 ) -> (String, Option<InlineAction>) {
-    if !matches!(provider, "antigravity" | "kimi") {
-        return (text.to_owned(), None);
-    }
     let home = home.to_path_buf();
     let name = name.to_owned();
     let provider = provider.to_owned();
@@ -455,10 +449,9 @@ async fn prepare_opening_inline_delivery_async(
     let owned_text = text.to_owned();
     let fallback = owned_text.clone();
     tokio::task::spawn_blocking(move || {
-        let provider = opening_provider(&home, &key).unwrap_or_default();
-        if !matches!(provider.as_str(), "antigravity" | "kimi") {
+        let Some(provider) = opening_provider(&home, &key) else {
             return (owned_text, None);
-        }
+        };
         prepare_inline_delivery(&home, &name, &provider, &key, &owned_text)
     })
     .await
@@ -1273,6 +1266,36 @@ mod broadcast_tests {
         let pair = format!("{{\"text\":\"{}udc00 e {}ud83d{}ude00 e {}{}ud83d\"}}", '\\', '\\', '\\', '\\', '\\');
         assert_eq!(parse_body(&Bytes::from(pair)), Some(("\u{FFFD} e \u{1F600} e \\ud83d".into(), false)));
         assert!(crate::session_write::table::body_ok(crate::session_write::table::WriteRoute::Steer, &b(r#"{"text":"\ud83d"}"#)));
+    }
+
+    #[test]
+    fn machine_move_envelope_goes_with_the_first_message_of_every_provider() {
+        use hangar_conversation_transfer::{MACHINE_MOVE_LIFE, Store, TransferPhase, TransferRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let note = "<hangar-handoff-context kind=\"machine_move\" move_id=\"m\">\nVeio de outra máquina\n</hangar-handoff-context>";
+        for (index, provider) in ["claude", "codex", "pi", "omp", "kimi", "antigravity"].into_iter().enumerate() {
+            let id = format!("{:08}-1111-4111-8111-111111111111", index + 1);
+            let (name, key) = (format!("sess-{provider}"), format!("key-{provider}"));
+            store.save(&TransferRecord {
+                id: id.clone(),
+                name: name.clone(),
+                source_life: format!("{MACHINE_MOVE_LIFE}{id}"),
+                phase: TransferPhase::Complete,
+                source: None,
+                origin_meta: json!({"provider": provider, "key": key}),
+                destination_meta: Some(json!({"provider": provider, "key": key})),
+                boundary: None,
+                error_code: None,
+                inline_pending: Some(note.into()),
+            }).unwrap();
+            let (first, claim) = prepare_inline_delivery(home, &name, provider, &key, "Continue");
+            assert_eq!(first, format!("{note}\n\nContinue"), "{provider}");
+            assert!(claim.is_some(), "{provider}");
+            assert_eq!(prepare_inline_delivery(home, &name, provider, &key, "Outra").0, "Outra", "{provider}: uma vez só");
+        }
     }
 
     #[test]

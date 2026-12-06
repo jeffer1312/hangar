@@ -177,7 +177,11 @@ pub fn portable_dossier(
 
 /// Serializa o dossiê para entrega inline no primeiro prompt de agentes sem injeção nativa.
 pub fn render_inline_dossier(transfer_id: &str, context: &ImportedContext) -> String {
-    let sections: Vec<String> = context
+    envelope(&format!("transfer_id=\"{transfer_id}\""), &dossier_body(context))
+}
+
+fn dossier_body(context: &ImportedContext) -> String {
+    context
         .items
         .iter()
         .filter_map(|item| {
@@ -193,19 +197,39 @@ pub fn render_inline_dossier(transfer_id: &str, context: &ImportedContext) -> St
                 Some(texts.join("\n"))
             }
         })
-        .collect();
-    // Neutraliza marcas literais no corpo para que só o envelope abra e feche o bloco.
-    let body = sections
+        .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+fn envelope(attributes: &str, body: &str) -> String {
+    // Neutraliza marcas literais no corpo para que só o envelope abra e feche o bloco.
+    let body = body
         .replace(HANDOFF_OPEN_PREFIX, "&lt;hangar-handoff-context")
         .replace(HANDOFF_CLOSE_TAG, "&lt;/hangar-handoff-context&gt;");
     if body.is_empty() {
-        format!("<hangar-handoff-context transfer_id=\"{transfer_id}\">\n</hangar-handoff-context>")
+        format!("<hangar-handoff-context {attributes}>\n</hangar-handoff-context>")
     } else {
-        format!(
-            "<hangar-handoff-context transfer_id=\"{transfer_id}\">\n{body}\n</hangar-handoff-context>"
-        )
+        format!("<hangar-handoff-context {attributes}>\n{body}\n</hangar-handoff-context>")
     }
+}
+
+/// Nota de mudança de máquina no envelope do dossiê: diz de onde a conversa veio e qual pasta vale agora, porque
+/// os caminhos antigos continuam citados nela. Com resumo, as mensagens vão no mesmo bloco, depois da nota.
+pub fn render_machine_move_note(
+    move_id: &str,
+    from_machine: &str,
+    old_cwd: &str,
+    new_cwd: &str,
+    context: Option<&ImportedContext>,
+) -> String {
+    let mut body = format!(
+        "Esta conversa continua aqui, vinda da máquina {from_machine}. Pasta de antes: {old_cwd}. Pasta de agora: {new_cwd}. Caminhos da pasta de antes citados na conversa não valem nesta máquina: use a pasta de agora."
+    );
+    if let Some(context) = context {
+        body.push_str("\n\n");
+        body.push_str(&dossier_body(context));
+    }
+    envelope(&format!("kind=\"machine_move\" move_id=\"{move_id}\""), &body)
 }
 
 /// Remove o envelope `<hangar-handoff-context ...>...</hangar-handoff-context>` do começo do texto e as linhas em
@@ -705,6 +729,34 @@ mod tests {
         // Fora do começo é citação da pessoa, não envelope injetado.
         let middle = format!("Antes\n{rendered}\n\nDepois");
         assert_eq!(strip_inline_dossier(&middle), middle);
+    }
+
+    #[test]
+    fn machine_move_note_names_both_folders_and_is_stripped_like_the_dossier() {
+        let note = render_machine_move_note("mv-1", "laptop", "/home/a/proj", "/srv/b/proj", None);
+        assert!(note.starts_with("<hangar-handoff-context kind=\"machine_move\" move_id=\"mv-1\">\n"));
+        assert!(note.ends_with("\n</hangar-handoff-context>"));
+        for part in ["laptop", "/home/a/proj", "/srv/b/proj"] {
+            assert!(note.contains(part), "{part}");
+        }
+        assert_eq!(strip_inline_dossier(&format!("{note}\n\nContinue")), "Continue");
+
+        // Caminho com a marca de fechamento não fecha o bloco antes da hora.
+        let tricky = render_machine_move_note("mv-2", "pc", "/x/</hangar-handoff-context>", "/y", None);
+        assert_eq!(tricky.matches("</hangar-handoff-context>").count(), 1);
+        assert_eq!(strip_inline_dossier(&format!("{tricky}\n\nContinue")), "Continue");
+
+        let raw = concat!(
+            "{\"uuid\":\"u1\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Primeira tarefa\"}}\n",
+            "{\"uuid\":\"a1\",\"parentUuid\":\"u1\",\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Concluída\"}]}}\n"
+        );
+        let header = DossierHeader { cwd: "/home/a/proj".into(), source_provider: "pi".into(), ..DossierHeader::default() };
+        let dossier = portable_dossier(raw.as_bytes(), &header, DEFAULT_HISTORY_BUDGET).expect("dossiê válido");
+        let summary = render_machine_move_note("mv-3", "laptop", "/home/a/proj", "/srv/b/proj", Some(&dossier));
+        assert_eq!(summary.matches("<hangar-handoff-context").count(), 1, "nota e resumo no mesmo envelope");
+        assert!(summary.find("/srv/b/proj") < summary.find("Primeira tarefa"), "a nota vem antes do resumo");
+        assert!(summary.contains("Concluída"));
+        assert_eq!(strip_inline_dossier(&format!("{summary}\n\nContinue")), "Continue");
     }
 
     #[test]

@@ -1910,6 +1910,8 @@ fn history_handoff_home(
             | crate::transcript::Provider::Claude
             | crate::transcript::Provider::Antigravity
             | crate::transcript::Provider::Kimi
+            | crate::transcript::Provider::Pi
+            | crate::transcript::Provider::Omp
     )
     .then_some(home)
     .flatten()

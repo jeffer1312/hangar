@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::transcript::{InternalInfo, LineParser, Provider, pyjson};
 
-const TRANSFER_PROVIDERS: [&str; 4] = ["claude", "antigravity", "codex", "kimi"];
+const TRANSFER_PROVIDERS: [&str; 6] = ["claude", "antigravity", "codex", "kimi", "pi", "omp"];
 
 fn valid_source_provider(provider: &Value) -> bool {
     provider.as_str().is_some_and(|p| TRANSFER_PROVIDERS.contains(&p))
@@ -94,6 +94,32 @@ fn bind_inline_boundary(home: &Path, id: &str, conversation: &str, path: &Path) 
     serde_json::to_value(record).ok()
 }
 
+fn session_record_ids(home: &Path, name: &str) -> io::Result<Vec<String>> {
+    let index_name = format!(
+        "session-{}.json",
+        hex_digest(ring::digest::digest(&ring::digest::SHA256, name.as_bytes()))
+    );
+    let raw = match crate::runtime::queue::read_replaced(&store(home).join("indexes").join(index_name)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    serde_json::from_slice(&raw).map_err(|_| invalid("O índice de transferência está inválido."))
+}
+
+fn is_machine_move(record: &Value) -> bool {
+    record["source_life"].as_str().is_some_and(|life| life.starts_with(hangar_conversation_transfer::MACHINE_MOVE_LIFE))
+}
+
+/// O registro mais recente da sessão que chegou de outra máquina; só ele leva o envelope sem ser troca de agente.
+fn latest_machine_move(home: &Path, name: &str) -> io::Result<Option<Value>> {
+    for id in session_record_ids(home, name)?.iter().rev() {
+        if let Some(record) = load_record(home, id)? && is_machine_move(&record) {
+            return Ok(Some(record));
+        }
+    }
+    Ok(None)
+}
+
 fn latest_inline_for_session(
     home: &Path,
     name: &str,
@@ -102,19 +128,9 @@ fn latest_inline_for_session(
     lifecycle_id: Option<&str>,
     path: Option<&Path>,
 ) -> io::Result<Option<Value>> {
-    let index_name = format!(
-        "session-{}.json",
-        hex_digest(ring::digest::digest(&ring::digest::SHA256, name.as_bytes()))
-    );
-    let raw = match crate::runtime::queue::read_replaced(&store(home).join("indexes").join(index_name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
-    let ids: Vec<String> = serde_json::from_slice(&raw)
-        .map_err(|_| invalid("O índice de transferência está inválido."))?;
-    for id in ids.iter().rev() {
+    for id in session_record_ids(home, name)?.iter().rev() {
         let Some(mut record) = load_record(home, id)? else { continue };
-        if !matches!(record["phase"].as_str(), Some("imported" | "publishing" | "complete")) {
+        if !matches!(record["phase"].as_str(), Some("imported" | "publishing" | "complete")) || is_machine_move(&record) {
             continue;
         }
         if record["destination_meta"]["provider"].as_str() != Some(provider) {
@@ -265,7 +281,7 @@ pub(super) fn read(
         let mut destination = row.clone(); destination.transfer_id = Some(record.id);
         return with_stable_queue(info,||read_claude_transfer(&destination,home,info,limit));
     }
-    if matches!(row.provider.as_str(), "antigravity" | "kimi") {
+    if matches!(row.provider.as_str(), "antigravity" | "kimi" | "pi" | "omp") {
         return with_stable_queue(info, || read_inline_transfer(row, home, info, limit));
     }
     if row.provider != "codex" || row.transfer_id.is_none() {
@@ -277,7 +293,7 @@ pub(super) fn read(
 /// Histórico publicado na conversa: a fonte completa e somente os turnos novos do destino.
 pub(crate) fn published_history(home:&Path,name:&str,info:&InternalInfo,limit:usize) -> io::Result<Option<Vec<ChatEvent>>> {
     if !TRANSFER_PROVIDERS.contains(&info.provider.as_str()) { return Ok(None); }
-    if matches!(info.provider.as_str(), "antigravity" | "kimi") {
+    if matches!(info.provider.as_str(), "antigravity" | "kimi" | "pi" | "omp") {
         let Some(record) = inline_record_for(
             home,
             name,
@@ -340,7 +356,7 @@ fn read_inline_transfer(row: &SessionRow, home: &Path, info: &InternalInfo, limi
     }
     let (mut old, previous, start) = source_events_tagged(&record["source"], id, source_prefix_tag(&record["source"], &row.provider), limit)?;
     let old_count = old.len();
-    let provider = if row.provider == "antigravity" { Provider::Antigravity } else { Provider::Kimi };
+    let provider = Provider::parse(&row.provider).unwrap_or(Provider::Kimi);
     let (mut items, committed, previous) = match info.jsonl.as_deref() {
         Some(path) if path.is_file() => stable_read(path, |reader, length| {
             let mut active = reader.take(length);
@@ -673,6 +689,11 @@ pub(crate) fn insert_handoff_divider(home: &Path, name: &str, jsonl: &Path, even
             return false;
         }
     };
+    // Envelope inline (troca de agente ou mudança de máquina): só ele sai, sem divisor.
+    if filter.strip_inline {
+        events.iter_mut().for_each(strip_inline_event);
+        return true;
+    }
     // Offsets são o início da linha. Janela sem nada da conversa de origem (histórico cortado no meio do
     // Codex): o divisor não é desta página.
     if !events.iter().any(|event| event.offset.is_some_and(|start| start < filter.offset)) { return true; }
@@ -1345,6 +1366,20 @@ impl LiveContext {
         Ok(filter)
     }
     fn resolve(&self,path:&Path)->io::Result<Option<LiveFilter>> {
+        if let Some(filter) = self.resolve_transfer(path)? { return Ok(Some(filter)); }
+        // A sessão que chegou de outra máquina só tem o envelope do primeiro turno a tirar, em qualquer provedor.
+        let Some(record) = latest_machine_move(&self.home, &self.name)? else { return Ok(None) };
+        let id = required(&record, "id")?;
+        Ok(Some(LiveFilter {
+            provider: record["destination_meta"]["provider"].as_str().unwrap_or_default().into(),
+            id: id.into(),
+            offset: 0,
+            imported: HashSet::new(),
+            divider: handoff_divider(&record, id),
+            strip_inline: true,
+        }))
+    }
+    fn resolve_transfer(&self,path:&Path)->io::Result<Option<LiveFilter>> {
         let store = hangar_conversation_transfer::Store::new(self.home.join(".hangar/conversation-transfers"));
         let conversation = crate::locate::session_key(&path.to_string_lossy());
         if let Some(record) = store.for_conversation("claude",&conversation).map_err(|_|invalid("A transferência está ilegível."))? {
