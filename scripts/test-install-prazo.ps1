@@ -21,6 +21,8 @@ foreach ($name in 'Nativo', 'Nativo-ComPrazo', 'Tmux-ComPrazo') {
 }
 $script:avisos = [Collections.Generic.List[string]]::new()
 function Falta($m) { $script:avisos.Add($m) }
+$script:itens = [Collections.Generic.List[string]]::new()
+function Mark-Item($id, $estado, $texto) { $script:itens.Add("$id $estado") }
 
 $ps = Join-Path $PSHOME 'powershell.exe'
 $dir = Join-Path $env:TEMP "hangar-test-prazo-$PID"
@@ -79,6 +81,7 @@ try {
     Assert ($null -eq $b.Rc -and $null -eq $c.Rc) 'tmux: estouro devolve codigo nulo'
     Assert ($script:chamadas.Count -eq 2) 'tmux: depois de um estouro o tmux nao e chamado de novo'
     Assert ($script:avisos.Count -eq 1 -and $script:avisos[0] -match 'new-session') 'tmux: o estouro vira um aviso so, com o comando'
+    Assert (@($script:itens) -contains 'multiplexador pendente') 'tmux: o estouro deixa o item do multiplexador pendente'
 } finally {
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 }
