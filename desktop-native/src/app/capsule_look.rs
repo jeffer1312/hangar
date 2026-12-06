@@ -15,9 +15,8 @@ const LIVE_THOUGHT_MAX_H: f32 = 240.;
 /// Caracteres do fim do pensamento ao vivo na prévia recolhida: cabem nas quatro linhas da coluna.
 const LIVE_PREVIEW_CHARS: usize = 320;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CapsuleFilter {
-    #[default]
     All,
     Actions,
     Thoughts,
@@ -253,9 +252,16 @@ pub(super) fn collect_reasoning_text(events: &[ChatEvent], parts: &[Tool]) -> St
     collect_reasoning_with_live(events, parts, None)
 }
 
-/// Se o bloco nasce aberto ou fechado, combinando a preferência `thinking_collapsed` com o clique da pessoa.
+/// Se o bloco (ou um pensamento dentro dele) nasce aberto ou fechado, combinando a preferência `thinking_collapsed`
+/// com o clique da pessoa.
 pub(super) fn capsule_is_open(toggled: bool) -> bool {
     (!appearance::get().thinking_collapsed) ^ toggled
+}
+
+/// Aba com que o bloco nasce enquanto a pessoa não escolhe outra: com o pensamento aberto por padrão, mostra só os
+/// pensamentos (quando há algum); recolhido, mostra tudo.
+pub(super) fn default_capsule_filter(thinking_collapsed: bool, thoughts: usize) -> CapsuleFilter {
+    if !thinking_collapsed && thoughts > 0 { CapsuleFilter::Thoughts } else { CapsuleFilter::All }
 }
 
 /// Botão "Copiar raciocínio" com confirmação temporária; resolve o texto só no clique para evitar alocar a cada frame.
@@ -369,7 +375,7 @@ impl Hangar {
     }
 
     pub(super) fn set_capsule_filter_here(&mut self, row: String, filter: CapsuleFilter, cx: &mut Context<Self>) {
-        if self.capsule_filters.get(&row).copied().unwrap_or_default() == filter { return; }
+        if self.capsule_filters.get(&row) == Some(&filter) { return; }
         self.capsule_filters.insert(row.clone(), filter);
         if let Some(ix) = self.row_of(&row) { self.list_state.remeasure_items(ix..ix + 1); }
         cx.notify();
@@ -538,7 +544,9 @@ impl Hangar {
             Some(strip)
         }).flatten();
 
-        let filter = self.capsule_filters.get(row).copied().unwrap_or_default();
+        // Só o pensamento gravado abre as abas (`has_both`): contar o ao vivo esconderia as ações sem aba para voltar.
+        let filter = self.capsule_filters.get(row).copied()
+            .unwrap_or_else(|| default_capsule_filter(appearance::get().thinking_collapsed, summary.thoughts));
         // Corpo expandido: abertura direta quando só tem pensamentos, ou lista rolável no turno misto.
         let body: Option<Div> = open.then(|| {
             if summary.actions == 0 {
@@ -556,9 +564,8 @@ impl Hangar {
                 }
             }).collect();
 
+            let thought_count = summary.thoughts + usize::from(absorbed_live);
             let mut toolbar = div().pl(px(34.)).pr(px(4.)).flex().items_center().justify_between().gap(px(8.)).flex_wrap();
-            let live_count = usize::from(absorbed_live);
-            let thought_count = summary.thoughts + live_count;
             if has_both {
                 let total = thought_count + summary.actions;
                 let tabs = [
@@ -600,7 +607,7 @@ impl Hangar {
             let any_inner_open = show_live_step || visible.iter().any(|t| {
                 let ev = &self.chat.events[t.call];
                 if ev.kind == "thinking" {
-                    self.expanded.contains(&format!("{row}#thought-{}", ev.id))
+                    capsule_is_open(self.expanded.contains(&format!("{row}#thought-{}", ev.id)))
                 } else {
                     self.expanded.contains(&ev.id)
                 }
@@ -754,7 +761,7 @@ impl Hangar {
             let (title, _) = split_thought_headline(&raw);
             let collapsed_label = title.clone().unwrap_or_else(|| flat_preview(&raw));
             let expand_key = format!("{row}#thought-{id}");
-            let expanded = self.expanded.contains(&expand_key);
+            let expanded = capsule_is_open(self.expanded.contains(&expand_key));
             let toggle_key = expand_key.clone();
             let display_title = if expanded { title.unwrap_or_else(|| tr("thinking")) } else { collapsed_label };
 
@@ -833,6 +840,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{
+        CapsuleFilter, default_capsule_filter,
         ChatEvent, Tool, action_kind, action_runs, run_label, capsule_headline, capsule_meta_items, collect_reasoning_text,
         format_step_offset, live_preview, split_thought_headline, summarize_capsule,
     };
@@ -851,6 +859,13 @@ mod tests {
 
     fn res(id: &str, error: bool, ts: f64) -> ChatEvent {
         ChatEvent { kind: "tool_result".into(), id: id.into(), is_error: Some(error), ts: Some(ts), ..Default::default() }
+    }
+
+    #[test]
+    fn open_thinking_starts_on_the_thoughts_tab() {
+        assert_eq!(default_capsule_filter(false, 2), CapsuleFilter::Thoughts);
+        assert_eq!(default_capsule_filter(false, 0), CapsuleFilter::All, "sem pensamento, a aba Pensamentos viria vazia");
+        assert_eq!(default_capsule_filter(true, 2), CapsuleFilter::All);
     }
 
     #[test]
