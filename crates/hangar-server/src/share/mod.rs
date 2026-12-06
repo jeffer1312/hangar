@@ -1,5 +1,6 @@
 //! Convites, chaves de convidado, porteiro da 8766 e par externo: o Rust é o único dono.
 pub mod store;
+pub mod access_requests;
 pub mod pairs;
 pub mod tunnel;
 pub mod life;

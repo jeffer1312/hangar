@@ -55,7 +55,6 @@ import { KeyringNotice } from './KeyringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
 import { IntegrationRequests } from '../integrations/IntegrationRequests';
 import { OutboxRequests } from '../whatsapp/OutboxRequests';
-import { CompanyInvitesBanner } from '../company/CompanyInvitesBanner';
 import { useNoticeClock } from './useNoticeClock';
 import { RenameSheet } from './RenameSheet';
 import { WorktreeSheet } from '../worktrees/WorktreeSheet';
@@ -799,7 +798,6 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         <VaultRequests byServer={byServer} />
         <IntegrationRequests byServer={byServer} />
         <OutboxRequests byServer={byServer} />
-        <CompanyInvitesBanner />
         <View style={styles.corpo}>{corpo}</View>
         {home ? null : rodape}
       </View>

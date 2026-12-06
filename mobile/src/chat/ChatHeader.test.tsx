@@ -12,6 +12,7 @@ import * as m from '../paraglide/messages';
 vi.mock('expo-router', () => ({ useLocalSearchParams: () => ({ server: 'casa' }) }));
 vi.mock('../features/voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null }));
 const store = vi.hoisted(() => ({ rows: [] as AggSession[] }));
+vi.mock('../features/pair/PairAccess', () => ({ PairAccessChips: () => null }));
 vi.mock('../stores/sessions', () => ({ useSessions: (pick: (s: typeof store) => unknown) => pick(store) }));
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();

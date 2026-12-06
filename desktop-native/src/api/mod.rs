@@ -1004,6 +1004,11 @@ impl Api {
         self.act(name, &["pair-access"], Some(json!({"alias": alias, "level": level.wire()})), false, 30).await.map(|_| ())
     }
 
+    /// O "Recusar" do pedido de acesso completo que a máquina `alias` fez na sessão.
+    pub async fn pair_access_decline(&self, name: &str, alias: &str) -> Result<(), Failure> {
+        self.act(name, &["pair-access-decline"], Some(json!({"alias": alias})), false, 30).await.map(|_| ())
+    }
+
     /// Desfaz o par com `alias::session` dos dois lados: "Sair do pareamento" e "Desfazer par".
     pub async fn leave_external_pair(&self, alias: &str, session: &str) -> Result<(), Failure> {
         self.server_send_query(reqwest::Method::DELETE, &["external-pairs", alias], &[("session", session)], None, 30).await.map(|_| ())

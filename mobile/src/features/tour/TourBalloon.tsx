@@ -32,6 +32,8 @@ export function tourText(id: string): { title: string; body: string } {
     case 'health-icon': return { title: m.status_tip_health_title(), body: m.status_tip_health_body() };
     case 'company': return { title: m.mobile_tour_tip_company_title(), body: m.mobile_tour_tip_company_body() };
     case 'visual-card': return { title: m.mobile_tour_tip_visual_title(), body: m.mobile_tour_tip_visual_body() };
+    case 'company-invites': return { title: m.native_tour_tip_company_invites_title(), body: m.mobile_tour_tip_company_invites_body() };
+    case 'pair-access': return { title: m.native_tour_tip_pair_access_title(), body: m.mobile_tour_tip_pair_access_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }

@@ -21,6 +21,7 @@ use super::pairs::{self, ExternalPair};
 use super::store::{Kind, PeekError, Share};
 use super::tunnel::GUEST_PORT;
 use super::ShareState;
+use super::access_requests;
 use crate::session_write::{detail, json_response};
 use crate::groups::peers::PeerError;
 use crate::groups::local::{JoinRefusal, external_link_refusal, is_remote};
@@ -398,6 +399,19 @@ async fn pair_access(State(st): St, Path(name): Path<String>, bytes: Bytes) -> R
     }
     if let Some(r) = failed { return r }
     if still.is_empty() { return respond(no_pair()) }
+    // O dono decidiu o nível: o pedido em aberto (ou a recusa de antes) deixa de valer.
+    for rec in &recs { access_requests::clear(&rec.share_id, &name); }
+    json_response(StatusCode::OK, json!({"ok": true}))
+}
+
+/// O "Recusar" do pedido de acesso completo que a máquina `alias` fez em `name`.
+async fn pair_access_decline(State(st): St, Path(name): Path<String>, bytes: Bytes) -> Response {
+    let (v, _) = match fields(&bytes, &[("alias", true, Some(40))], false) { Ok(v) => v, Err(r) => return r };
+    let recs = match pairs_reaching(&st.app, &st.owner.share, &name, &v[0]).await { Ok(r) => r, Err(r) => return respond(r) };
+    let declined = recs.iter().fold(false, |any, rec| access_requests::decline(&rec.share_id, &name) || any);
+    if !declined {
+        return detail(StatusCode::NOT_FOUND, "erro_pedido_acesso_inexistente", "não há pedido de acesso em aberto", json!({}));
+    }
     json_response(StatusCode::OK, json!({"ok": true}))
 }
 
@@ -849,6 +863,7 @@ pub fn owner_pair_router(state: Arc<PairState>) -> Router {
         .route("/api/sessions/{name}/pair-invite", post(pair_invite))
         .route("/api/sessions/{name}/pair-accept", post(pair_accept))
         .route("/api/sessions/{name}/pair-access", post(pair_access))
+        .route("/api/sessions/{name}/pair-access-decline", post(pair_access_decline))
         .route("/api/external-pairs", get(list_pairs))
         .route("/api/external-pairs/send", post(external_send))
         .route("/api/external-pairs/{alias}", delete(undo_pair))
@@ -1118,12 +1133,40 @@ async fn pair_leave(State(st): St, caller: Option<Extension<Caller>>, RawQuery(q
     json_response(StatusCode::OK, json!({"ok": true}))
 }
 
+/// A raiz do par pela qual o token vê `session`, e o nível que ele tem nela.
+fn requested_root(share: &ShareState, caller: Option<&Caller>, session: &str) -> Result<(String, Kind), Refusal> {
+    let pair = pair_of(share, caller, Some(session))?;
+    let kind = caller.and_then(Caller::grant).and_then(|g| g.sessions.get(session).copied()).ok_or_else(no_pair)?;
+    Ok((pair.id, kind))
+}
+
+/// O colega pede acesso completo à sessão que vê pelo par; quem decide é o dono, na lista dele.
+async fn access_request(State(st): St, caller: Option<Extension<Caller>>, bytes: Bytes) -> Response {
+    let (v, _) = match fields(&bytes, &[("session", true, Some(64))], false) { Ok(v) => v, Err(r) => return r };
+    let (root, kind) = match requested_root(&st.owner.share, caller.as_deref(), &v[0]) { Ok(r) => r, Err(r) => return respond(r) };
+    if kind == Kind::Share {
+        return detail(StatusCode::CONFLICT, "erro_acesso_ja_completo", "você já tem acesso completo a esta sessão", json!({}));
+    }
+    access_requests::set(&root, &v[0], access_requests::Request::Pending);
+    json_response(StatusCode::OK, json!({"ok": true, "access_request": "pending"}))
+}
+
+/// O colega desiste do pedido (ou apaga a recusa que já viu).
+async fn access_request_cancel(State(st): St, caller: Option<Extension<Caller>>, RawQuery(query): RawQuery) -> Response {
+    let session = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .find(|(k, _)| k == "session").map(|(_, v)| v.into_owned()).unwrap_or_default();
+    let (root, _) = match requested_root(&st.owner.share, caller.as_deref(), &session) { Ok(r) => r, Err(r) => return respond(r) };
+    access_requests::clear(&root, &session);
+    json_response(StatusCode::OK, json!({"ok": true}))
+}
+
 pub fn guest_pair_router(state: Arc<PairState>) -> Router {
     Router::new()
         .route("/par/{code}", get(pair_page))
         .route("/api/pair/redeem", post(pair_redeem))
         .route("/api/pair/message", post(pair_message))
         .route("/api/pair", delete(pair_leave))
+        .route("/api/pair/access-request", post(access_request).delete(access_request_cancel))
         .with_state(state)
 }
 

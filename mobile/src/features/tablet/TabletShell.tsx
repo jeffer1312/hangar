@@ -59,12 +59,12 @@ export function TabletShell({ selected, children, active = true }: Props) {
           accessibilityLabel={m.tablet_bar_expand()} accessibilityState={{ expanded: false }} style={styles.button}>
           <Icon name="PanelLeft" size={20} color={theme.tokens.text.secondary} />
         </Pressable> : null}
-        {collapsed && placement !== 'left' ? <CompanyInvitesButton style={styles.button} /> : null}
         <Pressable onPress={() => router.dismissTo('/')} accessibilityRole="button" accessibilityLabel={m.chat_ir_inicio()} style={styles.brand}>
           <HangarMark size={24} color={theme.tokens.accent.base} />
           <Text style={styles.brandName}>{m.native_brand()}</Text>
         </Pressable>
         <HealthIcon tour />
+        <CompanyInvitesButton style={styles.button} />
         <View style={styles.spacer} />
         <Pressable onPress={() => router.push('/search')} accessibilityRole="button" accessibilityLabel={m.lista_buscar()} style={styles.search}>
           <Icon name="Search" size={20} color={theme.tokens.text.secondary} />

@@ -178,7 +178,7 @@ async fn serve(st: Arc<AppState>, peer: SocketAddr, req: Request, want: Want) ->
     }
     let login = req.extensions().get::<crate::login_guests::gate::Login>().is_some();
     let login_watcher = req.extensions().get::<crate::login_guests::gate::Watcher>().cloned();
-    let watcher = req.extensions().get::<Watcher>().cloned();
+    let watcher = req.extensions().get::<Watcher>().cloned().map(Watcher::for_writing);
     let (mut parts, body) = req.into_parts();
     let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(ws) => ws,

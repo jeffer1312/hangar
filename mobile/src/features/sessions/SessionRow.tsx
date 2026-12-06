@@ -276,6 +276,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     s.asleep ? <Chip key="asleep" icon="Moon">{m.session_asleep_badge()}</Chip> : null,
     untracked ? <Chip key="untracked" tone="warning">{m.sessao_sem_id()}</Chip> : null,
     fora ? <Chip key="fora" tone="accent" icon={s.guest_kind === 'share' ? 'Link' : 'Eye'}>{m.pair_from_owner({ dono: fora.owner })}</Chip> : null,
+    fora ? <Chip key="level" icon={s.guest_kind === 'share' ? 'Pencil' : 'Eye'}>{s.guest_kind === 'share' ? m.pair_level_full_short() : m.pair_level_view_short()}</Chip> : null,
   ].filter(Boolean);
   if (badgeChips.length) parts.badges = { node: <View style={styles.badges}>{badgeChips}</View>, join: 'gap', chip: true };
   if (reviewBadge) parts.review = { node: <WorkReviewChip badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} />, join: 'gap', chip: true };

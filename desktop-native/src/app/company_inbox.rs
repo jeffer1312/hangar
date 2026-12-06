@@ -11,6 +11,26 @@ use crate::api::orgs::{AcceptPairNewSession, AcceptPairOutcome, OrgInvitesInbox,
 
 const POLL_EVERY: Duration = Duration::from_secs(20);
 
+/// Recebidos que a leitura anterior não tinha; a primeira leitura da conexão não anuncia nada.
+fn new_invites(seen: Option<&HashSet<String>>, incoming: &[OrgSessionInvite]) -> Vec<OrgSessionInvite> {
+    let Some(seen) = seen else { return Vec::new() };
+    incoming.iter().filter(|i| !seen.contains(&i.id)).cloned().collect()
+}
+
+/// O ícone de convites da barra de cima e o número em vermelho dos recebidos, sem ação: a novidade desenha o mesmo.
+pub(crate) fn company_invites_icon(incoming: usize, outgoing: usize, cx: &App) -> (Button, Option<Div>) {
+    let tip = if incoming > 0 { tr_shared("company_inbox_badge", &[("n", &incoming.to_string())]) }
+        else { tr_shared("company_inbox_sent_badge", &[("n", &outgoing.to_string())]) };
+    let button = Button::new("topbar-company-invites").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
+            .hover(theme::hover()).active(theme::hover()))
+        .icon(chrome::small_icon(IconName::Users, 16., if incoming > 0 { theme::text() } else { theme::muted() })).size(px(28.)).rounded(px(6.))
+        .accessibility_label(tip.clone()).tooltip(tip);
+    let badge = (incoming > 0).then(|| div().absolute().top(px(-3.)).right(px(-4.)).min_w(px(15.)).h(px(15.)).px(px(3.)).rounded_full()
+        .bg(theme::danger()).border_1().border_color(theme::chrome()).flex().items_center().justify_center()
+        .text_size(px(9.5)).font_weight(FontWeight::BOLD).text_color(gpui::white()).child(incoming.to_string()));
+    (button, badge)
+}
+
 /// Extrai e normaliza o endereço da máquina de origem de um link `<endereço>/par/<código>`.
 fn parse_pair_origin(link: &str) -> Option<String> {
     let url = url::Url::parse(link.trim()).ok()?;
@@ -37,6 +57,10 @@ pub(in crate::app) struct CompanyInbox {
     pub(super) pending_complete: HashMap<String, HashSet<String>>,
     /// Convites enviados cuja revogação local na 8766 já terminou, preservada entre tentativas caso o DELETE remoto falhe.
     pub(super) revoked_local: HashSet<String>,
+    /// Recebidos da última leitura da conexão; `None` antes da primeira, que não anuncia nada.
+    seen: Option<HashSet<String>>,
+    /// Convites novos que o próximo desenho anuncia (pop-up e toque).
+    announce: Vec<OrgSessionInvite>,
     poll: Option<Task<()>>,
     poll_connection: u64,
     poll_seq: u64,
@@ -120,6 +144,8 @@ impl CompanyInboxDialog {
                         let key = this.active_key.clone();
                         let _ = this.hangar.update(cx, |h, cx| {
                             let changed = h.company_inbox.incoming != incoming || h.company_inbox.outgoing != outgoing;
+                            // Visto na janela de convites: a leitura seguinte não o anuncia.
+                            if let Some(seen) = h.company_inbox.seen.as_mut() { seen.extend(incoming.iter().map(|i| i.id.clone())); }
                             h.company_inbox.incoming = incoming;
                             h.company_inbox.outgoing = outgoing;
                             if let Some(set) = h.company_inbox.pending_complete.get_mut(&key) {
@@ -1080,6 +1106,8 @@ impl Hangar {
         if conn_changed {
             self.company_inbox.incoming.clear();
             self.company_inbox.outgoing.clear();
+            self.company_inbox.seen = None;
+            self.company_inbox.announce.clear();
             self.company_inbox.poll_seq += 1;
             cx.notify();
             self.redraw(panes::Area::Nav, cx);
@@ -1134,6 +1162,9 @@ impl Hangar {
                                 this.company_inbox.pending_complete.remove(&server_key);
                             }
                         }
+                        let fresh = new_invites(this.company_inbox.seen.as_ref(), &incoming);
+                        this.company_inbox.seen = Some(incoming.iter().map(|i| i.id.clone()).collect());
+                        this.company_inbox.announce.extend(fresh);
                         this.company_inbox.incoming = incoming;
                         this.company_inbox.outgoing = outgoing;
                         if changed {
@@ -1156,34 +1187,31 @@ impl Hangar {
         .detach();
     }
 
-    /// Botão de convites pendentes da Empresa: aparece na barra lateral cheia, no trilho recolhido e no modo Abas.
-    pub(super) fn render_company_invite_chips(&self, rail: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let incoming = self.company_inbox.incoming.len();
-        let outgoing = self.company_inbox.outgoing.len();
-        if incoming == 0 && outgoing == 0 {
-            return Vec::new();
+    /// Convites da Empresa na barra de cima. O número em vermelho conta só os recebidos e fica até a pessoa responder;
+    /// só com enviados, o ícone fica sem número.
+    pub(super) fn render_company_invites_button(&self, online: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (incoming, outgoing) = (self.company_inbox.incoming.len(), self.company_inbox.outgoing.len());
+        if incoming == 0 && outgoing == 0 { return None }
+        let (button, badge) = company_invites_icon(incoming, outgoing, cx);
+        let button = button.disabled(!online).on_click(cx.listener(|this, _, window, cx| this.open_company_inbox_dialog(window, cx)));
+        Some(div().relative().child(button).children(badge).into_any_element())
+    }
+
+    /// Pop-up de cada convite novo (com a notificação do sistema quando a janela está em segundo plano) e um toque.
+    pub(in crate::app) fn announce_company_invites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.company_inbox.announce.is_empty() { return }
+        let invites = std::mem::take(&mut self.company_inbox.announce);
+        let active = window.is_window_active();
+        for invite in invites {
+            let who = invite.from_display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| invite.from_account.clone());
+            let key = if invite.kind == "pair" { "company_invite_toast_pair" } else { "company_invite_toast_share" };
+            let body = tr_shared(key, &[("who", &who), ("sessao", &invite.session_name)]);
+            let owner = cx.entity().downgrade();
+            let notice = Notification::new().message(body).title(tr_shared("company_invite_toast_title", &[])).icon(IconName::Users)
+                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| this.open_company_inbox_dialog(window, cx)); });
+            window.push_notification(if active { notice } else { notice.in_app_and_system() }, cx);
         }
-        let (count, tip, primary) = if incoming > 0 {
-            (incoming, tr_shared("company_inbox_badge", &[("n", &incoming.to_string())]), true)
-        } else {
-            (outgoing, tr_shared("company_inbox_sent_badge", &[("n", &outgoing.to_string())]), false)
-        };
-        let button = Button::new(if rail { "company-inbox-rail" } else { "company-inbox-chip" })
-            .xsmall()
-            .when(primary, |b| b.primary())
-            .when(!primary, |b| b.outline())
-            .flex_shrink_0()
-            .icon(IconName::Users);
-        let button = if rail {
-            button.label(count.to_string()).tooltip(tip.clone()).accessibility_label(tip)
-        } else {
-            button.label(tip)
-        };
-        vec![
-            button
-                .on_click(cx.listener(|this, _, window, cx| this.open_company_inbox_dialog(window, cx)))
-                .into_any_element(),
-        ]
+        super::chime::play();
     }
 
     fn open_company_inbox_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

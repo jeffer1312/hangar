@@ -17,6 +17,7 @@ pub use hangar_core::guest::GuestConn;
 use super::ShareState;
 use super::caller::{Caller, GuestGrant, SessionPath, allowed};
 use super::life::{Verdict, verdict};
+use super::store::Kind;
 
 pub const WATCH_EVERY: Duration = Duration::from_secs(5);
 /// Fecha o WebSocket quando o acesso acaba: espelho do HTTP 410, o cliente não reconecta.
@@ -38,6 +39,8 @@ impl Gate {
 pub struct Watcher {
     source: Source,
     every: Duration,
+    /// Canal que escreve na sessão (terminal): o dono baixar o par para "ver" também o fecha.
+    write: bool,
 }
 
 #[derive(Clone)]
@@ -48,8 +51,10 @@ enum Source {
 
 impl Watcher {
     pub fn device(store: Arc<crate::connect::devices::Store>, id: String) -> Self {
-        Self { source: Source::Device { store, id }, every: WATCH_EVERY }
+        Self { source: Source::Device { store, id }, every: WATCH_EVERY, write: false }
     }
+
+    pub fn for_writing(self) -> Self { Self { write: true, ..self } }
 
     /// Resolve só num fim de verdade: "não sei" (troca de modo, tmux mudo) mantém aberto. Confere antes
     /// da primeira espera: acesso revogado entre o porteiro e a abertura fecha na hora.
@@ -58,7 +63,8 @@ impl Watcher {
             let ended = match &self.source {
                 Source::Guest { share, token, session } => match share.store.lookup_token(token) {
                     None => true,
-                    Some(guest) => verdict(&guest, session.as_deref(), &share.lives).await == Verdict::Ended,
+                    Some(guest) => (self.write && session.as_deref().is_some_and(|s| guest.kind_of(s) != Some(Kind::Share)))
+                        || verdict(&guest, session.as_deref(), &share.lives).await == Verdict::Ended,
                 },
                 Source::Device { store, id } => !store.is_active(id),
             };
@@ -187,7 +193,7 @@ pub async fn guard(State(gate): State<Arc<Gate>>, ConnectInfo(conn): ConnectInfo
     }
     // Stream e WebSocket passam pelo porteiro uma vez só: sem o vigia, revogar não derrubaria
     // um terminal ou uma lista já abertos.
-    let watcher = Watcher { source: Source::Guest { share: gate.share.clone(), token, session }, every: gate.watch_every };
+    let watcher = Watcher { source: Source::Guest { share: gate.share.clone(), token, session }, every: gate.watch_every, write: false };
     if websocket {
         req.extensions_mut().insert(watcher);
         return next.run(req).await;
