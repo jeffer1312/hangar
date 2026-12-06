@@ -143,7 +143,8 @@ def test_pacote_tem_exatamente_os_arquivos_do_manifesto(tmp_path, monkeypatch, o
                  "messages/pt.json", "docs/atualizacoes/README.md", "shell/preview_fmt.cjs",
                  "scripts/hangar-send", "scripts/hangar-preview",
                  # O setup-windows-tmux.ps1 (passo 5b do install.ps1) copia o modelo de docs/.
-                 "docs/tmux.conf.windows.example", "docs/tmux.conf.example"):
+                 "docs/tmux.conf.windows.example", "docs/tmux.conf.example",
+                 "desktop-native/assets/fonts/LICENSES/"):
         assert any(n == must or n.startswith(must.rstrip("/") + "/") for n in members), must
     # De docs/ só os passos, as novidades, o manual e os dois modelos de tmux, não a pasta inteira.
     assert {n for n in members if n.startswith("docs/") and not n.startswith(("docs/atualizacoes/", "docs/novidades/", "docs/manual/"))} == {

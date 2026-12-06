@@ -87,23 +87,25 @@ jobs:
           HANGAR_NATIVE_CHANNEL: ${{ inputs.branch }}
       # Binário cru com nome limpo (o que o app baixa para se atualizar) + arquivo compactado para quem baixa à mão.
       # O binário cru mantém o nome usado pelo atualizador. O arquivo manual leva o lançador/ícone no Linux,
-      # o executável com ícone incorporado no Windows e o pacote .app com ICNS no macOS.
+      # o executável com ícone incorporado no Windows e o pacote .app com ICNS no macOS; todos levam
+      # `licenses/fonts/`, a licença de cada fonte embutida no binário (o .deb, o .rpm e o .app a copiam sozinhos).
       - name: Empacotar
         run: |
           name=Hangar-${{ matrix.platform }}
           bin="target/$PERFIL/hangar-native"
-          mkdir -p out stage
+          mkdir -p out stage/licenses
           cp "$bin${{ matrix.exe }}" "out/$name${{ matrix.exe }}"
+          cp -r assets/fonts/LICENSES stage/licenses/fonts
           case "$RUNNER_OS" in
             Linux)
               install -m755 "$bin" stage/hangar
               install -m755 tools/install-linux.sh stage/install-linux.sh
               install -m644 assets/brand/icon.png stage/icon.png
-              tar -czf "out/$name.tar.gz" -C stage hangar install-linux.sh icon.png
+              tar -czf "out/$name.tar.gz" -C stage hangar install-linux.sh icon.png licenses
               # .deb e .rpm abrem pela loja de programas; a versão é a mesma conta do build.rs.
               tools/package-linux.sh "$bin" "$(tr -d '[:space:]' < ../VERSION).$(git rev-list --count HEAD)" out "$name"
               ;;
-            Windows) cp "$bin.exe" stage/Hangar.exe && (cd stage && 7z a -tzip "../out/$name.zip" Hangar.exe) ;;
+            Windows) cp "$bin.exe" stage/Hangar.exe && (cd stage && 7z a -tzip "../out/$name.zip" Hangar.exe licenses) ;;
             macOS)
               tools/package-macos.sh "$bin" stage/Hangar.app
               (cd stage && zip -qr "../out/$name.zip" Hangar.app)
