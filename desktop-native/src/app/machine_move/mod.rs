@@ -140,7 +140,9 @@ impl Preview {
     pub(super) fn conversation_line(&self) -> String {
         let conversation = self.conversation.clone().unwrap_or_default();
         let mut text = if conversation.mode == "summary" {
-            match conversation.reason.as_deref().map(code_text) {
+            // Motivo é a razão do resumo, não um código de falha: frase própria, ou como veio.
+            let reason_text = |r: &str| crate::i18n::tr_web(&format!("machine_move_reason_{r}"), &HashMap::new()).unwrap_or_else(|| r.to_owned());
+            match conversation.reason.as_deref().map(reason_text) {
                 Some(reason) => format!("{}: {reason}", tr("machine_move_conv_summary")),
                 None => tr("machine_move_conv_summary"),
             }
@@ -492,5 +494,9 @@ mod tests {
         assert_eq!(p.left_line().as_deref(), Some("Não vão: node_modules (420,0 MB)"));
         let summary = Preview { conversation: Some(Conversation { mode: "summary".into(), reason: None }), clone: true, ..p };
         assert_eq!(summary.conversation_line(), "Só um resumo da conversa vai junto (clone novo: instale as dependências lá)");
+        let reason = |r: &str| Preview { conversation: Some(Conversation { mode: "summary".into(), reason: Some(r.into()) }), ..Preview::default() }.conversation_line();
+        assert_eq!(reason("other_path"), "Só um resumo da conversa vai junto: a pasta lá tem outro caminho");
+        assert_eq!(reason("unproven_format"), "Só um resumo da conversa vai junto: a cópia da conversa deste agente não foi comprovada");
+        assert_eq!(reason("motivo_novo"), "Só um resumo da conversa vai junto: motivo_novo", "motivo novo aparece como veio");
     }
 }
