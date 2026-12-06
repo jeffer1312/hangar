@@ -184,6 +184,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::reviews::matches(method, path)
         || crate::dream::routes::matches(method, path)
         || crate::computer_control::matches(method, path)
+        || crate::machine_move::matches(method, path)
 }
 
 /// Convites e par externo do dono (`share::owner_routes`, `share::pair_routes`).
