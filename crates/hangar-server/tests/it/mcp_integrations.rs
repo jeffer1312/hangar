@@ -683,7 +683,7 @@ impl SceneBuilder {
                 let share_store = ShareStore::open(root.join("shares.json"), Arc::new(|| 1_000.0));
                 let facts = Arc::new(LifeFacts::default());
                 facts.apply_transfer_snapshot(Default::default(), Default::default());
-                let share = Arc::new(ShareState {
+                let share = Arc::new(ShareState { access_requests: Default::default(),
                     store: share_store,
                     pairs: PairStore::open(home.join(".claude/.hangar-pair/external_pairs.json")),
                     lives: Lives::new(Arc::new(DummyLife), facts),

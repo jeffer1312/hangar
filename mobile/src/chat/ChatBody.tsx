@@ -28,6 +28,7 @@ import { MoreSheet } from './MoreSheet';
 import { DescriptionSheet } from './DescriptionSheet';
 import { PluginUi } from './PluginUi';
 import { SessionVaultRequests } from '../features/vault/VaultRequests';
+import { PairAccessRequestBanner, PairGuestCard } from '../features/pair/PairAccess';
 import { SessionIntegrationRequests } from '../features/integrations/IntegrationRequests';
 import { SessionOutboxRequests } from '../features/whatsapp/OutboxRequests';
 import { OptionButtons } from './OptionButtons';
@@ -311,7 +312,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   );
   const orq = isOrq({ provider });
   // Par em "ver e mandar recado": a conversa é de outra pessoa e só se acompanha.
-  const soLeitura = currentSession?.guest_kind === 'pair';
+  // O nível segue a linha da lista quando ela existe: a leitura avulsa fica velha quando o dono libera ou baixa o acesso.
+  const soLeitura = (listSession ? listSession.guest_kind : currentSession?.guest_kind) === 'pair';
   const wasPreThread = useRef(false);
   useEffect(() => {
     if (wasPreThread.current && currentSession?.tracked) chat.retry();
@@ -760,9 +762,11 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             : orq
             ? <OrqFooter serverId={serverId} name={name} arbiter={listSession ? listSession.orq_arbiter : currentSession?.orq_arbiter} />
             : soLeitura
-            ? <Text style={styles.notice} accessibilityRole="text">{m.native_par_so_leitura()}</Text>
+            ? <PairGuestCard serverId={serverId} name={name}
+                fallback={<Text style={styles.notice} accessibilityRole="text">{m.native_par_so_leitura()}</Text>} />
             : (
               <>
+                <PairAccessRequestBanner serverId={serverId} name={name} />
                 <MemoComposer key={rota} serverId={serverId} name={name} draft={draft?.route === rota ? draft.text : undefined}
                           returned={returned?.route === rota ? returned.value : undefined}
                           onReturnedAdopted={onReturnedAdopted}

@@ -353,6 +353,7 @@ impl Hangar {
 
     /// Lista de outra máquina mudou: a sessão aberta dela acompanha, e a que esperava por ela abre.
     pub(super) fn remote_changed(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pair_access.dirty = true;
         let waiting = self.pending_remote.as_ref().is_some_and(|(want, _)| want == key);
         let Some(list) = self.remote.get(key).filter(|l| l.loaded).map(|l| l.sessions.clone()) else {
             // Lista que falhou antes de chegar: o pedido pendente desiste com o motivo.

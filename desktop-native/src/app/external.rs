@@ -25,7 +25,7 @@ pub(super) fn reconcile_pair_entries(list: &mut Vec<servers::ServerEntry>, pairs
 }
 
 /// Servidor próprio ligado: só ele tem pares lidos e entradas de par.
-fn is_own(s: &servers::ServerEntry) -> bool { !s.invite && !s.disabled }
+pub(super) fn is_own(s: &servers::ServerEntry) -> bool { !s.invite && !s.disabled }
 
 /// Donos dos pares que existiam e sumiram entre duas leituras: a outra pessoa saiu (ou o par acabou do lado dela).
 pub(super) fn left_owners(before: &[(String, api::ExternalPairDto)], after: &[(String, api::ExternalPairDto)]) -> Vec<String> {
@@ -244,6 +244,10 @@ impl Hangar {
         let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let label = format!("{owner} · {session}");
         let mark = tr("par_externo");
+        // O acesso que eu tenho na sessão dela, lido da lista da máquina dela.
+        let level = self.external_pairs.iter().find(|(key, p)| *key == own && p.alias == alias && p.session == session)
+            .and_then(|(_, p)| self.sessions_of(&servers::norm(&p.address)).iter().find(|s| s.name == session).and_then(|s| s.guest_kind.clone()))
+            .map(|kind| tr_shared(if kind == "share" { "pair_level_full_short" } else { "pair_level_view_short" }, &[]));
         let (click, key) = ((own.clone(), alias.to_owned(), session.to_owned()), (own, alias.to_owned(), session.to_owned()));
         let row_focus = focus.clone();
         div().id(id).relative().flex_shrink_0().ml(px(8.)).px(px(8.)).py(px(7.)).rounded(px(10.))
@@ -254,8 +258,9 @@ impl Hangar {
             .child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(theme::accent()))
             .child(div().size(px(18.)).flex_shrink_0().flex().items_center().justify_center().child(chrome::small_icon(IconName::Link, 14., theme::accent())))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(label.clone()))
+            .children(level.clone().map(|level| badge(level, theme::muted())))
             .child(badge(mark.clone(), theme::muted()))
-            .role(Role::Button).aria_label(format!("{label} · {mark}"))
+            .role(Role::Button).aria_label(match &level { Some(level) => format!("{label} · {level} · {mark}"), None => format!("{label} · {mark}") })
             .on_click(cx.listener(move |this, _, window, cx| this.open_external_pair(&click.0, &click.1, &click.2, window, cx)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if !matches!(event.keystroke.key.as_str(), "enter" | "space") || !row_focus.is_focused(window) { return; }

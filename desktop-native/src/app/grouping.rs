@@ -1456,7 +1456,7 @@ mod tests {
     }
 
     fn ext(alias: &str, owner: &str, session: &str, level: &str, pending: bool) -> PairExternalEntry {
-        PairExternalEntry { alias: alias.into(), owner: owner.into(), session: session.into(), address: format!("https://{alias}.ts.net:8443"),
+        PairExternalEntry { alias: alias.into(), owner: owner.into(), session: session.into(), requested: false, address: format!("https://{alias}.ts.net:8443"),
             level: level.into(), pending }
     }
 

@@ -231,6 +231,8 @@ pub struct SessionInfo {
     pub plan_total: Option<u32>,
     /// Como o convidado vê esta sessão: "pair" = só leitura.
     #[serde(default)] pub guest_kind: Option<String>,
+    /// Só na sessão de outra pessoa: o meu pedido de acesso completo (`pending`/`declined`).
+    #[serde(default)] pub access_request: Option<String>,
     /// Par com a sessão de outra pessoa (outra máquina, outro usuário).
     #[serde(default)] pub pair_external: Option<PairExternal>,
     /// Todos os pares de fora do grupo, com o nível desta sessão sob cada um.
@@ -260,6 +262,9 @@ pub struct PairExternalEntry {
     pub address: String,
     pub level: String,
     pub pending: bool,
+    /// A outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu.
+    #[serde(default)]
+    pub requested: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

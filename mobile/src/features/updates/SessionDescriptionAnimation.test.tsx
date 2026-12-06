@@ -9,6 +9,7 @@ import * as m from '../../paraglide/messages';
 vi.mock('expo-router', () => ({ useLocalSearchParams: () => ({}) }));
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
 vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null }));
+vi.mock('../pair/PairAccess', () => ({ PairAccessChips: () => null }));
 vi.mock('../../stores/sessions', () => ({ useSessions: () => undefined }));
 vi.mock('../../stores/servers', () => ({ useServers: () => undefined }));
 vi.mock('../sessions/SessionAvatar', () => ({ SessionAvatar: () => null }));

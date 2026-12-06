@@ -713,7 +713,7 @@ async fn admin_routes_and_callback_reject_strangers_guests_and_guest_port() {
     }
     let facts = Arc::new(hangar_server::share::life::LifeFacts::default());
     facts.apply_transfer_snapshot(Default::default(), Default::default());
-    let share_state = Arc::new(hangar_server::share::ShareState {
+    let share_state = Arc::new(hangar_server::share::ShareState { access_requests: Default::default(),
         store: share_store,
         pairs: hangar_server::share::pairs::PairStore::open(share_dir.path().join("pairs.json")),
         lives: hangar_server::share::life::Lives::new(Arc::new(AliveLife), facts),
@@ -1142,7 +1142,7 @@ async fn oauth_flow_uses_bound_local_port_handoff_browser_callback_test_and_expi
     }
     let oauth_facts = Arc::new(hangar_server::share::life::LifeFacts::default());
     oauth_facts.apply_transfer_snapshot(Default::default(), Default::default());
-    state.share = Some(Arc::new(hangar_server::share::ShareState {
+    state.share = Some(Arc::new(hangar_server::share::ShareState { access_requests: Default::default(),
         store: share_store,
         pairs: hangar_server::share::pairs::PairStore::open(dir.path().join("pairs.json")),
         lives: hangar_server::share::life::Lives::new(
@@ -1677,7 +1677,7 @@ async fn approvals_sse_publishes_to_owner_only_and_never_to_share_guest() {
         .unwrap();
     let facts = Arc::new(LifeFacts::default());
     facts.apply_transfer_snapshot(Default::default(), Default::default());
-    let share = Arc::new(ShareState {
+    let share = Arc::new(ShareState { access_requests: Default::default(),
         store: share_store,
         pairs: PairStore::open(root.join("pairs.json")),
         lives: Lives::new(Arc::new(DummyLife), facts),

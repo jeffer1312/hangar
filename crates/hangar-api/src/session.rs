@@ -105,7 +105,8 @@ pub struct CurrentTool {
 }
 
 /// Par de fora do grupo da sessão. `level` é o acesso DESTA sessão sob ele (`full`/`view`);
-/// `pending` = o par tem acesso completo e esta sessão ainda não (espera o "Liberar").
+/// `pending` = o par tem acesso completo e esta sessão ainda não (espera o "Liberar");
+/// `requested` = a outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairExternal {
     pub alias: String,
@@ -114,6 +115,8 @@ pub struct PairExternal {
     pub address: String,
     pub level: String,
     pub pending: bool,
+    #[serde(default)]
+    pub requested: bool,
 }
 
 /// Campos na ordem de models.py, para o JSON sair igual ao `model_dump_json`. `state` e `provider`
@@ -213,6 +216,9 @@ pub struct SessionRow {
     pub shared: bool,
     #[serde(default)]
     pub guest_kind: Option<String>,
+    /// Só na lista do convidado de par: o pedido de acesso completo dele (`pending`/`declined`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_request: Option<String>,
     #[serde(default)]
     pub owner: Option<String>,
     #[serde(default)]

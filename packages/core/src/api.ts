@@ -5083,6 +5083,21 @@ export function setPairAccess(name: string, alias: string, level: PairLevel, ser
     { method: 'POST', body: JSON.stringify({ alias, level }) });
 }
 
+/** Dono recusa o pedido de acesso completo do par; o nível fica como está. */
+export function declinePairAccess(server: Server | null | undefined, name: string, alias: string): Promise<{ ok: boolean }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/pair-access-decline`,
+    { method: 'POST', body: JSON.stringify({ alias }) });
+}
+
+/** Quem vê a sessão de fora pede acesso completo; `server` é a entrada do par que lista a linha. */
+export function requestPairAccess(server: Server | null | undefined, session: string): Promise<{ ok: boolean }> {
+  return sessionFetch(server, '/api/pair/access-request', { method: 'POST', body: JSON.stringify({ session }) });
+}
+
+export function cancelPairAccessRequest(server: Server | null | undefined, session: string): Promise<{ ok: boolean }> {
+  return sessionFetch(server, `/api/pair/access-request?session=${encodeURIComponent(session)}`, { method: 'DELETE' });
+}
+
 /** Desfaz o par no MEU servidor (que avisa o outro lado): serve ao "Sair do pareamento" da linha de
  * fora e ao "Desfazer par" da sessão própria. `peerSession` é a sessão de fora. */
 export function leavePair(alias: string, peerSession: string, server?: Server | null): Promise<{ ok: boolean }> {
