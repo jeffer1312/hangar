@@ -28,7 +28,7 @@ pub const TMP_MIN_AGE: Duration = Duration::from_secs(3_600);
 
 /// Pela chave da sessão (`session_key` do transcript). O `.hangar-prompt` do `state-hook` usa o
 /// `session_id`, que é a mesma chave fora de sessão retomada; a retomada só o deixa para a idade.
-const STEM_KEYED: [&str; 6] = [".hangar-status", ".hangar-state", ".hangar-preview", ".hangar-askq", ".hangar-prompt", ".hangar-pi/models"];
+const STEM_KEYED: [&str; 7] = [".hangar-status", ".hangar-state", ".hangar-preview", ".hangar-askq", ".hangar-prompt", ".hangar-pi/models", ".hangar-writes"];
 /// Pelo nome sanitizado: a fila sobrevive ao `/clear` e o bastão é do destino.
 const NAME_KEYED: [(&str, &str); 2] = [(".hangar-queue", ".jsonl"), (".hangar-bastao", ".md")];
 /// Bilhetes: pela chave da sessão, pelo nome (psmux) ou pelo pane, conforme quem gravou.
