@@ -17,7 +17,7 @@ pub struct Manifest {
     pub format: u32,
     pub id: String,
     pub session: SessionManifest,
-    pub git: serde_json::Value,
+    pub git: crate::git::GitManifest,
     pub conversation: Conversation,
     /// Linhas da fila durável que esperam entrega, na ordem, como a fila as grava.
     #[serde(default)]

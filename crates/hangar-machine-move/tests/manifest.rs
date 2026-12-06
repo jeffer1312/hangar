@@ -8,7 +8,10 @@ fn sample(conversation: Conversation) -> Manifest {
             name: "work".into(), provider: Provider::Codex, surface: Surface::Headless, model: Some("gpt".into()),
             effort: Some("high".into()), permission: Some("Full Access".into()), engine: None,
         },
-        git: serde_json::json!({"branch": "feat", "tip": "abc"}),
+        git: hangar_machine_move::git::GitManifest {
+            id: "mv1".into(), branch: Some("feat".into()), tip: "a".repeat(40), index: "b".repeat(40),
+            worktree: "c".repeat(40), origin: "https://host/r.git".into(), bundle_sha256: "d".repeat(64), bytes: 10,
+        },
         conversation,
         queue: vec![serde_json::json!({"id": "q1", "text": "next"})],
         source: SourceManifest { machine: "a".into(), os: "linux".into(), cwd: "/src/work".into() },

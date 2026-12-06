@@ -1,0 +1,558 @@
+//! Pacote do git para continuar a sessão noutra máquina: bundle com os commits locais e dois retratos
+//! (I = índice, W = pasta) que nunca viram ref nem mexem no índice, na pasta ou no stash da origem.
+use hangar_workspace::process::{self, Output};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+/// Teto do pacote: o mesmo corpo máximo que o destino aceita.
+pub const MAX_PACKAGE_BYTES: u64 = 100 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(600);
+const LARGEST_SHOWN: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitManifest {
+    pub id: String,
+    /// Vazio = HEAD solto.
+    pub branch: Option<String>,
+    pub tip: String,
+    pub index: String,
+    pub worktree: String,
+    pub origin: String,
+    pub bundle_sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug)]
+pub struct Export {
+    pub bundle: PathBuf,
+    pub manifest: GitManifest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BranchChange {
+    /// HEAD solto ou branch que já estava no commit.
+    Untouched,
+    Created,
+    Advanced { from: String },
+}
+
+/// O que o import fez em B, guardado no registro para o desfazer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Imported {
+    pub repo: PathBuf,
+    pub dest: PathBuf,
+    pub id: String,
+    pub branch: Option<String>,
+    pub change: BranchChange,
+    pub tip: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LargeFile {
+    pub path: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, thiserror::Error)]
+#[error("{code}: {detail}")]
+pub struct GitError {
+    pub code: &'static str,
+    pub detail: String,
+    /// Só em `machine_move_git_too_big`.
+    pub largest: Vec<LargeFile>,
+    /// O que o desfazer não conseguiu voltar.
+    pub not_undone: Vec<String>,
+}
+
+pub const IN_PROGRESS: &str = "machine_move_git_in_progress";
+pub const SUBMODULE: &str = "machine_move_git_submodule";
+pub const LFS: &str = "machine_move_git_lfs";
+pub const SPARSE: &str = "machine_move_git_sparse";
+pub const NO_ORIGIN: &str = "machine_move_git_no_origin";
+pub const EMPTY: &str = "machine_move_git_empty";
+pub const TOO_BIG: &str = "machine_move_git_too_big";
+pub const BASE_MISSING: &str = "machine_move_git_base_missing";
+pub const BRANCH_DIVERGED: &str = "machine_move_git_branch_diverged";
+pub const BRANCH_CHECKED_OUT: &str = "machine_move_git_branch_checked_out";
+pub const DEST_EXISTS: &str = "machine_move_git_dest_exists";
+pub const INVALID: &str = "machine_move_git_invalid_manifest";
+pub const VERIFY_FAILED: &str = "machine_move_git_verify_failed";
+pub const UNDO_INCOMPLETE: &str = "machine_move_git_undo_incomplete";
+pub const FAILED: &str = "machine_move_git_failed";
+
+impl GitError {
+    pub fn new(code: &'static str, detail: impl Into<String>) -> Self {
+        GitError { code, detail: detail.into(), largest: Vec::new(), not_undone: Vec::new() }
+    }
+}
+
+fn fail(code: &'static str, detail: impl Into<String>) -> GitError {
+    GitError::new(code, detail)
+}
+
+type Result<T> = std::result::Result<T, GitError>;
+
+fn git(cwd: &Path) -> Command {
+    let mut c = process::git_command(None);
+    // GIT_DIR e afins herdados do processo trocariam o repositório de todos os comandos.
+    for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"] {
+        c.env_remove(var);
+    }
+    c.arg("-C").arg(cwd)
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false"])
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    c
+}
+
+fn run(c: &mut Command) -> Result<Output> {
+    process::run_program(c, TIMEOUT).map_err(|e| fail(FAILED, e.detail.as_str().unwrap_or("git falhou").to_owned()))
+}
+
+fn ok(c: &mut Command) -> Result<String> {
+    let out = run(c)?;
+    if out.code != 0 {
+        return Err(fail(FAILED, hangar_workspace::git::scrub(&out.reason("git falhou"))));
+    }
+    Ok(out.stdout.trim_end_matches('\n').to_owned())
+}
+
+fn git_ok(cwd: &Path, args: &[&str]) -> Result<String> {
+    ok(git(cwd).args(args))
+}
+
+/// Ref ou commit; None quando não existe.
+fn resolve(cwd: &Path, rev: &str) -> Result<Option<String>> {
+    let out = run(git(cwd).args(["rev-parse", "-q", "--verify", "--end-of-options", rev]))?;
+    Ok((out.code == 0).then(|| out.stdout.trim().to_owned()))
+}
+
+/// Caminhos dentro do .git, na ordem pedida. Saída fora de UTF-8 vira erro: nunca agir num caminho corrompido.
+fn git_paths(cwd: &Path, names: &[&str]) -> Result<Vec<PathBuf>> {
+    let mut c = git(cwd);
+    c.args(["rev-parse", "--path-format=absolute"]);
+    for n in names {
+        c.args(["--git-path", n]);
+    }
+    let out = ok(&mut c)?;
+    if out.contains('\u{FFFD}') {
+        return Err(fail(FAILED, "caminho do repositório fora de UTF-8"));
+    }
+    let paths: Vec<PathBuf> = out.lines().map(PathBuf::from).collect();
+    if paths.len() != names.len() {
+        return Err(fail(FAILED, "git rev-parse --git-path respondeu fora do esperado"));
+    }
+    Ok(paths)
+}
+
+fn has_gitlink(staged: &str) -> bool {
+    staged.split('\0').any(|e| e.starts_with("160000 "))
+}
+
+/// Recusas da origem, antes de qualquer efeito.
+pub fn check(git_cwd: &Path) -> Result<()> {
+    if resolve(git_cwd, "HEAD^{commit}")?.is_none() {
+        return Err(fail(EMPTY, "o repositório ainda não tem commit"));
+    }
+    let names = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"];
+    for (name, path) in names.iter().zip(git_paths(git_cwd, &names)?) {
+        if path.exists() {
+            return Err(fail(IN_PROGRESS, format!("termine ou aborte a operação em andamento ({name})")));
+        }
+    }
+    if !git_ok(git_cwd, &["ls-files", "-u", "-z"])?.is_empty() {
+        return Err(fail(IN_PROGRESS, "há arquivos em conflito"));
+    }
+    if has_gitlink(&git_ok(git_cwd, &["ls-files", "-s", "-z"])?) {
+        return Err(fail(SUBMODULE, "repositório com submódulo"));
+    }
+    // Repositório dentro da pasta aparece como "pasta/" e entraria no retrato como submódulo.
+    let untracked = git_ok(git_cwd, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    if untracked.split('\0').any(|entry| entry.ends_with('/')) {
+        return Err(fail(SUBMODULE, "há um repositório git dentro da pasta"));
+    }
+    let sparse = run(git(git_cwd).args(["config", "--type=bool", "core.sparseCheckout"]))?;
+    if sparse.stdout.trim() == "true" {
+        return Err(fail(SPARSE, "sparse checkout ligado"));
+    }
+    check_lfs(git_cwd)?;
+    origin_url(git_cwd)?;
+    // Sem refs do origin, --not --remotes=origin não exclui nada e o histórico inteiro iria no pacote.
+    if git_ok(git_cwd, &["for-each-ref", "--count=1", "refs/remotes/origin/"])?.is_empty() {
+        return Err(fail(NO_ORIGIN, "origin nunca buscado"));
+    }
+    Ok(())
+}
+
+/// LFS em qualquer .gitattributes do stage ou da pasta (rastreado ou novo) e no info/attributes.
+fn check_lfs(cwd: &Path) -> Result<()> {
+    for scope in ["--cached", "--untracked"] {
+        let found = run(git(cwd).args(["grep", "-q", scope, "-e", "filter=lfs", "--", ":(glob)**/.gitattributes"]))?;
+        match found.code {
+            0 => return Err(fail(LFS, "repositório com Git LFS")),
+            1 => {}
+            _ => return Err(fail(FAILED, hangar_workspace::git::scrub(&found.reason("git grep falhou")))),
+        }
+    }
+    let info = git_paths(cwd, &["info/attributes"])?.remove(0);
+    if fs::read_to_string(info).unwrap_or_default().contains("filter=lfs") {
+        return Err(fail(LFS, "repositório com Git LFS"));
+    }
+    Ok(())
+}
+
+fn origin_url(cwd: &Path) -> Result<String> {
+    let out = run(git(cwd).args(["remote", "get-url", "origin"]))?;
+    if out.code != 0 || out.stdout.trim().is_empty() {
+        return Err(fail(NO_ORIGIN, "o repositório não tem o remoto origin"));
+    }
+    Ok(without_userinfo(out.stdout.trim()))
+}
+
+/// URL sem usuário e senha: o manifesto vai a outra máquina e ao registro em disco.
+fn without_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    match rest[..authority_end].rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url.to_owned(),
+    }
+}
+
+fn snapshot_commit(cwd: &Path, index: &Path, parent: &str, message: &str) -> Result<String> {
+    let tree = ok(git(cwd).env("GIT_INDEX_FILE", index).arg("write-tree"))?;
+    // Identidade fixa: a origem pode não ter user.email, e o retrato não é commit de ninguém.
+    ok(git(cwd)
+        .env("GIT_AUTHOR_NAME", "Hangar").env("GIT_AUTHOR_EMAIL", "hangar@localhost")
+        .env("GIT_COMMITTER_NAME", "Hangar").env("GIT_COMMITTER_EMAIL", "hangar@localhost")
+        .args(["commit-tree", "--no-gpg-sign", &tree, "-p", parent, "-m", message]))
+}
+
+fn sha256_file(path: &Path) -> Result<String> {
+    let mut f = fs::File::open(path).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        ctx.update(&buf[..n]);
+    }
+    Ok(ctx.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && !id.starts_with('.')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn out_ref(id: &str) -> String {
+    format!("refs/hangar/machine-move/{id}")
+}
+fn in_ref(id: &str) -> String {
+    format!("refs/hangar/machine-move-in/{id}")
+}
+
+/// Monta o bundle em `out_dir` (absoluto) sem mudar refs, índice, pasta nem stash da origem.
+pub fn export(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Result<Export> {
+    if !valid_id(id) {
+        return Err(fail(INVALID, "id inválido"));
+    }
+    if !out_dir.is_absolute() {
+        return Err(fail(INVALID, "a pasta do pacote precisa ser absoluta"));
+    }
+    check(git_cwd)?;
+    // Sobra de uma tentativa anterior com o mesmo id (processo que caiu no meio).
+    git_ok(git_cwd, &["update-ref", "-d", &out_ref(id)])?;
+    let job = ExportJob {
+        cwd: git_cwd,
+        id,
+        max_bytes,
+        temp_index: out_dir.join(format!("{id}.index")),
+        bundle: out_dir.join(format!("{id}.bundle")),
+    };
+    let index = git_paths(git_cwd, &["index"])?.remove(0);
+    fs::copy(&index, &job.temp_index).map_err(|e| fail(FAILED, format!("copiar o índice: {e}")))?;
+    let result = job.run();
+    let _ = fs::remove_file(&job.temp_index);
+    if result.is_err() {
+        let _ = fs::remove_file(&job.bundle);
+    }
+    result
+}
+
+struct ExportJob<'a> {
+    cwd: &'a Path,
+    id: &'a str,
+    max_bytes: u64,
+    temp_index: PathBuf,
+    bundle: PathBuf,
+}
+
+fn branch_of(cwd: &Path) -> Result<Option<String>> {
+    let out = run(git(cwd).args(["symbolic-ref", "-q", "HEAD"]))?;
+    if out.code != 0 {
+        return Ok(None);
+    }
+    let full = out.stdout.trim();
+    match full.strip_prefix("refs/heads/") {
+        Some(b) if !b.contains('\u{FFFD}') => Ok(Some(b.to_owned())),
+        _ => Err(fail(FAILED, format!("branch atual ilegível: {full}"))),
+    }
+}
+
+impl ExportJob<'_> {
+    fn run(&self) -> Result<Export> {
+        let (cwd, id, temp_index, bundle) = (self.cwd, self.id, self.temp_index.as_path(), &self.bundle);
+        let origin = origin_url(cwd)?;
+        let tip = git_ok(cwd, &["rev-parse", "HEAD^{commit}"])?;
+        let branch = branch_of(cwd)?;
+        let index = snapshot_commit(cwd, temp_index, &tip, &format!("hangar machine move {id} index"))?;
+        ok(git(cwd).env("GIT_INDEX_FILE", temp_index).args(["add", "--all", "--", ":/"]))?;
+        // Pasta com repositório próprio dentro entra como submódulo no retrato.
+        if has_gitlink(&ok(git(cwd).env("GIT_INDEX_FILE", temp_index).args(["ls-files", "-s", "-z"]))?) {
+            return Err(fail(SUBMODULE, "há um repositório git dentro da pasta"));
+        }
+        let worktree = snapshot_commit(cwd, temp_index, &index, &format!("hangar machine move {id} worktree"))?;
+        let reference = out_ref(id);
+        git_ok(cwd, &["update-ref", &reference, &worktree, ""])?;
+        let created = ok(git(cwd).args(["bundle", "create", "-q"]).arg(bundle)
+            .args([reference.as_str(), "--not", "--remotes=origin"]));
+        let dropped = git_ok(cwd, &["update-ref", "-d", &reference, &worktree]);
+        created?;
+        dropped?;
+        let bytes = fs::metadata(bundle).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?.len();
+        if bytes > self.max_bytes {
+            let mut e = fail(TOO_BIG, format!("pacote de {bytes} bytes passa do teto de {}", self.max_bytes));
+            e.largest = largest_new(cwd, &worktree)?;
+            return Err(e);
+        }
+        let bundle_sha256 = sha256_file(bundle)?;
+        Ok(Export {
+            bundle: bundle.clone(),
+            manifest: GitManifest { id: id.to_owned(), branch, tip, index, worktree, origin, bundle_sha256, bytes },
+        })
+    }
+}
+
+/// Os maiores arquivos de W cujo conteúdo vai no pacote (ainda não publicado no origin).
+fn largest_new(cwd: &Path, worktree: &str) -> Result<Vec<LargeFile>> {
+    let objects = git_ok(cwd, &["rev-list", "--objects", worktree, "--not", "--remotes=origin"])?;
+    let new: std::collections::HashSet<&str> = objects.lines().filter_map(|l| l.split(' ').next()).collect();
+    let tree = git_ok(cwd, &["ls-tree", "-r", "-l", "-z", worktree])?;
+    let mut files: Vec<LargeFile> = tree.split('\0').filter_map(|entry| {
+        let (meta, path) = entry.split_once('\t')?;
+        let mut parts = meta.split_whitespace();
+        let (_mode, kind, sha, size) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        (kind == "blob" && new.contains(sha)).then(|| LargeFile { path: path.to_owned(), bytes: size.parse().unwrap_or(0) })
+    }).collect();
+    files.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    files.truncate(LARGEST_SHOWN);
+    Ok(files)
+}
+
+fn is_hex(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn validate(repo: &Path, m: &GitManifest) -> Result<()> {
+    if !valid_id(&m.id) || ![&m.tip, &m.index, &m.worktree].iter().all(|s| is_hex(s)) {
+        return Err(fail(INVALID, "manifesto do git inválido"));
+    }
+    if let Some(b) = &m.branch {
+        let bad = b.starts_with('-')
+            || run(git(repo).args(["check-ref-format", &format!("refs/heads/{b}")]))?.code != 0;
+        if bad {
+            return Err(fail(INVALID, format!("nome de branch inválido: {b}")));
+        }
+    }
+    Ok(())
+}
+
+/// O chamador grava o registro aqui; chamado antes de cada efeito, com o que ele vai fazer.
+pub type OnEffect<'a> = &'a mut dyn FnMut(&Imported) -> Result<()>;
+
+/// Importa o pacote numa worktree nova em `dest` (que não pode existir). Falha desfaz o que fez.
+/// `on_effect` vem antes de cada efeito; erro dele aborta sem o efeito.
+pub fn import(repo: &Path, bundle: &Path, manifest: &GitManifest, dest: &Path, on_effect: OnEffect) -> Result<Imported> {
+    validate(repo, manifest)?;
+    // Absolutos: nunca começam com "-", então não viram opção do git.
+    if !dest.is_absolute() || !bundle.is_absolute() {
+        return Err(fail(INVALID, "o pacote e a pasta de destino precisam ser absolutos"));
+    }
+    if dest.exists() {
+        return Err(fail(DEST_EXISTS, format!("a pasta {} já existe", dest.display())));
+    }
+    if sha256_file(bundle)? != manifest.bundle_sha256 {
+        return Err(fail(VERIFY_FAILED, "o pacote não confere com o manifesto"));
+    }
+    if run(git(repo).args(["bundle", "verify", "-q"]).arg(bundle))?.code != 0 {
+        // Faltou a base: o destino está atrasado ou raso.
+        ok(git(repo).args(["fetch", "--no-tags", "origin"]))?;
+        let again = run(git(repo).args(["bundle", "verify", "-q"]).arg(bundle))?;
+        if again.code != 0 {
+            return Err(fail(BASE_MISSING, hangar_workspace::git::scrub(&again.reason("faltam commits da base"))));
+        }
+    }
+    if let Some(b) = &manifest.branch
+        && let Some(folder) = checked_out_at(repo, b)?
+    {
+        return Err(fail(BRANCH_CHECKED_OUT, format!("a branch {b} já está aberta em {folder}")));
+    }
+    let mut done = Imported {
+        repo: repo.to_owned(), dest: dest.to_owned(), id: manifest.id.clone(),
+        branch: manifest.branch.clone(), change: BranchChange::Untouched, tip: manifest.tip.clone(),
+    };
+    match import_steps(bundle, manifest, &mut done, on_effect) {
+        Ok(()) => Ok(done),
+        Err(mut e) => {
+            if let Err(u) = undo(&done) {
+                e.not_undone = u.not_undone;
+            }
+            Err(e)
+        }
+    }
+}
+
+fn import_steps(bundle: &Path, m: &GitManifest, done: &mut Imported, on_effect: OnEffect) -> Result<()> {
+    let repo = done.repo.clone();
+    let reference = in_ref(&m.id);
+    on_effect(done)?;
+    ok(git(&repo).args(["fetch", "--no-tags", "-q"]).arg(bundle)
+        .arg(format!("{}:{reference}", out_ref(&m.id))))?;
+    let chain = [
+        (reference.clone(), &m.worktree),
+        (format!("{reference}^1"), &m.index),
+        (format!("{reference}^1^1"), &m.tip),
+    ];
+    for (rev, want) in chain {
+        if resolve(&repo, &format!("{rev}^{{commit}}"))?.as_deref() != Some(want.as_str()) {
+            return Err(fail(VERIFY_FAILED, format!("o pacote não traz a cadeia esperada ({rev})")));
+        }
+    }
+    if let Some(b) = &m.branch {
+        let full = format!("refs/heads/{b}");
+        match resolve(&repo, &full)? {
+            None => {
+                done.change = BranchChange::Created;
+                on_effect(done)?;
+                git_ok(&repo, &["update-ref", &full, &m.tip, ""])?;
+            }
+            Some(at) if at == m.tip => {}
+            Some(at) => {
+                if run(git(&repo).args(["merge-base", "--is-ancestor", &at, &m.tip]))?.code != 0 {
+                    return Err(fail(BRANCH_DIVERGED, format!("a branch {b} daqui divergiu da que chega")));
+                }
+                done.change = BranchChange::Advanced { from: at.clone() };
+                on_effect(done)?;
+                git_ok(&repo, &["update-ref", &full, &m.tip, &at])?;
+            }
+        }
+    }
+    let mut add = git(&repo);
+    add.args(["worktree", "add", "--no-checkout"]);
+    // Nome curto: com refs/heads/<b> o worktree add abre HEAD solto. Já passou pelo check-ref-format.
+    match &m.branch {
+        Some(b) => add.arg("--").arg(&done.dest).arg(b),
+        None => add.args(["--detach", "--"]).arg(&done.dest).arg(&m.tip),
+    };
+    on_effect(done)?;
+    ok(&mut add)?;
+    // Caminho que o sistema daqui recusa sai como "error:" com código 0; o erro do git vai a quem pediu.
+    let checkout = run(git(&done.dest).args(["checkout", "--no-overlay", &m.worktree, "--", ":/"]))?;
+    if checkout.code != 0 || checkout.stderr.lines().any(|l| l.starts_with("error:")) {
+        return Err(fail(FAILED, hangar_workspace::git::scrub(&checkout.reason("git checkout falhou"))));
+    }
+    git_ok(&done.dest, &["read-tree", &m.index])?;
+    git_ok(&repo, &["update-ref", "-d", &reference])?;
+    verify(&done.dest, m)
+}
+
+/// Pasta onde a branch está aberta neste repositório, se estiver.
+fn checked_out_at(repo: &Path, branch: &str) -> Result<Option<String>> {
+    let list = git_ok(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    let wanted = format!("branch refs/heads/{branch}");
+    let mut folder = None;
+    for field in list.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            folder = Some(path.to_owned());
+        } else if field == wanted {
+            return Ok(folder);
+        }
+    }
+    Ok(None)
+}
+
+/// Confere a pasta logo depois do import: HEAD, stage e arquivos iguais aos da origem.
+pub fn verify(dest: &Path, m: &GitManifest) -> Result<()> {
+    let head = resolve(dest, "HEAD^{commit}")?;
+    if head.as_deref() != Some(m.tip.as_str()) {
+        return Err(fail(VERIFY_FAILED, "HEAD diferente da origem"));
+    }
+    let tree_of = |rev: &str| git_ok(dest, &["rev-parse", &format!("{rev}^{{tree}}")]);
+    if git_ok(dest, &["write-tree"])? != tree_of(&m.index)? {
+        return Err(fail(VERIFY_FAILED, "o stage difere do da origem"));
+    }
+    let index = git_paths(dest, &["index"])?.remove(0);
+    let temp = index.with_file_name(format!("hangar-machine-move-{}.index", m.id));
+    fs::copy(&index, &temp).map_err(|e| fail(FAILED, format!("copiar o índice: {e}")))?;
+    // --force: na worktree recém-criada todo arquivo veio de W; as regras de ignorar daqui não contam.
+    let tree = ok(git(dest).env("GIT_INDEX_FILE", &temp).args(["add", "--all", "--force", "--", ":/"]))
+        .and_then(|_| ok(git(dest).env("GIT_INDEX_FILE", &temp).arg("write-tree")));
+    let _ = fs::remove_file(&temp);
+    if tree? != tree_of(&m.worktree)? {
+        return Err(fail(VERIFY_FAILED, "os arquivos da pasta diferem dos da origem"));
+    }
+    Ok(())
+}
+
+/// Desfaz o import: worktree, branch (troca condicionada) e ref privada. Repetível.
+pub fn undo(done: &Imported) -> Result<()> {
+    let repo = &done.repo;
+    let mut not_undone = Vec::new();
+    let worktree = if done.dest.exists() {
+        ok(git(repo).args(["worktree", "remove", "--force", "--"]).arg(&done.dest))
+    } else {
+        git_ok(repo, &["worktree", "prune"])
+    };
+    if let Err(e) = worktree {
+        not_undone.push(format!("worktree {}: {}", done.dest.display(), e.detail));
+    }
+    if let Some(b) = &done.branch {
+        let full = format!("refs/heads/{b}");
+        let back = match (&done.change, resolve(repo, &full)) {
+            (BranchChange::Untouched, _) => Ok(()),
+            (_, Err(e)) => Err(e.detail),
+            (BranchChange::Created, Ok(None)) => Ok(()),
+            (BranchChange::Created, Ok(Some(at))) if at == done.tip => {
+                git_ok(repo, &["update-ref", "-d", &full, &done.tip]).map(drop).map_err(|e| e.detail)
+            }
+            (BranchChange::Advanced { from }, Ok(Some(at))) if at == *from => Ok(()),
+            (BranchChange::Advanced { from }, Ok(Some(at))) if at == done.tip => {
+                git_ok(repo, &["update-ref", &full, from, &done.tip]).map(drop).map_err(|e| e.detail)
+            }
+            (_, Ok(at)) => Err(format!("a branch mudou depois do import ({})", at.unwrap_or_default())),
+        };
+        if let Err(e) = back {
+            not_undone.push(format!("branch {b}: {e}"));
+        }
+    }
+    if let Err(e) = git_ok(repo, &["update-ref", "-d", &in_ref(&done.id)]) {
+        not_undone.push(format!("ref {}: {}", in_ref(&done.id), e.detail));
+    }
+    if not_undone.is_empty() {
+        return Ok(());
+    }
+    let mut e = fail(UNDO_INCOMPLETE, not_undone.join("; "));
+    e.not_undone = not_undone;
+    Err(e)
+}

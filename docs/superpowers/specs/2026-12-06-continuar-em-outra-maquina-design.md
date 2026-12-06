@@ -109,12 +109,12 @@ Exportar (origem; todo comando com `-c core.hooksPath=/dev/null -c submodule.rec
 
 ```sh
 TIP=$(git rev-parse HEAD); BR=$(git symbolic-ref --short -q HEAD)      # vazio = HEAD solto
-I=$(git commit-tree "$(git write-tree)" -p $TIP -m "hangar handoff $ID index")
+I=$(git commit-tree "$(git write-tree)" -p $TIP -m "hangar machine move $ID index")
 cp <git-path index> $T; GIT_INDEX_FILE=$T git add --all -- ':/'       # índice provisório
-W=$(git commit-tree "$(GIT_INDEX_FILE=$T git write-tree)" -p $I -m "hangar handoff $ID worktree")
-git update-ref refs/hangar/handoff/$ID $W
-git bundle create repo.bundle ${BR:+refs/heads/$BR} refs/hangar/handoff/$ID --not --remotes=<remoto do origin>
-git update-ref -d refs/hangar/handoff/$ID
+W=$(git commit-tree "$(GIT_INDEX_FILE=$T git write-tree)" -p $I -m "hangar machine move $ID worktree")
+git update-ref refs/hangar/machine-move/$ID $W
+git bundle create repo.bundle refs/hangar/machine-move/$ID --not --remotes=origin   # a cadeia W -> I -> TIP já traz os commits locais
+git update-ref -d refs/hangar/machine-move/$ID
 ```
 
 Importar (destino), sempre numa **worktree nova**, nunca numa pasta que já existe: é isso que deixa
@@ -122,14 +122,14 @@ o desfazer apagar sem risco.
 
 ```sh
 git bundle verify repo.bundle || git fetch --no-tags origin    # faltou a base: busca do origin
-git fetch --no-tags repo.bundle refs/hangar/handoff/$ID:refs/hangar/in/$ID
+git fetch --no-tags repo.bundle refs/hangar/machine-move/$ID:refs/hangar/machine-move-in/$ID
 # confere W, a cadeia W -> I -> TIP
 git update-ref refs/heads/$BR $TIP ""                           # branch ausente: cria
 # branch presente: só avança (merge-base --is-ancestor); divergiu: recusa
 git worktree add --no-checkout <pasta nova> $BR                 # ou --detach $TIP
 git -C <pasta> checkout --no-overlay $W -- ':/'
 git -C <pasta> read-tree $I                                     # o stage como estava
-git update-ref -d refs/hangar/in/$ID
+git update-ref -d refs/hangar/machine-move-in/$ID
 ```
 
 Conferência antes de confirmar: `HEAD == TIP`, `write-tree == I^{tree}` e o retrato da pasta lá
