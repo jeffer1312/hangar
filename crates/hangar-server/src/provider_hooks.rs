@@ -225,7 +225,92 @@ fn agy_output(steps: Vec<String>) -> Value {
     json!({"injectSteps": steps})
 }
 
+fn agy_argv_is_non_interactive(argv: &[String]) -> bool {
+    for arg in argv.iter().skip(1) {
+        if arg == "--" {
+            break;
+        }
+        if matches!(
+            arg.as_str(),
+            "-p" | "--print" | "--prompt" | "acp" | "--output-format"
+        ) || arg.starts_with("--prompt=")
+            || arg.starts_with("--output-format=")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Um `agy` em modo não-interativo (`-p`, `--print`, `acp`) ou lançado como subprocesso dentro de outro
+/// agente no mesmo pane herda `TMUX_PANE` e `CLAUDE_CONFIG_DIR`; deixar o hook gravar o bilhete
+/// `.hangar-agy/<pane>.json` sequestra a conversa do pane real.
+fn agy_ancestors_nested_or_non_interactive(ancestors: &[Vec<String>]) -> bool {
+    let Some(first_agy) = ancestors
+        .iter()
+        .position(|argv| crate::list::discover::provider_from_argv(argv) == Some("antigravity"))
+    else {
+        return false;
+    };
+    if agy_argv_is_non_interactive(&ancestors[first_agy]) {
+        return true;
+    }
+    ancestors[first_agy + 1..]
+        .iter()
+        .any(|argv| crate::list::discover::provider_from_argv(argv).is_some())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_ppid(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_argv(pid: u32) -> Option<Vec<String>> {
+    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let argv: Vec<String> = raw
+        .split(|b| *b == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect();
+    (!argv.is_empty()).then_some(argv)
+}
+
+fn ancestor_argvs() -> Vec<Vec<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut out = Vec::new();
+        let mut cur = linux_ppid(std::process::id());
+        let mut depth = 0;
+        while let Some(pid) = cur {
+            if pid <= 1 || depth >= 16 {
+                break;
+            }
+            if let Some(argv) = linux_argv(pid) {
+                out.push(argv);
+            }
+            let next = linux_ppid(pid);
+            if next == Some(pid) {
+                break;
+            }
+            cur = next;
+            depth += 1;
+        }
+        out
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
 fn agy_state(input: Result<&[u8], &'static str>) -> ExitCode {
+    if agy_ancestors_nested_or_non_interactive(&ancestor_argvs()) {
+        let _ = writeln!(std::io::stdout().lock(), "{{}}");
+        return ExitCode::SUCCESS;
+    }
     let home = std::env::home_dir();
     let value = input
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json"))
@@ -256,6 +341,9 @@ fn agy_state(input: Result<&[u8], &'static str>) -> ExitCode {
 /// Quando o `agy` volta ao estado sem conversa (`/clear`), a statusline chega com `conversation_id` vazio:
 /// se havia conversa ligada a este pane, o bilhete `.hangar-agy/<pane>.json` é marcado como limpo.
 fn agy_statusline(input: Result<&[u8], &'static str>) -> ExitCode {
+    if agy_ancestors_nested_or_non_interactive(&ancestor_argvs()) {
+        return ExitCode::SUCCESS;
+    }
     let recorded: Result<bool, String> = input.map_err(str::to_owned)
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json".to_owned()))
         .and_then(|value| {
@@ -1825,5 +1913,35 @@ mod tests {
         assert_eq!(super::clear_agy_ticket_after(&path, 300.0), Ok(true));
         assert_eq!(read()["cleared"], true);
         assert!(read()["session_id"].is_null());
+    }
+
+    #[test]
+    fn agy_ancestors_skip_non_interactive_and_nested_agent_subprocesses() {
+        let v = |parts: &[&str]| parts.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+        assert!(super::agy_ancestors_nested_or_non_interactive(&[
+            v(&["sh", "-c", "hangar-server agy-state"]),
+            v(&["agy", "-p", "avalie esta tela"]),
+            v(&["zsh"]),
+        ]));
+        assert!(super::agy_ancestors_nested_or_non_interactive(&[
+            v(&["agy", "acp"]),
+            v(&["tmux"]),
+        ]));
+        assert!(super::agy_ancestors_nested_or_non_interactive(&[
+            v(&["agy", "--model", "pro"]),
+            v(&["bash", "-c", "rodar"]),
+            v(&["agy", "--resume", "9d7daac2"]),
+        ]));
+        assert!(super::agy_ancestors_nested_or_non_interactive(&[
+            v(&["agy"]),
+            v(&["zsh", "-c", "agy"]),
+            v(&["claude"]),
+        ]));
+        assert!(!super::agy_ancestors_nested_or_non_interactive(&[
+            v(&["sh", "-c", "hangar-server agy-state"]),
+            v(&["agy", "--resume", "9d7daac2"]),
+            v(&["zsh"]),
+            v(&["tmux"]),
+        ]));
     }
 }

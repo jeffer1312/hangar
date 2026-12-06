@@ -1,7 +1,7 @@
 use super::*;
 use crate::color::contrast;
 
-fn noite() -> ThemeFile { builtin::get("noite").unwrap().clone() }
+fn toki() -> ThemeFile { builtin::get("toki").unwrap().clone() }
 
 #[test]
 fn every_builtin_theme_passes_its_own_validation() {
@@ -10,18 +10,20 @@ fn every_builtin_theme_passes_its_own_validation() {
         assert!(report.ok(), "{}: {:?}", theme.id, report.errors);
     }
     let ids: Vec<&str> = builtin::all().iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["classic", "neutral", "noite", "claro", "claude", "fiorde", "vidro"]);
+    assert_eq!(ids, ["classic", "neutral", "toki", "dark", "claro", "claude", "fiorde", "vidro"]);
+    assert_eq!(builtin::get("noite").map(|t| t.id.as_str()), Some("toki"), "alias silencioso do antigo id");
 }
 
 #[test]
-fn the_five_ready_themes_keep_the_approved_text_contrast() {
+fn the_six_ready_themes_keep_the_approved_text_contrast() {
     // Os pares medidos na referência aprovada: texto, secundário e apagado sobre o fundo.
     for (id, dark, pairs) in [
-        ("noite", true, [(0xecedf2, 0x0e0f13), (0xb3b6c3, 0x0e0f13), (0x8a8ea0, 0x0e0f13)]),
-        ("claro", false, [(0x12141a, 0xf6f7f9), (0x3e4350, 0xf6f7f9), (0x686e7e, 0xf6f7f9)]),
-        ("claude", false, [(0x2a2824, 0xfaf9f5), (0x55514a, 0xfaf9f5), (0x6e6a5e, 0xfaf9f5)]),
+        ("toki", true, [(0xe5e7f0, 0x0e0f13), (0xb3b6c3, 0x0e0f13), (0x8a8ea0, 0x0e0f13)]),
+        ("dark", true, [(0xd6dce6, 0x000000), (0x9ea6b3, 0x000000), (0x7d8594, 0x000000)]),
+        ("claro", false, [(0x12141a, 0xf6f7f9), (0x3e4350, 0xf6f7f9), (0x596070, 0xf6f7f9)]),
+        ("claude", false, [(0x2a2824, 0xfaf9f5), (0x55514a, 0xfaf9f5), (0x646055, 0xfaf9f5)]),
         ("fiorde", true, [(0xe5edf6, 0x0e1520), (0xb5c7da, 0x0e1520), (0x9babbf, 0x0e1520)]),
-        ("vidro", true, [(0xf2f3f7, 0x0e1016), (0xcdd1da, 0x0e1016), (0xb0b5c2, 0x0e1016)]),
+        ("vidro", true, [(0xeaeef5, 0x0e1016), (0xaeb5c4, 0x0e1016), (0x8d95a6, 0x0e1016)]),
     ] {
         let theme = builtin::get(id).unwrap();
         assert_eq!(theme.only_mode(), Some(dark), "{id}");
@@ -37,13 +39,13 @@ fn the_five_ready_themes_keep_the_approved_text_contrast() {
 
 #[test]
 fn low_contrast_text_is_refused_with_the_measured_ratio() {
-    let mut theme = noite();
+    let mut theme = toki();
     theme.dark.as_mut().unwrap().text_muted = Color::parse("#3a3d48").unwrap();
     let report = validate(&theme, &[]);
     assert!(!report.ok());
     assert!(report.errors.iter().any(|e| e.starts_with("dark.text_muted sobre background: contraste")), "{:?}", report.errors);
     // O apagado entre 3:1 e 4,5:1 passa com aviso.
-    let mut theme = noite();
+    let mut theme = toki();
     theme.dark.as_mut().unwrap().text_faint = Color::parse("#6a6e80").unwrap();
     let report = validate(&theme, &[]);
     assert!(report.ok(), "{:?}", report.errors);
@@ -52,7 +54,7 @@ fn low_contrast_text_is_refused_with_the_measured_ratio() {
 
 #[test]
 fn tab_text_without_contrast_is_refused_and_fiorde_dims_its_closed_tabs() {
-    let mut theme = noite();
+    let mut theme = toki();
     theme.dark.as_mut().unwrap().tab_text = Some(Color::parse("#2a2d36").unwrap());
     let report = validate(&theme, &[]);
     assert!(report.errors.iter().any(|e| e.starts_with("dark.tab_text sobre")), "{:?}", report.errors);
@@ -62,7 +64,7 @@ fn tab_text_without_contrast_is_refused_and_fiorde_dims_its_closed_tabs() {
 
 #[test]
 fn schema_errors_are_refused() {
-    let mut theme = noite();
+    let mut theme = toki();
     theme.id = "Tema Novo".into();
     theme.format = 2;
     theme.settings.insert("panels".into(), "loose".into());
@@ -74,14 +76,14 @@ fn schema_errors_are_refused() {
         assert!(errors.contains(expected), "{expected} em {errors}");
     }
     assert!(package::parse_theme(br##"{"format":1,"id":"x1","name":"X","dark":{"backgrund":"#000"}}"##).unwrap_err().contains("backgrund"));
-    let mut empty = noite();
+    let mut empty = toki();
     empty.dark = None;
     assert!(!validate(&empty, &[]).ok());
 }
 
 #[test]
 fn package_round_trips_with_fonts_and_plain_json_imports() {
-    let mut theme = noite();
+    let mut theme = toki();
     theme.id = "com-fonte".into();
     theme.fonts.ui = Some("Fonte Teste".into());
     theme.fonts.files = vec!["fonts/Teste-Regular.ttf".into()];
@@ -90,8 +92,8 @@ fn package_round_trips_with_fonts_and_plain_json_imports() {
     assert!(package::is_zip(&bytes));
     let read = package::read(&bytes).unwrap();
     assert_eq!((read.theme, read.fonts), (theme.clone(), vec![("fonts/Teste-Regular.ttf".to_owned(), font)]));
-    let plain = package::read(&serde_json::to_vec(&noite()).unwrap()).unwrap();
-    assert_eq!((plain.theme, plain.fonts.len()), (noite(), 0));
+    let plain = package::read(&serde_json::to_vec(&toki()).unwrap()).unwrap();
+    assert_eq!((plain.theme, plain.fonts.len()), (toki(), 0));
     // JSON puro que lista fontes não tem de onde tirá-las.
     assert!(package::read(&serde_json::to_vec(&theme).unwrap()).unwrap_err().contains(".hangar-theme"));
     // Fonte listada que não veio no pacote é erro da validação.
@@ -101,7 +103,7 @@ fn package_round_trips_with_fonts_and_plain_json_imports() {
 
 #[test]
 fn package_refuses_what_is_not_a_font_or_has_no_theme() {
-    let mut theme = noite();
+    let mut theme = toki();
     theme.id = "falsa".into();
     theme.fonts.files = vec!["fonts/x.ttf".into()];
     let bad = package::write(&Package { theme: theme.clone(), fonts: vec![("fonts/x.ttf".into(), b"<html>nada de fonte aqui</html>".to_vec())] }).unwrap();
@@ -118,7 +120,7 @@ fn package_refuses_what_is_not_a_font_or_has_no_theme() {
 #[test]
 fn store_installs_lists_exports_and_removes_user_themes() {
     let root = tempfile::tempdir().unwrap();
-    let mut theme = noite();
+    let mut theme = toki();
     theme.id = "meu-tema".into();
     theme.name = "Meu tema".into();
     theme.fonts.files = vec!["fonts/A.ttf".into()];
@@ -139,9 +141,9 @@ fn store_installs_lists_exports_and_removes_user_themes() {
     store::remove(root.path(), "meu-tema").unwrap();
     assert!(store::list(root.path()).0.is_empty());
     // Embutido não se instala por cima nem se apaga.
-    let builtin = Package { theme: noite(), fonts: Vec::new() };
+    let builtin = Package { theme: toki(), fonts: Vec::new() };
     assert!(store::install(root.path(), &builtin).unwrap_err().errors.iter().any(|e| e.contains("embutido")));
-    assert!(store::remove(root.path(), "noite").is_err());
+    assert!(store::remove(root.path(), "toki").is_err());
 }
 
 #[test]

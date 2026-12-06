@@ -7,7 +7,7 @@ animacao: temas-prontos
 ancora: settings-themes
 ---
 
-Cinco temas novos (Noite, Claro, Claude, Fiorde e Vidro) trocam de uma vez as cores, as fontes, os cantos e o jeito do app.
+Seis temas novos (Toki, Dark, Claro, Claude, Fiorde e Vidro) trocam de uma vez as cores, as fontes, os cantos e o jeito do app.
 
 Você também pode pedir um tema ao seu agente, em qualquer conversa: "cria um tema verde escuro com fonte serifada e instala". Ele monta o tema, confere se o texto fica legível, instala e aplica sozinho, sem você mexer em arquivo. O botão Criar com agente, em Aparência, já abre uma conversa com esse pedido.
 

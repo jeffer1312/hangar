@@ -8,12 +8,22 @@ use std::collections::HashSet;
 const LIST_BASE_MAX: f32 = 288. + 48.;
 /// Teto da lista quando algum passo interno (pensamento ou ferramenta) está aberto.
 const LIST_EXPANDED_MAX: f32 = 540.;
-/// Teto do texto completo de um pensamento aberto.
-pub(super) const THOUGHT_MAX_H: f32 = 384.;
-/// Teto do pensamento em streaming dentro da timeline mista aberta.
-const LIVE_THOUGHT_MAX_H: f32 = 240.;
+/// Teto aproximado de 10 linhas para um bloco de raciocínio aberto em 100% (escala com `text_size`).
+pub(super) const THOUGHT_MAX_H: f32 = 216.;
 /// Caracteres do fim do pensamento ao vivo na prévia recolhida: cabem nas quatro linhas da coluna.
 const LIVE_PREVIEW_CHARS: usize = 320;
+
+/// Tamanho do texto do raciocínio: acompanha a preferência de texto da conversa.
+fn thought_text_size() -> Pixels {
+    px((12.5 * appearance::get().text_size as f32 / 100.).clamp(10., 20.))
+}
+
+/// Altura máxima de 10 linhas do bloco de raciocínio, escalada junto com `text_size` e `line_height`.
+fn thought_max_height() -> f32 {
+    let a = appearance::get();
+    let line = (12.5 * a.text_size as f32 / 100.).clamp(10., 20.) * 1.6 * (a.line_height as f32 / 100.);
+    (line * 10. + 16.).clamp(160., 360.)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CapsuleFilter {
@@ -354,9 +364,10 @@ fn timeline_step(last: bool, node: Div, content: Div) -> Div {
 }
 
 fn thought_node() -> Div {
-    div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(theme::accent().alpha(0.15))
+    div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(theme::raised())
+        .border_1().border_color(theme::border())
         .flex().items_center().justify_center()
-        .child(chrome::small_icon(IconName::Brain, 13., theme::accent_text()))
+        .child(chrome::small_icon(IconName::Brain, 13., theme::muted()))
 }
 
 fn tool_node(family: Family, failed: bool) -> Div {
@@ -367,6 +378,28 @@ fn tool_node(family: Family, failed: bool) -> Div {
 }
 
 impl Hangar {
+    /// Devolve o `ScrollHandle` persistido de um bloco rolável da cápsula. Quando `follow_bottom` é verdadeiro,
+    /// nasce nas últimas linhas e acompanha o crescimento enquanto a pessoa estiver perto do fim (se ela rolar
+    /// para cima, respeita a posição dela).
+    fn capsule_scroll_handle(&mut self, key: &str, content_len: usize, follow_bottom: bool) -> ScrollHandle {
+        if let Some((handle, prev_len)) = self.capsule_scrolls.get_mut(key) {
+            if follow_bottom && content_len != *prev_len {
+                let near_bottom = handle.max_offset().y <= px(1.) || handle.max_offset().y + handle.offset().y <= px(48.);
+                if near_bottom {
+                    handle.scroll_to_bottom();
+                }
+                *prev_len = content_len;
+            }
+            return handle.clone();
+        }
+        let handle = ScrollHandle::new();
+        if follow_bottom {
+            handle.scroll_to_bottom();
+        }
+        self.capsule_scrolls.insert(key.to_owned(), (handle.clone(), content_len));
+        handle
+    }
+
     /// Atualiza o filtro interno de um bloco aberto (despachando para a prévia de busca/aba se for dela).
     pub(super) fn set_capsule_filter(&mut self, row: String, filter: CapsuleFilter, cx: &mut Context<Self>) {
         if self.set_capsule_filter_in_search_preview(row.clone(), filter, cx) { return; }
@@ -422,9 +455,12 @@ impl Hangar {
 
         let body: Option<AnyElement> = if open {
             let view = self.text_view(LIVE_THINKING, LIVE_THINKING, safe_markdown(live_slice), cx);
-            Some(div().id("capsule-live-only-scroll").pl(px(37.)).pr(px(4.)).pt(px(2.)).pb(px(6.))
-                .max_h(px(THOUGHT_MAX_H)).overflow_y_scroll()
-                .child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()))
+            let handle = self.capsule_scroll_handle("live-only", live_slice.len(), true);
+            Some(div().relative().pl(px(37.)).pr(px(4.))
+                .child(div().id("capsule-live-only-scroll").pr(px(10.)).pt(px(2.)).pb(px(6.))
+                    .max_h(px(thought_max_height())).overflow_y_scroll().track_scroll(&handle)
+                    .child(chat_text(&view, cx).text_size(thought_text_size()).text_color(theme::text())))
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Scrolling)))
                 .into_any_element())
         } else {
             let (headline, preview) = live_preview(live_slice);
@@ -614,9 +650,10 @@ impl Hangar {
             });
             let list_max = if any_inner_open { LIST_EXPANDED_MAX } else { LIST_BASE_MAX };
 
+            let list_handle = self.capsule_scroll_handle(&format!("list:{row}"), visible.len(), false);
             let mut steps = div().id(SharedString::from(format!("capsule-list-{row}")))
-                .pl(px(5.)).pr(px(4.)).pt(px(2.)).pb(px(4.))
-                .max_h(px(list_max)).overflow_y_scroll()
+                .pl(px(5.)).pr(px(12.)).pt(px(2.)).pb(px(4.))
+                .max_h(px(list_max)).overflow_y_scroll().track_scroll(&list_handle)
                 .flex().flex_col().gap(px(8.));
             // Ações seguidas do mesmo tipo numa linha só: a que chega depois só muda a contagem e o alvo da linha.
             let kinds: Vec<Option<ActionKind>> = visible.iter().map(|t| action_kind(&self.chat.events[t.call])).collect();
@@ -632,22 +669,31 @@ impl Hangar {
                 steps = steps.child(step);
             }
             if show_live_step {
-                let text = &self.chat.live_thinking;
-                let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
-                let live_slice = &text[start..];
-                let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(live_slice), cx);
+                let live_slice = {
+                    let text = &self.chat.live_thinking;
+                    let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
+                    text[start..].to_owned()
+                };
+                let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx);
+                let live_handle = self.capsule_scroll_handle(&format!("live-step:{row}"), live_slice.len(), true);
                 let content = div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
                     .child(div().text_size(px(12.8)).font_weight(FontWeight::MEDIUM)
                         .text_color(theme::accent_text()).child(tr("capsule_thinking_live")))
-                    .child(div().id(SharedString::from(format!("capsule-live-step-{row}")))
-                        .max_h(px(LIVE_THOUGHT_MAX_H)).overflow_y_scroll()
-                        .child(chat_text(&view, cx).text_size(px(12.8)).text_color(theme::text())));
+                    .child(div().relative()
+                        .child(div().id(SharedString::from(format!("capsule-live-step-{row}")))
+                            .pr(px(10.)).max_h(px(thought_max_height())).overflow_y_scroll().track_scroll(&live_handle)
+                            .child(chat_text(&view, cx).text_size(thought_text_size()).text_color(theme::text())))
+                        .child(div().absolute().inset_0().child(Scrollbar::vertical(&live_handle).mode(ScrollbarMode::Scrolling))));
                 steps = steps.child(timeline_step(true, thought_node(), content));
             }
 
+            let steps_box = div().relative()
+                .child(steps)
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&list_handle).mode(ScrollbarMode::Scrolling)));
+
             div().pt(px(4.)).pb(px(4.)).flex().flex_col().gap(px(8.))
                 .when(has_both || thought_count > 0, |el| el.child(toolbar))
-                .child(steps)
+                .child(steps_box)
         });
 
         // Arquivos enviados ao usuário (`SendUserFile`) seguem à vista sempre que o passo de ação não está visível.
@@ -674,31 +720,43 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// Grupo só de pensamentos (sem ferramentas): abre direto em `theme::text()` rolável (`THOUGHT_MAX_H`).
+    /// Grupo só de pensamentos (sem ferramentas): abre direto em `theme::text()` rolável (~10 últimas linhas).
     fn render_thoughts_only_body(&mut self, row: &str, parts: &[Tool], absorbed_live: bool, cx: &mut Context<Self>) -> Div {
-        let mut trace = div().id(SharedString::from(format!("capsule-trace-{row}")))
-            .pl(px(37.)).pr(px(4.)).pt(px(2.)).pb(px(6.))
-            .max_h(px(THOUGHT_MAX_H)).overflow_y_scroll()
-            .flex().flex_col().gap(px(10.));
-        let mut has_any = absorbed_live;
+        let mut total_len = 0usize;
+        let mut views = Vec::new();
         for tool in parts {
             let ev = &self.chat.events[tool.call];
             if ev.kind != "thinking" { continue; }
-            let raw = ev.text.as_deref().unwrap_or("").trim();
+            let raw = ev.text.as_deref().unwrap_or("").trim().to_owned();
             if raw.is_empty() { continue; }
-            has_any = true;
+            total_len += raw.len();
             let key = format!("{}:thought", ev.id);
-            let view = self.text_view(&key, row, safe_markdown(raw), cx);
-            trace = trace.child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()));
+            views.push(self.text_view(&key, row, safe_markdown(&raw), cx));
         }
         if absorbed_live {
-            let text = &self.chat.live_thinking;
-            let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
-            let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&text[start..]), cx);
-            trace = trace.child(chat_text(&view, cx).text_size(px(13.)).text_color(theme::text()));
+            let live_slice = {
+                let text = &self.chat.live_thinking;
+                let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
+                text[start..].to_owned()
+            };
+            total_len += live_slice.len();
+            views.push(self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx));
         }
-        div().flex().flex_col().gap(px(4.))
+        let has_any = !views.is_empty();
+        let handle = self.capsule_scroll_handle(&format!("trace:{row}"), total_len, true);
+        let text_size = thought_text_size();
+        let mut trace = div().id(SharedString::from(format!("capsule-trace-{row}")))
+            .pr(px(10.)).pt(px(2.)).pb(px(6.))
+            .max_h(px(thought_max_height())).overflow_y_scroll().track_scroll(&handle)
+            .flex().flex_col().gap(px(10.));
+        for view in views {
+            trace = trace.child(chat_text(&view, cx).text_size(text_size).text_color(theme::text()));
+        }
+        let trace_box = div().relative().pl(px(37.)).pr(px(4.))
             .child(trace)
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Scrolling)));
+        div().flex().flex_col().gap(px(4.))
+            .child(trace_box)
             .when(has_any, |el| {
                 el.child(div().pl(px(33.)).flex().child(CopyReasoningButton {
                     id: SharedString::from(format!("capsule-copy-{row}")),
@@ -783,10 +841,13 @@ impl Hangar {
             // Renderiza o Markdown original intacto para preservar cercas de código ou títulos no início do bloco.
             let detail = expanded.then(|| {
                 let view = self.text_view(&format!("{id}:thought"), row, safe_markdown(&raw), cx);
-                div().id(SharedString::from(format!("capsule-thought-scroll-{id}")))
-                    .pl(px(4.)).pt(px(2.)).pb(px(4.))
-                    .max_h(px(THOUGHT_MAX_H)).overflow_y_scroll()
-                    .child(chat_text(&view, cx).text_size(px(12.8)).text_color(theme::text()))
+                let handle = self.capsule_scroll_handle(&format!("thought:{row}:{id}"), raw.len(), true);
+                div().relative().pl(px(4.))
+                    .child(div().id(SharedString::from(format!("capsule-thought-scroll-{id}")))
+                        .pr(px(10.)).pt(px(2.)).pb(px(4.))
+                        .max_h(px(thought_max_height())).overflow_y_scroll().track_scroll(&handle)
+                        .child(chat_text(&view, cx).text_size(thought_text_size()).text_color(theme::text())))
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Scrolling)))
             });
 
             let content = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(line).children(detail);

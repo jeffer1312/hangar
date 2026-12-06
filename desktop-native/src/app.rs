@@ -353,8 +353,10 @@ fn beta_stop_button(stopping: bool, cx: &App) -> Button {
 fn beta_send_button(enabled: bool, label: String, cx: &App) -> Button {
     let (fill, ink) = if enabled { (theme::accent(), theme::on_accent()) } else { (theme::raised(), theme::faint()) };
     Button::new("send").custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.88)).active(fill.opacity(0.8)))
-        .bg(fill).h(px(32.)).px(px(12.)).rounded(px(8.)).disabled(!enabled)
-        .child(div().flex().items_center().gap(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)
+        .bg(fill).h(px(32.)).p_0().rounded(px(8.)).disabled(!enabled)
+        .child(div().h_full().px(px(12.)).rounded(px(8.))
+            .when(!enabled, |el| el.border_1().border_color(theme::control_border().opacity(0.65)))
+            .flex().items_center().gap(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)
             .child(chrome::small_icon(IconName::ArrowUp, 14., ink)).child(label.clone()).child(beta_button_key("↵", ink)))
         .tooltip(tr("send_hint")).accessibility_label(label)
 }
@@ -455,10 +457,15 @@ fn apply_list_error(rows_on_screen: bool, shown: &mut Option<String>, data: &ser
     shown.take().is_some()
 }
 
-fn conversation_metrics(user: bool) -> (f32, f32) { if user { (16., 1.55) } else { (17., 1.7) } }
+/// Tamanho base em px da conversa quando Aparência › Texto está em 100% (`13 px`).
+pub(crate) const CONVERSATION_BASE_PX: f32 = 13.;
 
-/// Texto da conversa com a fonte, o tamanho e a entrelinha escolhidos em Aparência. Em 100% são os do web no desktop:
-/// resposta 17 px/1,7 (`.prose`, AssistantBubble.svelte) e bolha do usuário 16 px/1,55 (`.bubble-text`, UserBubble.svelte).
+fn conversation_metrics(user: bool) -> (f32, f32) {
+    if user { (CONVERSATION_BASE_PX, 1.5) } else { (CONVERSATION_BASE_PX, 1.62) }
+}
+
+/// Texto da conversa com a fonte, o tamanho e a entrelinha escolhidos em Aparência. Em 100% fica em 13 px
+/// (alinhado ao número exibido no seletor de Aparência).
 pub(crate) fn conversation_text(el: Div, user: bool) -> Div {
     let a = crate::appearance::get();
     let (size, line) = conversation_metrics(user);
@@ -964,6 +971,8 @@ pub struct Hangar {
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
+    /// Rolagem persistida dos blocos roláveis da cápsula (lista e raciocínio) e o tamanho do conteúdo visto.
+    capsule_scrolls: HashMap<String, (ScrollHandle, usize)>,
     // O `expanded` das conversas que saíram da tela: o que foi aberto ou fechado volta com a conversa.
     kept_expanded: HashMap<SessionKey, HashSet<String>>,
     // Sessão orq: ids dos eventos que abrem um dia novo, para o separador sair antes deles.
@@ -1508,7 +1517,7 @@ impl Hangar {
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
-            list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
+            list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
@@ -3886,6 +3895,7 @@ impl Hangar {
     fn reset_details(&mut self) {
         self.expanded.clear();
         self.capsule_filters.clear();
+        self.capsule_scrolls.clear();
         self.table_column.clear();
         self.tables.clear();
         self.ask_form = AskForm::default();
@@ -7127,7 +7137,7 @@ impl Hangar {
                     .when(dirty, |el| el.child(div().text_color(theme::warning()).child("*")))))
                 .when_some(added, |el, a| el.child(count(div()).text_color(theme::success()).child(format!("+{a}"))))
                 .when_some(removed, |el, r| el.child(count(div()).text_color(theme::removed()).child(format!("−{r}"))))
-                .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
+                .when_some(ahead, |el, n| el.child(div().text_color(theme::accent_text()).child(format!("↑{n}"))))
                 .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))));
             // Com repositório, a faixa abre o git da sessão (o `repo-chip` do web); o recuo negativo mantém o texto no lugar.
             let place = if has_git {
@@ -7608,13 +7618,17 @@ fn citation_extensions(row: &str, owner: WeakEntity<Hangar>) -> gpui_kit::base::
             let text = composer::citation_text(&path, line);
             Some(MarkdownNode::new(self.name(), (path, line)).text(text).markdown(context.node_source(node).unwrap_or_default().to_owned()))
         }
-        fn render(&self, node: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+        fn render(&self, node: &MarkdownNode, _: &mut Window, cx: &mut App) -> impl IntoElement {
             let (path, line) = node.data::<(String, Option<u32>)>().unwrap().clone();
             let owner = self.owner.clone();
             let label = format!("{}{}", composer::basename(&path), line.map(|n| format!(":{n}")).unwrap_or_default());
             let title = tr("citation_open").replace("{path}", node.as_text());
+            let chip_bg = theme::inline_code().1;
             Button::new(format!("citation-{}-{}", self.row, node.source_range().map_or(0, |range| range.start)))
-                .small().outline().tooltip(title.clone()).accessibility_label(title)
+                .custom(ButtonCustomVariant::new(cx).color(chip_bg).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+                .h(px(20.)).px(px(6.)).rounded(px(5.)).border_1().border_color(theme::border_strong())
+                .font_family(theme::ui_font()).text_size(px(12.))
+                .tooltip(title.clone()).accessibility_label(title)
                 .child(crate::fileicons::citation_icon(composer::basename(&path)))
                 .child(div().min_w_0().whitespace_nowrap().text_ellipsis().child(label))
                 .on_click(move |_, window, cx| {
@@ -7944,7 +7958,7 @@ fn file_card(row: &str, n: usize, name: &str, state: Option<FileCard>, openable:
     let saved = match &state { Some(FileCard::Saved(path)) => Some(path.clone()), _ => None };
     // Largura do pai, com teto: na bolha do usuário o nome trunca em vez de empurrar o botão para fora.
     div().id(SharedString::from(format!("file-card-{row}-{n}"))).w_full().max_w(px(420.)).flex().items_center().gap_3()
-        .px_3().py_2().rounded_lg().border_1().border_color(theme::border())
+        .px_3().py_2().rounded_lg().bg(theme::boxed()).border_1().border_color(theme::control_border()).font_family(theme::ui_font())
         .child(crate::fileicons::citation_icon(name).size_6())
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().truncate().text_sm().text_color(theme::text()).child(name.to_owned()))
@@ -8977,7 +8991,7 @@ impl Hangar {
         parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().id(SharedString::from(format!("row-sync-{row_key}")))
             .flex_shrink_0().flex().gap(px(4.)).font_weight(FontWeight::SEMIBOLD)
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(sync_title.clone()).build(window, cx))
-            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
+            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent_text()).child(format!("↑{n}"))))
             .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))));
         parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(6.))
             .when_some(added, |el, a| el.child(div().text_color(theme::success()).child(format!("+{a}"))))

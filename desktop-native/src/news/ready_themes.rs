@@ -4,8 +4,8 @@ use std::time::Instant;
 use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder, *};
 use crate::theme;
 
-/// Os cinco temas novos, na ordem da galeria.
-const SHOWN: [&str; 5] = ["noite", "claro", "claude", "fiorde", "vidro"];
+/// Os seis temas novos, na ordem da galeria.
+const SHOWN: [&str; 6] = ["toki", "dark", "claro", "claude", "fiorde", "vidro"];
 /// Quanto cada tema fica escolhido.
 const STEP: f32 = 1.4;
 const CYCLE: f32 = STEP * SHOWN.len() as f32;
@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn the_choice_walks_every_theme_and_starts_over() {
-        assert_eq!((0..5).map(|i| chosen(i as f32 * STEP + 0.1)).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        assert_eq!((0..6).map(|i| chosen(i as f32 * STEP + 0.1)).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5]);
         assert_eq!(chosen(CYCLE + 0.1), 0);
         assert!(SHOWN.iter().all(|id| hangar_themes::builtin::get(id).is_some()), "todo tema da animação é embutido");
     }

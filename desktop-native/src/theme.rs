@@ -546,7 +546,7 @@ pub fn accent_dim() -> Hsla {
 }
 pub fn accent_press() -> Hsla { let a = accent(); hsla(a.h, a.s, (a.l - 0.06).max(0.), 1.) }
 /// Nos temas novos o anel chega a 3:1 sobre o fundo; Clássico e Neutro ficam como eram.
-pub fn accent_focus() -> Hsla { accent().alpha(if look().legacy { 0.45 } else { 0.55 }) }
+pub fn accent_focus() -> Hsla { if look().legacy { accent().alpha(0.75) } else { accent() } }
 /// Texto sobre fundo de destaque suave: claro no escuro (`#c5cbf7` com o índigo), escuro no claro.
 pub fn accent_text() -> Hsla {
     if let Some(text) = look().accent_text { return rgb(text).into(); }
@@ -709,15 +709,51 @@ pub fn ask_highlight_text() -> Hsla {
         appearance::AskHighlight::Amber => warning_text(),
     }
 }
-/// Superfície elevada do cartão de pergunta: separa o pedido do fundo da conversa e do compositor.
-pub fn ask_card_bg() -> Hsla {
+/// Borda de campos, rádios e caixas de seleção: contraste >= 3:1 sobre a superfície elevada em qualquer tema.
+pub fn input_border() -> Hsla {
     let base = colors().elevated;
-    let tint = if colors().dark { 0.08 } else { 0.05 };
-    rgb(mix(base, ask_highlight_hex(), tint)).into()
+    let candidate = if look().legacy {
+        let a = if colors().dark { 0.45 } else { 0.56 };
+        rgb(mix(base, colors().line_strong, a)).into()
+    } else {
+        let border = control_border();
+        let blended = rgba_over(hsla_to_rgba(border), base);
+        if contrast_ratio(blended, base) >= 3.0 {
+            border
+        } else {
+            rgb(mix(base, colors().text, if colors().dark { 0.46 } else { 0.54 })).into()
+        }
+    };
+    candidate
 }
+
+fn hsla_to_rgba(color: Hsla) -> u32 {
+    let rgba = color.to_rgb();
+    let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
+    (ch(rgba.r) << 24) | (ch(rgba.g) << 16) | (ch(rgba.b) << 8) | ch(rgba.a)
+}
+
+fn rgba_over(fg_rgba: u32, bg_rgb: u32) -> u32 {
+    let a = (fg_rgba & 0xff) as f32 / 255.;
+    let ch = |shift: u32| -> u32 {
+        let f = ((fg_rgba >> (shift + 8)) & 0xff) as f32;
+        let b = ((bg_rgb >> shift) & 0xff) as f32;
+        (f * a + b * (1. - a)).round().clamp(0., 255.) as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Superfície elevada do cartão de pergunta: preserva o tom próprio do tema (sem tingir o corpo no Neutro),
+/// concentrando o destaque na faixa superior, no cabeçalho e na borda.
+pub fn ask_card_bg() -> Hsla { rgb(colors().elevated).into() }
 /// Faixa do cabeçalho do cartão de pergunta, tingida na cor de destaque para leitura imediata.
 pub fn ask_card_header_bg() -> Hsla {
-    ask_highlight().opacity(if colors().dark { 0.16 } else { 0.11 })
+    ask_highlight().opacity(if colors().dark { 0.14 } else { 0.10 })
 }
 /// Borda do cartão de pergunta: contraste >= 3:1 contra o fundo da conversa em todos os temas.
 pub fn ask_card_border() -> Hsla { ask_highlight().opacity(0.85) }
@@ -806,12 +842,14 @@ pub fn from_desktop(dark: bool, token: impl Fn(&str) -> Option<u32>) -> Option<C
 /// linguagem no código. Os dois últimos são campos da cópia do gpui-base que nenhuma outra tela liga.
 /// Guardado pelo que ele lê (idioma do rótulo e cores do tema): cada linha da conversa pede o estilo a cada quadro.
 pub fn conversation_markdown(cx: &App) -> gpui_kit::base::TextViewStyle {
-    type Key = (bool, bool, [Hsla; 8], Pixels);
+    type Key = (bool, bool, [Hsla; 8], Pixels, u16, u8);
     thread_local! { static CACHED: std::cell::RefCell<Option<(Key, gpui_kit::base::TextViewStyle)>> = const { std::cell::RefCell::new(None) }; }
     let kit = Theme::global(cx);
     let radius = kit.semantic_tokens().radius.md;
+    let a = appearance::get();
     let key: Key = (crate::i18n::english(), kit.is_dark(),
-        [kit.foreground, kit.muted_foreground, kit.link, kit.selection, elevated(), border(), inline_code().0, inline_code().1], radius);
+        [kit.foreground, kit.muted_foreground, kit.link, kit.selection, elevated(), border(), inline_code().0, inline_code().1], radius,
+        a.text_size, a.ui_text_offset);
     CACHED.with_borrow_mut(|cached| match cached {
         Some((hit, style)) if *hit == key => style.clone(),
         _ => {
@@ -839,10 +877,11 @@ fn build_conversation_markdown(kit: &Theme, radius: Pixels) -> gpui_kit::base::T
         .with_border(border())
         .with_dark(kit.is_dark())
         .with_paragraph_gap(rems(0.75))
-        // Em relação ao texto da resposta, como os `em` do `.prose` do web; lido no desenho, o tamanho muda sem refazer o estilo.
-        .with_heading(|level| StyleRefinement::default().text_size(px(17. * appearance::get().text_size as f32 / 100.
-            * match level { 1 => 1.4, 2 => 1.25, 3 => 1.1, _ => 1. })))
+        // Em relação ao texto da resposta, como os `em` do `.prose` do web; acompanha `text_size` em 13 px base.
+        .with_heading(|level| StyleRefinement::default().text_size(px(crate::app::CONVERSATION_BASE_PX * appearance::get().text_size as f32 / 100.
+            * match level { 1 => 1.45, 2 => 1.3, 3 => 1.18, _ => 1.08 })))
         .with_inline_code({ let (color, back) = inline_code(); HighlightStyle { color: Some(color), background_color: Some(back), ..Default::default() } })
+        .with_inline_code_style(StyleRefinement::default().text_size(px(12.2 * appearance::get().text_size as f32 / 100.)))
         .with_code_block(code_block)
         .with_table(table)
         .with_table_head(StyleRefinement::default().bg(transparent_black()).font_weight(FontWeight::BOLD))
@@ -919,11 +958,13 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     theme.tokens.primary_active = theme.primary_active.into();
     theme.ring = accent_focus();
     theme.link = link();
+    // Contorno de Radio, Checkbox e Input com contraste >= 3:1 em todos os temas (inclusive Clássico e Neutro).
+    theme.input = input_border();
     // Texto e placeholder dos campos do kit vêm do tema; Clássico e Neutro ficam com os do kit.
     if !legacy {
         // O branco neutro do kit (#fafafa) destoa ao lado do texto do tema: todo texto comum do kit passa a ser o do tema.
         let t = text();
-        theme.foreground = t; theme.muted_foreground = faint(); theme.input = control_border();
+        theme.foreground = t; theme.muted_foreground = faint(); theme.border = border_strong();
         theme.accent_foreground = t; theme.button_foreground = t; theme.button_secondary_foreground = t;
         theme.group_box_foreground = t; theme.popover_foreground = t; theme.secondary_foreground = t;
         theme.sidebar_accent_foreground = t; theme.sidebar_foreground = t; theme.tab_active_foreground = t;
@@ -994,7 +1035,7 @@ mod tests {
             assert_eq!((super::panel_radius(), super::control_radius(), super::tab_radius(6., 30.)), (16., Some(10.), 15.));
             assert_eq!(super::success(), gpui_kit::rgb(0x497534).into());
             assert_eq!(super::on_accent(), gpui_kit::rgb(0xffffff).into());
-            assert_eq!(super::border(), gpui_kit::rgba(0xe7e4d9ff).into());
+            assert_eq!(super::border(), gpui_kit::rgba(0xdcd8cbff).into());
         });
         // Amostra trocada: o texto em destaque fixo da paleta sai, o calculado entra; o texto sobre ele segue o contraste.
         let mut yellow = claude;
@@ -1017,9 +1058,9 @@ mod tests {
         assert_eq!(blue.accent_soft, Some(0x3d8bfd33));
         // Sem leitura do sistema, o destaque de reserva da paleta.
         assert_eq!(super::build_look(vidro, true, None, None, false).colors.accent, 0x3d8bfd);
-        // O Noite não acompanha o sistema.
-        let noite = hangar_themes::builtin::get("noite").unwrap();
-        assert_eq!(super::build_look(noite, true, None, Some(0xff0000), false).colors.accent, 0x8b8cf8);
+        // O Toki não acompanha o sistema.
+        let toki = hangar_themes::builtin::get("toki").unwrap();
+        assert_eq!(super::build_look(toki, true, None, Some(0xff0000), false).colors.accent, 0x8b8cf8);
     }
 
     #[test]
@@ -1028,17 +1069,16 @@ mod tests {
         use hangar_themes::color::{contrast, over};
         for theme in hangar_themes::builtin::all() {
             let applied = crate::themes::applied(theme, Appearance::default());
-            if theme.id == "fiorde" {
-                assert_eq!(applied.ui_text_offset, 1);
-            }
+            assert_eq!(applied.ui_text_offset, 0, "{}: todos os temas ficam em 13 px base sem offset", theme.id);
             with_test_appearance(applied, || {
                 let c = super::colors();
                 let bg = if super::floating() { c.float_bg } else { c.bg };
                 let border_rgba = (super::ask_highlight_hex() << 8) | 0xd9; // opacity(0.85)
                 let border_on_bg = over(border_rgba, bg);
                 assert!(contrast(border_on_bg, bg) >= 3.0, "{}: borda {:.2}:1", theme.id, contrast(border_on_bg, bg));
-                assert_ne!(super::ask_card_bg(), super::background(), "{}: fundo igual ao da conversa", theme.id);
-                assert_ne!(super::ask_card_bg(), super::boxed(), "{}: fundo igual ao do compositor", theme.id);
+                assert_eq!(super::ask_card_bg(), gpui_kit::rgb(c.elevated).into(), "{}: corpo segue superfície elevada do tema", theme.id);
+                let input_on_card = over(super::hsla_to_rgba(super::input_border()), c.elevated);
+                assert!(contrast(input_on_card, c.elevated) >= 3.0, "{}: borda de rádio {:.2}:1", theme.id, contrast(input_on_card, c.elevated));
             });
         }
     }

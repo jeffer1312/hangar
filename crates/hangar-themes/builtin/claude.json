@@ -8,7 +8,7 @@
     "background": "#faf9f5",
     "sidebar": "#ffffff",
     "surface": "#ffffff",
-    "inset": "#f1efe7",
+    "inset": "#ebe7dc",
     "hover": "#efede5",
     "user_bubble": "#efece3",
     "selected": "#f1e7df",
@@ -16,17 +16,17 @@
     "raised": "#f4f2eb",
     "text": "#2a2824",
     "text_muted": "#55514a",
-    "text_faint": "#6e6a5e",
-    "accent": "#c96442",
+    "text_faint": "#646055",
+    "accent": "#b55233",
     "on_accent": "#ffffff",
     "line": "#2a2824",
-    "border": "#e7e4d9",
-    "border_strong": "#d9d5c7",
-    "accent_soft": "#c964421f",
+    "border": "#dcd8cb",
+    "border_strong": "#c7c2b2",
+    "accent_soft": "#b552331f",
     "accent_text": "#9e4630",
-    "link": "#b4553a",
-    "code_background": "#f0ede4",
-    "code_text": "#a2482e",
+    "link": "#a84c33",
+    "code_background": "#ebe7dc",
+    "code_text": "#8a3d27",
     "success": {
       "color": "#497534",
       "background": "#ebf1e3"
@@ -44,11 +44,11 @@
       "background": "#e8edf4"
     },
     "syntax": {
-      "keyword": "#a2482e",
-      "function": "#3f638f",
-      "type": "#8c6a1c",
-      "string": "#4c7a36",
-      "comment": "#6f6a5f"
+      "keyword": "#9b422a",
+      "function": "#395c87",
+      "type": "#785812",
+      "string": "#3c6828",
+      "comment": "#646055"
     }
   },
   "fonts": {

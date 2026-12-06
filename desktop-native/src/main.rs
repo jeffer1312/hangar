@@ -162,7 +162,7 @@ pub(crate) mod embedded_fonts {
     pub(crate) const JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf");
 }
 
-// Os temas prontos (Noite, Claude, Fiorde, Vidro) trazem as próprias famílias, com a licença OFL ao lado de cada uma.
+// Os temas prontos (Toki, Dark, Claude, Fiorde, Vidro) trazem as próprias famílias, com a licença OFL ao lado de cada uma.
 const FONTS: [&[u8]; 38] = [
     embedded_fonts::GEIST_REGULAR, embedded_fonts::GEIST_MEDIUM,
     embedded_fonts::GEIST_SEMIBOLD, embedded_fonts::GEIST_BOLD,

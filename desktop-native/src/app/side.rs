@@ -883,8 +883,8 @@ impl Hangar {
             };
             let number = div().flex_shrink_0().whitespace_nowrap().text_size(px(30.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).text_color(pct_color)
                 .child(pct.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into()));
-            let bar = div().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.)).bg(theme::border_strong())
-                .child(div().h_full().rounded(px(3.)).bg(theme::accent()).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)));
+            let bar = div().mt(px(14.)).h(px(6.)).w_full().rounded(px(3.)).bg(theme::inset()).border_1().border_color(theme::border())
+                .child(div().h_full().rounded(px(2.)).bg(theme::accent()).w(relative((pct.unwrap_or(0.).clamp(0., 100.) / 100.) as f32)));
             let _ = (cost, width, cx);
             return div().flex().flex_col().child(beta_title(tr("beta_side_context")))
                 .child(div().flex().items_baseline().gap(px(10.)).min_w_0().child(number)

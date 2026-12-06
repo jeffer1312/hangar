@@ -247,34 +247,35 @@ mod tests {
 
     #[test]
     fn without_a_snapshot_only_a_theme_setting_marks_the_theme_as_customized() {
-        let noite = applied(builtin::get("noite").unwrap(), Appearance::default());
-        assert_eq!(active_id(&noite), "noite");
-        assert!(!customized_since(&noite, None));
-        assert!(!customized_since(&Appearance { text_size: 130, ..noite }, None));
-        assert!(customized_since(&Appearance { panels: appearance::Panels::Floating, ..noite }, None));
-        let mut accent = noite;
+        let toki = applied(builtin::get("toki").unwrap(), Appearance::default());
+        assert_eq!(active_id(&toki), "toki");
+        assert!(!customized_since(&toki, None));
+        assert!(!customized_since(&Appearance { text_size: 130, ..toki }, None));
+        assert!(customized_since(&Appearance { panels: appearance::Panels::Floating, ..toki }, None));
+        let mut accent = toki;
         accent.dark.accent = Swatch::Preset(2);
         assert!(customized_since(&accent, None));
     }
 
     #[test]
     fn any_change_after_applying_marks_the_theme_as_customized() {
-        let noite = applied(builtin::get("noite").unwrap(), Appearance::default());
-        assert!(!customized_since(&noite, Some(&noite)));
-        assert!(customized_since(&Appearance { text_size: 130, ..noite }, Some(&noite)), "ajuste fora do tema também conta");
+        let toki = applied(builtin::get("toki").unwrap(), Appearance::default());
+        assert!(!customized_since(&toki, Some(&toki)));
+        assert!(customized_since(&Appearance { text_size: 130, ..toki }, Some(&toki)), "ajuste fora do tema também conta");
         // Retrato de outro tema (troca vinda de fora) não vale: volta a regra dos ajustes do tema.
         let claro = applied(builtin::get("claro").unwrap(), Appearance::default());
-        assert!(!customized_since(&Appearance { text_size: 130, ..noite }, Some(&claro)));
+        assert!(!customized_since(&Appearance { text_size: 130, ..toki }, Some(&claro)));
     }
 
     #[test]
     fn switching_from_fiorde_or_vidro_to_classic_and_neutral_clears_theme_settings() {
-        let base = Appearance { text_size: 86, navigation: appearance::Navigation::BottomTabs, ..Appearance::default() };
+        let base = Appearance { text_size: 86, ui_text_offset: 2, navigation: appearance::Navigation::BottomTabs, ..Appearance::default() };
         let vidro = applied(builtin::get("vidro").unwrap(), base);
         let fiorde = applied(builtin::get("fiorde").unwrap(), vidro);
         assert_eq!(fiorde.background, appearance::Background::Light);
         assert_eq!(fiorde.panels, appearance::Panels::Floating);
-        assert_eq!(fiorde.ui_text_offset, 1);
+        assert_eq!(fiorde.ui_text_offset, 0);
+        assert_eq!(fiorde.ask_highlight, appearance::AskHighlight::Amber);
         assert_eq!(fiorde.wallpaper, appearance::Wallpaper::Window, "Vidro não vaza wallpaper para o Fiorde");
 
         let classic = applied(builtin::get(builtin::CLASSIC).unwrap(), fiorde);
@@ -287,7 +288,8 @@ mod tests {
             assert_eq!(a.solidity, defaults.solidity);
             assert_eq!(a.transparency, defaults.transparency);
             assert_eq!(a.wallpaper, defaults.wallpaper);
-            assert_eq!(a.ui_text_offset, 0, "deslocamento de fonte do Fiorde volta a 0");
+            assert_eq!(a.ui_text_offset, 0, "deslocamento de fonte volta a 0");
+            assert_eq!(a.ask_highlight, defaults.ask_highlight, "ask_highlight do Fiorde não vaza para Clássico/Neutro");
             assert_eq!(a.code_font, CodeFont::JetBrainsMono);
             assert_eq!(a.text_size, 86, "preferência pessoal de leitura continua");
             assert_eq!(a.navigation, appearance::Navigation::BottomTabs, "navegação escolhida continua");

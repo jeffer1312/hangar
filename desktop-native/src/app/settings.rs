@@ -275,23 +275,23 @@ enum Area { Text, Code, Terminal }
 impl Area {
     const ALL: [Area; 3] = [Area::Text, Area::Code, Area::Terminal];
 
-    /// Tamanhos oferecidos, como o arquivo os grava: texto em % de 14 px, código em meio pixel, terminal em px.
+    /// Tamanhos oferecidos, como o arquivo os grava: texto em % de `CONVERSATION_BASE_PX` (13 px), código em meio pixel, terminal em px.
     fn sizes(self) -> Vec<u16> {
         match self {
-            Area::Text => (9..=20).map(|px| (px as f32 * 100. / 14.).round() as u16).collect(),
+            Area::Text => (9..=19).map(|px| (px as f32 * 100. / super::CONVERSATION_BASE_PX).round() as u16).collect(),
             Area::Code => (20..=36).collect(),
             Area::Terminal => (8..=24).collect(),
         }
     }
 
     fn px(self, stored: u16) -> f32 {
-        match self { Area::Text => 14. * stored as f32 / 100., Area::Code => stored as f32 / 2., Area::Terminal => stored as f32 }
+        match self { Area::Text => super::CONVERSATION_BASE_PX * stored as f32 / 100., Area::Code => stored as f32 / 2., Area::Terminal => stored as f32 }
     }
 
     /// O tamanho digitado em "Personalizado", preso na faixa que o arquivo aceita (`Appearance::clamped`).
     fn stored(self, px: f32) -> u16 {
         match self {
-            Area::Text => (px.clamp(7., 21.) * 100. / 14.).round() as u16,
+            Area::Text => (px.clamp(7., 19.5) * 100. / super::CONVERSATION_BASE_PX).round() as u16,
             Area::Code => (px.clamp(8., 24.) * 2.).round() as u16,
             Area::Terminal => px.clamp(8., 24.).round() as u16,
         }
@@ -742,6 +742,7 @@ impl Hangar {
             != (next.theme_id, next.palette, next.theme, next.font,
                 next.ui_text_offset, next.text_size, next.line_height);
         if rows_changed || look_changed {
+            self.rich.clear();
             self.chat.invalidate();
             self.sync_rows(cx);
             self.list_state.remeasure();

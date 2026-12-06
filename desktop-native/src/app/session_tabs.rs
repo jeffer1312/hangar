@@ -124,10 +124,11 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
         .when(compact, |el| el.pl(px(20.)))
         .flex().items_center().gap(px(if compact { 4. } else if roomy { 10. } else { 6. })).rounded(px(theme::tab_radius(if roomy { 10. } else { 6. }, tab_height()))).border_1()
         .map(|el| if beta && on {
-            el.relative().bg(theme::text().alpha(0.08)).border_color(transparent_black()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD)
+            let active_bg = if theme::legacy() { theme::text().alpha(0.08) } else { theme::selected_row() };
+            el.relative().bg(active_bg).border_color(transparent_black()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD)
                 .child(div().absolute().left(px(4.)).right(px(4.)).bottom(px(-1.)).h(px(2.)).rounded_full().bg(theme::accent()))
         } else if beta && waiting { el.bg(theme::waiting().alpha(0.10)).border_color(theme::waiting().alpha(0.55)).text_color(theme::text()) }
-            else if roomy { el.border_color(theme::border()).text_color(theme::tab_text(theme::text())) }
+            else if roomy { el.border_color(if theme::legacy() { theme::border() } else { theme::control_border().opacity(0.62) }).text_color(theme::tab_text(theme::text())) }
             else if on { el.bg(theme::accent_dim()).border_color(theme::accent()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
             else if grouped { el.bg(theme::raised()).border_color(theme::border()).text_color(theme::tab_text(theme::muted())) }
             // Toda aba tem a borda à vista; a solta fica sem fundo, o que a separa da de grupo.
@@ -546,7 +547,7 @@ impl Hangar {
         let (ahead, behind) = (session.git_ahead.filter(|n| *n > 0), session.git_behind.filter(|n| *n > 0));
         // Na aba as peças seguem o tamanho da linha de baixo, não o do nome.
         parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().flex_shrink_0().flex().gap(px(3.)).text_size(px(10.))
-            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
+            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent_text()).child(format!("↑{n}"))))
             .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))));
         let (added, removed) = (session.git_added.filter(|n| *n > 0), session.git_removed.filter(|n| *n > 0));
         parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(4.)).text_size(px(10.))
@@ -634,7 +635,7 @@ impl Hangar {
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
                 .child(mark)
-                .child(div().min_w_0().truncate().text_color(if kid_on { theme::text() } else { theme::muted() }).child(text.clone()))
+                .child(div().min_w_0().truncate().text_color(if kid_on { theme::text() } else { theme::tab_text(theme::muted()) }).child(text.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.tab_group_open = None;
                     this.open_target(&pick, window, cx);
@@ -719,8 +720,11 @@ impl Hangar {
             .flex_shrink_0().w(px(TAB_WIDTH)).h(px(tab_height())).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(theme::tab_radius(6., tab_height()))).border_1().cursor_pointer()
             .map(|el| if on { el.bg(theme::accent_dim()).border_color(theme::accent()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
                 // Fundo e borda sempre à vista: a aba de grupo se distingue das soltas sem precisar do mouse.
-                else { el.bg(theme::text().alpha(0.07)).border_color(if waiting > 0 { theme::warning() } else if was_open { theme::accent() } else { theme::border_strong() })
-                    .text_color(theme::muted()).hover(|el| el.border_color(theme::accent())) })
+                else {
+                    let group_bg = if theme::legacy() { theme::text().alpha(0.07) } else { theme::raised() };
+                    el.bg(group_bg).border_color(if waiting > 0 { theme::warning() } else if was_open { theme::accent() } else { theme::border_strong() })
+                        .text_color(theme::tab_text(theme::muted())).hover(|el| el.border_color(theme::accent()))
+                })
             .when_some(row_pieces::ask_fill(frame.options.row_ask_fill, session, on), |el, fill| el.bg(fill))
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .role(Role::Tab).aria_selected(on).aria_label(aria)

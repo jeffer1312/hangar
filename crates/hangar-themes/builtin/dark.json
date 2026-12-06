@@ -1,0 +1,70 @@
+{
+  "format": 1,
+  "id": "dark",
+  "name": "Dark",
+  "description": "Preto puro com texto suave para leitura prolongada, destaque azul-celeste, Inter e JetBrains Mono.",
+  "author": "Hangar",
+  "dark": {
+    "background": "#000000",
+    "sidebar": "#09090b",
+    "surface": "#101116",
+    "inset": "#050507",
+    "hover": "#1c1f29",
+    "user_bubble": "#141821",
+    "selected": "#151a24",
+    "popover": "#191b24",
+    "raised": "#161820",
+    "text": "#d6dce6",
+    "text_muted": "#9ea6b3",
+    "text_faint": "#7d8594",
+    "accent": "#5ea1ff",
+    "on_accent": "#060b14",
+    "line": "#98a0b2",
+    "border": "#292d38",
+    "border_strong": "#424857",
+    "accent_soft": "#5ea1ff24",
+    "accent_text": "#85b8ff",
+    "tab_text": "#9ea6b3",
+    "link": "#85b8ff",
+    "code_background": "#181b24",
+    "code_text": "#cbd7ea",
+    "success": {
+      "color": "#4cd68f",
+      "background": "#4cd68f1f"
+    },
+    "warning": {
+      "color": "#f0b85b",
+      "background": "#f0b85b1f"
+    },
+    "danger": {
+      "color": "#f27482",
+      "background": "#f274821f"
+    },
+    "info": {
+      "color": "#78b4ff",
+      "background": "#78b4ff1f"
+    },
+    "syntax": {
+      "keyword": "#c5a3ff",
+      "function": "#85b8ff",
+      "type": "#f0c47a",
+      "string": "#88dfa6",
+      "comment": "#7d8594"
+    }
+  },
+  "fonts": {
+    "ui": "Inter",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "panel": 12,
+    "control": 8
+  },
+  "settings": {
+    "panels": "attached",
+    "navigation": "bottom_tabs",
+    "background": "plain",
+    "tool_look": "terminal",
+    "column": 100
+  }
+}

@@ -205,7 +205,7 @@ mod tests {
     fn body(value: Value) -> Install { serde_json::from_value(value).unwrap() }
 
     fn sample(id: &str) -> Value {
-        let mut theme = serde_json::to_value(builtin::get("noite").unwrap()).unwrap();
+        let mut theme = serde_json::to_value(builtin::get("toki").unwrap()).unwrap();
         theme["id"] = json!(id);
         theme["name"] = json!("Tema do agente");
         theme

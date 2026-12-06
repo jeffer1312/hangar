@@ -72,7 +72,7 @@
     "background": "light",
     "solidity": 55,
     "tool_look": "terminal",
-    "column": 100,
-    "ui_text_offset": 1
+    "ask_highlight": "amber",
+    "column": 100
   }
 }
