@@ -1,6 +1,6 @@
 //! Agregação pura do uso; tokens e custos reais não se confundem com as estimativas de contexto.
 
-use crate::costs::{pricing::Pricing, py::LocalTs, report_costs::{self, Applied}, rows::{UsageRow, UsoLinha}};
+use crate::{pricing::Pricing, py::LocalTs, report_costs::{self, Applied}, rows::{UsageRow, UsoLinha}};
 use indexmap::{IndexMap, IndexSet};
 use serde::Serialize;
 use std::cmp::Ordering;

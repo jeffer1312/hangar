@@ -1,9 +1,9 @@
 //! Leitores retomáveis de custo do Pi, omp, Kimi e Antigravity.
 
-use crate::costs::index::Fold;
-use crate::costs::pricing::canonizar_provedor;
-use crate::costs::py::{LocalTs, parse_obj, py_int};
-use crate::costs::rows::{FoldOutput, UsageRow};
+use crate::index::Fold;
+use crate::pricing::canonizar_provedor;
+use crate::py::{LocalTs, parse_obj, py_int};
+use crate::rows::{FoldOutput, UsageRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -206,7 +206,7 @@ pub fn new_agy_fold(path: &Path) -> AgyFold {
 
 /// `gemini-4-neon-high` → `gemini-4-neon`: o esforço não muda o preço por token, e o models.dev só lista o base.
 pub fn agy_base_model(model: &str) -> String {
-    let model = crate::transcript::py::strip(model);
+    let model = hangar_transcript::py::strip(model);
     AGY_EFFORTS.iter().find_map(|suffix| model.strip_suffix(*suffix)).filter(|base| !base.is_empty()).unwrap_or(model).to_owned()
 }
 

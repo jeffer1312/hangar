@@ -529,16 +529,7 @@ fn antigravity_conversations(home: &Path, known: KnownCwd, unread: &mut Vec<Unre
 /// Conversa → pasta pelo `history.jsonl` do `agy` (`{"conversationId", "workspace", …}` por pedido digitado); a última
 /// linha de cada conversa vale. Arquivo ausente é conta sem conversa digitada, não erro.
 pub(crate) fn antigravity_workspaces(history: &Path) -> std::io::Result<HashMap<String, String>> {
-    let raw = match std::fs::read(history) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
-        Err(e) => return Err(e),
-    };
-    Ok(raw.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice::<Value>(line).ok()).filter_map(|v| {
-        let id = v["conversationId"].as_str().filter(|id| !id.is_empty())?.to_owned();
-        let workspace = v["workspace"].as_str().filter(|w| !w.is_empty())?.to_owned();
-        Some((id, workspace))
-    }).collect())
+    hangar_costs::antigravity_workspaces(history)
 }
 
 fn worktree_cwd(path: &Path) -> Option<String> {

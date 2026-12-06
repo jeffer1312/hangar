@@ -27,6 +27,7 @@ bench = false
 
 [dependencies]
 hangar-connect-client.workspace = true
+hangar-costs.workspace = true
 hangar-peer-store.workspace = true
 hangar-account-catalog.workspace = true
 hangar-search-hits.workspace = true

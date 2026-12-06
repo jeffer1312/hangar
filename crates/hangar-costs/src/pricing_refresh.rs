@@ -298,7 +298,7 @@ pub fn versioned_text(value: &Value) -> String {
     hangar_core::pycompat::pyjson::dumps_indent(&sorted(value), 1, false) + "\n"
 }
 
-/// Baixa o catálogo e regrava o snapshot (`crates/hangar-server/data/pricing_data.json`) e o recorte
+/// Baixa o catálogo e regrava o snapshot (`crates/hangar-costs/data/pricing_data.json`) e o recorte
 /// dos testes a partir da raiz do repositório, que tem de ter as duas pastas (nada é criado). Catálogo
 /// sem modelo conhecido é recusado (D13). Os dois arquivos só trocam depois de os dois estarem prontos.
 pub async fn write_snapshot(root: &Path, url: &str) -> Result<Vec<String>, String> {

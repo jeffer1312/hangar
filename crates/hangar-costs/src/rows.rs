@@ -3,7 +3,7 @@
 use super::py::LocalTs;
 use serde::{Deserialize, Serialize};
 
-pub use crate::costs::areas::AreaEntries;
+pub use crate::areas::AreaEntries;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UsageRow {

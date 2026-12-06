@@ -35,7 +35,7 @@ impl LocalTs {
 
     pub fn from_iso(s: &str) -> Option<Self> {
         let text = s.replace('Z', "+00:00");
-        let (micros, offset) = crate::transcript::py::fromisoformat(&text)
+        let (micros, offset) = hangar_transcript::py::fromisoformat(&text)
             .or_else(|| week_timestamp(&text))?;
         // A tupla conserva microssegundos e distingue hora local sem inspecionar a string.
         Some(Self(micros - offset.unwrap_or(i64::from(LOCAL_OFFSET_S) * 1_000_000)))
@@ -108,7 +108,7 @@ fn week_timestamp(text: &str) -> Option<(i64, Option<i64>)> {
     // Só a data muda: o parser compartilhado mantém separador, hora, fração e fuso.
     let mut calendar = date.format("%Y-%m-%d").to_string();
     calendar.extend(chars.get(date_end..)?.iter());
-    crate::transcript::py::fromisoformat(&calendar)
+    hangar_transcript::py::fromisoformat(&calendar)
 }
 
 pub fn py_int(v: Option<&Value>) -> i64 {
@@ -140,7 +140,7 @@ fn parse_integer(text: &str) -> i64 {
     })
 }
 
-pub(crate) fn normalized_number(text: &str) -> Option<String> {
+pub fn normalized_number(text: &str) -> Option<String> {
     // int()/float() rejeitam \x1c..\x1f, embora str.strip() os remova.
     let chars: Vec<char> = text.trim_matches(char::is_whitespace).chars().collect();
     let mut result = String::with_capacity(text.len());
@@ -193,7 +193,7 @@ pub fn parse_obj(raw: &[u8]) -> Option<Map<String, Value>> {
     let text = String::from_utf8_lossy(raw);
     let value = serde_json::from_str::<Value>(&text).ok().or_else(|| {
         // O fallback de transcript tira espaços Unicode; bytes.strip() não os aceita aqui.
-        (crate::transcript::py::strip(&text) == text).then(|| crate::transcript::decode_line(raw)).flatten()
+        (hangar_transcript::py::strip(&text) == text).then(|| hangar_transcript::decode_line(raw)).flatten()
     })?;
     match value {
         Value::Object(obj) => Some(obj),

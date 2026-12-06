@@ -1994,6 +1994,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-costs"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "hangar-antigravity",
+ "hangar-core",
+ "hangar-quota-history",
+ "hangar-transcript",
+ "indexmap",
+ "md-5",
+ "rayon",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-delegation"
 version = "0.1.0"
 dependencies = [
@@ -2781,6 +2804,7 @@ dependencies = [
  "hangar-connectors",
  "hangar-conversation-transfer",
  "hangar-core",
+ "hangar-costs",
  "hangar-delegation",
  "hangar-deploy",
  "hangar-desktop-theme",

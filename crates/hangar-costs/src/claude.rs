@@ -166,8 +166,8 @@ pub fn try_session_rows(ix: &Index, transcript: &Path, areas: &AreaMap, roots: &
         rows.extend(ix.read_costs(None, None, Some(id))?);
     }
     // Mesmo tratamento das linhas Claude do relatório (`claude_rows`).
-    rows.retain(|row| !IGNORADOS.contains(&crate::transcript::py::strip(&row.model)));
-    for row in &mut rows { row.model = crate::transcript::py::strip(&row.model).to_owned(); }
+    rows.retain(|row| !IGNORADOS.contains(&hangar_transcript::py::strip(&row.model)));
+    for row in &mut rows { row.model = hangar_transcript::py::strip(&row.model).to_owned(); }
     Ok(rows)
 }
 

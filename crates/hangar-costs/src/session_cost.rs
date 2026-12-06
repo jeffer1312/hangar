@@ -1,7 +1,7 @@
 //! Custo de uma sessão, com agrupamento independente dos dias do índice.
 
-use crate::costs::{claude, collect::{CollectError, Collector}, pricing::Pricing, rows::UsageRow};
-use crate::costs::report_costs::{cost_sum, row_cost};
+use crate::{claude, collect::{CollectError, Collector}, pricing::Pricing, rows::UsageRow};
+use crate::report_costs::{cost_sum, row_cost};
 use indexmap::IndexMap;
 use serde::Serialize;
 use std::collections::BTreeSet;

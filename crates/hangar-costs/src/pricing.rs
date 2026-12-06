@@ -8,9 +8,9 @@ use std::time::SystemTime;
 use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-const SNAPSHOT: &str = include_str!("../../data/pricing_data.json");
+const SNAPSHOT: &str = include_str!("../data/pricing_data.json");
 /// Onde o snapshot embutido mora, relativo à raiz do repositório (`pricing-snapshot` o regrava).
-pub const SNAPSHOT_PATH: &str = "crates/hangar-server/data/pricing_data.json";
+pub const SNAPSHOT_PATH: &str = "crates/hangar-costs/data/pricing_data.json";
 const PREFIXES: [&str; 13] = [
     "anthropic/", "openai/", "moonshot/", "moonshotai/", "deepseek/", "cline-pass/",
     "clinepass/", "openrouter/", "zhipuai/", "google/", "cx/", "apikey/", "kimi-code/",
@@ -98,7 +98,7 @@ impl Pricing {
         if let Some(canonical) = self.memos.lock().unwrap().canonical.get(model).cloned() {
             return canonical;
         }
-        let raw = crate::transcript::py::strip(model);
+        let raw = hangar_transcript::py::strip(model);
         let mut base = raw;
         while let Some(prefix) = PREFIXES.iter().find(|p| base.starts_with(**p)) {
             base = &base[prefix.len()..];
@@ -122,7 +122,7 @@ impl Pricing {
         if let Some(rate) = self.memos.lock().unwrap().rates.get(model).cloned() {
             return rate;
         }
-        let rate = if IGNORADOS.contains(&crate::transcript::py::strip(model)) {
+        let rate = if IGNORADOS.contains(&hangar_transcript::py::strip(model)) {
             None
         } else {
             let canonical = self.canonizar(model);
@@ -214,7 +214,7 @@ pub fn custo(rate: &Rate, input: i64, output: i64, cache_write: i64, cache_read:
 }
 
 pub fn canonizar_provedor(provider: &str) -> String {
-    let provider = crate::transcript::py::strip(provider);
+    let provider = hangar_transcript::py::strip(provider);
     match provider {
         "openai-codex" => "openai",
         "kimi-coding" | "moonshot" => "moonshotai",

@@ -61,7 +61,7 @@ impl Window {
 }
 
 pub fn claude_identity(config: &Path, home: &Path) -> Option<String> {
-    let (uuid, _) = super::scopes::account_info(config, home, "").ok()?;
+    let (uuid, _) = crate::account_info(config, home, "").ok()?;
     (!uuid.is_empty()).then(|| format!("anthropic:{uuid}"))
 }
 
@@ -132,7 +132,7 @@ pub fn spent(rows: &[UsageRow], keys: &[String], start: f64, pricing: &Pricing) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::costs::py::LocalTs;
+    use crate::py::LocalTs;
     use serde_json::json;
 
     fn row(provider: &str, secs: i64, input: i64) -> UsageRow {

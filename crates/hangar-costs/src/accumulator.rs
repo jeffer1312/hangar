@@ -31,7 +31,7 @@ pub(crate) enum ResponseKey {
     Line(usize),
 }
 
-pub(crate) fn truthy(value: Option<&Value>) -> bool {
+pub fn truthy(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
@@ -351,7 +351,7 @@ fn agent_type(input: &Map<String, Value>) -> String {
 }
 
 pub(crate) fn python_string(value: &Value) -> String {
-    crate::transcript::py::py_str(value)
+    hangar_transcript::py::py_str(value)
 }
 
 pub(crate) fn skill_path(command: &str) -> Option<String> {

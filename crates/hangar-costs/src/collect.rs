@@ -51,6 +51,12 @@ impl From<IndexError> for CollectError { fn from(error: IndexError) -> Self { Se
 
 pub trait ScopeSource: Send + Sync { fn fetch(&self) -> Result<Scopes, CollectError>; }
 
+impl<T: ScopeSource> ScopeSource for Option<T> {
+    fn fetch(&self) -> Result<Scopes, CollectError> {
+        self.as_ref().ok_or(CollectError::NoScopes)?.fetch()
+    }
+}
+
 #[derive(Debug)]
 pub enum Ready { Go, Warming { read: usize, total: usize } }
 
@@ -318,9 +324,9 @@ impl Collector {
 
     fn claude_rows(&self, scope: &ClaudeScope, since: Option<&str>, stamp: bool, pricing: &Pricing) -> Result<Vec<UsageRow>, CollectError> {
         let mut rows = self.index()?.read_costs(Some(&claude_key(scope)), since, None)?;
-        rows.retain(|row| !IGNORADOS.contains(&crate::transcript::py::strip(&row.model)));
+        rows.retain(|row| !IGNORADOS.contains(&hangar_transcript::py::strip(&row.model)));
         for row in &mut rows {
-            row.model = crate::transcript::py::strip(&row.model).to_owned();
+            row.model = hangar_transcript::py::strip(&row.model).to_owned();
             if row.project.is_empty() { row.project = "desconhecido".into(); }
             let provider = canonizar_provedor(&pricing.provider_for(&row.model).unwrap_or_default());
             row.provider = if provider.is_empty() || provider == "anthropic" { scope.account.clone() } else { provider };
@@ -441,8 +447,8 @@ fn kimi_key(scope: &KimiScope) -> String { format!("kimi:{}", scope.root.display
 
 /// A pasta de cada conversa da conta; `history.jsonl` ilegível deixa o projeto desconhecido, sem esconder o custo.
 fn antigravity_projects(scope: &AntigravityScope) -> std::collections::HashMap<String, String> {
-    crate::archive_list::antigravity_workspaces(&scope.history).unwrap_or_else(|error| {
-        if crate::warn_limit::allow(None, "costs_antigravity_history_unreadable") {
+    crate::antigravity_workspaces(&scope.history).unwrap_or_else(|error| {
+        if hangar_core::warn_limit::allow(None, "costs_antigravity_history_unreadable") {
             tracing::warn!(code = "costs_antigravity_history_unreadable", kind = ?error.kind());
         }
         Default::default()
@@ -457,7 +463,7 @@ pub fn rollout_owners(codex: &[CodexScope]) -> IndexMap<String, (CodexScope, Vec
 /// Donos dos rollouts e as pastas que não deu para ler, que nenhum dono pode apagar.
 /// Pasta ou arquivo que não deu para ler: causa no log (uma linha por tipo e minuto) e na lista.
 fn unreadable(error: &std::io::Error, kinds: &mut Vec<std::io::ErrorKind>) {
-    if crate::warn_limit::allow(None, &format!("custos_pasta_ilegivel:{:?}", error.kind())) {
+    if hangar_core::warn_limit::allow(None, &format!("custos_pasta_ilegivel:{:?}", error.kind())) {
         tracing::warn!(code = "custos_pasta_ilegivel", kind = ?error.kind(), os = ?error.raw_os_error());
     }
     kinds.push(error.kind());
