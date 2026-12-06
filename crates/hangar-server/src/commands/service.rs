@@ -191,7 +191,7 @@ pub async fn route(
             crate::list::discover_other::sanitize_session_name(&name)
         ));
     let runtime_codex = match st.state.runtime.get() {
-        Some(runtime) => runtime.catalog_provider(&name).await.as_deref() == Some("codex"),
+        Some(runtime) => runtime.entry_provider(&name).await.as_deref() == Some("codex"),
         None => false,
     };
     if runtime_codex || codex.is_file() {

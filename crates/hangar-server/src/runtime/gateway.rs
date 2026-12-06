@@ -1831,7 +1831,7 @@ impl RuntimeRegistry {
     /// O plugin do Claude com terminal sem ator pede (`/pull`) com a conversa dele: sem o registro nativo, é
     /// ela que prova a vida na adoção. Pela porta, como as escritas. `Ok(false)`: não há Claude no pane.
     pub async fn adopt_claude_by_plugin(&self,name:&str,claim:super::claude_terminal::PluginClaim)->Result<bool,RuntimeError> {
-        if self.has_entry(None,name).await {return Ok(true);}
+        if let Some(provider)=self.entry_provider(name).await {return Ok(provider=="claude");}
         let watcher=self.watcher.get().cloned().ok_or_else(||failure("runtime_binding"))?;
         let _pass=self.ingress.enter(name,Duration::ZERO).await
             .map_err(|_|RuntimeError::new("session_transfer_busy","a sessão está trocando de agente"))?;
@@ -2560,9 +2560,6 @@ impl RuntimeRegistry {
         Some(handle.view().await.map(|view| (metadata,view)))
     }
 
-    pub(crate) async fn catalog_provider(&self,name:&str) -> Option<String> {
-        self.entries.lock().await.values().filter(|entry| entry.name == name).max_by_key(|entry| entry.generation).map(|entry| entry.provider.clone())
-    }
     /// `session_key` é a conversa, como na descoberta: o hub a compara com o `conversation` do vínculo.
     pub async fn claude_info(&self,name:&str)->Option<crate::transcript::InternalInfo> {
         let entries=self.entries.lock().await;
@@ -5454,13 +5451,24 @@ pub(crate) mod tests {
             live: registry.live_sender("claude-session"), runtime_target: None, cano_birth: None, auto_respawn: None, respawn_inflight: false,
         });
 
+        // Sidecar Claude residual (ex.: transferência cujo cleanup falhou) não pode sobrepor entrada viva não-Claude.
+        let residual_dir = home.join(".hangar/claude-headless");
+        std::fs::create_dir_all(&residual_dir).unwrap();
+        std::fs::write(
+            residual_dir.join("agy-session.json"),
+            json!({"name": "agy-session", "key": "old-key", "cwd": home, "session_id": "old-sid", "headless": true}).to_string(),
+        ).unwrap();
+
+        let make_claim = || crate::runtime::claude_terminal::PluginClaim { key: "old-key".into(), conversation: "old-sid".into() };
         assert!(watcher.adopt_claude(&registry, "agy-session").await.is_none(), "entrada Antigravity não deve ser tratada como Claude");
-        assert!(registry.claude_spec("agy-session").await.is_none(), "claude_spec deve devolver None para entrada não-Claude");
+        assert_eq!(registry.adopt_claude_by_plugin("agy-session", make_claim()).await.unwrap(), false, "plugin /pull atrasado não adota entrada não-Claude");
+        assert!(registry.claude_spec("agy-session").await.is_none(), "claude_spec deve devolver None para entrada não-Claude mesmo com sidecar residual");
         let resolved = registry.session_spec_for_transfer("agy-session").await
             .expect("session_spec_for_transfer deve encontrar o spec Antigravity")
             .expect("leitura do spec Antigravity deve ter sucesso");
         assert_eq!(resolved.provider, crate::session_open::AgentProvider::Antigravity);
         assert_eq!(resolved.key, agy_key);
         assert!(matches!(watcher.adopt_claude(&registry, "claude-session").await, Some(Ok(()))), "entrada Claude continua sendo reconhecida");
+        assert_eq!(registry.adopt_claude_by_plugin("claude-session", make_claim()).await.unwrap(), true, "entrada Claude continua reconhecida em adopt_claude_by_plugin");
     }
 }
