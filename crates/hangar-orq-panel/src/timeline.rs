@@ -68,7 +68,7 @@ fn shadow(dir: &Path) -> Vec<Value> {
             Some((_,size)) => match fs::read(&path) {
                 Ok(bytes) => {
                     let raw = String::from_utf8_lossy(&bytes);
-                    let lines = crate::transcript::py::splitlines(&raw);
+                    let lines = hangar_transcript::py::splitlines(&raw);
                     if size > 0 && lines.is_empty() { shadow_warning(snapshot,&path,"arquivo existe e não foi lido"); }
                     lines.into_iter().filter_map(super::codec::loads).filter(Value::is_object).collect()
                 }
@@ -385,7 +385,7 @@ pub fn entry(obj: &Value, dir: Option<&Path>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestration::array;
+    use crate::array;
     #[test]
     fn python_timeline_contract() {
         let fixture: Value = serde_json::from_str(include_str!("fixtures/timeline.json")).unwrap();

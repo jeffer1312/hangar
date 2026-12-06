@@ -36,7 +36,7 @@ pub fn mark(content: &str, tag: &str) -> Option<String> {
 }
 pub fn link(pair_dir: &Path, name: &str) -> Option<Value> {
     let value = runs::json(&pair_dir.join(format!("{name}.json"))).ok()?;
-    crate::groups::model::Sidecar::parse(name, value.as_object()?)
+    hangar_group_store::Sidecar::parse(name, value.as_object()?)
         .map(|sidecar| sidecar.to_json(name))
 }
 
@@ -130,7 +130,7 @@ pub fn active_gid(home: &Path, name: &str, mux: &str) -> Result<Option<String>, 
     }
 }
 pub fn resolve(home: &Path, pair_dir: &Path, name: &str, mux: &str) -> Result<Context, String> {
-    let prefix = crate::list::discover_other::sanitize_session_name(name);
+    let prefix = hangar_session_open_policy::sanitize_session_name(name);
     let prefix = if prefix.is_empty() {
         "hangar".into()
     } else {

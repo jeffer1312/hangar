@@ -1,6 +1,6 @@
 //! Soma fora da resposta HTTP, com uma tarefa por execução e repetição curta para fonte indisponível.
 use super::{array, runs, text, truthy};
-use crate::costs::{self, index::Fold, rows::UsageRow};
+use hangar_costs::{self as costs, index::Fold, rows::UsageRow};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{

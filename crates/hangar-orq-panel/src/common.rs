@@ -16,7 +16,7 @@ pub fn write(path: &Path, text: &str, expected: Option<f64>) -> Result<f64, Stri
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    crate::groups::store::replace_atomic(path, text.as_bytes()).map_err(|e| e.to_string())?;
+    hangar_group_store::replace_atomic(path, text.as_bytes()).map_err(|e| e.to_string())?;
     fs::metadata(path)
         .map(|m| mtime_meta(&m))
         .map_err(|e| e.to_string())

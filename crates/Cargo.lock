@@ -2444,6 +2444,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-orq-panel"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-api",
+ "hangar-core",
+ "hangar-costs",
+ "hangar-group-store",
+ "hangar-orq",
+ "hangar-session-open-policy",
+ "hangar-transcript",
+ "indexmap",
+ "regex",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-other-terminal-policy"
 version = "0.1.0"
 dependencies = [
@@ -2842,6 +2862,7 @@ dependencies = [
  "hangar-optional-skills",
  "hangar-org",
  "hangar-orq",
+ "hangar-orq-panel",
  "hangar-other-terminal-policy",
  "hangar-package",
  "hangar-pages",

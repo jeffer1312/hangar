@@ -35,7 +35,7 @@ pub fn panel(
     dir: &Path,
     home: &Path,
     live: Vec<Value>,
-    costs: Arc<crate::costs::collect::Collector>,
+    costs: Arc<hangar_costs::collect::Collector>,
 ) -> Value {
     let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
     let cfg = runs::json(&dir.join("orq.json")).unwrap_or_default();
@@ -64,7 +64,7 @@ pub fn attach_consumption(
     dir: &Path,
     home: &Path,
     live: Vec<Value>,
-    costs: Arc<crate::costs::collect::Collector>,
+    costs: Arc<hangar_costs::collect::Collector>,
 ) -> Value {
     let names: Vec<_> = array(&out["team"])
         .iter()
