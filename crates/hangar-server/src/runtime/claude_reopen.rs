@@ -657,7 +657,10 @@ impl RuntimeRegistry {
         match self.claude_sidecar(name).await {
             Err(error)=>return Some(Err(error)),
             Ok(Some(_))=>{},
-            Ok(None)=>if let Err(error)=self.watcher_ref()?.adopt_claude(self,name).await? {return Some(Err(error));},
+            Ok(None)=>{
+                if self.entry_provider(name).await.is_some_and(|provider| provider != "claude") { return None; }
+                if let Err(error)=self.watcher_ref()?.adopt_claude(self,name).await? {return Some(Err(error));}
+            },
         }
         Some(self.claude_current(name,BusyCheck::Skip,false).await.map(|current|current.spec))
     }

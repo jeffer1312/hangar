@@ -1379,6 +1379,10 @@ impl RuntimeRegistry {
     pub async fn has_entry(&self,key:Option<&str>,name:&str) -> bool {
         self.entries.lock().await.iter().any(|(k,entry)|Some(k.as_str()) == key || entry.name == name)
     }
+    /// Provedor da entrada mais nova aberta para `name`; `None` quando não há entrada.
+    pub async fn entry_provider(&self,name:&str) -> Option<String> {
+        self.entries.lock().await.values().filter(|entry|entry.name == name).max_by_key(|entry|entry.generation).map(|entry|entry.provider.clone())
+    }
     /// Sessão sem entrada aqui que nunca foi do Rust (o `claude` aberto à mão, que só entra no primeiro envio
     /// pelo app). A que o Rust não abriu (erro no canal da sessão) ou fechou com o processo ainda vivo não é:
     /// essa segue com o código (`runtime_lost`).
@@ -5390,5 +5394,73 @@ pub(crate) mod tests {
         assert_eq!(error.code, "transfer_record_unreadable");
         // Registro ausente continua sendo "sem dossiê".
         assert!(!inject_inline_into_queue_file(&queue_dir, home, "k", "66666666-6666-4666-8666-666666666666", 0.0).unwrap());
+    }
+
+    /// Sessão Antigravity/Codex/Kimi já registrada no `RuntimeRegistry` não é Claude: `adopt_claude` e
+    /// `claude_spec` devolvem `None`, deixando `session_spec_for_transfer` ler o spec do provedor real
+    /// (necessário para a troca pelo seletor de modelos com `when_idle: true`).
+    #[tokio::test]
+    async fn session_spec_for_transfer_skips_claude_adoption_for_antigravity_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(), home.to_string_lossy().into_owned())].into());
+        let registry = Arc::new(RuntimeRegistry::new("instance".into()).with_codex_environment(env));
+        let watcher = Arc::new(crate::runtime::codex_terminal::Watcher::new(crate::runtime::codex_terminal::WatchConfig {
+            home: home.to_path_buf(),
+            queue_dir: home.join(".claude/.hangar-queue"),
+            mux: crate::list::mux::Mux::with_program("false", Duration::from_secs(1)),
+            mux_program: "false".into(),
+        }).with_scope_probe(Vec::new));
+        registry.bind_watcher(watcher.clone());
+
+        let agy_key = "691586c0a84e5556ef9791b00847adf5";
+        let agy_spec = crate::session_open::SessionSpec {
+            version: crate::session_open::SPEC_VERSION,
+            key: agy_key.into(),
+            name: "agy-session".into(),
+            cwd: home.to_string_lossy().into_owned(),
+            provider: crate::session_open::AgentProvider::Antigravity,
+            surface: crate::session_open::Surface::Terminal,
+            account: crate::session_open::Account::Antigravity { gemini_home: None },
+            account_source: crate::session_open::AccountSource::Default,
+            model: None, effort: None, service_tier: None,
+            permission_mode: Some(crate::session_open::PermissionMode::BypassPermissions),
+            subagent_model: None, customizations: None, jev: true, code_mode: false, read_only: false,
+            worktree: None, creator: None, created_at: 1.0, conversation: None, name_auto: None,
+            rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+            description: None, description_suggestion: None, description_auto_done: false,
+            hooks_off: false, auto_continue_off: false,
+        };
+        crate::session_open::record::write(home, &agy_spec).unwrap();
+
+        let (agy_handle, _) = super::super::actor::RuntimeHandle::counting_wakes(agy_key, 1);
+        let agy_binding = crate::interactions::InteractionBinding { key: agy_key.into(), conversation: "conv-1".into(), generation: 1 };
+        registry.entries.lock().await.insert(agy_key.into(), Entry {
+            generation: 1, handle: EntryHandle::Headless(agy_handle), lease_path: home.join("agy.lock"),
+            name: "agy-session".into(), mods_life: 0, provider: "antigravity".into(),
+            account_key: None, relaunch: None, settings_owner: None,
+            mode_source: crate::terminal_facts::ModeSource { binding: agy_binding, transcript: home.join("t.jsonl"), confirmed: None },
+            live: registry.live_sender("agy-session"), runtime_target: None, cano_birth: None, auto_respawn: None, respawn_inflight: false,
+        });
+
+        let claude_key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (claude_handle, _) = super::super::actor::RuntimeHandle::counting_wakes(claude_key, 1);
+        let claude_binding = crate::interactions::InteractionBinding { key: claude_key.into(), conversation: "conv-2".into(), generation: 1 };
+        registry.entries.lock().await.insert(claude_key.into(), Entry {
+            generation: 1, handle: EntryHandle::Headless(claude_handle), lease_path: home.join("cl.lock"),
+            name: "claude-session".into(), mods_life: 0, provider: "claude".into(),
+            account_key: None, relaunch: None, settings_owner: None,
+            mode_source: crate::terminal_facts::ModeSource { binding: claude_binding, transcript: home.join("c.jsonl"), confirmed: None },
+            live: registry.live_sender("claude-session"), runtime_target: None, cano_birth: None, auto_respawn: None, respawn_inflight: false,
+        });
+
+        assert!(watcher.adopt_claude(&registry, "agy-session").await.is_none(), "entrada Antigravity não deve ser tratada como Claude");
+        assert!(registry.claude_spec("agy-session").await.is_none(), "claude_spec deve devolver None para entrada não-Claude");
+        let resolved = registry.session_spec_for_transfer("agy-session").await
+            .expect("session_spec_for_transfer deve encontrar o spec Antigravity")
+            .expect("leitura do spec Antigravity deve ter sucesso");
+        assert_eq!(resolved.provider, crate::session_open::AgentProvider::Antigravity);
+        assert_eq!(resolved.key, agy_key);
+        assert!(matches!(watcher.adopt_claude(&registry, "claude-session").await, Some(Ok(()))), "entrada Claude continua sendo reconhecida");
     }
 }
