@@ -2130,6 +2130,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-history-cli"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "tokio",
+]
+
+[[package]]
 name = "hangar-http-file"
 version = "0.1.0"
 dependencies = [
@@ -2731,6 +2739,7 @@ dependencies = [
  "hangar-guest-accounts",
  "hangar-guest-schema",
  "hangar-harness-hooks",
+ "hangar-history-cli",
  "hangar-http-file",
  "hangar-install-setup",
  "hangar-integrations",
