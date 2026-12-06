@@ -28,8 +28,11 @@ CRATES = ROOT / "crates"
 # mudança aqui vale para os crates cujo código cita o caminho, e para todos quando nenhum o cita.
 RUST_READS = ("backend/tests/fixtures/", "resources/", "messages/", "packages/core/src/installCode.fixtures.json",
               "docs/atualizacoes/", "scripts/shell/", "scripts/omp/", "scripts/hangar-codex", "scripts/tests/",
-              "examples/connectors/", "scripts/install-hangar-send.sh", "mobile/src/", "mobile/app/", "packages/core/src/",
-              "desktop-native/src/")
+              "scripts/test-wrappers.sh", "scripts/hangar-send", "scripts/hangar-preview",
+              "scripts/install-skills-bridge.sh", "scripts/install-claude-wrapper.sh", "scripts/test-statusline.sh",
+              "scripts/statusline.js", "scripts/test-install-hangar-send.sh", "scripts/hangar-engine",
+              "skills/orquestrar/", "examples/connectors/", "scripts/install-hangar-send.sh", "mobile/src/",
+              "mobile/app/", "packages/core/src/", "desktop-native/src/")
 SERVER = ("crates/",) + RUST_READS
 NATIVE = ("desktop-native/", "crates/Cargo.toml", "packages/core/src/contextRefs.fixtures.json",
           "packages/core/src/whatsappInvisible.fixtures.json")
@@ -39,9 +42,7 @@ MOBILE_SHARED = ("packages/core/", "scripts/verificar-app.mjs") + NODE + INLANG
 MOBILE_CONFIG = ("mobile/package.json", "mobile/package-lock.json", "mobile/babel.config.js", "mobile/metro.config.js",
                  "mobile/app.json", "mobile/eas.json", "mobile/plugins/")
 CI_ALL = (".github/workflows/ci.yml", "scripts/gate-areas.py", "scripts/test_ci_areas.py")
-CI_BACKEND = ("backend/", "crates/", "plugins/", "skills/", "scripts/", "shell/", "resources/", "examples/",
-              "docs/atualizacoes/", "VERSION", "install.sh", "install.ps1", "bootstrap.sh", "bootstrap.ps1",
-              ".github/workflows/server-jobs.yml") + NODE + INLANG
+CI_OMP = ("plugins/hangar/", "scripts/omp/", "scripts/pi/", "scripts/tests/", "scripts/test-omp-extensions.mjs") + NODE
 CI_FRONTEND = ("frontend/", "packages/", "assets/", "VERSION", "tsconfig.json",
                "crates/hangar-api/tests/fixtures/status.json",
                "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts") + NODE + INLANG
@@ -113,9 +114,14 @@ def rust_members() -> dict[Path, str]:
 
 
 def readers(members: dict[Path, str], prefix: str) -> set[Path]:
-    """Os crates cujo código Rust cita o caminho subindo da pasta do crate (`../../messages`)."""
-    needle = "../" + prefix.rstrip("/")
-    return {m for m in members if any(needle in f.read_text(errors="replace") for f in m.rglob("*.rs"))}
+    """Os crates cujo código Rust cita o caminho (`../../<prefix>` ou `\"<prefix>`)."""
+    bare = prefix.rstrip("/")
+    needle = "../" + bare
+    quoted = '"' + bare
+    found = {m for m in members if any(needle in f.read_text(errors="replace") for f in m.rglob("*.rs"))}
+    if found:
+        return found
+    return {m for m in members if any(quoted in f.read_text(errors="replace") for f in m.rglob("*.rs"))}
 
 
 def rust_packages(files: list[str] | None) -> list[str]:
@@ -161,7 +167,7 @@ def main() -> None:
     if "--ci" in sys.argv[1:]:
         files = [] if "--all" in sys.argv[1:] else sys.stdin.read().split("\0")
         every = "--all" in sys.argv[1:] or touches(files, CI_ALL)
-        for name, paths in zip(("backend", "frontend", "statusline"), (CI_BACKEND, CI_FRONTEND, CI_STATUSLINE)):
+        for name, paths in zip(("omp", "frontend", "statusline"), (CI_OMP, CI_FRONTEND, CI_STATUSLINE)):
             print(f"{name}={'true' if every or touches(files, paths) else 'false'}")
         return
     if "--rust-packages" in sys.argv[1:]:

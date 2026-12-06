@@ -47,8 +47,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   mais recente com `-t`; no tmux, `-t` é recusado e o código de retorno decide.
 - **O ambiente do pane vem do SERVIDOR no tmux e de QUEM CHAMA no psmux** — por isso
   `CLAUDE_CONFIG_DIR` não pode ser exportado incondicionalmente ali.
-- **`Path.replace` É `os.replace`** e carrega o mesmo WinError 5; toda troca atômica passa por
-  `atomico.substituir` (guarda de AST em `test_atomico_call_sites.py`).
+- **Troca atômica no Windows esbarra no WinError 5 enquanto outro processo segura o arquivo**; toda
+  troca passa por `hangar_core::fs::replace`, que tenta de novo e devolve o erro da última
+  (`crates/hangar-core/tests/replace_windows.rs`).
 - **Falha de decode em `subprocess` morre numa thread**: `run()` não levanta e `stdout` volta
   `None`. Use `errors="replace"` e não carimbe como bom o que tem U+FFFD.
 - **`monkeypatch.setattr(os, "name", …)` leva o `pathlib` junto** e estoura longe de onde você
@@ -96,7 +97,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `hangar-conta` e o `hangar-codex-tui` chamam o `hangar-server.exe`; o passo
   `2026-11-17-atalhos-windows-sem-python` regrava os que a versão antiga gravou pelo Python. Os
   atalhos `python3`, `python3.cmd` e `hangar-python.cmd` antigos ficam (a versão anterior, na volta,
-  usa) e saem junto com a `python/` do pacote, no PR seguinte.
+  usa), mesmo com o pacote sem a `python/`.
   A orquestração ainda usa o `python3` da máquina, quando há. A história do Python do Install
   Manager está em [Python do Install Manager](#python-do-install-manager-22102026).
 - **Atalho sem extensão que o instalador grava em `~/.local/bin` ganha um gêmeo `.cmd` na mesma

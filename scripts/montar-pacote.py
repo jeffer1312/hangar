@@ -2,12 +2,12 @@
 """Monta o pacote por versão de um sistema (plano docs/superpowers/plans/2026-10-24-pacote-por-versao.md).
 
     montar-pacote.py --os linux-x86_64|windows-x86_64 --bin-dir <binários> \
-        --python-archive <python-build-standalone install_only .tar.gz> --out <pasta> [--channel <canal>]
+        --out <pasta> [--channel <canal>]
 
 Sai em <out>: `hangar-<versao>-<os>.tar.gz` (manifest.json na raiz, todo outro arquivo nele com o sha256)
 e `package-entry-<os>.json` (a entrada do sistema no `package-<canal>.json`). O formato é o que o
 crates/hangar-package aceita: só arquivos comuns, caminhos relativos com `/`, nenhum link.
-Precisa de `git` e `uv`; roda no checkout do commit que vai ser empacotado.
+Precisa de `git`; roda no checkout do commit que vai ser empacotado.
 """
 import argparse
 import hashlib
@@ -20,8 +20,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
-import urllib.request
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -29,11 +27,10 @@ REPO = Path(__file__).resolve().parents[1]
 MANIFEST = "manifest.json"
 # Teto do extrator (MANIFEST_MAX em crates/hangar-package/src/lib.rs): acima dele o pacote não abre.
 MANIFEST_MAX = 4 << 20
-# Sistema → plataforma do `uv pip install` e sufixo dos executáveis. manylinux_2_28 = a glibc que o
-# hangar-server também exige.
-OSES = {"linux-x86_64": ("x86_64-manylinux_2_28", ""), "windows-x86_64": ("x86_64-pc-windows-msvc", ".exe")}
-# Os instaladores vão juntos: a instalação nova roda o do `current`, em modo pacote (sem git, uv nem build).
-TREES = ["backend/app", "backend/hooks", "resources", "scripts", "skills", "plugins", "shell", "messages",
+# Sistema → sufixo dos executáveis nativos.
+OSES = {"linux-x86_64": "", "windows-x86_64": ".exe"}
+# Os instaladores vão juntos: a instalação nova roda o do `current`, em modo pacote (sem git nem build).
+TREES = ["resources", "scripts", "skills", "plugins", "shell", "messages",
          "docs/atualizacoes", "docs/novidades", "docs/manual", "docs/tmux.conf.windows.example", "docs/tmux.conf.example",
          "VERSION", "install.sh", "install.ps1",
          # O passo das licenças das fontes copia daqui para o app nativo já instalado.
@@ -49,12 +46,6 @@ EXCLUDE = [
     "scripts/post-merge.hook", "scripts/install-hooks.sh",
     "scripts/migrate-to-*", "scripts/montar-pacote.py",
 ]
-# Backend de build dos pacotes do lock que só têm sdist (setup.py sem pyproject usa setuptools e wheel).
-BUILD_REQS = """\
-setuptools==84.2.1 --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
-wheel==0.48.0 --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab
-packaging==26.3 --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
-"""
 
 
 def die(msg: str):
@@ -104,100 +95,6 @@ def copy_repo(root: Path):
         dst = root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
-
-
-def replace_links(tree: Path):
-    """Troca cada link por uma cópia do alvo: o extrator recusa link."""
-    base = tree.resolve()
-    for dirpath, dirnames, filenames in os.walk(tree):
-        for name in dirnames + filenames:
-            p = Path(dirpath, name)
-            if not p.is_symlink():
-                continue
-            target = p.resolve()
-            if not target.is_relative_to(base) or not target.is_file():
-                die(f"{p}: link para fora de {tree} ou para pasta")
-            p.unlink()
-            shutil.copy2(target, p)
-
-
-def python_layout(root: Path, os_name: str) -> tuple[Path, str]:
-    """(site-packages, versão X.Y) do Python embutido extraído em root/python."""
-    py = root / "python"
-    if os_name == "windows-x86_64":
-        dlls = [d.name for d in py.glob("python3*.dll") if re.fullmatch(r"python3\d+\.dll", d.name)]
-        sp = py / "Lib/site-packages"
-        ver = f"3.{dlls[0][7:-4]}" if len(dlls) == 1 else None
-    else:
-        libs = [d for d in py.glob("lib/python3.*") if re.fullmatch(r"python3\.\d+", d.name)]
-        sp = libs[0] / "site-packages" if len(libs) == 1 else py
-        ver = libs[0].name[6:] if len(libs) == 1 else None
-    if not ver or not sp.is_dir():
-        die(f"{py}: não reconheço o python-build-standalone de {os_name}")
-    return sp, ver
-
-
-def install_deps(site_packages: Path, os_name: str, py_version: str, workdir: Path):
-    """Dependências do backend/uv.lock no site-packages do Python embutido, só por wheel e com hash.
-
-    Pacote do lock sem wheel (hoje só o http-ece) vira wheel aqui, a partir do sdist conferido pelo hash
-    do lock; tem de sair `none-any`, senão não serve para outro sistema.
-    """
-    lock = tomllib.loads((REPO / "backend/uv.lock").read_text(encoding="utf-8"))
-    sdist_only = [p for p in lock["package"] if "wheels" not in p and "sdist" in p]
-    reqs = workdir / "requirements.txt"
-    skip = [a for p in sdist_only for a in ("--no-emit-package", p["name"])]
-    run(["uv", "export", "--frozen", "--no-dev", "--no-emit-project", "--project", REPO / "backend",
-         *skip, "-o", reqs], stdout=subprocess.DEVNULL)
-    lines = []
-    if sdist_only:
-        # O build roda num ambiente com o backend de build fixado por hash e sem rede (`--offline`).
-        venv = workdir / "build-venv"
-        run(["uv", "venv", "--python", sys.executable, venv], stdout=subprocess.DEVNULL)
-        build_py = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        (workdir / "build-requirements.txt").write_text(BUILD_REQS, encoding="utf-8")
-        run(["uv", "pip", "install", "--python", build_py, "--require-hashes", "--only-binary", ":all:",
-             "-r", workdir / "build-requirements.txt"])
-    for p in sdist_only:
-        url, want = p["sdist"]["url"], p["sdist"]["hash"].removeprefix("sha256:")
-        sdist = workdir / url.rsplit("/", 1)[1]
-        urllib.request.urlretrieve(url, sdist)
-        if sha256(sdist) != want:
-            die(f"{sdist.name}: sha256 não confere com o backend/uv.lock")
-        wheels = workdir / f"wheels-{p['name']}"
-        run(["uv", "build", "--wheel", "--no-build-isolation", "--offline", "--python", build_py,
-             "--out-dir", wheels, sdist])
-        (whl,) = wheels.glob("*.whl")
-        if not whl.name.endswith("-none-any.whl"):
-            die(f"{whl.name}: wheel com código nativo; não dá para montar para outro sistema")
-        lines.append(f"{p['name']} @ {whl.as_uri()} --hash=sha256:{sha256(whl)}")
-    with open(reqs, "a", encoding="utf-8") as f:
-        f.write("".join(line + "\n" for line in lines))
-    run(["uv", "pip", "install", "--target", site_packages, "--python-platform", OSES[os_name][0],
-         "--python-version", py_version, "--only-binary", ":all:", "--require-hashes", "--link-mode", "copy",
-         "-r", reqs])
-    # Executáveis dos pacotes: o shebang aponta para a máquina que montou. O backend roda por `python -m`.
-    for d in ("bin", "Scripts"):
-        shutil.rmtree(site_packages / d, ignore_errors=True)
-
-
-def compile_pyc(root: Path, os_name: str, py_version: str):
-    """Todo .py do pacote ganha o .pyc `unchecked-hash`: o Python usa sem conferir o fonte e nunca grava
-    __pycache__ na pasta da versão (hook roda o Python do pacote sem PYTHONPYCACHEPREFIX).
-
-    Compila com o Python embutido quando ele roda aqui; senão com este, da mesma versão: o .pyc não
-    depende do sistema, só do magic number, conferido contra um .pyc que o standalone já traga.
-    """
-    if os_name == "linux-x86_64" and sys.platform == "linux":
-        py = root / "python/bin/python3"
-    else:
-        py = Path(sys.executable)
-        if f"{sys.version_info[0]}.{sys.version_info[1]}" != py_version:
-            die(f"compilar para Python {py_version} pede um {py_version} aqui, não {sys.version.split()[0]}")
-        shipped = next((root / "python").rglob("*.pyc"), None)
-        if shipped and shipped.read_bytes()[:4] != importlib.util.MAGIC_NUMBER:
-            die(f"magic number de {shipped.name} difere do deste Python")
-    run([py, "-m", "compileall", "-q", "-j", "0", "--invalidation-mode", "unchecked-hash", root])
 
 
 def safe_relative(rel: str) -> bool:
@@ -323,11 +220,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--os", required=True, choices=sorted(OSES))
     ap.add_argument("--bin-dir", required=True, type=Path)
-    ap.add_argument("--python-archive", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--channel", help="latest (main) ou o nome da branch; padrão: o do checkout")
     a = ap.parse_args(argv)
-    exe = OSES[a.os][1]
+    exe = OSES[a.os]
 
     version = (REPO / "VERSION").read_text(encoding="utf-8").strip() + "." + git(
         "rev-list", "--count", "HEAD").decode().strip()
@@ -354,20 +250,6 @@ def main(argv=None) -> int:
         work, root = Path(tmp, "work"), Path(tmp, "pkg")
         work.mkdir()
         root.mkdir()
-        with tarfile.open(a.python_archive) as t:
-            t.extractall(root, filter="data")
-        # Cabeçalhos C, man e terminfo do standalone: o backend não usa, e só a terminfo eram 2871
-        # arquivos que levavam o manifesto acima do MANIFEST_MAX.
-        for d in ("include", "share"):
-            shutil.rmtree(root / "python" / d, ignore_errors=True)
-        replace_links(root / "python")
-        site_packages, py_version = python_layout(root, a.os)
-        # O pacote nunca instala nada em tempo de execução: sai o pip do standalone.
-        py = root / "python"
-        for p in [*site_packages.glob("pip"), *site_packages.glob("pip-*.dist-info"), *py.glob("bin/pip*"),
-                  *py.glob("Scripts/pip*"), *py.rglob("ensurepip/_bundled/pip-*.whl")]:
-            shutil.rmtree(p) if p.is_dir() else p.unlink()
-        install_deps(site_packages, a.os, py_version, work)
 
         (root / "bin").mkdir()
         for name in ("hangar-server", "hangar-cano"):
@@ -384,7 +266,6 @@ def main(argv=None) -> int:
                      if (a.bin_dir / n).is_file()), None)
         if auth is None:
             die(f"{auth_name} não está em {a.bin_dir}")
-        import importlib.util
         spec = importlib.util.spec_from_file_location("pin_auth_pair", Path(__file__).with_name("pin-auth-pair.py"))
         pair = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pair)
@@ -394,7 +275,6 @@ def main(argv=None) -> int:
         pair.publish(root / "bin" / f"hangar-server{exe}", native_auth)
         copy_repo(root)
         version_notes = notes(root, a.os)
-        compile_pyc(root, a.os, py_version)
 
         files = file_shas(root)
         manifest["files"] = files

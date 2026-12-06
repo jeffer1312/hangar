@@ -112,7 +112,7 @@ pub fn check(home: &Path, request: &Request) -> Result<Checked, Failure> {
             let dir = super::real(dir).map_err(|e| missing(format!("{}: {e}", dir.display())))?;
             if !super::migrate::is_checkout(&dir) {
                 return Err(Failure::new("erro_dev_mode_nao_e_checkout",
-                    format!("{} não é um checkout do Hangar (precisa de .git e backend/app)", dir.display())));
+                    format!("{} não é um checkout do Hangar (precisa de .git e crates/hangar-server/Cargo.toml)", dir.display())));
             }
             if mode(home) == Mode::Developer(dir.clone()) {
                 return Ok(Checked::Already(format!("o modo desenvolvedor já está ligado em {}; nada a fazer", dir.display())));

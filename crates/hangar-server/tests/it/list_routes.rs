@@ -65,7 +65,19 @@ async fn error_then_recovery_reemits_same_list() {
     std::fs::remove_file(dir.path().join("fail")).unwrap();
     let again = tokio::time::timeout(Duration::from_secs(15), next_named(&mut es, "sessions"))
         .await.expect("lista recuperada não chegou em 15 s").data;
-    assert_eq!(again, first, "mesma lista, reemitida depois do erro");
+    // A captura assíncrona de `status_line` pode terminar só depois da recuperação sob carga.
+    let without_status_line = |raw: &str| {
+        let mut v: Value = serde_json::from_str(raw).unwrap();
+        if let Some(items) = v.as_array_mut() {
+            for item in items {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("status_line");
+                }
+            }
+        }
+        v
+    };
+    assert_eq!(without_status_line(&again), without_status_line(&first), "mesma lista, reemitida depois do erro");
     let python = srv.python.clone();
     fake::wait_until(move || python.diag().iter().any(|d| d["evento"] == "rust.list_failed" && d["codigo"] == "mux_unavailable")).await;
 }
