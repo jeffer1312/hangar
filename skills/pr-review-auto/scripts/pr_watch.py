@@ -37,6 +37,8 @@ RATE_LIMITED_BLOCK = re.compile(
 # Covers the quota's own wait, the review run and one more window lost to another PR; past it, the
 # local review alone counts.
 CODERABBIT_WAIT_MAX = 3 * 3600
+# CodeRabbit's countdown is rounded: a request right at the end can still hit the limit.
+REVIEW_DUE_MARGIN = 120
 RATE_LIMIT_WAIT = re.compile(r"Next included review available in ([^.*\n]+)")
 WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 WAIT_PART = re.compile(r"(\d+)\s*(" + "|".join(WAIT_UNITS) + ")")
@@ -300,7 +302,7 @@ def watch(a, owner, repo):
             mark = local_review(owner, repo, a.pr) or {}
             opened = max(s["_rate_limited_at"], mark.get("since", 0) if mark.get("head") == s["head"] else 0)
             if wait or (read and now - opened > CODERABBIT_WAIT_MAX):
-                st["review_due"] = {"head": s["head"], "at": s["_rate_limited_at"] + wait if wait else None}
+                st["review_due"] = {"head": s["head"], "at": s["_rate_limited_at"] + wait + REVIEW_DUE_MARGIN if wait else None}
                 save_state(state_file, st)
         due = st.get("review_due") or {}
         if (rate_limited and due.get("head") == s["head"] and due["at"] is not None and now >= due["at"]
