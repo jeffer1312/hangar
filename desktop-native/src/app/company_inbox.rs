@@ -1149,7 +1149,6 @@ impl Hangar {
                             this.redraw(panes::Area::Nav, cx);
                         }
                     }
-                    // Erro transitório não abre banner nem derruba o app.
                     _ => {}
                 }
             });

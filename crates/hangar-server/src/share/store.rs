@@ -146,7 +146,7 @@ impl ShareStore {
         self.create_with(session, life, kind, local, None, CODE_TTL)
     }
 
-    /// Permite prazo próprio em vez de `CODE_TTL` (ex.: convites da caixa efêmera da Empresa, que usam `ORG_INVITE_TTL_SECS`).
+    /// Como `create`, mas com prazo próprio.
     pub fn create_with_ttl(&self, session: &str, life: Option<String>, kind: Kind, local: bool, ttl: f64) -> io::Result<(Share, String)> {
         self.create_with(session, life, kind, local, None, ttl)
     }
@@ -156,7 +156,7 @@ impl ShareStore {
         self.create_with(session, life, Kind::Pair, false, Some(level), CODE_TTL)
     }
 
-    /// Permite prazo próprio em vez de `CODE_TTL` para coincidir com a validade do pedido de par no Hangar Connect.
+    /// Como `create_pair_invite`, mas com prazo próprio.
     pub fn create_pair_invite_with_ttl(&self, session: &str, life: Option<String>, level: Kind, ttl: f64) -> io::Result<(Share, String)> {
         self.create_with(session, life, Kind::Pair, false, Some(level), ttl)
     }

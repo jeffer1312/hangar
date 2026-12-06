@@ -35,6 +35,9 @@ const EMPTY_IDS: string[] = [];
 
 let pollSeq = 0;
 let manualSeq = 0;
+let publishedSeq = 0;
+let manualInFlightKey = '';
+let manualInFlightCount = 0;
 let currentPollKey = '';
 
 function serverIdentity(server: Server | null | undefined): string {
@@ -48,10 +51,18 @@ function recoveryIdentity(server: Server | null | undefined): string {
 
 async function pollServer(server: Server, expectedKey: string, recoveryKey: string, userInitiated = false) {
   if (!expectedKey || currentPollKey !== expectedKey) return;
+  if (!userInitiated && manualInFlightCount > 0 && manualInFlightKey === expectedKey) return;
   const seq = ++pollSeq;
   const myManual = userInitiated ? ++manualSeq : manualSeq;
   const isStale = () =>
     currentPollKey !== expectedKey || (userInitiated ? myManual !== manualSeq : seq !== pollSeq || myManual !== manualSeq);
+  if (userInitiated) {
+    if (manualInFlightKey !== expectedKey) {
+      manualInFlightKey = expectedKey;
+      manualInFlightCount = 0;
+    }
+    manualInFlightCount += 1;
+  }
   if (userInitiated || useCompanyInvites.getState().status === 'idle') {
     useCompanyInvites.getState().setLoading(expectedKey, recoveryKey, userInitiated);
   }
@@ -75,6 +86,8 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
       }
       if (isStale()) return;
     }
+    if (seq < publishedSeq) return;
+    publishedSeq = seq;
     useCompanyInvites.getState().setData(expectedKey, recoveryKey, server, received, res.sent, seq);
   } catch (err) {
     if (isStale()) return;
@@ -82,14 +95,16 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
       if (userInitiated) manualSeq += 1;
       useCompanyInvites.getState().setUnlinked(expectedKey, recoveryKey);
     } else if (userInitiated) {
-      // Invalida pollings de fundo iniciados antes ou durante esta consulta manual.
       manualSeq += 1;
       useCompanyInvites.getState().setError(expectedKey, recoveryKey, orgErrorText(err), true);
     } else {
-      // Erro transitório em polling de fundo não abre aviso na tela: vai apenas ao diário e ao log.
       const detail = orgErrorText(err);
       registrarDiag({ evento: 'company_inbox_poll_failed', nivel: 'aviso', local_only: true, codigo: 'company_inbox_poll_failed', detalhe: detail });
       console.warn('company_inbox_poll_failed', detail);
+    }
+  } finally {
+    if (userInitiated && manualInFlightKey === expectedKey) {
+      manualInFlightCount = Math.max(0, manualInFlightCount - 1);
     }
   }
 }
@@ -103,6 +118,9 @@ export function useCompanyInvitesPolling() {
     currentPollKey = activeKey;
     pollSeq += 1;
     manualSeq += 1;
+    publishedSeq = pollSeq;
+    manualInFlightKey = '';
+    manualInFlightCount = 0;
     if (!server || server.invite || !activeKey) {
       useCompanyInvites.getState().clear('', '');
       return;
