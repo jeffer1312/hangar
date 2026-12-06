@@ -112,7 +112,8 @@ fast-forward, troca o `frontend/dist` pelo build do CI, `npm ci` quando o
 `package-lock.json` mudou (e só onde já existe `node_modules`), no Linux o `install-chromium.sh`
 quando há um chrome-headless-shell baixado (ele não se atualiza como o Chrome da distro), reinício
 do serviço/tarefa e prova de vida por pid. Todo o resto só acontece quando um commit declara o passo aqui — e o pre-commit e
-o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-de-atualizacao.sh`).
+o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-de-atualizacao.sh`). No commit
+de merge de uma branch já publicada, só conta o que difere do merge automático do git: o que nasceu na resolução.
 
 | O que mudou | `comando` no Linux | `comando` no Windows |
 |---|---|---|
