@@ -230,7 +230,6 @@ pub struct PeerClient {
     /// `send_secret` (curto e longo): sem redirect.
     secret: OnceLock<reqwest::Client>,
     long: OnceLock<reqwest::Client>,
-    #[cfg(test)]
     secret_timeouts: Option<(Duration, Duration)>,
 }
 
@@ -238,11 +237,9 @@ impl PeerClient {
     pub fn new(book: PeerBook) -> Self {
         Self { diagnostics: None, book: Arc::new(book), connect_route: false, routes: Mutex::default(), saved_down: Mutex::default(), http: OnceLock::new(),
             writes: OnceLock::new(), waiting: OnceLock::new(), opening: OnceLock::new(), cloning: OnceLock::new(), secret: OnceLock::new(), long: OnceLock::new(),
-            #[cfg(test)]
             secret_timeouts: None }
     }
 
-    #[cfg(test)]
     pub fn with_secret_timeouts(mut self, short: Duration, long: Duration) -> Self {
         self.secret_timeouts = Some((short, long));
         self
@@ -472,13 +469,10 @@ impl PeerClient {
         let book = self.book.clone();
         let key = server.to_owned();
         let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
-        #[cfg(test)]
         let (short_read, short_total, long_timeout) = match self.secret_timeouts {
             Some((short, long)) => (short, short, long),
             None => (READ_TIMEOUT, TOTAL_TIMEOUT, LONG_POLL_TIMEOUT),
         };
-        #[cfg(not(test))]
-        let (short_read, short_total, long_timeout) = (READ_TIMEOUT, TOTAL_TIMEOUT, LONG_POLL_TIMEOUT);
         let (slot, read, total) = if long { (&self.long, long_timeout, long_timeout) } else { (&self.secret, short_read, short_total) };
         let http = match slot.get() {
             Some(http) => http,
