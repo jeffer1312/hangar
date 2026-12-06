@@ -1997,11 +1997,13 @@ fn resume_cursor(query: Option<String>, header: Option<&str>) -> Option<(String,
         .or_else(|| query.filter(|v| !v.is_empty()).map(|v| (v, "query")))
 }
 
-/// A retomada no diário: de onde veio o cursor, a posição que valeu (nula = cauda) e quantos quadros voltaram.
-fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: &[Bytes], failed: bool) -> serde_json::Value {
+/// A retomada que fugiu do normal vai ao diário (cursor ignorado, `reset` ou leitura que falhou): de onde veio o
+/// cursor, a posição que valeu e quantos quadros da conversa voltaram. A retomada comum, a cada reconexão, não.
+fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: &[Bytes], failed: bool) -> Option<serde_json::Value> {
     let reset = resent.first().is_some_and(|frame| frame.starts_with(b"event: reset"));
-    serde_json::json!({"evento": "sse.resume", "nivel": if failed { "erro" } else { "ok" }, "sessao": session, "cursor_source": from,
-        "position": resumed_at, "frames": resent.len(), "reset": reset})
+    (resumed_at.is_none() || reset || failed).then(|| serde_json::json!({"evento": "sse.resume",
+        "nivel": if failed { "erro" } else { "aviso" }, "sessao": session, "cursor_source": from, "position": resumed_at,
+        "frames": resent.len() - usize::from(reset), "reset": reset}))
 }
 
 async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: mpsc::Sender<Queued>) {
@@ -2019,7 +2021,9 @@ async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: 
             let _ = push(&out, tail::reset_frame()).await;
             return;
         };
-        if let Some(from) = from.take() { hub.diag().record_line(resume_line(&hub.name, from, att.resumed_at, &att.frames[..att.resent], att.backfill_failed)); }
+        if let Some(line) = from.take().and_then(|from| resume_line(&hub.name, from, att.resumed_at, &att.frames[..att.resent], att.backfill_failed)) {
+            hub.diag().record_line(line);
+        }
         for f in att.frames {
             if !push(&out, f).await {
                 return;
@@ -2092,13 +2096,14 @@ mod tests {
     #[test]
     fn the_resume_line_says_where_the_cursor_came_from_and_how_many_frames_returned() {
         let tail = vec![tail::sse_frame("message", "{}", Some("k:1")); 3];
-        assert!(resume_line("s", "query", None, &tail, false)["position"].is_null(), "cursor ignorado: foi a cauda");
-        let line = resume_line("s", "header", Some(66714), &tail, false);
+        assert!(resume_line("s", "header", Some(66714), &tail, false).is_none(), "retomada comum não vai ao diário");
+        let line = resume_line("s", "query", None, &tail, false).expect("cursor ignorado: foi a cauda");
         assert_eq!((line["evento"].as_str(), line["cursor_source"].as_str(), line["position"].as_u64(), line["frames"].as_u64(), line["reset"].as_bool()),
-            (Some("sse.resume"), Some("header"), Some(66714), Some(3), Some(false)));
+            (Some("sse.resume"), Some("query"), None, Some(3), Some(false)));
         let shrunk = [tail::reset_frame(), tail[0].clone()];
-        assert_eq!(resume_line("s", "header", None, &shrunk, false)["reset"].as_bool(), Some(true), "o transcript encolheu");
-        assert_eq!(resume_line("s", "header", None, &[], true)["nivel"].as_str(), Some("erro"), "a cauda não foi lida");
+        let line = resume_line("s", "header", None, &shrunk, false).expect("o transcript encolheu");
+        assert_eq!((line["reset"].as_bool(), line["frames"].as_u64()), (Some(true), Some(1)), "o reset não conta como quadro da conversa");
+        assert_eq!(resume_line("s", "header", Some(5), &[], true).unwrap()["nivel"].as_str(), Some("erro"), "a cauda não foi lida");
     }
 
     /// A tela Status não se mede: o `GET` frio esperando os peers e o 503 dela não entram na lentidão

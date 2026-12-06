@@ -26,10 +26,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--header" => parsed.header = true,
             "--last-event-id" => { at += 1; parsed.last_event_id = Some(args.get(at).ok_or("informe --last-event-id ID")?.clone()); }
             "--follow" => {
-                // Sem a sessão ainda, o número seguinte é ela, não a duração.
-                let seconds = args.get(at + 1).filter(|_| !parsed.session.is_empty()).and_then(|value| value.parse::<u64>().ok());
+                let seconds = args.get(at + 1).and_then(|value| value.parse::<u64>().ok());
                 if seconds.is_some() { at += 1; }
                 parsed.follow = Some(seconds.unwrap_or(10));
+                if parsed.follow == Some(0) { return Err("--follow pede ao menos 1 segundo".into()); }
             }
             flag if flag.starts_with("--") => return Err(format!("argumento desconhecido: {flag}")),
             name if parsed.session.is_empty() => parsed.session = name.to_owned(),
@@ -132,8 +132,10 @@ mod tests {
 
     #[test]
     fn combinations_without_effect_are_refused() {
-        assert_eq!(args(&["42", "--follow", "3"]).unwrap().follow, Some(3), "sessão de nome numérico");
-        assert_eq!(args(&["--follow", "42"]).unwrap().session, "42");
+        assert_eq!(args(&["42", "--follow", "3"]).unwrap().follow, Some(3), "sessão de nome numérico vem antes");
+        let after = args(&["--follow", "30", "minha"]).unwrap();
+        assert_eq!((after.session.as_str(), after.follow), ("minha", Some(30)), "o número depois de --follow é a duração");
+        assert!(args(&["s", "--follow", "0"]).is_err());
         assert!(args(&["s", "--last-event-id", "k:1"]).is_err());
         assert!(args(&["s", "--follow", "--limit", "5"]).is_err());
         assert!(args(&["s", "--follow", "--header"]).is_err());

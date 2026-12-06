@@ -156,7 +156,7 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                     return Err(Failure::local("invalid_response"));
                 }
                 if first_event == "reset" { cursor.clear(); }
-                else if let Some(next) = batch_cursor { cursor = next; }
+                else if let Some(next) = batch_cursor.filter(|next| advances(&cursor, next)) { cursor = next; }
             }
         }.await;
         if tx.is_closed() { return; }
@@ -178,6 +178,14 @@ fn valid_cursor(id: &str) -> bool {
     cursor_position(id).is_some()
 }
 
+/// O cursor não recua: quadro de posição menor no mesmo transcript é reenvio, e voltar a ele repetiria o reenvio.
+fn advances(current: &str, next: &str) -> bool {
+    match (cursor_position(current), cursor_position(next)) {
+        (Some((stem, at)), Some((next_stem, next_at))) => stem != next_stem || next_at >= at,
+        _ => true,
+    }
+}
+
 /// `<stem>:<offset>` do transcript: stem não vazio e posição decimal.
 pub fn cursor_position(id: &str) -> Option<(&str, u64)> {
     let (stem, offset) = id.rsplit_once(':')?;
@@ -190,6 +198,12 @@ mod tests {
     use super::*;
     // O glob pode trazer o `test` da gpui, que colide com o atributo padrão; o nome explícito vence o glob.
     use core::prelude::v1::test;
+
+    #[test]
+    fn cursor_never_moves_back_inside_the_same_transcript() {
+        assert!(advances("", "s:10") && advances("s:10", "s:20") && advances("s:10", "outro:1"));
+        assert!(!advances("s:900", "s:20"));
+    }
 
     #[test]
     fn cursor_requires_stem_and_decimal_offset() {
