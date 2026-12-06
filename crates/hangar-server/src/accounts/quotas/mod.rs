@@ -59,10 +59,19 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     if suggestion_only {
         let home = state.accounts.env.home.clone();
         // Conta desligada da troca automática nunca é sugerida; config ilegível não tira nenhuma.
-        let off: Vec<String> = tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load())
-            .await.ok().and_then(Result::ok)
-            .map(|config| config.disabled_accounts.iter().map(|id| crate::session_write::limit_switch::spent_key(id)).collect())
-            .unwrap_or_default();
+        let off: Vec<String> = match tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load()).await {
+            Ok(Ok(config)) => config.disabled_accounts.iter().map(|id| crate::session_write::limit_switch::spent_key(id)).collect(),
+            Ok(Err(error)) => {
+                tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "configuração da troca automática ilegível na sugestão de conta; nenhuma conta fica fora");
+                Vec::new()
+            }
+            Err(error) => {
+                tracing::warn!(code = "suggestion_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "leitura da configuração da troca automática interrompida na sugestão de conta; nenhuma conta fica fora");
+                Vec::new()
+            }
+        };
         return match result {
             Ok(rows) => match rows.as_array().and_then(|rows| {
                 let rows: Vec<Value> = rows.iter()

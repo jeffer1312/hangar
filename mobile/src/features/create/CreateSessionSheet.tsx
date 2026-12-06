@@ -488,13 +488,17 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         if (alive) setCotas(cs);
       })
       .catch(() => {});
-    // 404 = nenhuma conta com cota lida: fica a ativa.
+    // 404 = nenhuma conta com cota lida: fica a ativa, sem aviso.
     void probeServerResponse(active, '/api/cotas/sugestao')
-      .then((response) => (response.ok ? response.json() as Promise<{ path?: string }> : null))
+      .then((response) => {
+        if (response.status === 404) return null;
+        if (!response.ok) throw new Error(String(response.status));
+        return response.json() as Promise<{ path?: string }>;
+      })
       .then((suggestion) => {
         if (alive) setSuggestedConfig(suggestion?.path ?? null);
       })
-      .catch(() => {});
+      .catch((error: unknown) => console.warn('new_chat_account_suggestion_unread', error));
     return () => { alive = false; };
   }, [enabled, active]);
 
