@@ -69,7 +69,7 @@ fn mux_down() -> Refusal { no(StatusCode::SERVICE_UNAVAILABLE, "erro_mux_indispo
 struct Ctx { st: Arc<AppState>, runtime: Arc<RuntimeRegistry>, home: PathBuf, claude: PathBuf, mux: MuxProcess }
 
 /// O que já mudou, na ordem: o desfazer percorre ao contrário.
-enum Done { Group, Mux, Sidecar(PathBuf), File(PathBuf, PathBuf), LoopFile(PathBuf, PathBuf), LoopBackup(PathBuf, PathBuf), ParkedQueue(String), Guest, Spec, Mission, Transfer, Share, Pairs, Shortcuts(Vec<String>), HiddenShell }
+enum Done { Group, Mux, Sidecar(PathBuf), File(PathBuf, PathBuf), LoopFile(PathBuf, PathBuf), LoopBackup(PathBuf, PathBuf), ParkedQueue(String), Guest, Spec, Mission, Visual, Transfer, Share, Pairs, Shortcuts(Vec<String>), HiddenShell }
 
 #[derive(PartialEq)]
 enum Kind { ClaudeHeadless, CodexHeadless, AntigravityHeadless, Terminal }
@@ -211,6 +211,8 @@ impl Ctx {
         if blocking(move || files::move_spec(&home, &o, &n)).await.map_err(|e| ("spec", io_code(&e)))? { done.push(Done::Spec); }
         let (mission,o,n)=(self.st.mission.clone(),old.to_owned(),new.to_owned());
         if blocking(move||mission.rename_session(&o,&n)).await.map_err(|e|("mission",e.code.to_owned()))? {done.push(Done::Mission);}
+        let (visual, o, n) = (self.st.visual.clone(), old.to_owned(), new.to_owned());
+        if blocking(move || visual.rename(&o, &n)).await.map_err(|e| ("visual", io_code(&e)))? { done.push(Done::Visual); }
         let (meta, life) = self.identity(new).await;
         let (home, o, n) = (self.home.clone(), old.to_owned(), new.to_owned());
         if blocking(move || files::move_transfer(&home, &o, &n, life.as_deref(), meta.as_ref())).await.map_err(|e| ("transfer", io_code(&e)))? { done.push(Done::Transfer); }
@@ -400,6 +402,10 @@ impl Ctx {
                 Done::Mission => {
                     let (mission,o,n)=(self.st.mission.clone(),old.to_owned(),new.to_owned());
                     ("mission",blocking(move||mission.rename_session(&n,&o)).await.is_ok())
+                },
+                Done::Visual => {
+                    let (visual, o, n) = (self.st.visual.clone(), old.to_owned(), new.to_owned());
+                    ("visual", matches!(blocking(move || visual.rename(&n, &o)).await, Ok(true)))
                 },
                 Done::Share => ("share", self.st.share.as_ref().is_none_or(|s| s.store.rename(new, old).is_ok())),
                 Done::Pairs => ("share_pairs", self.st.share.as_ref().is_none_or(|s| s.pairs.rename_local(new, old).is_ok())),

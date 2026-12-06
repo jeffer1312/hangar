@@ -1489,7 +1489,16 @@ impl Hangar {
             content = content.child(section(self.render_context(status.as_ref(), width, cx)))
                 .when(!notices.is_empty(), |el| el.child(div().px_4().py_3().border_b_1().border_color(theme::border()).flex().flex_col().gap_2().children(notices)));
             if let Some(cards) = self.render_plugin_context_cards(cx) { content = content.child(section(cards)); }
-            if !read_only && let Some(project) = self.render_project(status.as_ref(), cx) { content = content.child(section(project)); }
+            if !read_only {
+                // Telas (os prints de antes e depois) moram sob a linha do git; sem repositório, ficam numa seção só delas.
+                // A seção só se monta com o Contexto à vista; a lista e os cartões da conversa são lidos por fora dela.
+                let screens = if tab == Some(SideTab::Context) && !orq { self.render_visual_section(window, cx) } else { None };
+                match self.render_project(status.as_ref(), cx) {
+                    Some(project) => content = content.child(section(div().flex().flex_col().child(project)
+                        .children(screens.map(|screens| screens.mt(px(16.)))).into_any_element())),
+                    None => if let Some(screens) = screens { content = content.child(section(screens.into_any_element())); },
+                }
+            }
             if !read_only && let Some(actions) = self.render_shortcuts(readable, width, cx) {
                 content = content.child(div().map(|el| if beta { el.px(px(BETA_SIDE_PAD)).py(px(18.)) } else { el.px(px(SIDE_PAD)).py(px(14.)) }).child(actions));
             }
