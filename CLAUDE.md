@@ -562,6 +562,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#transcrição-no-rust-e-envio-encerra-o-ditado).
 - **Cota tem cache em disco e respeita 429**: restart do backend não relê todas as contas, e
   fonte que levou 429 espera 10 min antes de insistir.
+- **Conta Claude que ninguém escolheu vai para a folga semanal que vira antes.** Uma ordem só, o crate
+  `hangar-quota-priority` (servidor e nativo; o core TS repete em `cotaResumo.ts`), para a sugestão da nova conversa, a abertura sem conta (omitida ou
+  herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora.
+  [Decisão](docs/decisoes/plataforma.md#conta-claude-não-escolhida-vai-para-a-folga-semanal-que-vira-antes-05122026).
 - **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
   fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
   [Medição](docs/decisoes/accounts-uploads-rust.md#renovação-do-claude-só-na-margem-do-cli-02122026).
@@ -964,8 +968,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#módulo-novo-nasce-como-crate-próprio-06112026).
   Exceções: `hangar-connect-client`, crate folha compartilhado com o `desktop-native`, que não pode
   depender do `hangar-core` ([motivo](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026));
-  `hangar-local-server` (compartilhado com o `desktop-native`); e `hangar-terminal-shadow`, crate folha
-  que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`.
+  `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`); e
+  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`.
 - **Motores, login de convidados e peers são do Rust.** Catálogo, CLIProxy, espelhos e instalação
   ficam em `engines/`, `harness_setup/` e `codex_setup/`; identidade, permissões, raízes e lista do
   convidado em `login_guests/`; configuração, descoberta e canal dos peers em `machine_peers/`.

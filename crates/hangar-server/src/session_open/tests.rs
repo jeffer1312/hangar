@@ -203,6 +203,8 @@ struct FixtureFacts {
     fresh_quotas: Option<Vec<Value>>, spent: crate::session_write::limit_switch::SpentAccounts,
     network_reads: std::sync::Mutex<u32>, unknown_quota: std::sync::Mutex<Vec<String>>,
     now: f64,
+    /// `disabled_accounts` da troca automática.
+    off: Vec<String>,
     /// Pasta de conta Codex cujo catálogo recusa a escolha do pedido.
     refused_codex_home: Option<String>,
 }
@@ -229,6 +231,7 @@ impl FixtureFacts {
             network_reads: Default::default(),
             unknown_quota: Default::default(),
             now: 0.0,
+            off: Vec::new(),
             refused_codex_home: None,
         }
     }
@@ -312,6 +315,8 @@ impl resolve::OpenFacts for FixtureFacts {
     }
 
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts { self.spent.clone() }
+
+    fn limit_switch_off(&self) -> Vec<String> { self.off.clone() }
 
     fn quota_unknown(&self, _name: &str, account: &str) { self.unknown_quota.lock().unwrap().push(account.to_owned()); }
 
@@ -3698,9 +3703,50 @@ fn a_full_model_window_does_not_switch_the_account() {
     let mut fixture = fixture_named("create_quota_switch");
     let mut model_full = claude_row(".claude", "default", true, "lida", 50.0);
     model_full["janelas"].as_array_mut().unwrap().push(json!({"rotulo": "Fable", "pct": 97.0, "por_modelo": true}));
-    fixture["scenario"]["fakes"]["quotas"] = json!([model_full, claude_row(".claude-b", "b", false, "lida", 20.0)]);
+    fixture["scenario"]["fakes"]["quotas"] = json!([model_full, claude_row(".claude-b", "b", false, "lida", 70.0)]);
     let resolved = open_with(&fixture, &FixtureFacts::of(&fixture)).unwrap();
     assert_eq!(resolved.spec.account, Account::Default);
+    assert!(resolved.warnings.is_empty());
+}
+
+/// Conta que ninguém escolheu (padrão ou herdada) abaixo dos 95% vai para a de folga semanal que vira
+/// antes; a escolhida, a retomada, a outra a 95% ou mais e a desligada da troca automática não mudam nada.
+#[test]
+fn an_unchosen_account_goes_to_the_week_that_resets_first() {
+    let row = |dir: &str, label: &str, active: bool, week: f64, reset_h: f64| json!({"id": format!("claude:<ROOT>/home/{dir}"),
+        "label": label, "provedor": "claude", "ativa": active, "estado": "lida",
+        "janelas": [{"rotulo": "5h", "pct": 10.0}, {"rotulo": "7d", "pct": week, "reset_ts": reset_h * 3600.0}]});
+    let rows = json!([row(".claude", "default", true, 40.0, 72.0), row(".claude-b", "b", false, 70.0, 9.0)]);
+    let b = Account::Claude { config_dir: "<ROOT>/home/.claude-b".into() };
+    for name in ["create_quota_switch", "create_quota_inherited_switch"] {
+        let mut fixture = fixture_named(name);
+        fixture["scenario"]["fakes"]["quotas"] = rows.clone();
+        let resolved = open_with(&fixture, &FixtureFacts { now: 0.0, ..FixtureFacts::of(&fixture) }).unwrap();
+        assert_eq!((resolved.spec.account, resolved.spec.account_source), (b.clone(), AccountSource::Quota), "{name}");
+        assert_eq!(resolved.warnings, ["a conta b tem mais folga por hora até o reset semanal que a default; a sessão nasceu nela"], "{name}");
+    }
+
+    let mut fixture = fixture_named("create_quota_switch");
+    fixture["scenario"]["fakes"]["quotas"] = rows.clone();
+    let facts = FixtureFacts { now: 0.0, ..FixtureFacts::of(&fixture) };
+    let mut resume = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    resume.resume_existing = true;
+    assert_eq!(resolve::resolve_open(&resume, &OWNER, &facts).unwrap().spec.account, Account::Default, "retomar fica na dona da conversa");
+
+    fixture["scenario"]["fakes"]["quotas"][1] = row(".claude-b", "b", false, 96.0, 1.0);
+    let resolved = open_with(&fixture, &FixtureFacts { now: 0.0, ..FixtureFacts::of(&fixture) }).unwrap();
+    assert_eq!((resolved.spec.account, resolved.warnings), (Account::Default, vec![]), "a 95% ou mais não recebe");
+
+    fixture["scenario"]["fakes"]["quotas"] = rows.clone();
+    let facts = FixtureFacts { now: 0.0, off: vec!["claude:<ROOT>/home/.claude-b".into()], ..FixtureFacts::of(&fixture) };
+    let resolved = open_with(&fixture, &facts).unwrap();
+    assert_eq!((resolved.spec.account, resolved.warnings), (Account::Default, vec![]), "a desligada da troca automática não recebe");
+
+    let mut chosen = fixture_named("create_quota_explicit_account_moves");
+    chosen["scenario"]["fakes"]["quotas"] = rows;
+    let resolved = open_with(&chosen, &FixtureFacts { now: 0.0, ..FixtureFacts::of(&chosen) }).unwrap();
+    assert_eq!((resolved.spec.account, resolved.spec.account_source),
+        (Account::Claude { config_dir: "<ROOT>/home/.claude".into() }, AccountSource::Explicit), "a escolhida fica");
     assert!(resolved.warnings.is_empty());
 }
 
@@ -3712,7 +3758,7 @@ fn an_account_with_quota_after_its_limit_opens_without_switching() {
         let mut fixture = fixture_named(name);
         let mut row = claude_row(".claude","default",true,"lida",60.0);
         row["ts"] = json!(1500.0);
-        fixture["scenario"]["fakes"]["quotas"] = json!([row,claude_row(".claude-b","b",false,"lida",20.0)]);
+        fixture["scenario"]["fakes"]["quotas"] = json!([row,claude_row(".claude-b","b",false,"lida",70.0)]);
         let facts = FixtureFacts { now:2000.0,
             spent:[("<ROOT>/home/.claude".into(),SpentMark::Recorded {until:5000.0,at:Some(1000.0),login:None})].into(),
             ..FixtureFacts::of(&fixture) };

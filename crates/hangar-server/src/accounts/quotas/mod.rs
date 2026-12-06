@@ -57,8 +57,19 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
             "cotas passaram do prazo; a resposta sai com o cache e a leitura segue", state.accounts.quotas_late_fields(CLIENT_DEADLINE));
     }
     if suggestion_only {
+        let home = state.accounts.env.home.clone();
+        // Conta desligada da troca automática nunca é sugerida; config ilegível não tira nenhuma.
+        let off: Vec<String> = tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load())
+            .await.ok().and_then(Result::ok)
+            .map(|config| config.disabled_accounts.iter().map(|id| crate::session_write::limit_switch::spent_key(id)).collect())
+            .unwrap_or_default();
         return match result {
-            Ok(rows) => match rows.as_array().and_then(|rows| suggestion(rows)) {
+            Ok(rows) => match rows.as_array().and_then(|rows| {
+                let rows: Vec<Value> = rows.iter()
+                    .filter(|row| row["id"].as_str().is_none_or(|id| !off.contains(&crate::session_write::limit_switch::spent_key(id))))
+                    .cloned().collect();
+                suggestion(&rows, now())
+            }) {
                 Some(value) => Json(value).into_response(),
                 None => (
                     StatusCode::NOT_FOUND,
@@ -170,17 +181,15 @@ pub fn reading(state: &str, windows: Vec<Value>, reason: Option<&str>) -> Value 
         "idade_s":null,"reset_credits":null,"refresh_expires_at":null})
 }
 
-pub fn suggestion(rows: &[Value]) -> Option<Value> {
+/// A conta Claude lida de maior `claude_priority` (a ativa no empate): a folga que vira antes vem primeiro.
+pub fn suggestion(rows: &[Value], now: f64) -> Option<Value> {
     rows.iter()
         .filter(|row| row["provedor"] == "claude" && row["estado"] == "lida")
         .filter_map(|row| {
-            let usage = row["janelas"]
-                .as_array()?
-                .iter()
-                .filter(|w| w["por_modelo"] != true)
-                .filter_map(|w| w["pct"].as_f64())
-                .reduce(f64::max)?;
-            Some((100.0 - usage, row["ativa"] == true, row))
+            let windows = row["janelas"].as_array()?;
+            let usage = hangar_quota_priority::general_usage(windows, now)?;
+            let priority = hangar_quota_priority::claude_priority(windows, now)?;
+            Some((priority, row["ativa"] == true, 100.0 - usage, row))
         })
         .reduce(|best, next| {
             if (next.0, next.1) > (best.0, best.1) {
@@ -189,7 +198,7 @@ pub fn suggestion(rows: &[Value]) -> Option<Value> {
                 best
             }
         })
-        .map(|(headroom, active, row)| {
+        .map(|(_, active, headroom, row)| {
             json!({"id":row["id"],"label":row["label"],
             "path":row["id"].as_str().unwrap_or("").strip_prefix("claude:").unwrap_or(""),
             "ativa":active,"folga":headroom})
@@ -1124,7 +1133,7 @@ mod tests {
             json!({"id":"claude:second","label":"second","provedor":"claude","estado":"lida","ativa":true,"janelas":[{"pct":90}]}),
             json!({"id":"claude:unavailable","provedor":"claude","estado":"expirada","janelas":[{"pct":0}]}),
         ];
-        let result = suggestion(&rows).unwrap();
+        let result = suggestion(&rows, 0.0).unwrap();
         assert_eq!(result["id"], "claude:second");
         assert_eq!(result["folga"], 10.0);
     }
@@ -1134,9 +1143,27 @@ mod tests {
             json!({"id":"claude:general","provedor":"claude","estado":"lida","ativa":true,"janelas":[{"pct":60}]}),
             json!({"id":"claude:model","provedor":"claude","estado":"lida","ativa":false,"janelas":[{"pct":30},{"pct":99,"por_modelo":true}]}),
         ];
-        let result = suggestion(&rows).unwrap();
+        let result = suggestion(&rows, 0.0).unwrap();
         assert_eq!(result["id"], "claude:model");
         assert_eq!(result["folga"], 70.0);
+    }
+    #[test]
+    fn suggestion_prefers_the_week_that_resets_first() {
+        let rows = vec![
+            json!({"id":"claude:later","provedor":"claude","estado":"lida","ativa":true,
+                "janelas":[{"rotulo":"5h","pct":5},{"rotulo":"7d","pct":40,"reset_ts":72.0 * 3600.0}]}),
+            json!({"id":"claude:soon","provedor":"claude","estado":"lida","ativa":false,
+                "janelas":[{"rotulo":"5h","pct":5},{"rotulo":"7d","pct":70,"reset_ts":9.0 * 3600.0}]}),
+        ];
+        let result = suggestion(&rows, 0.0).unwrap();
+        assert_eq!(result["id"], "claude:soon");
+        assert_eq!(result["folga"], 30.0);
+    }
+    #[test]
+    fn suggestion_counts_a_renewed_window_as_empty_in_the_room_too() {
+        let rows = vec![json!({"id":"claude:renewed","provedor":"claude","estado":"lida","ativa":true,
+            "janelas":[{"rotulo":"5h","pct":100,"reset_ts":10.0},{"rotulo":"7d","pct":20}]})];
+        assert_eq!(suggestion(&rows, 20.0).unwrap()["folga"], 80.0);
     }
 
     #[test]

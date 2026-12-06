@@ -432,6 +432,17 @@ impl OpenFacts for LocalFacts {
             .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex"))).cloned().collect()
     }
 
+    fn limit_switch_off(&self) -> Vec<String> {
+        match hangar_limit_switch::Store::for_home(&self.env().home).load() {
+            Ok(config) => config.disabled_accounts,
+            Err(error) => {
+                tracing::warn!(code = "open_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "configuração da troca automática ilegível na abertura; nenhuma conta fica fora da escolha");
+                Vec::new()
+            }
+        }
+    }
+
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts {
         // O mesmo arquivo da troca automática por limite (`limit_switch::Spent`); ilegível = nenhuma.
         let spent = crate::session_write::limit_switch::without_relogged(

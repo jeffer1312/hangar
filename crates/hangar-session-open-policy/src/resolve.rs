@@ -7,6 +7,7 @@ use hangar_core::{
     account_env::{resolve_account_path, valid_omp_profile},
     fs::without_verbatim,
 };
+use hangar_quota_priority::{Priority, QUOTA_LIMIT, claude_priority};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -74,6 +75,9 @@ pub trait OpenFacts {
     fn quotas(&self, network: bool) -> Vec<Value>;
     /// `limit-spent.json`: pasta de conta Claude → prazo e momento do limite que ela bateu.
     fn spent_accounts(&self) -> SpentAccounts;
+    /// Contas desligadas da troca automática (`disabled_accounts` de `limit-switch.json`, `claude:<pasta>`):
+    /// a abertura também nunca as escolhe no lugar de outra.
+    fn limit_switch_off(&self) -> Vec<String>;
     /// A abertura seguiu sem saber a cota da conta: vai ao log e ao diário, nunca à tela.
     fn quota_unknown(&self, name: &str, account: &str);
     /// A pasta com `~` expandido, se ela existe.
@@ -147,8 +151,6 @@ pub fn valid_model(model: &str) -> bool { MODEL_OK.is_match(model) && !model.sta
 static CODEX_EFFORT_OK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[a-z]{2,32}\z").unwrap());
 const EFFORT_CLAUDE: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const EFFORT_PI: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-/// Uso da janela mais cheia a partir do qual a conta que ninguém escolheu não recebe sessão nova.
-const QUOTA_LIMIT: f64 = 95.0;
 /// `tmux` troca `.` por `_`, e o Rust já recusa nome maior que isso ao reabrir.
 const NAME_MAX: usize = 64;
 
@@ -369,8 +371,12 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     if quota_rule {
         let name = request.name.as_deref().unwrap_or_default();
         let current = if provider == AgentProvider::Codex { codex_account.as_deref().or(Some("default")) } else { config_dir.as_deref() };
-        let switch = match quota_check(provider, current, facts, reads) {
+        // Conta Claude que ninguém escolheu (omitida ou herdada) vai para a de folga que vira antes; retomar fica na dona da conversa.
+        let rotate = provider == AgentProvider::Claude && !explicit && !request.resume_existing;
+        let switch = match quota_check(provider, current, facts, reads, rotate) {
             QuotaCheck::Room => None,
+            QuotaCheck::Sooner { current, best } =>
+                Some((format!("a conta {} tem mais folga por hora até o reset semanal que a {}; a sessão nasceu nela", best.label, current.label), best)),
             QuotaCheck::Exhausted { current, .. } if request.force_account => {
                 warnings.push(format!("conta {} com {:.0}% de uso; aberta nela a pedido", current.label, current.usage.unwrap_or(100.0)));
                 None
@@ -578,10 +584,14 @@ struct QuotaAccount {
     active: bool,
     /// O valor do pedido (`config_dir` ou `codex_account`) que abre nesta conta.
     choice: String,
+    /// `None` sem uso conhecido.
+    priority: Option<Priority>,
 }
 
 #[derive(Debug)]
-enum QuotaCheck { Room, Unknown { current: QuotaAccount, best: Option<QuotaAccount> }, Exhausted { current: QuotaAccount, best: Option<QuotaAccount> } }
+enum QuotaCheck { Room, Unknown { current: QuotaAccount, best: Option<QuotaAccount> }, Exhausted { current: QuotaAccount, best: Option<QuotaAccount> },
+    /// Abaixo do limite, mas a folga de outra vira antes: só para a conta que ninguém escolheu.
+    Sooner { current: QuotaAccount, best: QuotaAccount } }
 
 /// Uso conhecido: a janela mais cheia da leitura (a guardada de antes do token vencer também vale) e
 /// 100% enquanto a marca do limite não foi superada por uma leitura posterior com folga.
@@ -608,9 +618,10 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
             let home = facts.codex_home(id).ok()?;
             let row = rows.iter().find(|row| row["provedor"] == "codex"
                 && row["id"].as_str().and_then(|i| i.strip_prefix("codex:")).is_some_and(|path| same_dir(path, &home)));
+            let usage = quota_usage(row, None, now);
             Some(QuotaAccount { id: row.and_then(|r| r["id"].as_str()).map_or_else(|| format!("codex:{home}"), str::to_owned),
-                label: label(row, id), usage: quota_usage(row, None, now), read: read(row), active: false,
-                choice: id.to_owned() })
+                label: label(row, id), usage, read: read(row), active: false,
+                choice: id.to_owned(), priority: usage.map(Priority::from_usage) })
         };
         let others = facts.codex_logins().unwrap_or_default().iter().filter(|login| login.id != current)
             .filter_map(|login| account(&login.id)).collect();
@@ -619,8 +630,12 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
     let spent_mark = |path: &str| spent.iter().find(|(dir, _)| same_dir(dir, path)).map(|(_, mark)| mark);
     let account = |row: &Value| -> Option<QuotaAccount> {
         let path = row["id"].as_str()?.strip_prefix("claude:")?;
-        Some(QuotaAccount { id: row["id"].as_str()?.to_owned(), label: label(Some(row), path), usage: quota_usage(Some(row), spent_mark(path), now),
-            read: read(Some(row)), active: row["ativa"] == true, choice: path.to_owned() })
+        let usage = quota_usage(Some(row), spent_mark(path), now);
+        // A marca de limite gasto já pôs o uso em 100%; a leitura, que ainda não a viu, não decide.
+        let priority = usage.map(|usage| (usage < QUOTA_LIMIT).then(|| claude_priority(row["janelas"].as_array()?, now)).flatten()
+            .unwrap_or_else(|| Priority::from_usage(usage)));
+        Some(QuotaAccount { id: row["id"].as_str()?.to_owned(), label: label(Some(row), path), usage,
+            read: read(Some(row)), active: row["ativa"] == true, choice: path.to_owned(), priority })
     };
     let claude: Vec<QuotaAccount> = rows.iter().filter(|row| row["provedor"] == "claude").filter_map(account).collect();
     let (mine, others): (Vec<_>, Vec<_>) = claude.into_iter().partition(|a| match current {
@@ -631,37 +646,46 @@ fn quota_accounts(provider: AgentProvider, current: Option<&str>, rows: &[Value]
         // Sem linha de cota: ainda vale o limite gravado da pasta pedida.
         let dir = current.unwrap_or_default();
         let named = if dir.is_empty() { "padrão" } else { dir };
-        QuotaAccount { id: format!("claude:{named}"), label: named.to_owned(),
-            usage: quota_usage(None, current.and_then(spent_mark), now), read: false, active: current.is_none(),
-            choice: dir.to_owned() }
+        let usage = quota_usage(None, current.and_then(spent_mark), now);
+        QuotaAccount { id: format!("claude:{named}"), label: named.to_owned(), usage, read: false, active: current.is_none(),
+            choice: dir.to_owned(), priority: usage.map(Priority::from_usage) }
     });
     Some((current, others))
 }
 
-/// `cotas.conta_com_cota`: a conta a 95% ou mais (ou de cota desconhecida) e a de mais folga que a
+/// `cotas.conta_com_cota`: a conta a 95% ou mais (ou de cota desconhecida) e a de maior `Priority` que a
 /// substitui (a ativa no empate), desde que tenha mais folga que ela, mesmo acima dos 95%; no lugar
-/// da desconhecida, só uma abaixo dos 95%.
+/// da desconhecida, só uma abaixo dos 95%. Com `rotate`, a conta abaixo dos 95% também cede a vez à
+/// de prioridade maior, também abaixo deles.
 fn quota_verdict(provider: AgentProvider, current: Option<&str>, rows: &[Value],
-                 spent: &SpentAccounts, facts: &dyn OpenFacts) -> QuotaCheck {
+                 spent: &SpentAccounts, off: &[String], facts: &dyn OpenFacts, rotate: bool) -> QuotaCheck {
     let Some((current, others)) = quota_accounts(provider, current, rows, spent, facts) else { return QuotaCheck::Room };
-    if current.usage.is_some_and(|usage| usage < QUOTA_LIMIT) {
+    let below = current.usage.is_some_and(|usage| usage < QUOTA_LIMIT);
+    if below && !rotate {
         return QuotaCheck::Room;
     }
     // Conta no limite (100% ou `limit-spent`) nunca é destino; com a atual desconhecida, só abaixo dos 95%.
-    let ceiling = current.usage.map_or(QUOTA_LIMIT, |usage| usage.min(100.0));
-    let best = others.into_iter().filter(|a| a.read && a.id != current.id)
-        .filter_map(|a| Some((a.usage?, a)))
-        .filter(|(other, _)| *other < ceiling)
-        .reduce(|best, next| if (-next.0, next.1.active) > (-best.0, best.1.active) { next } else { best })
-        .map(|(_, a)| a);
+    let ceiling = if below { QUOTA_LIMIT } else { current.usage.map_or(QUOTA_LIMIT, |usage| usage.min(100.0)) };
+    let switched_off = |a: &QuotaAccount| off.iter().filter_map(|id| id.strip_prefix("claude:")).any(|dir| same_dir(dir, &a.choice));
+    let best = others.into_iter().filter(|a| a.read && a.id != current.id && !switched_off(a))
+        .filter_map(|a| Some((a.usage?, a.priority?, a)))
+        .filter(|(other, _, _)| *other < ceiling)
+        .reduce(|best, next| if (next.1, next.2.active) > (best.1, best.2.active) { next } else { best });
+    if below {
+        return match best.filter(|(_, priority, _)| Some(*priority) > current.priority) {
+            Some((_, _, best)) => QuotaCheck::Sooner { current, best },
+            None => QuotaCheck::Room,
+        };
+    }
+    let best = best.map(|(_, _, a)| a);
     if current.usage.is_none() { QuotaCheck::Unknown { current, best } } else { QuotaCheck::Exhausted { current, best } }
 }
 
 /// A regra pelo cache; sem cota conhecida da conta, uma leitura curta da rede antes de desistir.
-fn quota_check(provider: AgentProvider, current: Option<&str>, facts: &dyn OpenFacts, reads: &QuotaReads) -> QuotaCheck {
-    let spent = if provider == AgentProvider::Claude { facts.spent_accounts() } else { Default::default() };
-    match quota_verdict(provider, current, &facts.quotas(false), &spent, facts) {
-        QuotaCheck::Unknown { .. } => quota_verdict(provider, current, reads.network.get_or_init(|| facts.quotas(true)), &spent, facts),
+fn quota_check(provider: AgentProvider, current: Option<&str>, facts: &dyn OpenFacts, reads: &QuotaReads, rotate: bool) -> QuotaCheck {
+    let (spent, off) = if provider == AgentProvider::Claude { (facts.spent_accounts(), facts.limit_switch_off()) } else { Default::default() };
+    match quota_verdict(provider, current, &facts.quotas(false), &spent, &off, facts, rotate) {
+        QuotaCheck::Unknown { .. } => quota_verdict(provider, current, reads.network.get_or_init(|| facts.quotas(true)), &spent, &off, facts, rotate),
         known => known,
     }
 }

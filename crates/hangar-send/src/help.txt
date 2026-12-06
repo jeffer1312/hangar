@@ -50,8 +50,9 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  PADRÃO SALVO no servidor (a caixinha da tela de criar); sem padrão
                                  salvo, a permissão vem desta sessão. --inherit: a permissão vem
                                  desta sessão mesmo com padrão salvo (plan herda o modo de base).
-                                 O resto omitido HERDA desta sessão: a conta (com 95% ou mais de
-                                 uso, vai para a de mais folga, como --conta auto) e o sem terminal
+                                 O resto omitido HERDA desta sessão: a conta (a Claude vai para a
+                                 de folga semanal que vira antes, como --conta auto; com 95% ou
+                                 mais de uso, sai para outra com folga) e o sem terminal
                                  (claude/codex). Flag explícita vence.
   hangar-send --new <servidor>::<nome> [cwd]  idem, NOUTRO servidor (peers.json), com as mesmas
                                  flags. cwd, --conta e --conta auto são resolvidos LÁ (cwd default
@@ -78,15 +79,15 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  --provider codex, numa conta Codex (~/.codex-<nome>;
                                  openai-codex = a padrão).
                                  --forcar-conta mantém a conta de --conta mesmo com 95% ou mais
-                                 de uso; sem ele, a sessão nasce na de mais folga.
+                                 de uso; sem ele, a sessão nasce noutra com folga.
                                  --subagente <modelo> (claude sem motor) define o modelo dos
                                  subagentes da sessão.
                                  --service-tier <default|priority> liga (priority) ou desliga o
                                  Fast: Codex, ou Claude com motor GPT no CLIProxyAPI local.
                                  --profile <nome> (só --provider omp) nasce num perfil do omp:
                                  login, sessões e config em ~/.omp/profiles/<nome>/agent.
-                                 --conta auto deixa a cota escolher: a conta Claude com mais
-                                 folga na janela que mais aperta (5h, 7d ou a do modelo).
+                                 --conta auto deixa a cota escolher: abaixo de 95%, a conta Claude
+                                 cuja folga semanal vira antes (folga ÷ horas até o reset).
                                  --model <id> abre no modelo escolhido — vale pra claude, codex,
                                  pi e kimi. --effort <nivel> abre nesse esforço (claude/codex;
                                  no pi vira --thinking, que aceita também off/minimal; kimi não
@@ -165,8 +166,8 @@ do ~/.claude e credenciais + transcritos separados. `hangar-conta --list` mostra
 `hangar-conta --new <nome>` cria uma (o /login é interativo, feito na primeira sessão dela).
 `hangar-send --new <nome> <cwd> --conta 200-01` abre a sessão já logada naquela conta — o consumo vai
 pra assinatura DELA, não pra conta padrão. Sem o flag, nasce na conta padrão (~/.claude).
-`--conta auto` pergunta ao backend (GET /api/cotas/sugestao) qual conta tem mais folga e nasce
-nela; sem nenhuma conta com leitura de cota o script para com erro, nunca cai calado na padrão.
+`--conta auto` pergunta ao backend (GET /api/cotas/sugestao) qual conta tem a folga semanal que
+vira antes e nasce nela; sem nenhuma conta com leitura de cota o script para com erro, nunca cai calado na padrão.
 
 Remetente é detectado pelo sidecar no modo sem terminal ou pelo tmux e prefixado como "[de: X]",
 pra sessão destino saber a origem e pra onde responder.

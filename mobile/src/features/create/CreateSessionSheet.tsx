@@ -254,10 +254,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const cotaSelecionada = selectedConfig ? cotaDaConta(cotas, selectedConfig) : undefined;
   // Só a escolha à mão no menu de conta desliga a troca automática por cota esgotada.
   const accountTouched = useRef(false);
-  // D-003: só vai no pedido a conta que a pessoa escolheu nesta tela. A ativa sem escolha não vai, e o
-  // servidor troca a que estiver a 95% ou mais. A que a tela trocou por cota esgotada vai como a que a
-  // tela mostra: a regra é a mesma do servidor.
+  // D-003: só vai no pedido a conta que a pessoa escolheu nesta tela. A que a tela sugeriu ou trocou por
+  // cota esgotada vai como a que a tela mostra: a regra é a mesma do servidor.
   const [accountChosen, setAccountChosen] = useState(false);
+  const [accountSuggested, setAccountSuggested] = useState(false);
+  // A conta que o servidor sugere (`/api/cotas/sugestao`): a de folga semanal que vira antes.
+  const [suggestedConfig, setSuggestedConfig] = useState<string | null>(null);
+  const suggestionApplied = useRef(false);
   // Conta (caminho) que a troca por cota deixou para trás; a linha acima da pílula oferece abrir nela.
   const [switchedFrom, setSwitchedFrom] = useState('');
   // A conta a 95% ou mais em que a pessoa mandou abrir: vai `force_account` enquanto ela for a escolhida.
@@ -374,6 +377,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setSelectedConfig(null);
     accountTouched.current = false;
     setAccountChosen(false);
+    setAccountSuggested(false);
+    setSuggestedConfig(null);
+    suggestionApplied.current = false;
     providerTouched.current = false;
     setSwitchedFrom('');
     setForcedPath('');
@@ -480,6 +486,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       })
       .then((cs) => {
         if (alive) setCotas(cs);
+      })
+      .catch(() => {});
+    // 404 = nenhuma conta com cota lida: fica a ativa.
+    void probeServerResponse(active, '/api/cotas/sugestao')
+      .then((response) => (response.ok ? response.json() as Promise<{ path?: string }> : null))
+      .then((suggestion) => {
+        if (alive) setSuggestedConfig(suggestion?.path ?? null);
       })
       .catch(() => {});
     return () => { alive = false; };
@@ -671,6 +684,17 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     AccessibilityInfo.announceForAccessibility(m.new_chat_account_switched({ conta: contaLabel(from) }));
   }, [provider, engine, configs, cotas, selectedConfig, configsLoading]);
 
+  // Sem escolha, a tela mostra a conta que o servidor sugere, uma vez só: a pessoa não vê a conta trocar debaixo dela.
+  // Só a que troca a conta mostrada vai no pedido; igual à mostrada, o servidor decide na hora de criar.
+  useEffect(() => {
+    if (suggestionApplied.current || provider !== 'claude' || engine || accountTouched.current || switchedFrom || configsLoading) return;
+    if (!suggestedConfig || !configs.some((c) => c.path === suggestedConfig)) return;
+    suggestionApplied.current = true;
+    if (suggestedConfig === selectedConfig) return;
+    setSelectedConfig(suggestedConfig);
+    setAccountSuggested(true);
+  }, [provider, engine, configs, suggestedConfig, selectedConfig, configsLoading, switchedFrom]);
+
   // A lista de máquinas muda de identidade a cada leitura: dependência dela refaria a varredura do seletor de pasta.
   const machinesRef = useRef(machines);
   machinesRef.current = machines;
@@ -756,8 +780,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       permission_mode: agyPermission || null, ...headlessField }
     : {
       provider,
-      // A conta trocada pela cota também vai: é a que a tela mostra.
-      config_dir: provider === 'claude' && (accountChosen || !!switchedFrom) ? selectedConfig : null,
+      // A conta sugerida ou trocada pela cota também vai: é a que a tela mostra.
+      config_dir: provider === 'claude' && (accountChosen || accountSuggested || !!switchedFrom) ? selectedConfig : null,
       ...(provider === 'claude' && !engine && forceAccount ? { force_account: true } : {}),
       engine: provider === 'claude' ? engine || null : null,
       ...(engineAccount ? { engine_account: engineAccount, engine_binding: engineConfig?.cliproxy_binding } : {}),
@@ -1650,7 +1674,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       commandSource={provider === 'claude' ? {
         // A mesma conta que vai no corpo da criação; sem pasta, a lista traz o que é da conta.
         cwd: picked,
-        configDir: accountChosen || !!switchedFrom ? selectedConfig : null,
+        configDir: accountChosen || accountSuggested || !!switchedFrom ? selectedConfig : null,
         headless: canHeadless && headless,
       } : null}
       keyboardOffset={keyboardOffset}

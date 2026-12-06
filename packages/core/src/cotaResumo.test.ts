@@ -42,7 +42,7 @@ describe('contaComFolga', () => {
   const usada = (path: string, pct: number) => cota(path, [{ rotulo: '7d', pct }]);
   const contas = (...paths: string[]) => paths.map((path) => ({ path }));
   it('a 95% ou mais vai para a de mais folga, contando todas as janelas; sem leitura não entra', () => {
-    const cotas = [cota('/a', cheia), cota('/b', [{ rotulo: '5h', pct: 70 }, { rotulo: '7d', pct: 10 }]),
+    const cotas = [cota('/a', cheia), cota('/b', [{ rotulo: '5h', pct: 70 }, { rotulo: '7d', pct: 80 }]),
       cota('/c', [{ rotulo: '5h', pct: 20 }, { rotulo: '7d opus', pct: 40, por_modelo: true }])];
     expect(contaComFolga('/a', [{ path: '/a', active: true }, { path: '/b' }, { path: '/c' }, { path: '/d' }], cotas)).toBe('/c');
     expect(contaComFolga('/a', contas('/a', '/b'), [usada('/a', 97), usada('/b', 40)])).toBe('/b');
@@ -68,6 +68,10 @@ describe('contaComFolga', () => {
     const cotas = [cota('/a', cheia), cota('/c', [{ rotulo: '5h', pct: 20 }]), cota('/e', [{ rotulo: '5h', pct: 20 }])];
     expect(contaComFolga('/a', [{ path: '/a' }, { path: '/c', active: true }, { path: '/e' }], cotas)).toBe('/c');
     expect(contaComFolga('/a', [{ path: '/a' }, { path: '/e' }, { path: '/c', active: true }], cotas)).toBe('/c');
+  });
+  it('entre as de destino, vence a folga semanal que vira antes', () => {
+    const semana = (path: string, pct: number, horas: number) => cota(path, [{ rotulo: '7d', pct, reset_ts: horas * 3600 }]);
+    expect(contaComFolga('/a', contas('/a', '/b', '/c'), [usada('/a', 97), semana('/b', 40, 72), semana('/c', 70, 9)], 0)).toBe('/c');
   });
 });
 

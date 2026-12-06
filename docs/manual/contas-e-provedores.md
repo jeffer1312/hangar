@@ -32,8 +32,10 @@ de 80% a barra muda de cor; acima de 90%, muda de novo.
 
 ## Qual conta a conversa usa
 
-A conta aparece junto da caixa de mensagem. Ao abrir uma conversa, uma conta com 95% ou mais de uso
-fica de fora, e a conversa nasce na conta com mais folga. O aviso diz em qual conta ela nasceu.
+A conta aparece junto da caixa de mensagem. Ao abrir uma conversa do Claude sem escolher a conta, ela
+nasce na conta cuja folga da semana vira antes: a folga que renova logo se perde se ninguém a usar.
+Uma conta com 95% ou mais de uso fica de fora, e a conversa nasce noutra com folga. O aviso diz em
+qual conta ela nasceu.
 Para usar a conta cheia mesmo assim, toque em **Abrir na <conta> mesmo assim**, na linha que aparece
 junto da conta; **Desfazer** volta para a de mais folga.
 
