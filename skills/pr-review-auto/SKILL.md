@@ -84,7 +84,7 @@ Order inside `change` (full snapshot):
    valid findings (§4), log rest, then run
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --mark-local-review <last-pushed-head>`. For a
    subsequent head that only adds those fixes, mark it with `--mark-local-review <head>` without
-   re-reviewing. A head whose only commit above the marked one (`local_review.head` in `--once`) is a
+   re-reviewing. A head whose only commit above the marked one (`local_review` in `--once`) is a
    merge of `origin/main` (after `git fetch origin`,
    `git rev-list --no-merges <marked>..<head> ^origin/main` prints nothing) inherits the review: mark it
    without re-reviewing and treat it as no new work; a merge whose conflicts you resolved by writing code

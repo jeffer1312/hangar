@@ -147,14 +147,14 @@ def locally_reviewed_head(owner, repo, pr):
         text = local_review_file(owner, repo, pr).read_text().strip()
     except OSError:
         return None
-    try:  # a mark written as {"head", "since"} by an earlier version
+    try:
         mark = json.loads(text)
-    except ValueError:
+    except ValueError:  # plain head written by an earlier version
         return text
     return mark.get("head") if isinstance(mark, dict) else None
 
 
-def ready(s, reviewed_head=None):
+def ready(s, reviewed_head):
     # NEUTRAL: CodeRabbit concluded without reviewing this head; only a local review replaces it.
     reviewed = s["coderabbit"] == "SUCCESS" or (s["coderabbit"] == "NEUTRAL" and reviewed_head == s["head"])
     return (s["state"] == "OPEN" and not s["draft"] and s["mergeable"] == "MERGEABLE"
@@ -173,12 +173,8 @@ def load_state(path):
 
 
 def save_state(path, st):
-    save_state_text(path, json.dumps(st))
-
-
-def save_state_text(path, text):
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
+    tmp.write_text(json.dumps(st))
     os.replace(tmp, path)
 
 
@@ -282,7 +278,7 @@ def main():
     if a.mark_local_review is not None:
         marker = local_review_file(owner, repo, a.pr)
         marker.parent.mkdir(parents=True, exist_ok=True)
-        save_state_text(marker, a.mark_local_review)
+        save_state(marker, {"head": a.mark_local_review})
         return
     if a.once:
         s = snapshot(*fetch(owner, repo, a.pr))

@@ -6908,9 +6908,10 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
   (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
   de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
-  subindo ao dono. Antes (04/12) quem mescla não mudava código e o achado virava comentário: PRs prontos ficavam
-  parados de madrugada esperando o autor responder a achado que o revisor podia corrigir.
-- **Por quê:** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
+  subindo ao dono. A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
+- **Por quê (revisão local do autor):** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
   merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
+- **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
+  esperando o autor responder a achado que o revisor podia corrigir.

@@ -340,3 +340,10 @@ A folga do `hold_tail` só era gasta por um crescimento seguinte; sem ele, ficav
 160 px entre a última linha e o compositor (raciocínio ao vivo recolhido em "Raciocínio", linha do
 comando que some), parecendo um bloco que faltou desenhar. Agora a folga parada por 500 ms desliza
 até zero. Durante o streaming ela segue segurando o histórico, porque cada mudança reinicia a espera.
+
+## Quem mescla não muda código (04/12 a 06/12/2026)
+
+(Substituído em 06/12/2026 → [O PR nasce pronto para mesclar](plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).)
+A rodada do dono só conferia, mesclava a `origin/main` na branch quando ela andou e mesclava o PR; achado virava
+comentário no PR para o autor corrigir. Saiu porque PRs prontos ficavam parados de madrugada esperando o autor
+responder a achado que o revisor podia corrigir.
