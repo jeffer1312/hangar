@@ -281,8 +281,10 @@ impl Api {
         };
         let status = resp.status().as_u16();
         if resp.status().is_success() {
-            let value = resp.json::<Value>().await.unwrap_or(Value::Null);
-            let complete_pending = value.get("complete_pending").and_then(Value::as_bool).unwrap_or(false);
+            let complete_pending = match resp.json::<Value>().await {
+                Ok(value) => value.get("complete_pending").and_then(Value::as_bool).unwrap_or(false),
+                Err(_) => true,
+            };
             return AcceptPairOutcome::Done { complete_pending };
         }
         let raw = resp.json::<Value>().await.ok();

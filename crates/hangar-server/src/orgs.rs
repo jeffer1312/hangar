@@ -18,7 +18,7 @@ use hangar_org::{
     normalize_note, normalize_org_name, normalize_slug, resolve_agent_pair_level,
 };
 use http_body_util::BodyExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::mcp::shared_guard;
@@ -35,11 +35,33 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 type St = State<Arc<OrgState>>;
 
+#[derive(Default)]
+struct LocalShareState {
+    entries: BTreeMap<String, String>,
+    revoked: HashSet<String>,
+    unreadable: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredLocalShares {
+    entries: BTreeMap<String, String>,
+    #[serde(default)]
+    revoked: HashSet<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ShareLookup {
+    Active(String),
+    AlreadyRevoked,
+    Absent,
+}
+
 /// Mapa persistido `org_invite_id -> local_share_id` para revogar o convite local na 8766 ao cancelar,
 /// preservado entre entradas do servidor e entre reinícios enquanto o link puder ser usado.
 pub struct LocalShareStore {
     path: PathBuf,
-    entries: Mutex<BTreeMap<String, String>>,
+    state: Mutex<LocalShareState>,
 }
 
 pub struct OrgState {
@@ -99,25 +121,45 @@ struct AcceptPairBody {
 
 impl LocalShareStore {
     pub fn open(path: PathBuf) -> Self {
-        let entries = std::fs::read(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<BTreeMap<String, String>>(&raw).ok())
-            .unwrap_or_default();
-        Self { path, entries: Mutex::new(entries) }
+        let state = match std::fs::read(&path) {
+            Ok(raw) => {
+                if let Ok(stored) = serde_json::from_slice::<StoredLocalShares>(&raw) {
+                    LocalShareState { entries: stored.entries, revoked: stored.revoked, unreadable: false }
+                } else if let Ok(legacy) = serde_json::from_slice::<BTreeMap<String, String>>(&raw) {
+                    LocalShareState { entries: legacy, revoked: HashSet::new(), unreadable: false }
+                } else {
+                    tracing::warn!(path = %path.display(), "arquivo de vínculos locais da empresa inválido; preservado sem sobrescrever");
+                    LocalShareState { unreadable: true, ..Default::default() }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => LocalShareState::default(),
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "falha ao ler vínculos locais da empresa; preservado sem sobrescrever");
+                LocalShareState { unreadable: true, ..Default::default() }
+            }
+        };
+        Self { path, state: Mutex::new(state) }
     }
 
-    fn persist_locked(&self, map: &BTreeMap<String, String>) {
+    fn is_unreadable(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).unreadable
+    }
+
+    fn write_snapshot(&self, entries: &BTreeMap<String, String>, revoked: &HashSet<String>) -> std::io::Result<()> {
         if let Some(parent) = self.path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
-        let Ok(bytes) = serde_json::to_vec(map) else { return };
-        if let Err(err) = crate::runtime::queue::atomic_write(&self.path, &bytes) {
-            tracing::warn!(path = %self.path.display(), error = %err, "falha ao persistir vínculos locais de convites da empresa");
-        }
+        let stored = StoredLocalShares { entries: entries.clone(), revoked: revoked.clone() };
+        let bytes = serde_json::to_vec(&stored).map_err(std::io::Error::other)?;
+        crate::runtime::queue::atomic_write(&self.path, &bytes)
     }
 
-    fn remember(&self, org_invite_id: String, share_id: String, share_store: Option<&ShareStore>) {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+    fn remember(&self, org_invite_id: String, share_id: String, share_store: Option<&ShareStore>) -> std::io::Result<()> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.unreadable {
+            return Err(std::io::Error::other("arquivo de vínculos locais da empresa ilegível"));
+        }
+        let mut next_entries = guard.entries.clone();
         if let Some(store) = share_store {
             let now = store.now();
             let live_ids: HashSet<String> = store
@@ -126,21 +168,64 @@ impl LocalShareStore {
                 .filter(|s| s.revoked_at.is_none() && (s.redeemed_at.is_some() || s.code_expires_at > now))
                 .map(|s| s.id)
                 .collect();
-            map.retain(|_, sid| live_ids.contains(sid));
+            next_entries.retain(|_, sid| live_ids.contains(sid));
         }
-        map.insert(org_invite_id, share_id);
-        self.persist_locked(&map);
+        next_entries.insert(org_invite_id.clone(), share_id);
+        let mut next_revoked = guard.revoked.clone();
+        next_revoked.remove(&org_invite_id);
+        self.write_snapshot(&next_entries, &next_revoked)?;
+        guard.entries = next_entries;
+        guard.revoked = next_revoked;
+        Ok(())
     }
 
-    fn get(&self, org_invite_id: &str) -> Option<String> {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner()).get(org_invite_id).cloned()
+    fn lookup(&self, org_invite_id: &str) -> std::io::Result<ShareLookup> {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.unreadable {
+            return Err(std::io::Error::other("arquivo de vínculos locais da empresa ilegível"));
+        }
+        if let Some(share_id) = guard.entries.get(org_invite_id) {
+            Ok(ShareLookup::Active(share_id.clone()))
+        } else if guard.revoked.contains(org_invite_id) {
+            Ok(ShareLookup::AlreadyRevoked)
+        } else {
+            Ok(ShareLookup::Absent)
+        }
     }
 
-    fn remove(&self, org_invite_id: &str) {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        if map.remove(org_invite_id).is_some() {
-            self.persist_locked(&map);
+    fn mark_revoked(&self, org_invite_id: &str) -> std::io::Result<()> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.unreadable {
+            return Err(std::io::Error::other("arquivo de vínculos locais da empresa ilegível"));
         }
+        let mut next_entries = guard.entries.clone();
+        next_entries.remove(org_invite_id);
+        let mut next_revoked = guard.revoked.clone();
+        next_revoked.insert(org_invite_id.to_owned());
+        self.write_snapshot(&next_entries, &next_revoked)?;
+        guard.entries = next_entries;
+        guard.revoked = next_revoked;
+        Ok(())
+    }
+
+    fn forget_revoked(&self, org_invite_id: &str) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.unreadable {
+            return;
+        }
+        if !guard.revoked.contains(org_invite_id) && !guard.entries.contains_key(org_invite_id) {
+            return;
+        }
+        let mut next_entries = guard.entries.clone();
+        next_entries.remove(org_invite_id);
+        let mut next_revoked = guard.revoked.clone();
+        next_revoked.remove(org_invite_id);
+        if let Err(err) = self.write_snapshot(&next_entries, &next_revoked) {
+            tracing::warn!(path = %self.path.display(), error = %err, "falha ao limpar vínculo local revogado após cancelamento");
+            return;
+        }
+        guard.entries = next_entries;
+        guard.revoked = next_revoked;
     }
 }
 
@@ -260,7 +345,9 @@ fn is_deterministic_invite_refusal(code: &str) -> bool {
 async fn profile_get(State(st): St, headers: HeaderMap) -> Response {
     if let Err(r) = guard_caller_session(&st.app, &headers).await { return r; }
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
-    match client.get_profile(&session).await {
+    let result = client.get_profile(&session).await;
+    if let Err(r) = guard_caller_session(&st.app, &headers).await { return r; }
+    match result {
         Ok(profile) => json_response(StatusCode::OK, serde_json::to_value(profile).unwrap_or_default()),
         Err(e) => map_connect_err(e),
     }
@@ -279,7 +366,9 @@ async fn profile_put(State(st): St, bytes: Bytes) -> Response {
 async fn list_orgs(State(st): St, headers: HeaderMap) -> Response {
     if let Err(r) = guard_caller_session(&st.app, &headers).await { return r; }
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
-    match client.list_orgs(&session).await {
+    let result = client.list_orgs(&session).await;
+    if let Err(r) = guard_caller_session(&st.app, &headers).await { return r; }
+    match result {
         Ok(orgs) => json_response(StatusCode::OK, json!({"orgs": orgs})),
         Err(e) => map_connect_err(e),
     }
@@ -310,7 +399,9 @@ async fn list_members(State(st): St, headers: HeaderMap, Path(slug): Path<String
     if let Err(r) = guard_caller_session(&st.app, &headers).await { return r; }
     let slug = match normalize_slug(&slug) { Ok(v) => v, Err(e) => return validation_err(e) };
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
-    match client.list_org_members(&session, &slug).await {
+    let result = client.list_org_members(&session, &slug).await;
+    if let Err(r) = guard_caller_session(&st.app, &headers).await { return r; }
+    match result {
         Ok(resp) => json_response(StatusCode::OK, serde_json::to_value(resp).unwrap_or_default()),
         Err(e) => map_connect_err(e),
     }
@@ -382,6 +473,9 @@ async fn send_org_share(State(st): St, Path(session_name): Path<String>, bytes: 
     let to_account = match normalize_slug(body.to_account.trim().trim_start_matches('@')) { Ok(v) => v, Err(e) => return validation_err(e) };
     let note = match normalize_note(body.note.as_deref()) { Ok(v) => v, Err(e) => return validation_err(e) };
     let pair = match require_pair(&st) { Ok(p) => p, Err(r) => return r };
+    if st.local_shares.is_unreadable() {
+        return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", "arquivo de vínculos locais da empresa ilegível");
+    }
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
 
     let (share_id, link, _) = match create_connect_share(&pair.owner, &session_name, ORG_INVITE_TTL_SECS).await {
@@ -398,7 +492,11 @@ async fn send_org_share(State(st): St, Path(session_name): Path<String>, bytes: 
     };
     match client.create_org_session_invite(&session, &org, &req).await {
         Ok(created) => {
-            st.local_shares.remember(created.id.clone(), share_id, Some(&pair.owner.share.store));
+            if let Err(err) = st.local_shares.remember(created.id.clone(), share_id.clone(), Some(&pair.owner.share.store)) {
+                let _ = pair.owner.share.store.revoke(&share_id);
+                let _ = client.cancel_org_session_invite(&session, &created.id).await;
+                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao salvar vínculo local do convite: {err}"));
+            }
             json_response(StatusCode::CREATED, serde_json::to_value(created).unwrap_or_default())
         }
         Err(e) => {
@@ -438,6 +536,9 @@ async fn send_org_pair_impl(st: Arc<OrgState>, session_name: String, bytes: Byte
         }
     };
     let pair = match require_pair(&st) { Ok(p) => p, Err(r) => return r };
+    if st.local_shares.is_unreadable() {
+        return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", "arquivo de vínculos locais da empresa ilegível");
+    }
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
 
     let kind_level = match level { InviteLevel::Full => Kind::Share, InviteLevel::View => Kind::Pair };
@@ -455,7 +556,11 @@ async fn send_org_pair_impl(st: Arc<OrgState>, session_name: String, bytes: Byte
     };
     match client.create_org_session_invite(&session, &org, &req).await {
         Ok(created) => {
-            st.local_shares.remember(created.id.clone(), share_id, Some(&pair.owner.share.store));
+            if let Err(err) = st.local_shares.remember(created.id.clone(), share_id.clone(), Some(&pair.owner.share.store)) {
+                let _ = pair.owner.share.store.revoke(&share_id);
+                let _ = client.cancel_org_session_invite(&session, &created.id).await;
+                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao salvar vínculo local do convite: {err}"));
+            }
             json_response(StatusCode::CREATED, serde_json::to_value(created).unwrap_or_default())
         }
         Err(e) => {
@@ -499,36 +604,50 @@ async fn decline_session_invite(State(st): St, Path(id): Path<String>) -> Respon
 
 /// Revoga apenas o vínculo local na porta 8766 desta máquina (usado pelo app quando o cancelamento parte de outra máquina).
 async fn revoke_local_session_invite(State(st): St, Path(id): Path<String>) -> Response {
-    let Some(share_id) = st.local_shares.get(&id) else {
-        return json_response(StatusCode::OK, json!({"found": false, "revoked": false}));
-    };
-    let Some(pair) = &st.pair else {
-        return detail(StatusCode::SERVICE_UNAVAILABLE, "erro_compartilhar_indisponivel", "compartilhamento indisponível neste servidor");
-    };
-    if let Err(err) = pair.owner.share.store.revoke(&share_id) {
-        return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao revogar convite local: {err}"));
+    match st.local_shares.lookup(&id) {
+        Err(err) => detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &err.to_string()),
+        Ok(ShareLookup::Absent) => json_response(StatusCode::OK, json!({"found": false, "revoked": false})),
+        Ok(ShareLookup::AlreadyRevoked) => json_response(StatusCode::OK, json!({"found": true, "revoked": true})),
+        Ok(ShareLookup::Active(share_id)) => {
+            let Some(pair) = &st.pair else {
+                return detail(StatusCode::SERVICE_UNAVAILABLE, "erro_compartilhar_indisponivel", "compartilhamento indisponível neste servidor");
+            };
+            if let Err(err) = pair.owner.share.store.revoke(&share_id) {
+                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao revogar convite local: {err}"));
+            }
+            if let Err(err) = st.local_shares.mark_revoked(&id) {
+                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao registrar revogação local: {err}"));
+            }
+            json_response(StatusCode::OK, json!({"found": true, "revoked": true}))
+        }
     }
-    st.local_shares.remove(&id);
-    json_response(StatusCode::OK, json!({"found": true, "revoked": true}))
 }
 
 async fn cancel_session_invite(State(st): St, Path(id): Path<String>) -> Response {
-    // Revoga primeiro o share local na 8766; se a gravação falhar, mantém o vínculo e não responde sucesso.
-    let local_share = st.local_shares.get(&id);
-    if let Some(share_id) = &local_share {
-        let Some(pair) = &st.pair else {
-            return detail(StatusCode::SERVICE_UNAVAILABLE, "erro_compartilhar_indisponivel", "compartilhamento indisponível neste servidor");
-        };
-        if let Err(err) = pair.owner.share.store.revoke(share_id) {
-            return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao revogar convite local: {err}"));
+    // Revoga primeiro o share local na 8766; se a leitura ou gravação falhar, preserva o estado e não responde sucesso.
+    let local_revoked = match st.local_shares.lookup(&id) {
+        Err(err) => return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &err.to_string()),
+        Ok(ShareLookup::Active(share_id)) => {
+            let Some(pair) = &st.pair else {
+                return detail(StatusCode::SERVICE_UNAVAILABLE, "erro_compartilhar_indisponivel", "compartilhamento indisponível neste servidor");
+            };
+            if let Err(err) = pair.owner.share.store.revoke(&share_id) {
+                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao revogar convite local: {err}"));
+            }
+            if let Err(err) = st.local_shares.mark_revoked(&id) {
+                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao registrar revogação local: {err}"));
+            }
+            true
         }
-        st.local_shares.remove(&id);
-    }
+        Ok(ShareLookup::AlreadyRevoked) => true,
+        Ok(ShareLookup::Absent) => false,
+    };
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
     if let Err(e) = client.cancel_org_session_invite(&session, &id).await {
         return map_connect_err(e);
     }
-    json_response(StatusCode::OK, json!({"ok": true, "local_revoked": local_share.is_some()}))
+    st.local_shares.forget_revoked(&id);
+    json_response(StatusCode::OK, json!({"ok": true, "local_revoked": local_revoked}))
 }
 
 /// Aceita um pedido de par da empresa: valida entrada Connect, destino e disponibilidade do link
@@ -587,11 +706,14 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
         return r;
     }
 
-    let target_session = match plan {
-        TargetPlan::Existing(name) => name,
+    let (target_session, opened_life) = match plan {
+        TargetPlan::Existing(name) => (name, None),
         TargetPlan::OpenNew(req) => {
             match crate::session_open::server::open_parsed_local_for_owner(&st.app, req).await {
-                Ok(name) => name,
+                Ok(name) => {
+                    let life = pair.owner.share.lives.life(&name, true).await;
+                    (name, life)
+                }
                 Err(r) => return r,
             }
         }
@@ -609,12 +731,22 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
                 .and_then(|d| d.get("code"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if is_deterministic_invite_refusal(code) {
-                crate::session_write::bridge::close_opened_local(&st.app, &target_session).await;
-            } else if let Some(params) = payload
-                .get_mut("detail")
-                .and_then(Value::as_object_mut)
-                .and_then(|d| d.entry("params").or_insert_with(|| json!({})).as_object_mut())
+            let keep_created_session = if is_deterministic_invite_refusal(code) {
+                match crate::session_write::bridge::close_opened_local(&st.app, &target_session, opened_life.as_deref()).await {
+                    Ok(()) => false,
+                    Err(err) => {
+                        tracing::warn!(session = %target_session, error = %err, "falha ao encerrar sessão recém-aberta após recusa de par");
+                        true
+                    }
+                }
+            } else {
+                true
+            };
+            if keep_created_session
+                && let Some(params) = payload
+                    .get_mut("detail")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|d| d.entry("params").or_insert_with(|| json!({})).as_object_mut())
             {
                 params.insert("created_session".into(), json!(target_session));
             }
@@ -701,12 +833,28 @@ mod tests {
         let path = dir.path().join("org_local_shares.json");
         let store = LocalShareStore::open(path.clone());
         for i in 0..300 {
-            store.remember(format!("inv-{i}"), format!("share-{i}"), None);
+            store.remember(format!("inv-{i}"), format!("share-{i}"), None).unwrap();
         }
-        let reopened = LocalShareStore::open(path);
-        assert_eq!(reopened.get("inv-0").as_deref(), Some("share-0"));
-        assert_eq!(reopened.get("inv-299").as_deref(), Some("share-299"));
-        reopened.remove("inv-0");
-        assert_eq!(reopened.get("inv-0"), None);
+        let reopened = LocalShareStore::open(path.clone());
+        assert_eq!(reopened.lookup("inv-0").unwrap(), ShareLookup::Active("share-0".into()));
+        assert_eq!(reopened.lookup("inv-299").unwrap(), ShareLookup::Active("share-299".into()));
+        reopened.mark_revoked("inv-0").unwrap();
+        let reopened_after_revoke = LocalShareStore::open(path);
+        assert_eq!(reopened_after_revoke.lookup("inv-0").unwrap(), ShareLookup::AlreadyRevoked);
+        reopened_after_revoke.forget_revoked("inv-0");
+        assert_eq!(reopened_after_revoke.lookup("inv-0").unwrap(), ShareLookup::Absent);
+    }
+
+    #[test]
+    fn local_share_store_blocks_operations_and_preserves_corrupted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("org_local_shares.json");
+        std::fs::write(&path, b"{corrompido").unwrap();
+        let store = LocalShareStore::open(path.clone());
+        assert!(store.is_unreadable());
+        assert!(store.lookup("inv-1").is_err());
+        assert!(store.remember("inv-2".into(), "share-2".into(), None).is_err());
+        assert!(store.mark_revoked("inv-1").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{corrompido");
     }
 }

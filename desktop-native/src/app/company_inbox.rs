@@ -1,7 +1,7 @@
 //! Caixa de entrada de convites da Empresa (Compartilhar sessão e Pedidos de par):
 //! polling discreto (sem banner em erro transitório), badge na barra lateral/trilho/abas e diálogo
 //! de aceite com escolha de sessão aberta de qualquer máquina própria ou abertura de nova sessão.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::invite::{device_label, existing_invite_token, own_server_at, parse_invite_link, redeem_failure};
 use super::share::{level_choice, level_label};
@@ -15,8 +15,10 @@ const POLL_EVERY: Duration = Duration::from_secs(20);
 pub(in crate::app) struct CompanyInbox {
     pub(super) incoming: Vec<OrgSessionInvite>,
     pub(super) outgoing: Vec<OrgSessionInvite>,
-    /// Convites já aceitos localmente (Share ou Pair) cujo `/complete` no Connect falhou: só repetem `/complete`.
-    pub(super) pending_complete: HashSet<String>,
+    /// Convites já aceitos localmente (Share ou Pair) cujo `/complete` no Connect falhou, por servidor: só repetem `/complete`.
+    pub(super) pending_complete: HashMap<String, HashSet<String>>,
+    /// Convites enviados cuja revogação local na 8766 já terminou, preservada entre tentativas caso o DELETE remoto falhe.
+    pub(super) revoked_local: HashSet<String>,
     poll: Option<Task<()>>,
     poll_connection: u64,
     poll_seq: u64,
@@ -82,16 +84,23 @@ impl CompanyInboxDialog {
     fn mark_pending_complete(&mut self, id: &str, cx: &mut Context<Self>) {
         self.pending_complete.insert(id.to_owned());
         let owned = id.to_owned();
+        let key = self.active_key.clone();
         let _ = self.hangar.update(cx, |h, _| {
-            h.company_inbox.pending_complete.insert(owned);
+            h.company_inbox.pending_complete.entry(key).or_default().insert(owned);
         });
     }
 
     fn clear_pending_complete(&mut self, id: &str, cx: &mut Context<Self>) {
         self.pending_complete.remove(id);
         let owned = id.to_owned();
+        let key = self.active_key.clone();
         let _ = self.hangar.update(cx, |h, _| {
-            h.company_inbox.pending_complete.remove(&owned);
+            if let Some(set) = h.company_inbox.pending_complete.get_mut(&key) {
+                set.remove(&owned);
+                if set.is_empty() {
+                    h.company_inbox.pending_complete.remove(&key);
+                }
+            }
         });
     }
 
@@ -161,49 +170,65 @@ impl CompanyInboxDialog {
                     }
                     r
                 })?;
-            let complete_ok = inbox_api.org_invite_complete(&invite_id).await.is_ok();
-            Ok::<_, String>((redeemed, complete_ok))
+            Ok::<_, String>(redeemed)
         });
         let invite_id_done = invite.id.clone();
+        let complete_api = self.inbox_api.clone();
+        let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |this, cx| {
             let res = task.await.unwrap_or_else(|_| Err(tr("network_error")));
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match res {
-                    Ok((redeemed, complete_ok)) => {
+            let installed = this
+                .update_in(cx, |this, window, cx| match res {
+                    Ok(redeemed) => {
                         let added = this
                             .hangar
                             .update(cx, |h, cx| {
                                 h.forget_question();
-                                let ok = h.add_invite_server(redeemed, window, cx);
-                                if complete_ok {
-                                    h.company_inbox.incoming.retain(|i| i.id != invite_id_done);
-                                    h.company_inbox.poll_seq += 1;
-                                }
-                                h.refresh_company_inbox(cx);
-                                ok
+                                h.add_invite_server(redeemed, window, cx)
                             })
                             .unwrap_or(false);
                         if !added {
+                            this.busy = false;
                             this.error = Some(tr("invite_own_server"));
                             cx.notify();
-                            return;
                         }
-                        if complete_ok {
-                            this.clear_pending_complete(&invite_id_done, cx);
-                            window.close_all_dialogs(cx);
-                            window.push_notification(Notification::info(tr_shared("company_inbox_accepted_share", &[])), cx);
-                        } else {
-                            this.mark_pending_complete(&invite_id_done, cx);
-                            this.error = Some(tr_shared("company_inbox_complete_pending", &[]));
-                            window.push_notification(Notification::warning(tr_shared("company_inbox_complete_pending", &[])), cx);
-                            cx.notify();
-                        }
+                        added
                     }
                     Err(msg) => {
+                        this.busy = false;
                         this.error = Some(msg);
                         cx.notify();
+                        false
                     }
+                })
+                .unwrap_or(false);
+            if !installed {
+                return;
+            }
+            let id_complete = invite_id_done.clone();
+            let complete_ok = runtime
+                .spawn(async move { complete_api.org_invite_complete(&id_complete).await.is_ok() })
+                .await
+                .unwrap_or(false);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                if complete_ok {
+                    this.clear_pending_complete(&invite_id_done, cx);
+                    this.incoming.retain(|i| i.id != invite_id_done);
+                    let id_rm = invite_id_done.clone();
+                    let _ = this.hangar.update(cx, |h, cx| {
+                        h.company_inbox.incoming.retain(|i| i.id != id_rm);
+                        h.company_inbox.poll_seq += 1;
+                        h.refresh_company_inbox(cx);
+                    });
+                    window.close_all_dialogs(cx);
+                    window.push_notification(Notification::info(tr_shared("company_inbox_accepted_share", &[])), cx);
+                } else {
+                    this.mark_pending_complete(&invite_id_done, cx);
+                    this.sync_from_hangar(cx);
+                    this.error = Some(tr_shared("company_inbox_complete_pending", &[]));
+                    window.push_notification(Notification::warning(tr_shared("company_inbox_complete_pending", &[])), cx);
+                    cx.notify();
                 }
             });
         })
@@ -267,37 +292,46 @@ impl CompanyInboxDialog {
                     .collect()
             })
             .unwrap_or_default();
+        let already_revoked = self
+            .hangar
+            .read_with(cx, |h, _| h.company_inbox.revoked_local.contains(&id))
+            .unwrap_or(false);
         let target_id = id.clone();
         let task = self.runtime.spawn(async move {
-            // Tenta primeiro revogar na máquina ativa se ela for a origem; senão tenta nas outras máquinas próprias.
-            let mut revoked_anywhere = match api.org_invite_revoke_local(&target_id).await {
-                Ok(found) => found,
-                Err(e) => return Err(org_failure_text(&e)),
-            };
-            let mut unreachable_other = false;
+            let mut revoked_anywhere = already_revoked;
             if !revoked_anywhere {
-                for other in other_apis {
-                    match other.org_invite_revoke_local(&target_id).await {
-                        Ok(true) => {
-                            revoked_anywhere = true;
-                            break;
-                        }
-                        Ok(false) => {}
-                        Err(e) if e.status.is_some() => return Err(org_failure_text(&e)),
-                        Err(_) => {
-                            unreachable_other = true;
+                // Tenta primeiro revogar na máquina ativa se ela for a origem; senão tenta nas outras máquinas próprias.
+                revoked_anywhere = match api.org_invite_revoke_local(&target_id).await {
+                    Ok(found) => found,
+                    Err(e) => return (false, Err(org_failure_text(&e))),
+                };
+                let mut unreachable_other = false;
+                if !revoked_anywhere {
+                    for other in other_apis {
+                        match other.org_invite_revoke_local(&target_id).await {
+                            Ok(true) => {
+                                revoked_anywhere = true;
+                                break;
+                            }
+                            Ok(false) => {}
+                            Err(e) if e.status.is_some() => return (false, Err(org_failure_text(&e))),
+                            Err(_) => {
+                                unreachable_other = true;
+                            }
                         }
                     }
                 }
+                if !revoked_anywhere && unreachable_other {
+                    return (false, Err(tr_shared("company_inbox_cancel_origin_unreachable", &[])));
+                }
             }
-            if !revoked_anywhere && unreachable_other {
-                return Err(tr_shared("company_inbox_cancel_origin_unreachable", &[]));
+            match api.org_invite_cancel(&target_id).await {
+                Ok(_) => (revoked_anywhere, Ok(())),
+                Err(e) => (revoked_anywhere, Err(org_failure_text(&e))),
             }
-            api.org_invite_cancel(&target_id).await.map_err(|e| org_failure_text(&e))?;
-            Ok::<_, String>(())
         });
         cx.spawn(async move |this, cx| {
-            let res = task.await.unwrap_or_else(|_| Err(tr("network_error")));
+            let (revoked_anywhere, res) = task.await.unwrap_or_else(|_| (already_revoked, Err(tr("network_error"))));
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match res {
@@ -306,11 +340,20 @@ impl CompanyInboxDialog {
                         let id_rm = id.clone();
                         let _ = this.hangar.update(cx, |h, _| {
                             h.company_inbox.outgoing.retain(|i| i.id != id_rm);
+                            h.company_inbox.revoked_local.remove(&id_rm);
                             h.company_inbox.poll_seq += 1;
                         });
                         this.sync_from_hangar(cx);
                     }
-                    Err(msg) => this.error = Some(msg),
+                    Err(msg) => {
+                        if revoked_anywhere {
+                            let id_keep = id.clone();
+                            let _ = this.hangar.update(cx, |h, _| {
+                                h.company_inbox.revoked_local.insert(id_keep);
+                            });
+                        }
+                        this.error = Some(msg);
+                    }
                 }
                 cx.notify();
             });
@@ -780,14 +823,12 @@ impl Hangar {
         if conn_changed {
             self.company_inbox.incoming.clear();
             self.company_inbox.outgoing.clear();
-            self.company_inbox.pending_complete.clear();
             self.company_inbox.poll_seq += 1;
             cx.notify();
         }
         if self.api.is_none() || self.active_invite() {
             self.company_inbox.incoming.clear();
             self.company_inbox.outgoing.clear();
-            self.company_inbox.pending_complete.clear();
             self.company_inbox.poll = None;
             return;
         }
@@ -816,6 +857,7 @@ impl Hangar {
     pub(in crate::app) fn refresh_company_inbox(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
         let conn = self.connection;
+        let server_key = self.active_key();
         self.company_inbox.poll_seq += 1;
         let seq = self.company_inbox.poll_seq;
         let task = self.runtime.spawn(async move { api.org_session_invites().await });
@@ -828,7 +870,12 @@ impl Hangar {
                 match result {
                     Some(Ok(OrgInvitesInbox { received: incoming, sent: outgoing })) => {
                         let changed = this.company_inbox.incoming != incoming || this.company_inbox.outgoing != outgoing;
-                        this.company_inbox.pending_complete.retain(|id| incoming.iter().any(|i| i.id == *id));
+                        if let Some(set) = this.company_inbox.pending_complete.get_mut(&server_key) {
+                            set.retain(|id| incoming.iter().any(|i| i.id == *id));
+                            if set.is_empty() {
+                                this.company_inbox.pending_complete.remove(&server_key);
+                            }
+                        }
                         this.company_inbox.incoming = incoming;
                         this.company_inbox.outgoing = outgoing;
                         if changed {
@@ -839,7 +886,7 @@ impl Hangar {
                         if !this.company_inbox.incoming.is_empty() || !this.company_inbox.outgoing.is_empty() {
                             this.company_inbox.incoming.clear();
                             this.company_inbox.outgoing.clear();
-                            this.company_inbox.pending_complete.clear();
+                            this.company_inbox.pending_complete.remove(&server_key);
                             cx.notify();
                         }
                     }
@@ -923,7 +970,12 @@ impl Hangar {
         let hangar = cx.entity().downgrade();
         let incoming = self.company_inbox.incoming.clone();
         let outgoing = self.company_inbox.outgoing.clone();
-        let pending_complete = self.company_inbox.pending_complete.clone();
+        let pending_complete = self
+            .company_inbox
+            .pending_complete
+            .get(&active_key)
+            .cloned()
+            .unwrap_or_default();
         let runtime = self.runtime.handle().clone();
         let dialog = cx.new(|_| CompanyInboxDialog {
             hangar,

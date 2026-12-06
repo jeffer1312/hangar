@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   cancelOrgSessionInvite,
@@ -16,7 +16,7 @@ import {
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '../../paraglide/messages';
-import { formatMemberLabel, orgErrorText } from './helpers';
+import { formatMemberLabel, isConnectUnlinkedError, orgErrorText } from './helpers';
 
 interface Props {
   server: Server;
@@ -26,15 +26,27 @@ interface Props {
   onSentChange?: (active: boolean) => void;
 }
 
+type PickerLoad =
+  | { kind: 'loading' }
+  | { kind: 'hidden' }
+  | { kind: 'error'; error: string }
+  | {
+      kind: 'ready';
+      orgs: OrgSummary[];
+      membersByOrg: Record<string, OrgMember[]>;
+      memberErrorsByOrg: Record<string, string>;
+      myAccount: string;
+    };
+
 /**
  * Seletor de colegas da empresa para enviar compartilhamento ou pedido de par direto sem copiar link.
- * Fica silenciosamente oculto quando a máquina não tem Connect ligado ou não faz parte de empresa.
+ * Fica oculto apenas quando o Connect não está ligado ou a conta não faz parte de nenhuma empresa;
+ * em erro de leitura exibe aviso e botão para tentar de novo.
  */
 export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', onSentChange }: Props) {
   const { theme } = useUnistyles();
-  const [orgs, setOrgs] = useState<OrgSummary[]>([]);
-  const [membersByOrg, setMembersByOrg] = useState<Record<string, OrgMember[]>>({});
-  const [myAccount, setMyAccount] = useState('');
+  const [loadState, setLoadState] = useState<PickerLoad>({ kind: 'loading' });
+  const [reloadTick, setReloadTick] = useState(0);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
   const [note, setNote] = useState('');
@@ -42,39 +54,88 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
   const [sent, setSent] = useState<{ id: string; label: string; level?: OrgPairLevel } | null>(null);
 
   useEffect(() => {
-    onSentChange?.(sent !== null);
-  }, [sent, onSentChange]);
+    onSentChange?.(sending || sent !== null);
+  }, [sending, sent, onSentChange]);
 
   useEffect(() => {
     let alive = true;
+    setLoadState({ kind: 'loading' });
     void (async () => {
       try {
         const [profile, { orgs: list }] = await Promise.all([getOrgProfile(server), listOrgs(server)]);
-        if (!alive || list.length === 0) return;
+        if (!alive) return;
+        if (list.length === 0) {
+          setLoadState({ kind: 'hidden' });
+          return;
+        }
+        const memberErrorsByOrg: Record<string, string> = {};
         const pairs = await Promise.all(
           list.map(async (org) => {
             try {
               const res = await listOrgMembers(server, org.slug);
               return [org.slug, res.members] as const;
             } catch {
+              memberErrorsByOrg[org.slug] = m.company_members_load_failed();
               return [org.slug, [] as OrgMember[]] as const;
             }
           }),
         );
         if (!alive) return;
-        setMyAccount(profile.account);
-        setOrgs(list);
-        setMembersByOrg(Object.fromEntries(pairs));
-        setSelectedSlug(list[0].slug);
-      } catch {
-        // Sem Connect ou sem empresa: oculta silenciosamente.
+        setLoadState({
+          kind: 'ready',
+          orgs: list,
+          membersByOrg: Object.fromEntries(pairs),
+          memberErrorsByOrg,
+          myAccount: profile.account,
+        });
+        setSelectedSlug((prev) => (prev && list.some((o) => o.slug === prev) ? prev : list[0].slug));
+      } catch (err) {
+        if (!alive) return;
+        if (isConnectUnlinkedError(err)) {
+          setLoadState({ kind: 'hidden' });
+        } else {
+          setLoadState({ kind: 'error', error: orgErrorText(err) });
+        }
       }
     })();
     return () => { alive = false; };
-  }, [server]);
+  }, [server, reloadTick]);
 
-  if (orgs.length === 0) return null;
+  const retry = useCallback(() => setReloadTick((t) => t + 1), []);
+
+  if (loadState.kind === 'hidden') return null;
+  if (loadState.kind === 'loading') {
+    return (
+      <View style={[styles.box, { borderColor: theme.tokens.border.default }]}>
+        <Text style={[styles.title, { color: theme.tokens.text.primary }]}>{m.company_share_colleagues()}</Text>
+        <View style={styles.loadingRow}>
+          <ActivityIndicator color={theme.tokens.accent.base} accessibilityLabel={m.company_loading()} />
+          <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.company_loading()}</Text>
+        </View>
+      </View>
+    );
+  }
+  if (loadState.kind === 'error') {
+    return (
+      <View style={[styles.box, { borderColor: theme.tokens.border.default }]}>
+        <Text style={[styles.title, { color: theme.tokens.text.primary }]}>{m.company_share_colleagues()}</Text>
+        <Text style={[styles.hint, { color: theme.tokens.status.error }]}>
+          {m.company_load_failed({ error: loadState.error })}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={retry}
+          style={[styles.retryBtn, { borderColor: theme.tokens.border.default }]}
+        >
+          <Text style={[styles.retryText, { color: theme.tokens.text.primary }]}>{m.company_retry()}</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  const { orgs, membersByOrg, memberErrorsByOrg, myAccount } = loadState;
   const activeOrg = orgs.find((o) => o.slug === selectedSlug) ?? orgs[0];
+  const activeMembersError = memberErrorsByOrg[activeOrg.slug] ?? null;
   const colleagues = (membersByOrg[activeOrg.slug] ?? []).filter((member) => member.account !== myAccount);
 
   const send = async () => {
@@ -146,6 +207,18 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
             <Text style={[styles.cancelText, { color: theme.tokens.status.error }]}>{m.company_share_cancel_btn()}</Text>
           </Pressable>
         </View>
+      ) : activeMembersError ? (
+        <View style={styles.sentBox}>
+          <Text style={[styles.hint, { color: theme.tokens.status.error }]}>{activeMembersError}</Text>
+          <Pressable
+            accessibilityRole="button"
+            disabled={sending}
+            onPress={retry}
+            style={[styles.retryBtn, { borderColor: theme.tokens.border.default }]}
+          >
+            <Text style={[styles.retryText, { color: theme.tokens.text.primary }]}>{m.company_retry()}</Text>
+          </Pressable>
+        </View>
       ) : colleagues.length === 0 ? (
         <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.company_share_no_colleagues()}</Text>
       ) : (
@@ -201,6 +274,16 @@ const styles = StyleSheet.create((theme) => ({
   box: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[2] },
   title: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   hint: { fontSize: theme.base.text.xs },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
+  retryBtn: {
+    minHeight: 38,
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderRadius: theme.base.radius.md,
+    paddingHorizontal: theme.base.space[3],
+    justifyContent: 'center',
+  },
+  retryText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   chip: {
     minHeight: 38,

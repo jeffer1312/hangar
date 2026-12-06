@@ -990,8 +990,7 @@ const NAMED_SEGMENTS: &[(&[&str], usize, usize)] = &[
     (&["api", "connect", "devices"], 0, 1), (&["api", "connect", "peers"], 0, 1), (&["api", "hangar-terminals"], 0, 1),
     (&["api", "scheduled-tasks"], 0, 1), (&["api", "dream", "runs"], 0, 1), (&["api", "mission", "actions"], 0, 1),
     (&["api", "orq"], 0, 1), (&["api", "harness", "conserto"], 0, 1),
-    (&["api", "orgs", "profile"], 0, 0), (&["api", "orgs", "join"], 0, 0),
-    (&["api", "orgs", "invites"], 0, 1), (&["api", "orgs"], 0, 1),
+    (&["api", "orgs"], 0, 1),
 ];
 /// Coleções dentro da sessão cujo segmento seguinte é id (`queue/{entry_id}`, `workflows/{run}/agents/{id}`).
 const SESSION_IDS: &[&str] = &["queue", "pages", "share", "subagents", "tasks", "tool-progress", "transcript-image",
@@ -1010,7 +1009,14 @@ fn masked_route(path: &str) -> String {
             for i in start + 2..parts.len() { named[i] |= SESSION_IDS.contains(&parts[i - 1]); }
         }
         if **family == ["api", "orgs"] {
-            for i in start + 2..parts.len() { named[i] |= matches!(parts[i - 1], "members" | "join-invites"); }
+            if matches!(parts.as_slice(), ["api", "orgs", "profile" | "join" | "invites"]) {
+                named[2] = false;
+            } else if parts.len() >= 4 && parts[2] == "invites" && !matches!(parts[3], "members" | "join-invites") {
+                named[2] = false;
+                named[3] = true;
+            } else {
+                for i in start + 2..parts.len() { named[i] |= matches!(parts[i - 1], "members" | "join-invites"); }
+            }
         }
     }
     let masked: Vec<&str> = parts.iter().zip(named).map(|(part, named)| {
@@ -2122,6 +2128,9 @@ mod tests {
             ("/api/orgs/promedico/members", "/api/orgs/*/members"),
             ("/api/orgs/promedico/members/waldir", "/api/orgs/*/members/*"),
             ("/api/orgs/promedico/join-invites/inv-abc", "/api/orgs/*/join-invites/*"),
+            ("/api/orgs/profile/members/waldir", "/api/orgs/*/members/*"),
+            ("/api/orgs/join/join-invites/inv-abc", "/api/orgs/*/join-invites/*"),
+            ("/api/orgs/invites/members/waldir", "/api/orgs/*/members/*"),
             ("/api/nada/12345/xyz", "/api/nada/*/xyz"),
         ] {
             assert_eq!(masked_route(path), expected, "{path}");

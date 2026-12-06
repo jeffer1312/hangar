@@ -142,7 +142,7 @@ impl ShareStore {
         self.create_with(session, life, kind, local, None, CODE_TTL)
     }
 
-    /// Convite de compartilhamento com prazo próprio (ex.: 30 min para caixa da empresa).
+    /// Convite de compartilhamento com prazo informado pelo chamador.
     pub fn create_with_ttl(&self, session: &str, life: Option<String>, kind: Kind, local: bool, ttl: f64) -> io::Result<(Share, String)> {
         self.create_with(session, life, kind, local, None, ttl)
     }
@@ -152,7 +152,7 @@ impl ShareStore {
         self.create_with(session, life, Kind::Pair, false, Some(level), CODE_TTL)
     }
 
-    /// Convite de par com prazo próprio (ex.: 30 min para caixa da empresa).
+    /// Convite de par com prazo informado pelo chamador.
     pub fn create_pair_invite_with_ttl(&self, session: &str, life: Option<String>, level: Kind, ttl: f64) -> io::Result<(Share, String)> {
         self.create_with(session, life, Kind::Pair, false, Some(level), ttl)
     }

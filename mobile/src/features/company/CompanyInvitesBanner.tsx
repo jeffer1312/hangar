@@ -11,13 +11,18 @@ interface InboxStore {
   sourceServer: Server | null;
   received: OrgSessionInvite[];
   sent: OrgSessionInvite[];
-  pendingComplete: string[];
+  /** Convites já aceitos localmente cujo `/complete` ainda aguarda confirmação no Connect, por servidor. */
+  pendingCompleteByServer: Record<string, string[]>;
+  /** Convites enviados cuja revogação local na 8766 já terminou, preservada entre tentativas por servidor. */
+  revokedLocalByServer: Record<string, string[]>;
   open: boolean;
   setOpen(open: boolean): void;
   setData(serverKey: string, sourceServer: Server, received: OrgSessionInvite[], sent: OrgSessionInvite[]): void;
-  markPendingComplete(id: string): void;
-  clearPendingComplete(id: string): void;
-  clear(nextKey?: string): void;
+  markPendingComplete(serverKey: string, id: string): void;
+  clearPendingComplete(serverKey: string, id: string): void;
+  markRevokedLocal(serverKey: string, id: string): void;
+  clearRevokedLocal(serverKey: string, id: string): void;
+  clear(nextKey?: string, dropPendingForKey?: boolean): void;
 }
 
 export const useCompanyInvites = create<InboxStore>((set) => ({
@@ -25,30 +30,79 @@ export const useCompanyInvites = create<InboxStore>((set) => ({
   sourceServer: null,
   received: [],
   sent: [],
-  pendingComplete: [],
+  pendingCompleteByServer: {},
+  revokedLocalByServer: {},
   open: false,
   setOpen: (open) => set({ open }),
   setData: (serverKey, sourceServer, received, sent) =>
-    set((s) => ({
-      serverKey,
-      sourceServer,
-      received,
-      sent,
-      pendingComplete:
-        s.serverKey === serverKey
-          ? s.pendingComplete.filter((id) => received.some((inv) => inv.id === id))
-          : [],
-    })),
-  markPendingComplete: (id) =>
-    set((s) => ({
-      pendingComplete: s.pendingComplete.includes(id) ? s.pendingComplete : [...s.pendingComplete, id],
-    })),
-  clearPendingComplete: (id) =>
-    set((s) => ({
-      pendingComplete: s.pendingComplete.filter((item) => item !== id),
-    })),
-  clear: (nextKey = '') =>
-    set({ serverKey: nextKey, sourceServer: null, received: [], sent: [], pendingComplete: [] }),
+    set((s) => {
+      const existingPending = s.pendingCompleteByServer[serverKey];
+      const nextPending = existingPending
+        ? existingPending.filter((id) => received.some((inv) => inv.id === id))
+        : [];
+      const pendingCompleteByServer = { ...s.pendingCompleteByServer };
+      if (nextPending.length > 0) {
+        pendingCompleteByServer[serverKey] = nextPending;
+      } else {
+        delete pendingCompleteByServer[serverKey];
+      }
+      return {
+        serverKey,
+        sourceServer,
+        received,
+        sent,
+        pendingCompleteByServer,
+      };
+    }),
+  markPendingComplete: (serverKey, id) =>
+    set((s) => {
+      if (!serverKey) return s;
+      const prev = s.pendingCompleteByServer[serverKey] ?? [];
+      if (prev.includes(id)) return s;
+      return {
+        pendingCompleteByServer: { ...s.pendingCompleteByServer, [serverKey]: [...prev, id] },
+      };
+    }),
+  clearPendingComplete: (serverKey, id) =>
+    set((s) => {
+      if (!serverKey) return s;
+      const prev = s.pendingCompleteByServer[serverKey];
+      if (!prev) return s;
+      const next = prev.filter((item) => item !== id);
+      const pendingCompleteByServer = { ...s.pendingCompleteByServer };
+      if (next.length > 0) pendingCompleteByServer[serverKey] = next;
+      else delete pendingCompleteByServer[serverKey];
+      return { pendingCompleteByServer };
+    }),
+  markRevokedLocal: (serverKey, id) =>
+    set((s) => {
+      if (!serverKey) return s;
+      const prev = s.revokedLocalByServer[serverKey] ?? [];
+      if (prev.includes(id)) return s;
+      return {
+        revokedLocalByServer: { ...s.revokedLocalByServer, [serverKey]: [...prev, id] },
+      };
+    }),
+  clearRevokedLocal: (serverKey, id) =>
+    set((s) => {
+      if (!serverKey) return s;
+      const prev = s.revokedLocalByServer[serverKey];
+      if (!prev) return s;
+      const next = prev.filter((item) => item !== id);
+      const revokedLocalByServer = { ...s.revokedLocalByServer };
+      if (next.length > 0) revokedLocalByServer[serverKey] = next;
+      else delete revokedLocalByServer[serverKey];
+      return { revokedLocalByServer };
+    }),
+  clear: (nextKey = '', dropPendingForKey = false) =>
+    set((s) => {
+      if (dropPendingForKey && nextKey && s.pendingCompleteByServer[nextKey]) {
+        const pendingCompleteByServer = { ...s.pendingCompleteByServer };
+        delete pendingCompleteByServer[nextKey];
+        return { serverKey: nextKey, sourceServer: null, received: [], sent: [], pendingCompleteByServer };
+      }
+      return { serverKey: nextKey, sourceServer: null, received: [], sent: [] };
+    }),
 }));
 
 /** Faixa compacta exibida na lista de sessões do celular quando há convites da empresa pendentes (recebidos ou enviados). */

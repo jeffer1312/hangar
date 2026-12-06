@@ -26,6 +26,7 @@ struct CompanyInputs {
 #[derive(Default)]
 pub(in crate::app) struct CompanySettings {
     generation: u64,
+    mutation_generation: u64,
     connection: u64,
     opened: bool,
     refreshing: bool,
@@ -121,6 +122,7 @@ impl Hangar {
         self.company.opened = true;
         self.company.refreshing = true;
         if conn_changed {
+            self.company.mutation_generation += 1;
             self.company.busy = false;
             self.company.selected_slug = None;
             self.company.join_invites.clear();
@@ -232,12 +234,12 @@ impl Hangar {
         self.company.busy = true;
         self.company.action_error = None;
         self.company.action_ok = None;
-        let generation = self.company.generation;
+        let mutation_generation = self.company.mutation_generation;
         let task = self.runtime.spawn(async move { api.org_create(&slug, &name).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
-                if this.company.generation != generation {
+                if this.company.mutation_generation != mutation_generation {
                     return;
                 }
                 this.company.busy = false;
@@ -269,12 +271,12 @@ impl Hangar {
         self.company.busy = true;
         self.company.action_error = None;
         self.company.action_ok = None;
-        let generation = self.company.generation;
+        let mutation_generation = self.company.mutation_generation;
         let task = self.runtime.spawn(async move { api.org_join(&code).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
-                if this.company.generation != generation {
+                if this.company.mutation_generation != mutation_generation {
                     return;
                 }
                 this.company.busy = false;
@@ -304,12 +306,12 @@ impl Hangar {
         self.company.busy = true;
         self.company.action_error = None;
         self.company.action_ok = None;
-        let generation = self.company.generation;
+        let mutation_generation = self.company.mutation_generation;
         let task = self.runtime.spawn(async move { api.org_profile_update(display_name.as_deref()).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
-                if this.company.generation != generation {
+                if this.company.mutation_generation != mutation_generation {
                     return;
                 }
                 this.company.busy = false;
@@ -336,13 +338,13 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         self.company.busy = true;
         self.company.action_error = None;
-        let generation = self.company.generation;
+        let mutation_generation = self.company.mutation_generation;
         let reload_slug = slug.clone();
         let task = self.runtime.spawn(async move { api.org_create_join_invite(&slug, Some(20), Some(7)).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
-                if this.company.generation != generation {
+                if this.company.mutation_generation != mutation_generation {
                     return;
                 }
                 this.company.busy = false;
@@ -368,13 +370,13 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         self.company.busy = true;
         self.company.action_error = None;
-        let generation = self.company.generation;
+        let mutation_generation = self.company.mutation_generation;
         let reload_slug = slug.clone();
         let task = self.runtime.spawn(async move { api.org_revoke_join_invite(&slug, &id).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
-                if this.company.generation != generation {
+                if this.company.mutation_generation != mutation_generation {
                     return;
                 }
                 this.company.busy = false;
@@ -400,12 +402,12 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         self.company.busy = true;
         self.company.action_error = None;
-        let generation = self.company.generation;
+        let mutation_generation = self.company.mutation_generation;
         let task = self.runtime.spawn(async move { api.org_update_member_role(&slug, &account, &role).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
-                if this.company.generation != generation {
+                if this.company.mutation_generation != mutation_generation {
                     return;
                 }
                 this.company.busy = false;
@@ -427,12 +429,12 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         self.company.busy = true;
         self.company.action_error = None;
-        let generation = self.company.generation;
+        let mutation_generation = self.company.mutation_generation;
         let task = self.runtime.spawn(async move { api.org_remove_member(&slug, &account).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
-                if this.company.generation != generation {
+                if this.company.mutation_generation != mutation_generation {
                     return;
                 }
                 this.company.busy = false;
@@ -589,10 +591,7 @@ impl Hangar {
                         let is_admin = org.role == "admin";
                         let slug_for_leave = org.slug.clone();
                         let self_account = overview.account.clone();
-                        let members_failed = org.members_error.clone().or_else(|| {
-                            (org.member_count > org.members.len() as u64)
-                                .then(|| tr_shared("company_members_load_failed", &[]))
-                        });
+                        let members_failed = org.members_error.clone();
                         let members_box = if let Some(err) = members_failed {
                             settings_box()
                                 .p_4()

@@ -29,6 +29,7 @@ import { CompanyInvitesBanner, CompanyInvitesButton, useCompanyInvites } from '.
 export { CompanyInvitesBanner, CompanyInvitesButton, useCompanyInvites };
 
 const POLL_MS = 20_000;
+const EMPTY_IDS: string[] = [];
 
 let pollSeq = 0;
 let currentPollKey = '';
@@ -42,11 +43,26 @@ async function pollServer(server: Server, expectedKey: string) {
   try {
     const res = await listOrgSessionInvites(server);
     if (seq !== pollSeq || currentPollKey !== expectedKey) return;
-    useCompanyInvites.getState().setData(expectedKey, server, res.received, res.sent);
+    let received = res.received;
+    const pendingIds = useCompanyInvites.getState().pendingCompleteByServer[expectedKey] ?? [];
+    if (pendingIds.length > 0) {
+      const stillPending = pendingIds.filter((id) => received.some((inv) => inv.id === id));
+      for (const id of stillPending) {
+        try {
+          await completeOrgSessionInvite(server, id);
+          useCompanyInvites.getState().clearPendingComplete(expectedKey, id);
+          received = received.filter((inv) => inv.id !== id);
+        } catch {
+          // Mantém pendente para o botão "Finalizar no Connect" ou próximo ciclo.
+        }
+      }
+      if (seq !== pollSeq || currentPollKey !== expectedKey) return;
+    }
+    useCompanyInvites.getState().setData(expectedKey, server, received, res.sent);
   } catch (err) {
     if (seq !== pollSeq || currentPollKey !== expectedKey) return;
     if (isConnectUnlinkedError(err)) {
-      useCompanyInvites.getState().clear(expectedKey);
+      useCompanyInvites.getState().clear(expectedKey, true);
     }
     // Erro transitório fica silencioso (sem banner).
   }
@@ -72,8 +88,12 @@ export function useCompanyInvitesPolling() {
 
 function createdSessionFromError(err: unknown): string | null {
   if (!err || typeof err !== 'object') return null;
-  const params = (err as { params?: unknown; detail?: { params?: unknown } }).params
-    ?? (err as { detail?: { params?: unknown } }).detail?.params;
+  const e = err as {
+    params?: unknown;
+    detail?: { params?: unknown };
+    envelope?: { params?: unknown };
+  };
+  const params = e.params ?? e.detail?.params ?? e.envelope?.params;
   if (!params || typeof params !== 'object') return null;
   const created = (params as { created_session?: unknown }).created_session;
   return typeof created === 'string' && created.trim() ? created.trim() : null;
@@ -87,7 +107,7 @@ export function CompanyInvitesSheet() {
   const setOpen = useCompanyInvites((s) => s.setOpen);
   const received = useCompanyInvites((s) => s.received);
   const sent = useCompanyInvites((s) => s.sent);
-  const pendingComplete = useCompanyInvites((s) => s.pendingComplete);
+  const pendingComplete = useCompanyInvites((s) => s.pendingCompleteByServer[s.serverKey] ?? EMPTY_IDS);
   const sourceServer = useCompanyInvites((s) => s.sourceServer);
   const sourceKey = useCompanyInvites((s) => s.serverKey);
   const activeServer = useServers((s) => s.active());
@@ -129,7 +149,7 @@ export function CompanyInvitesSheet() {
     setBusy(true);
     try {
       await completeOrgSessionInvite(originServer, id);
-      useCompanyInvites.getState().clearPendingComplete(id);
+      useCompanyInvites.getState().clearPendingComplete(originKey, id);
       await pollServer(originServer, originKey);
       haptic.success();
       toast.ok(m.company_inbox_accepted_pair());
@@ -154,13 +174,13 @@ export function CompanyInvitesSheet() {
       useServers.getState().addInvite(redeemed, true);
       try {
         await completeOrgSessionInvite(originServer, invite.id);
-        useCompanyInvites.getState().clearPendingComplete(invite.id);
+        useCompanyInvites.getState().clearPendingComplete(originKey, invite.id);
         await pollServer(originServer, originKey);
         haptic.success();
         toast.ok(m.company_inbox_accepted_share());
         setOpen(false);
       } catch {
-        useCompanyInvites.getState().markPendingComplete(invite.id);
+        useCompanyInvites.getState().markPendingComplete(originKey, invite.id);
         toast.erro(m.company_inbox_complete_pending());
       }
     } catch (err) {
@@ -201,12 +221,12 @@ export function CompanyInvitesSheet() {
         }
       }
       if (completePending) {
-        useCompanyInvites.getState().markPendingComplete(responding.id);
+        useCompanyInvites.getState().markPendingComplete(originKey, responding.id);
         setResponding(null);
         setCreatedFallback(null);
         toast.erro(m.company_inbox_complete_pending());
       } else {
-        useCompanyInvites.getState().clearPendingComplete(responding.id);
+        useCompanyInvites.getState().clearPendingComplete(originKey, responding.id);
         await pollServer(originServer, originKey);
         haptic.success();
         toast.ok(m.company_inbox_accepted_pair());
@@ -234,7 +254,7 @@ export function CompanyInvitesSheet() {
     setBusy(true);
     try {
       await declineOrgSessionInvite(originServer, id);
-      useCompanyInvites.getState().clearPendingComplete(id);
+      useCompanyInvites.getState().clearPendingComplete(originKey, id);
       await pollServer(originServer, originKey);
       toast.ok(m.company_inbox_declined());
     } catch (err) {
@@ -248,30 +268,37 @@ export function CompanyInvitesSheet() {
     if (!originServer || busy) return;
     setBusy(true);
     try {
-      const localRes = await revokeLocalOrgSessionInvite(originServer, id);
-      let revokedAnywhere = localRes.found;
-      let unreachableOther = false;
-      if (!revokedAnywhere) {
-        for (const srv of servers.filter((s) => !s.invite && s.id !== originServer.id)) {
-          try {
-            const res = await revokeLocalOrgSessionInvite(srv, id);
-            if (res.found) {
-              revokedAnywhere = true;
-              break;
+      const alreadyRevoked = (useCompanyInvites.getState().revokedLocalByServer[originKey] ?? []).includes(id);
+      if (!alreadyRevoked) {
+        const localRes = await revokeLocalOrgSessionInvite(originServer, id);
+        let revokedAnywhere = localRes.found;
+        let unreachableOther = false;
+        if (!revokedAnywhere) {
+          for (const srv of servers.filter((s) => !s.invite && s.id !== originServer.id)) {
+            try {
+              const res = await revokeLocalOrgSessionInvite(srv, id);
+              if (res.found) {
+                revokedAnywhere = true;
+                break;
+              }
+            } catch (err) {
+              const status = (err as { status?: number } | null)?.status;
+              if (typeof status === 'number' && status >= 400) {
+                throw err;
+              }
+              unreachableOther = true;
             }
-          } catch (err) {
-            const status = (err as { status?: number } | null)?.status;
-            if (typeof status === 'number' && status >= 400) {
-              throw err;
-            }
-            unreachableOther = true;
           }
         }
-      }
-      if (!revokedAnywhere && unreachableOther) {
-        throw new Error(m.company_inbox_cancel_origin_unreachable());
+        if (!revokedAnywhere && unreachableOther) {
+          throw new Error(m.company_inbox_cancel_origin_unreachable());
+        }
+        if (revokedAnywhere) {
+          useCompanyInvites.getState().markRevokedLocal(originKey, id);
+        }
       }
       await cancelOrgSessionInvite(originServer, id);
+      useCompanyInvites.getState().clearRevokedLocal(originKey, id);
       await pollServer(originServer, originKey);
     } catch (err) {
       toast.erro(orgErrorText(err));
@@ -281,7 +308,16 @@ export function CompanyInvitesSheet() {
   };
 
   return (
-    <Sheet open={open} sizes={['auto', 'large']} onDismiss={() => { if (!busy) { setResponding(null); setOpen(false); } }} scrollable>
+    <Sheet
+      open={open}
+      sizes={['auto', 'large']}
+      dismissible={!busy}
+      onDismiss={() => {
+        setResponding(null);
+        setOpen(false);
+      }}
+      scrollable
+    >
       <View style={styles.sheetInner}>
         <Text style={[styles.sheetTitle, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {responding ? m.company_inbox_accept_title() : m.company_inbox_title()}

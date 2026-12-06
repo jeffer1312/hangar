@@ -23,7 +23,7 @@ function stepAt(t: number): Step {
   return 'pick';
 }
 
-export function EmpresaConnectAnimation({ width }: { width: number }) {
+export function CompanyConnectAnimation({ width }: { width: number }) {
   const { theme } = useUnistyles();
   const paused = useContext(WorkingMarkPaused);
   const reduced = useReducedMotion();

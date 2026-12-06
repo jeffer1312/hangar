@@ -295,9 +295,7 @@ impl ShareDialog {
             );
         }
 
-        let members_failed = org.members_error.clone().or_else(|| {
-            (org.member_count > org.members.len() as u64).then(|| tr_shared("company_members_load_failed", &[]))
-        });
+        let members_failed = org.members_error.clone();
 
         if let Some(err) = members_failed {
             box_el = box_el

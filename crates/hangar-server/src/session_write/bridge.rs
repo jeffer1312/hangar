@@ -433,18 +433,45 @@ fn set_aside(path:&std::path::Path)->std::io::Result<()> {
     std::fs::rename(path,dest)
 }
 
-/// Encerra uma sessão recém-aberta pelo próprio servidor quando o aceite de par falha com erro determinístico.
-pub(crate) async fn close_opened_local(st: &Arc<AppState>, name: &str) {
-    let Some(runtime) = st.state.runtime.get().cloned() else { return };
-    if runtime.close_other(name).await.is_some() {
-        return;
+/// Encerra uma sessão recém-aberta pelo próprio servidor quando o aceite de par falha com erro determinístico,
+/// encerrando somente a vida capturada na abertura (`expected_life`) para preservar qualquer outra sessão que
+/// tenha ocupado o mesmo nome no intervalo.
+pub(crate) async fn close_opened_local(
+    st: &Arc<AppState>,
+    name: &str,
+    expected_life: Option<&str>,
+) -> Result<(), String> {
+    let expected = expected_life.ok_or_else(|| "vida da sessão aberta indisponível".to_owned())?;
+    let runtime = st
+        .state
+        .runtime
+        .get()
+        .cloned()
+        .ok_or_else(|| "runtime indisponível".to_owned())?;
+    if let Some(res) = runtime.close_other_if_life(name, expected).await {
+        return match res {
+            Ok(_) => Ok(()),
+            Err(err) if err.code == "other_terminal_life_changed" => Ok(()),
+            Err(err) => Err(err.to_string()),
+        };
     }
-    if runtime.wait_watcher().await.is_err() {
-        return;
-    }
-    let Ok(closing) = runtime.begin_close(st.list.env().dirs.as_ref().map(|dirs| dirs.home.clone()), name).await else {
-        return;
+    runtime.wait_watcher().await.map_err(|err| err.to_string())?;
+    let closing = runtime
+        .begin_close(st.list.env().dirs.as_ref().map(|dirs| dirs.home.clone()), name)
+        .await
+        .map_err(|err| err.to_string())?;
+    // Sob a reserva de fechamento, confirma que o nome ainda pertence à vida aberta pelo aceite.
+    let current_life = match &st.share {
+        Some(share) => share.lives.life(name, true).await,
+        None => {
+            drop(closing);
+            return Err("verificador de vida indisponível".into());
+        }
     };
+    if current_life.as_deref() != Some(expected) {
+        drop(closing);
+        return Ok(());
+    }
     let closed = match runtime.kill_codex_terminal(name).await {
         Some(res) => res,
         None => {
@@ -463,10 +490,14 @@ pub(crate) async fn close_opened_local(st: &Arc<AppState>, name: &str) {
         forget_session_indexes(st, name);
     }
     drop(closing);
-    if closed.is_ok() {
-        crate::auto_continue::forget(st, name);
-        if let Some(dirs) = st.list.env().dirs.as_ref() {
-            crate::session_open::restore::forget(&dirs.home, name);
+    match closed {
+        Ok(_) => {
+            crate::auto_continue::forget(st, name);
+            if let Some(dirs) = st.list.env().dirs.as_ref() {
+                crate::session_open::restore::forget(&dirs.home, name);
+            }
+            Ok(())
         }
+        Err(err) => Err(err.to_string()),
     }
 }

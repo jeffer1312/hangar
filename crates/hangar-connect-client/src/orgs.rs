@@ -1,4 +1,4 @@
-//! Empresas (organizações), membros com visibilidade mínima e caixa efêmera de convites de sessão (C1).
+//! Empresas (organizações), membros com visibilidade mínima e caixa efêmera de convites de sessão.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

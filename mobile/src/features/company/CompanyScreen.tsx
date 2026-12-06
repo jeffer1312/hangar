@@ -55,7 +55,9 @@ export default function CompanyScreen() {
   const [joinInvitesState, setJoinInvitesState] = useState<{
     serverKey: string;
     slug: string;
+    status: 'loading' | 'ready' | 'error';
     items: OrgJoinInvite[];
+    error: string | null;
   } | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [newName, setNewName] = useState('');
@@ -70,13 +72,14 @@ export default function CompanyScreen() {
   const loadJoinInvites = useCallback(async (slug: string, expectedServerKey: string) => {
     if (!server) return;
     const reqId = ++invitesSeq.current;
+    setJoinInvitesState({ serverKey: expectedServerKey, slug, status: 'loading', items: [], error: null });
     try {
       const res = await listOrgJoinInvites(server, slug);
       if (reqId !== invitesSeq.current || selectedSlugRef.current !== slug) return;
-      setJoinInvitesState({ serverKey: expectedServerKey, slug, items: res.invites });
-    } catch {
+      setJoinInvitesState({ serverKey: expectedServerKey, slug, status: 'ready', items: res.invites, error: null });
+    } catch (err) {
       if (reqId !== invitesSeq.current || selectedSlugRef.current !== slug) return;
-      setJoinInvitesState({ serverKey: expectedServerKey, slug, items: [] });
+      setJoinInvitesState({ serverKey: expectedServerKey, slug, status: 'error', items: [], error: orgErrorText(err) });
     }
   }, [server]);
 
@@ -199,12 +202,11 @@ export default function CompanyScreen() {
     : null;
   const currentMembers = state.kind === 'ready' && currentOrg ? (state.members[currentOrg.slug] ?? []) : [];
   const currentMembersError = state.kind === 'ready' && currentOrg
-    ? (state.memberErrors[currentOrg.slug]
-        ?? (currentOrg.member_count > currentMembers.length ? m.company_members_load_failed() : null))
+    ? (state.memberErrors[currentOrg.slug] ?? null)
     : null;
-  const joinInvites = currentOrg && joinInvitesState && joinInvitesState.serverKey === serverKey && joinInvitesState.slug === currentOrg.slug
-    ? joinInvitesState.items
-    : [];
+  const activeJoinInvites = currentOrg && joinInvitesState && joinInvitesState.serverKey === serverKey && joinInvitesState.slug === currentOrg.slug
+    ? joinInvitesState
+    : null;
 
   return (
     <Pagina>
@@ -420,10 +422,27 @@ export default function CompanyScreen() {
                     >
                       <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>{m.company_invite_generate()}</Text>
                     </Pressable>
-                    {joinInvites.length === 0 ? (
+                    {!activeJoinInvites || activeJoinInvites.status === 'loading' ? (
+                      <View style={styles.center}>
+                        <ActivityIndicator color={theme.tokens.accent.base} accessibilityLabel={m.company_loading()} />
+                      </View>
+                    ) : activeJoinInvites.status === 'error' ? (
+                      <>
+                        <Text style={[styles.body, { color: theme.tokens.status.error }]}>
+                          {activeJoinInvites.error ?? m.company_load_failed({ error: '' })}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void loadJoinInvites(currentOrg.slug, serverKey)}
+                          style={[styles.outlineBtn, { borderColor: c.border }]}
+                        >
+                          <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.company_retry()}</Text>
+                        </Pressable>
+                      </>
+                    ) : activeJoinInvites.items.length === 0 ? (
                       <Text style={[styles.hint, { color: c.muted }]}>{m.company_invites_empty()}</Text>
                     ) : (
-                      joinInvites.map((inv) => (
+                      activeJoinInvites.items.map((inv) => (
                         <View key={inv.id} style={[styles.inviteRow, { borderColor: c.border }]}>
                           <Text style={[styles.mono, { color: c.text }]} numberOfLines={1}>{inv.url || inv.code}</Text>
                           <Text style={[styles.hint, { color: c.muted }]}>

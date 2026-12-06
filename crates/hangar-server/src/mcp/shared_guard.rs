@@ -82,6 +82,25 @@ pub(super) fn record_is_shared(record: &Value, here: &str) -> Option<bool> {
     Some(!outside.is_empty() || elsewhere)
 }
 
+/// Recusa se a sessão tem convite, par externo ou registro de convites ilegível nesta máquina.
+fn share_unshared(
+    st: &AppState,
+    me: &str,
+    link: Option<&Sidecar>,
+    messages: GuardMessages,
+) -> Result<(), String> {
+    match &st.share {
+        // Configuração de convidados que não se carregou não prova que não há convite nem par: recusa.
+        None if st.share_unavailable => Err(messages.failed("estado de compartilhamento indisponível")),
+        // Sem configuração de convites não há convite nem par a conferir.
+        None => Ok(()),
+        Some(share) if share.store.unreadable() => Err(messages.failed("arquivo de convites ilegível")),
+        Some(share) if share.pairs.unreadable() => Err(messages.failed("arquivo de pares externos ilegível")),
+        Some(share) if shared_here(&share.store, &share.pairs, me, link) => Err(messages.shared_refusal.into()),
+        Some(_) => Ok(()),
+    }
+}
+
 /// Falha fechada: grupo (ou o `fed` dele), convites, pares externos, convidados ou registro da dona que não se lê
 /// também recusa. As leituras independentes correm juntas; a recusa segue a ordem das conferências.
 pub(super) async fn ensure_unshared(
@@ -109,23 +128,13 @@ pub(super) async fn ensure_unshared(
     let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life))
         .chain(others.into_iter().zip(other_lives))
         .collect();
-    match &st.share {
-        // Configuração de convidados que não se carregou não prova que não há convite nem par: recusa.
-        None if st.share_unavailable => return Err(messages.failed("estado de compartilhamento indisponível")),
-        // Sem configuração de convites não há convite nem par a conferir.
-        None => {}
-        Some(share) if share.store.unreadable() => return Err(messages.failed("arquivo de convites ilegível")),
-        Some(share) if share.pairs.unreadable() => return Err(messages.failed("arquivo de pares externos ilegível")),
-        Some(share) if shared_here(&share.store, &share.pairs, me, link.as_ref()) => {
-            return Err(messages.shared_refusal.into());
-        }
-        Some(_) => {}
-    }
+    share_unshared(st, me, link.as_ref(), messages)?;
     let (guests, record) = tokio::join!(
         guest_unseen(st, members, messages),
         owner_record_unshared(st, api, link.clone(), messages),
     );
     guests.and(record)?;
+    share_unshared(st, me, link.as_ref(), messages)?;
     if let Some(groups) = &st.groups {
         let current_link = groups
             .link_strict(me)
@@ -166,27 +175,9 @@ pub(crate) async fn ensure_unshared_http(
     let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life))
         .chain(others.into_iter().zip(other_lives))
         .collect();
-    match &st.share {
-        None if st.share_unavailable => return Err(messages.failed("estado de compartilhamento indisponível")),
-        None => {}
-        Some(share) if share.store.unreadable() => return Err(messages.failed("arquivo de convites ilegível")),
-        Some(share) if share.pairs.unreadable() => return Err(messages.failed("arquivo de pares externos ilegível")),
-        Some(share) if shared_here(&share.store, &share.pairs, me, link.as_ref()) => {
-            return Err(messages.shared_refusal.into());
-        }
-        Some(_) => {}
-    }
+    share_unshared(st, me, link.as_ref(), messages)?;
     guest_unseen(st, members, messages).await?;
-    match &st.share {
-        None if st.share_unavailable => return Err(messages.failed("estado de compartilhamento indisponível")),
-        None => {}
-        Some(share) if share.store.unreadable() => return Err(messages.failed("arquivo de convites ilegível")),
-        Some(share) if share.pairs.unreadable() => return Err(messages.failed("arquivo de pares externos ilegível")),
-        Some(share) if shared_here(&share.store, &share.pairs, me, link.as_ref()) => {
-            return Err(messages.shared_refusal.into());
-        }
-        Some(_) => {}
-    }
+    share_unshared(st, me, link.as_ref(), messages)?;
     if let Some(groups) = &st.groups {
         let current_link = groups
             .link_strict(me)

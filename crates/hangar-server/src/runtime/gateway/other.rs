@@ -695,6 +695,48 @@ impl RuntimeRegistry {
         };
         Some(self.close_other_life(life).await)
     }
+    /// Encerra a sessão de outro terminal apenas se ela ainda corresponder à vida capturada na abertura.
+    pub async fn close_other_if_life(
+        &self,
+        name: &str,
+        expected_life: &str,
+    ) -> Option<Result<Value, RuntimeError>> {
+        let config = self.other.get()?;
+        let current = self
+            .entries
+            .lock()
+            .await
+            .values()
+            .find_map(|entry| match &entry.handle {
+                EntryHandle::OtherTerminal { target, .. } if entry.name == name => {
+                    Some(OtherDiscoveryState::Ready((**target).clone()))
+                }
+                _ => None,
+            });
+        let life = match current.or_else(|| {
+            config
+                .opening
+                .try_lock()
+                .ok()
+                .and_then(|map| map.get(name).cloned())
+                .map(OtherDiscoveryState::Opening)
+        }) {
+            Some(life) => life,
+            None => match (config.discovery.find)(name.into()).await? {
+                Ok(life) => life,
+                Err(error) => return Some(Err(error)),
+            },
+        };
+        let created = life.binding().created;
+        let birth_life = (created > 0)
+            .then_some(created)
+            .and_then(|secs| crate::list::links::session_life(None, Some(secs)));
+        let key_life = crate::list::links::session_life(Some(life.key()), None);
+        if birth_life.as_deref() != Some(expected_life) && key_life.as_deref() != Some(expected_life) {
+            return Some(Ok(json!({"closed": false, "replaced": true})));
+        }
+        Some(self.close_other_life(life).await)
+    }
     pub(super) async fn close_other_life(
         &self,
         life: OtherDiscoveryState,
