@@ -122,8 +122,10 @@ fn numbers(home: &Path, git_cwd: &str, sized: bool) -> Numbers {
         .split('\0').filter(|s| !s.is_empty()).map(|p| (p.to_owned(), if sized { size(&dir.join(p)) } else { 0 })).collect();
     // O tamanho de verdade é o do bundle (a estimativa pelos objetos soltos não conta a compressão do pacote, e o
     // teto recusa por ele): montado numa pasta à parte e apagado.
-    let scratch = super::cache_dir(home).join(format!("preview-{}", hangar_core::ids::random_hex(8)));
-    let bytes = git::export_unchecked(dir, "preview", &scratch, git::MAX_PACKAGE_BYTES)
+    // Id próprio: a ref do pacote é do repositório, e outra worktree dele pode montar a dela ao mesmo tempo.
+    let id = format!("preview-{}", hangar_core::ids::random_hex(8));
+    let scratch = super::cache_dir(home).join(&id);
+    let bytes = git::export_unchecked(dir, &id, &scratch, git::MAX_PACKAGE_BYTES)
         .map(|export| export.manifest.bytes)
         .map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"largest": e.largest})));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -223,6 +225,42 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Um repositório com `origin` buscado e uma mudança local: o que a prévia mede.
+    fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
+        let base = tempfile::Builder::new().prefix("t7-").tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+                .args(args).env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", base.path()).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(base.path(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git(base.path(), &["clone", "-q", "origin.git", "a"]);
+        let a = base.path().join("a");
+        std::fs::write(a.join("x.txt"), "x\n").unwrap();
+        git(&a, &["add", "x.txt"]);
+        git(&a, &["commit", "-q", "-m", "x"]);
+        git(&a, &["push", "-q", "-u", "origin", "main"]);
+        std::fs::write(a.join("novo.txt"), "novo\n").unwrap();
+        (base, a)
+    }
+
+    #[test]
+    fn the_preview_measures_the_package_in_a_folder_it_creates() {
+        let (base, a) = repo();
+        let numbers = numbers(&base.path().join("home"), &a.to_string_lossy(), true);
+        assert!(numbers.bytes.as_ref().is_ok_and(|bytes| *bytes > 0), "{:?}", numbers.bytes);
+    }
+
+    /// Worktrees do mesmo repositório dividem as refs: a prévia de uma não apaga o pacote que outra monta.
+    #[test]
+    fn the_preview_never_touches_the_ref_of_another_package() {
+        let (base, a) = repo();
+        let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&a).args(args).output().unwrap().status.success();
+        assert!(git(&["update-ref", "refs/hangar/machine-move/preview", "HEAD"]));
+        numbers(&base.path().join("home"), &a.to_string_lossy(), true);
+        assert!(git(&["rev-parse", "-q", "--verify", "refs/hangar/machine-move/preview"]), "a ref de outro pacote ficou");
+    }
 
     #[test]
     fn secrets_and_local_databases_are_the_ignored_files_that_do_not_come_back() {

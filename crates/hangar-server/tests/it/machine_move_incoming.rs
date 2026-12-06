@@ -34,7 +34,9 @@ struct B {
 impl Drop for B { fn drop(&mut self) { self.task.abort(); } }
 
 impl B {
-    async fn start() -> Self {
+    async fn start() -> Self { Self::start_with(|_| {}).await }
+
+    async fn start_with(adjust: impl FnOnce(&mut AppState)) -> Self {
         let base = tempfile::Builder::new().prefix("t6-").tempdir().unwrap();
         let (home, bin) = (base.path().join("home"), base.path().join("bin"));
         std::fs::create_dir_all(&home).unwrap();
@@ -53,6 +55,7 @@ impl B {
             ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
             ("PATH".into(), bin.to_string_lossy().into_owned()),
         ].into()));
+        adjust(&mut state);
         let state = Arc::new(state);
         let router = hangar_server::routes::router(state.clone());
         let task = tokio::spawn(async move {
@@ -304,6 +307,27 @@ async fn machine_move_recovery_undoes_an_open_in_flight_and_drops_expired_offers
     let state = b.wait_phase(ID, &["undone"]).await;
     assert_eq!((state["error"]["stage"].as_str(), state["error"]["code"].as_str()), (Some("recovery"), Some("machine_move_interrupted")), "{state}");
     assert!(!b.record_path("t6move2").exists(), "a oferta vencida sai na subida");
+}
+
+/// Sem a vida da sessão lançada (sem o verificador de vidas) e sem fechá-la pelo nome, a subida não desfaz a
+/// pasta nem a conversa: a abertura fica incerta, e A nunca a lê como desfeita.
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_move_recovery_keeps_a_launched_session_it_could_not_close() {
+    let b = B::start_with(|state| state.share = None).await;
+    let (a, _) = b.repos();
+    assert_eq!(b.call(reqwest::Method::POST, "", Some(b.offer_body(ID, &a))).await.0, 200);
+    let key = "ab".repeat(16);
+    let spec = b.home.join(".hangar/session-specs").join(format!("{key}.json"));
+    std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
+    std::fs::write(&spec, "{}").unwrap();
+    b.edit_record(ID, |r| {
+        r["record"]["phase"] = json!("opening");
+        r["undo"]["session"] = json!({"key": key, "launched": true, "life": null});
+    });
+    hangar_server::machine_move::incoming::recover(&b.state).await;
+    let (_, state) = b.call(reqwest::Method::GET, &format!("/{ID}"), None).await;
+    assert_eq!((state["phase"].as_str(), state["uncertain"].as_bool()), (Some("opening"), Some(true)), "{state}");
+    assert!(spec.exists(), "o spec da sessão que pode estar viva fica");
 }
 
 /// A oferta repetida pelo mesmo id (A renova antes de parar) recomeça o prazo da reserva.

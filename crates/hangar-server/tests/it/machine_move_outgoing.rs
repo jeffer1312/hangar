@@ -2,6 +2,7 @@
 //! cada fase na subida, o "Voltar aqui" e a trava que impede reviver a sessão enquanto ela pode estar em B.
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -14,7 +15,10 @@ const NAME: &str = "t7-sessao";
 
 fn home() -> tempfile::TempDir { tempfile::Builder::new().prefix("t7-").tempdir().unwrap() }
 
-fn timing() -> Timing { Timing { poll: Duration::from_millis(5), open_deadline: Duration::from_millis(300) } }
+fn timing() -> Timing {
+    Timing { poll: Duration::from_millis(5), open_deadline: Duration::from_millis(300), retry: Duration::from_millis(5),
+        retry_cap: Duration::from_millis(10), retry_for: Duration::from_millis(30) }
+}
 
 fn record(id: &str, phase: OutgoingPhase) -> Outgoing {
     let origin = Origin { provider: Provider::Claude, surface: Surface::Terminal, key: "k1".into(), cwd: "/a/repo".into(),
@@ -33,10 +37,13 @@ enum Opens { Opened, Undone, Mute, Uncertain, Received }
 #[derive(Clone, Copy, PartialEq)]
 enum Aborts { Undone, AlreadyOpened, Opening, Mute }
 
-struct FakeB { upload_fails: bool, opens: Opens, aborts: Aborts, calls: Mutex<Vec<String>> }
+/// `mute_gets`: quantas consultas do estado ficam sem resposta antes de B dizer `opens`.
+struct FakeB { upload_fails: bool, offer_mute: bool, opens: Opens, aborts: Aborts, mute_gets: AtomicUsize, calls: Mutex<Vec<String>> }
 
 impl FakeB {
-    fn new() -> Self { Self { upload_fails: false, opens: Opens::Opened, aborts: Aborts::Undone, calls: Mutex::default() } }
+    fn new() -> Self {
+        Self { upload_fails: false, offer_mute: false, opens: Opens::Opened, aborts: Aborts::Undone, mute_gets: AtomicUsize::new(0), calls: Mutex::default() }
+    }
     fn calls(&self) -> Vec<String> { self.calls.lock().unwrap().clone() }
     fn called(&self, what: &str) -> bool { self.calls().iter().any(|c| c.contains(what)) }
 }
@@ -57,6 +64,7 @@ impl Target for FakeB {
                 };
             }
             if path.ends_with("/open") || method == "GET" {
+                if self.mute_gets.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() { return Err(mute()); }
                 return match self.opens {
                     Opens::Opened => Ok(json!({"phase": "opened", "target": {"session": NAME}})),
                     Opens::Undone => Ok(json!({"phase": "undone", "error": {"stage": "git", "code": "machine_move_git_branch_diverged", "not_undone": []}})),
@@ -65,7 +73,9 @@ impl Target for FakeB {
                     Opens::Received => Ok(json!({"phase": "received"})),
                 };
             }
-            if path == "/api/machine-moves/incoming" { return Ok(json!({"phase": "offered", "cwd": "/b/renovada"})); }
+            if path == "/api/machine-moves/incoming" {
+                return if self.offer_mute { Err(mute()) } else { Ok(json!({"phase": "offered", "cwd": "/b/renovada"})) };
+            }
             Ok(json!({"phase": "committed"}))
         })
     }
@@ -76,11 +86,14 @@ impl Target for FakeB {
     }
 }
 
-struct FakeA { home: PathBuf, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>, blocked_while_closing: Mutex<Option<bool>> }
+/// `window`: a partir da segunda leitura, a fila traz uma linha que chegou depois da primeira.
+struct FakeA { home: PathBuf, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>,
+    blocked_while_closing: Mutex<Option<bool>>, window: bool, late_reads: AtomicUsize, moved_at_read: Mutex<Option<bool>> }
 
 impl FakeA {
     fn new(home: &Path) -> Self {
-        Self { home: home.to_owned(), park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default() }
+        Self { home: home.to_owned(), park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default(),
+            window: false, late_reads: AtomicUsize::new(0), moved_at_read: Mutex::default() }
     }
     fn count(&self, what: &str) -> usize { self.calls.lock().unwrap().iter().filter(|c| *c == what).count() }
 }
@@ -114,7 +127,11 @@ impl Source for FakeA {
         Box::pin(async { Ok(()) })
     }
     fn late_lines<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Vec<String>> {
-        Box::pin(async { vec!["chegou depois".to_owned()] })
+        let read = self.late_reads.fetch_add(1, SeqCst);
+        if read == 0 { *self.moved_at_read.lock().unwrap() = Some(guard::moved(&self.home, NAME).is_some()); }
+        let mut lines = vec!["chegou depois".to_owned()];
+        if self.window && read > 0 { lines.push("na janela".to_owned()); }
+        Box::pin(async move { lines })
     }
     fn close<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Vec<String>> {
         self.calls.lock().unwrap().push("close".into());
@@ -277,12 +294,93 @@ fn the_guard_blocks_only_the_named_session_between_parked_and_closing_source() {
 }
 
 #[test]
-fn an_unreadable_record_blocks_every_revival() {
+fn an_unreadable_record_blocks_only_its_own_session() {
     let home = home();
     let dir = hangar_server::machine_move::records_dir(home.path());
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("m1.json"), b"{torto").unwrap();
-    assert!(guard::blocks(home.path(), NAME), "na dúvida, a sessão não revive");
+    std::fs::write(dir.join("m1.json"), json!({"record": {"session": NAME, "phase": "torta"}}).to_string()).unwrap();
+    std::fs::write(dir.join("m2.json"), b"{torto").unwrap();
+    assert!(guard::blocks(home.path(), NAME), "na dúvida, a sessão do registro não revive");
+    assert!(!guard::blocks(home.path(), "outra"), "registro sem sessão legível não trava a máquina inteira");
+}
+
+/// O nome que voltou a ter sessão aqui (sidecar vivo) não é recusado como "foi para a outra máquina".
+#[test]
+fn a_session_living_here_again_is_not_said_to_have_moved() {
+    let home = home();
+    let mut done = record("m1", OutgoingPhase::Complete);
+    done.record.phase_at = 4_000_000_000.0;
+    save(home.path(), &done).unwrap();
+    assert_eq!(guard::moved(home.path(), NAME).as_deref(), Some("casa::t7-sessao"));
+    let sidecars = home.path().join(".hangar/codex-sessions");
+    std::fs::create_dir_all(&sidecars).unwrap();
+    std::fs::write(sidecars.join(format!("{NAME}.json")), json!({"name": NAME, "key": "ab".repeat(16), "cwd": "/b"}).to_string()).unwrap();
+    assert_eq!(guard::moved(home.path(), NAME), None);
+}
+
+/// Sessão nova com o nome (criada aqui ou vinda de outra máquina) desliga a recusa da mudança antiga.
+#[test]
+fn a_new_session_with_the_name_releases_the_old_move() {
+    let home = home();
+    let mut done = record("m1", OutgoingPhase::Complete);
+    done.record.phase_at = 4_000_000_000.0;
+    save(home.path(), &done).unwrap();
+    release_name(home.path(), NAME);
+    assert_eq!(guard::moved(home.path(), NAME), None);
+    assert!(load(home.path(), "m1").unwrap().unwrap().name_reused, "gravado: vale depois da subida");
+}
+
+/// B abriu enquanto A o tinha por mudo: o "Voltar aqui" recebe já-aberta e termina a mudança aqui.
+#[tokio::test]
+async fn back_after_b_opened_finishes_the_move_here() {
+    let home = home();
+    let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    (b.opens, b.aborts) = (Opens::Opened, Aborts::AlreadyOpened);
+    let mut rec = record("m1", OutgoingPhase::Opening);
+    rec.uncertain = true;
+    save(home.path(), &rec).unwrap();
+    let error = back(home.path(), "m1", false, &a, &b).await.unwrap_err();
+    assert_eq!(error.code, Some("machine_move_already_opened"));
+    assert_eq!(load(home.path(), "m1").unwrap().unwrap().record.phase, OutgoingPhase::Complete);
+    assert_eq!((a.count("close"), a.count("reopen")), (1, 0));
+}
+
+/// B mudo além do prazo que depois responde: o reteste em segundo plano acha a sessão aberta lá.
+#[tokio::test]
+async fn a_mute_b_is_asked_again_until_it_answers() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    b.mute_gets.store(20, SeqCst);
+    let slow = Timing { poll: Duration::from_millis(1), open_deadline: Duration::from_millis(3), retry: Duration::from_millis(2),
+        retry_cap: Duration::from_millis(8), retry_for: Duration::from_secs(5) };
+    save(home.path(), &record("m1", OutgoingPhase::Opening)).unwrap();
+    drive(home.path(), "m1", &a, &b, &slow).await;
+    assert_eq!(load(home.path(), "m1").unwrap().unwrap().record.phase, OutgoingPhase::Complete);
+}
+
+/// A oferta que ficou sem resposta é desfeita lá: a reserva do nome não fica uma hora presa.
+#[tokio::test]
+async fn an_offer_with_no_answer_is_withdrawn_there() {
+    let home = home();
+    let mut b = FakeB::new();
+    b.offer_mute = true;
+    let mut rec = record("m1", OutgoingPhase::Checking);
+    assert!(reserve(home.path(), &mut rec, &b).await.is_err());
+    assert!(b.called("/abort"), "{:?}", b.calls());
+    assert_eq!(load(home.path(), "m1").unwrap().unwrap().record.phase, OutgoingPhase::Failed);
+}
+
+/// A escrita que chega enquanto A lê a fila no fechamento vai para B: a recusa com o destino vale antes da
+/// leitura, e a fila é relida antes de fechar.
+#[tokio::test]
+async fn a_write_that_lands_while_closing_still_reaches_b() {
+    let home = home();
+    let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
+    a.window = true;
+    run(home.path(), OutgoingPhase::Opening, &a, &b).await;
+    let inputs: Vec<String> = b.calls().into_iter().filter(|c| c.contains("/input")).collect();
+    assert_eq!(inputs, vec![format!("POST /api/sessions/{NAME}/input chegou depois"), format!("POST /api/sessions/{NAME}/input na janela")]);
+    assert_eq!(*a.moved_at_read.lock().unwrap(), Some(true), "a fila só é lida com a recusa já valendo");
 }
 
 #[tokio::test]

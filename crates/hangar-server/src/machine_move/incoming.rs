@@ -494,7 +494,8 @@ async fn run_open(st: Arc<AppState>, id: String) {
         })).await,
         Err(Failed { stage, error }) => {
             let uncertain = error.code == Some(crate::session_open::open::UNCERTAIN);
-            let not_undone = undo_all(&st, &home, &id, uncertain, false).await;
+            let (not_undone, alive) = undo_all(&st, &home, &id, uncertain, false).await;
+            let uncertain = uncertain || alive;
             let code = error.code.unwrap_or("machine_move_failed");
             let session = load(&home, &id).ok().flatten().map(|r| r.record.session).unwrap_or_default();
             st.diag.report("rust.machine_move_incoming_failed", &session, code, "mudança que chega desfeita");
@@ -660,7 +661,6 @@ fn how_to_resume(placed: &portable::Placed, new_id: impl FnOnce() -> String) -> 
     if placed.fork { (None, Some((placed.transcript.to_string_lossy().into_owned(), new_id()))) } else { (Some(placed.session_id.clone()), None) }
 }
 
-/// Desfaz na ordem inversa e devolve o que não voltou. Com a abertura incerta, nada sai debaixo da sessão.
 /// Fecha pelo nome só quem esta mudança comprovadamente subiu: com a vida gravada, ou lançada. Na subida, a
 /// abertura que caiu no meio pode ter lançado sem gravar.
 fn closes_by_name(session: &Launch, phase: IncomingPhase, recovering: bool) -> bool {
@@ -678,24 +678,30 @@ fn failed(record: &mut Incoming, failure: Failure, detail: String, uncertain: bo
     record.detail = Some(detail);
 }
 
-async fn undo_all(st: &Arc<AppState>, home: &Path, id: &str, uncertain: bool, recovering: bool) -> Vec<String> {
-    let Ok(Some(record)) = load(home, id) else { return vec![format!("registro {id} ilegível: nada foi desfeito")] };
+/// Desfaz na ordem inversa e devolve o que não voltou, e se a sessão pode ter ficado viva aqui: aí nada saiu
+/// debaixo dela, e a abertura fica incerta (A nunca a lê como desfeita e não reabre a dele).
+async fn undo_all(st: &Arc<AppState>, home: &Path, id: &str, uncertain: bool, recovering: bool) -> (Vec<String>, bool) {
+    let Ok(Some(record)) = load(home, id) else { return (vec![format!("registro {id} ilegível: nada foi desfeito")], false) };
     let name = record.record.session.clone();
     let mut left = Vec::new();
     if let Some(session) = &record.undo.session {
         if uncertain {
-            return vec![format!("a sessão {name} pode ter nascido: a pasta e a conversa ficaram")];
+            return (vec![format!("a sessão {name} pode ter nascido: a pasta e a conversa ficaram")], true);
         }
+        let launched = closes_by_name(session, record.record.phase, recovering);
         // Na subida a vida gravada pode faltar: vale a de agora, se houver sessão com o nome.
-        let life = match (&session.life, &st.share) {
-            (Some(life), _) => Some(life.clone()),
-            (None, Some(share)) if closes_by_name(session, record.record.phase, recovering) => share.lives.life(&name, true).await,
-            _ => None,
+        let closed = match (&session.life, &st.share) {
+            (Some(life), _) => crate::session_write::bridge::close_opened_local(st, &name, Some(life.as_str())).await,
+            (None, Some(share)) if launched => match share.lives.life(&name, true).await {
+                Some(life) => crate::session_write::bridge::close_opened_local(st, &name, Some(life.as_str())).await,
+                None => Ok(()),
+            },
+            // Sem quem diga a vida: fecha pelo nome, que a abertura desta mudança segura.
+            (None, None) if launched => crate::session_write::bridge::close_session(st, &name, true, None).await.map(drop).map_err(|error| error.code),
+            _ => Ok(()),
         };
-        if let Some(life) = life
-            && let Err(error) = crate::session_write::bridge::close_opened_local(st, &name, Some(life.as_str())).await
-        {
-            return vec![format!("a sessão {name} não fechou ({error}): a pasta e a conversa ficaram")];
+        if let Err(error) = closed {
+            return (vec![format!("a sessão {name} não fechou ({error}): a pasta e a conversa ficaram")], true);
         }
         let (h, n, k) = (st.accounts.env.home.clone(), name.clone(), session.key.clone());
         let forgotten = blocking(move || {
@@ -716,7 +722,7 @@ async fn undo_all(st: &Arc<AppState>, home: &Path, id: &str, uncertain: bool, re
         Ok(left)
     }).await;
     left.extend(rest.unwrap_or_else(|error| vec![error.msg]));
-    left
+    (left, false)
 }
 
 /// Subida do servidor, antes do restore: oferta vencida sai, abertura que caiu no meio é desfeita.
@@ -729,14 +735,10 @@ pub async fn recover(st: &Arc<AppState>) {
         Ok(sweep(&h).into_iter().filter(|r| r.record.phase == IncomingPhase::Opening && !r.uncertain).map(|r| r.record.id).collect::<Vec<_>>())
     }).await.unwrap_or_default();
     for id in opening {
-        let not_undone = undo_all(st, &home, &id, false, true).await;
+        let (not_undone, alive) = undo_all(st, &home, &id, false, true).await;
         let (h, i) = (home.clone(), id.clone());
-        let written = blocking(move || note(&h, &i, |record| {
-            if advance(record, IncomingPhase::Undone).is_ok() {
-                record.record.error = Some(Failure { stage: "recovery".into(), code: "machine_move_interrupted".into(), not_undone });
-                record.detail = Some("o servidor reiniciou no meio da abertura".into());
-            }
-        })).await;
+        let failure = Failure { stage: "recovery".into(), code: "machine_move_interrupted".into(), not_undone };
+        let written = blocking(move || note(&h, &i, |record| failed(record, failure, "o servidor reiniciou no meio da abertura".into(), alive))).await;
         if let Err(error) = written { tracing::error!(kind = error.code.unwrap_or("-"), "a mudança interrompida não foi gravada como desfeita"); }
     }
 }

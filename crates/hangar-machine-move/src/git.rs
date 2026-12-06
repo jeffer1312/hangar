@@ -262,6 +262,7 @@ pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64
     if !out_dir.is_absolute() {
         return Err(fail(INVALID, "a pasta do pacote precisa ser absoluta"));
     }
+    fs::create_dir_all(out_dir).map_err(|e| fail(FAILED, format!("criar a pasta do pacote: {e}")))?;
     // Sobra de uma tentativa anterior com o mesmo id (processo que caiu no meio).
     git_ok(git_cwd, &["update-ref", "-d", &out_ref(id)])?;
     let job = ExportJob {

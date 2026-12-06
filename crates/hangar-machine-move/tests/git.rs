@@ -492,6 +492,15 @@ fn origin_never_fetched_refuses() {
     assert!(err.detail.contains("nunca buscado"), "{}", err.detail);
 }
 
+/// A pasta do pacote nasce no export: nenhum chamador precisa lembrar de criá-la.
+#[test]
+fn export_makes_its_own_package_folder() {
+    let w = World::new();
+    let out = w.root.join("novo").join("pacote");
+    let export = git::export(&w.a, ID, &out, git::MAX_PACKAGE_BYTES).unwrap();
+    assert!(export.bundle.starts_with(&out) && export.bundle.is_file());
+}
+
 #[test]
 fn relative_paths_refuse() {
     let w = World::new();

@@ -85,12 +85,19 @@ pub struct Outgoing {
     /// Quantas linhas de `late` B já recebeu.
     #[serde(default)]
     pub forwarded: usize,
+    /// A fila daqui já não recebe texto: o que chega é recusado com o destino. Gravado antes de a fila ser lida.
+    #[serde(default)]
+    pub queue_closed: bool,
+    /// Outra sessão ocupou o nome aqui depois da mudança: o registro deixa de dizer que ela foi embora.
+    #[serde(default)]
+    pub name_reused: bool,
 }
 
 impl Outgoing {
     pub fn new(id: &str, session: &str, target: &str, origin: Origin, cwd_there: &str, now: f64) -> Self {
         Self { record: OutgoingRecord::new(id, session, target, now), origin, cwd_there: cwd_there.into(), parked: None,
-            package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, late: None, forwarded: 0 }
+            package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, late: None, forwarded: 0,
+            queue_closed: false, name_reused: false }
     }
 }
 
@@ -134,10 +141,12 @@ pub trait Source: Send + Sync {
     fn show(&self, rec: &Outgoing);
 }
 
-pub struct Timing { pub poll: Duration, pub open_deadline: Duration }
+/// `retry`: primeira espera do reteste de B mudo além do prazo, que dobra até `retry_cap` e para depois de `retry_for`.
+pub struct Timing { pub poll: Duration, pub open_deadline: Duration, pub retry: Duration, pub retry_cap: Duration, pub retry_for: Duration }
 
 /// Clone até 660 s e abertura até 150 s, como na criação noutra máquina.
-pub const TIMING: Timing = Timing { poll: Duration::from_secs(2), open_deadline: Duration::from_secs(660 + 150) };
+pub const TIMING: Timing = Timing { poll: Duration::from_secs(2), open_deadline: Duration::from_secs(660 + 150),
+    retry: Duration::from_secs(30), retry_cap: Duration::from_secs(600), retry_for: Duration::from_secs(24 * 3600) };
 
 pub fn store(home: &Path) -> Store { Store::outgoing(&super::records_dir(home)) }
 
@@ -321,17 +330,25 @@ async fn settle(home: &Path, rec: &mut Outgoing, src: &dyn Source, dst: &dyn Tar
 }
 
 /// Consulta B até ele dizer. B que segue abrindo é esperado; mudo além do prazo deixa a sessão parada aqui.
+/// Já incerta, pergunta uma vez: o reteste de `drive` espera a vez dele.
 async fn opening(home: &Path, rec: &mut Outgoing, src: &dyn Source, dst: &dyn Target, timing: &Timing) {
     let mut heard = tokio::time::Instant::now();
     loop {
         let seen = ask(dst, rec).await;
-        if matches!(seen, Seen::Opening) { heard = tokio::time::Instant::now(); }
+        let answering = matches!(seen, Seen::Opening);
+        if answering { heard = tokio::time::Instant::now(); }
         if settle(home, rec, src, dst, seen).await { return; }
-        if heard.elapsed() >= timing.open_deadline {
+        if (rec.uncertain && !answering) || heard.elapsed() >= timing.open_deadline {
             // "Desconhecido" em B nunca vale como desfeito.
             rec.uncertain = true;
             persist(home, rec);
             return src.show(rec);
+        }
+        if rec.uncertain {
+            // B voltou a dizer que abre: a espera normal recomeça.
+            rec.uncertain = false;
+            persist(home, rec);
+            src.show(rec);
         }
         tokio::time::sleep(timing.poll).await;
     }
@@ -343,8 +360,17 @@ async fn closing(home: &Path, rec: &mut Outgoing, src: &dyn Source, dst: &dyn Ta
     src.show(rec);
     // Lidas e gravadas antes do fechamento, que apaga a fila daqui: a subida no meio as reenvia do registro.
     if rec.late.is_none() {
+        // A recusa com o destino vale antes da leitura: o texto que chegar depois dela não cai numa fila que some.
+        rec.queue_closed = true;
+        persist(home, rec);
         rec.late = Some(src.late_lines(rec).await);
         persist(home, rec);
+        // A escrita que passou pela trava antes da marca pode ter chegado à fila depois da leitura.
+        let again = src.late_lines(rec).await;
+        if again.len() > rec.late.as_ref().map_or(0, Vec::len) {
+            rec.late = Some(again);
+            persist(home, rec);
+        }
     }
     let mut left = src.close(rec).await;
     let input = format!("/api/sessions/{}/input", rec.record.session);
@@ -366,8 +392,22 @@ async fn closing(home: &Path, rec: &mut Outgoing, src: &dyn Source, dst: &dyn Ta
     finish(home, rec, src);
 }
 
-/// Anda a mudança da fase gravada até o fim, ou até B ficar mudo no `opening`.
+/// Anda a mudança da fase gravada até o fim. B mudo além do prazo no `opening` é perguntado de novo em segundo
+/// plano, com espera crescente até `retry_cap` e por `retry_for`; entre as perguntas a mudança fica solta, e o
+/// "Voltar aqui" pode correr.
 pub async fn drive(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, timing: &Timing) {
+    drive_once(home, id, src, dst, timing).await;
+    let unsure = || load(home, id).ok().flatten().is_some_and(|rec| rec.uncertain && rec.record.phase == OutgoingPhase::Opening);
+    let (started, mut wait) = (tokio::time::Instant::now(), timing.retry);
+    while started.elapsed() < timing.retry_for && unsure() {
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(timing.retry_cap);
+        drive_once(home, id, src, dst, timing).await;
+    }
+}
+
+/// Anda a mudança da fase gravada até o fim, ou até B ficar mudo no `opening`.
+async fn drive_once(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, timing: &Timing) {
     let Some(_running) = Running::claim(home, id) else { return };
     let mut rec = match load(home, id) {
         Ok(Some(rec)) => rec,
@@ -556,7 +596,11 @@ pub async fn back(home: &Path, id: &str, force: bool, src: &dyn Source, dst: &dy
         }
         Err(error @ Remote::Refused { .. }) => {
             let code = remote_code(&error);
-            if code == "machine_move_already_opened" { return Err(OpenError::new(409, "machine_move_already_opened", remote_text(&error))); }
+            if code == "machine_move_already_opened" {
+                // B abriu enquanto A o tinha por mudo: a mudança termina aqui, e a sessão segue lá.
+                if let seen @ Seen::Opened(_) = ask(dst, &rec).await { settle(home, &mut rec, src, dst, seen).await; }
+                return Err(OpenError::new(409, "machine_move_already_opened", remote_text(&error)));
+            }
             let refused = OpenError::new(409, "machine_move_back_refused", remote_text(&error));
             // Abertura incerta lá: o `force` a aceitaria, e o cliente só oferece a volta forçada com `params.force`.
             return Err(if code == "machine_move_opening" { refused.with_params(json!({"force": true})) } else { refused });
@@ -914,11 +958,13 @@ pub(crate) fn peer_refusal(error: &Remote) -> OpenError {
     }
 }
 
-fn spawn_drive(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, id: String) {
+/// `once`: só a pergunta de agora a B, sem o reteste em segundo plano (que já corre na tarefa da mudança).
+fn spawn_drive(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, id: String, once: bool) {
     let (st, runtime) = (st.clone(), runtime.clone());
     tokio::spawn(async move {
         let home = st.accounts.env.home.clone();
-        drive(&home, &id, &ServerSource { st: st.clone(), runtime }, &PeerTarget(st), &TIMING).await;
+        let (src, dst) = (ServerSource { st: st.clone(), runtime }, PeerTarget(st));
+        if once { drive_once(&home, &id, &src, &dst, &TIMING).await } else { drive(&home, &id, &src, &dst, &TIMING).await }
     });
 }
 
@@ -946,19 +992,9 @@ async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Re
     let home = st.accounts.env.home.clone();
     let id = hangar_core::ids::random_hex(16);
     let mut rec = Outgoing::new(&id, name, machine, checked.origin.clone(), "", now());
-    let offer = checked.offer(&id, name, &st.current_server_id(), false, 0);
-    rec.offer = Some(offer.clone());
-    save(&home, &rec).map_err(record_error)?;
+    rec.offer = Some(checked.offer(&id, name, &st.current_server_id(), false, 0));
     let dst = PeerTarget(st.clone());
-    let answer = match dst.call(machine, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await {
-        Ok(answer) => answer,
-        Err(error) => {
-            let refusal = peer_refusal(&error);
-            fail(&mut rec, "checking", &remote_code(&error), remote_text(&error));
-            step(&home, &mut rec, OutgoingPhase::Failed);
-            return Err(refusal);
-        }
-    };
+    let answer = reserve(&home, &mut rec, &dst).await?;
     rec.cwd_there = answer["cwd"].as_str().unwrap_or_default().to_owned();
     let Some(generation) = runtime.hold_handoff(name, handoff_view(&rec, OutgoingPhase::WaitingIdle)) else {
         fail(&mut rec, "checking", "session_transfer_busy", "outra troca já segura esta sessão");
@@ -972,8 +1008,35 @@ async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Re
         return Err(OpenError::new(500, "machine_move_record_io", "o registro da mudança não foi gravado"));
     }
     st.list.invalidate();
-    spawn_drive(st, &runtime, id.clone());
+    spawn_drive(st, &runtime, id.clone(), false);
     Ok((StatusCode::ACCEPTED, json!({"id": id})))
+}
+
+/// Grava o registro e manda a oferta a B, que reserva o nome lá. Recusa ou falta de resposta grava a falha.
+pub async fn reserve(home: &Path, rec: &mut Outgoing, dst: &dyn Target) -> Result<Value, OpenError> {
+    save(home, rec).map_err(record_error)?;
+    let offer = rec.offer.clone().unwrap_or(Value::Null);
+    match dst.call(&rec.record.target, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await {
+        Ok(answer) => Ok(answer),
+        Err(error) => {
+            fail(rec, "checking", &remote_code(&error), remote_text(&error));
+            step(home, rec, OutgoingPhase::Failed);
+            // Sem resposta, B pode ter gravado a oferta: sem o `abort`, o nome lá fica reservado por uma hora.
+            if matches!(error, Remote::Unreachable(_)) { abort_quietly(dst, rec).await; }
+            Err(peer_refusal(&error))
+        }
+    }
+}
+
+/// Outra sessão ocupou o nome aqui: a mudança concluída dele deixa de recusar a escrita com o destino antigo.
+pub fn release_name(home: &Path, name: &str) {
+    for id in super::guard::moved_ids(home, name) {
+        match load(home, &id) {
+            Ok(Some(mut rec)) => { rec.name_reused = true; persist(home, &rec); }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(id = %id, kind = error.code(), "registro da mudança concluída não lido ao ocupar o nome"),
+        }
+    }
 }
 
 /// `DELETE /api/sessions/{name}/move`: só enquanto espera o turno.
@@ -998,7 +1061,7 @@ pub async fn state_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         Err(error) => return reply(Err(record_error(error))),
     };
     if rec.uncertain && rec.record.phase == OutgoingPhase::Opening && !running(&home, &id) && let Ok(runtime) = runtime_of(&st) {
-        spawn_drive(&st, &runtime, id);
+        spawn_drive(&st, &runtime, id, true);
     }
     json_response(StatusCode::OK, view(&rec))
 }
@@ -1029,7 +1092,10 @@ pub async fn recover_at_start(st: &Arc<AppState>) {
         Err(error) => return tracing::error!(kind = error.code(), "registros das mudanças de máquina ilegíveis: a trava lê de novo a cada consulta"),
     };
     // A trava passa a ler da memória antes do restore, que a consulta.
-    super::guard::load(&home, &records);
+    for id in super::guard::load(&home, &records) {
+        tracing::error!(id = %id, "registro de mudança de máquina ilegível e sem sessão: não trava nenhuma");
+        st.diag.report("rust.machine_move_record_unreadable", "", "machine_move_record_unreadable", "registro de mudança de máquina ilegível, sem sessão");
+    }
     if records.is_empty() { return; }
     let Ok(runtime) = runtime_of(st) else { return tracing::error!("a recuperação das mudanças de máquina ficou sem o registro das sessões") };
     let src = ServerSource { st: st.clone(), runtime: runtime.clone() };
@@ -1037,6 +1103,6 @@ pub async fn recover_at_start(st: &Arc<AppState>) {
     if later.is_empty() { return; }
     let st = st.clone();
     tokio::spawn(async move {
-        for id in recover_there(&home, &src, &PeerTarget(st.clone()), later).await { spawn_drive(&st, &runtime, id); }
+        for id in recover_there(&home, &src, &PeerTarget(st.clone()), later).await { spawn_drive(&st, &runtime, id, false); }
     });
 }

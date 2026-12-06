@@ -525,6 +525,8 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
             if timed && prewarm { crate::telemetry_hooks::speed_ready(&spec.name); }
             // O Codex sem terminal já subiu dentro da abertura (`warm_codex`).
             if spec.surface == Surface::Headless && matches!(spec.provider, AgentProvider::Claude | AgentProvider::Antigravity) { host.wake(&spec.name); }
+            // A sessão nova com o nome desliga a recusa "foi para outra máquina" de uma mudança antiga dele.
+            crate::machine_move::outgoing::release_name(host.home(), &spec.name);
             let life = host.session_life(&spec.name).await;
             Ok(Opened { body: created_body(&spec, jsonl.as_deref(), warnings, route.as_ref(), codex_home.as_deref(), provider_source), undo, key: spec.key.clone(), life })
         }
