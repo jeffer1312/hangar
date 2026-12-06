@@ -100,6 +100,7 @@ conversation_slot! {
     plugin_tabs_seen: Option<String>,
     plugin_tabs_waits: u8,
     plugin_hovered: HashSet<String>,
+    plugin_open_steps: HashSet<String>,
     plugin_fields: HashMap<String, crate::plugin_ui::Field>,
 }
 
@@ -120,7 +121,7 @@ impl ConversationSlot {
             confirm_no_ask: false, terminal_suggestion: String::new(), recent: None, plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, tasks_in_footer: true, plugin_panes: Vec::new(),
             plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None,
             plugin_question_seen: None, plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(),
-            plugin_fields: HashMap::new(),
+            plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(),
         }
     }
 

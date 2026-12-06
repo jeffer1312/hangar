@@ -219,8 +219,8 @@ pub fn shown_band<'a>(tree: &'a Value, promote_tasks: bool, replaced: &[String])
         let kids = children(node);
         if node["type"] != "Box" || kids.is_empty() { return Some(node.clone()); }
         let kept: Vec<Value> = kids.iter().filter_map(|kid| prune(kid, replaced)).collect();
-        // O marcador do engine e o nó oculto não desenham nada: só eles não seguram a faixa na tela.
-        let visible = kept.iter().any(|kid| !(kid.is_object() && (kid["type"] == "engine" || kid["props"]["display"] == "none")));
+        // O marcador do engine e o nó oculto sem hover que o revele não desenham nada: só eles não seguram a faixa.
+        let visible = kept.iter().any(|kid| !static_hidden(kid));
         if !visible { return None; }
         let mut next = node.clone();
         next["children"] = Value::Array(kept);
@@ -237,11 +237,15 @@ pub fn is_empty(tree: &Value) -> bool { !tree.is_object() || tree["type"] == "en
 /// Guarda a última árvore desenhada dos painéis `ids`: o motor só desenha o painel que está na frente, e um painel que
 /// ainda não veio à frente chega só com o marcador do engine.
 pub fn keep_drawn_trees(kept: &mut HashMap<String, Value>, panes: &[Value], ids: &[String]) {
-    kept.retain(|id, _| ids.contains(id));
+    kept.retain(|id, _| ids.contains(id) && panes.iter().any(|pane| pane["id"].as_str() == Some(id.as_str())));
     for pane in panes {
         let Some(id) = pane["id"].as_str() else { continue };
-        if !ids.iter().any(|wanted| wanted == id) || is_empty(&pane["tree"]) { continue; }
-        if kept.get(id) != Some(&pane["tree"]) { kept.insert(id.to_owned(), pane["tree"].clone()); }
+        if !ids.iter().any(|wanted| wanted == id) { continue; }
+        let tree = &pane["tree"];
+        // Sem árvore é o mod que apagou o conteúdo; só o marcador do engine (painel fora da frente) usa a guardada.
+        if !tree.is_object() { kept.remove(id); continue; }
+        if is_empty(tree) { continue; }
+        if kept.get(id) != Some(tree) { kept.insert(id.to_owned(), tree.clone()); }
     }
 }
 
@@ -499,6 +503,9 @@ pub fn scope_active(hovered: &HashSet<String>, scope: &str) -> bool {
 fn own_hover(v: &Value) -> Option<&serde_json::Map<String, Value>> {
     v["hover"].as_object().filter(|h| !h.contains_key("scope"))
 }
+
+/// Nó que nunca aparece: o marcador do engine, ou oculto sem um hover próprio que o mostre.
+fn static_hidden(k: &Value) -> bool { k["type"] == "engine" || (k["props"]["display"] == "none" && own_hover(k).is_none()) }
 
 /// As props do nó com o `hover` aplicado quando o escopo está aceso. Sem hover aplicado, as props são as do nó, sem
 /// cópia: um Raster carrega as células inteiras nelas.
@@ -1214,7 +1221,6 @@ fn boxed(v: &Value, p: &Value, c: &Ctx, at: &Spot, lit: bool) -> AnyElement {
     let strip_column = c.site == BAND_SITE
         && matches!(p["flexDirection"].as_str(), Some("column" | "column-reverse"))
         && kids.iter().any(|k| strip::parse_direct(k).is_some());
-    let static_hidden = |k: &Value| k["type"] == "engine" || (k["props"]["display"] == "none" && own_hover(k).is_none());
     let visible_kids = kids.iter().filter(|k| !static_hidden(k)).count();
     if let Some(g) = cols(&first(p, &["columnGap", "gap"])) { el = el.gap_x(px(g)); }
     if let Some(g) = lines(&first(p, &["rowGap", "gap"])) {
@@ -2190,6 +2196,13 @@ mod tests {
         super::keep_drawn_trees(&mut kept, &later, &ids);
         let again = json!({"id": "pm-mr", "tree": marker});
         assert_eq!(super::with_kept_tree(&again, &kept)["tree"], drawn);
+        // Painel que saiu da publicação esquece a árvore: outro com o mesmo id não herda o conteúdo antigo.
+        super::keep_drawn_trees(&mut kept, &[], &ids);
+        assert!(kept.is_empty());
+        // O mod apagou o conteúdo (árvore nula): a guardada não volta no lugar.
+        super::keep_drawn_trees(&mut kept, &later, &ids);
+        super::keep_drawn_trees(&mut kept, &[json!({"id": "pm-mr", "tree": null})], &ids);
+        assert_eq!(super::with_kept_tree(&again, &kept)["tree"], marker);
     }
 
     #[test]
@@ -2238,9 +2251,17 @@ mod tests {
         assert!(super::shown_band(&band, false, &replaced).is_none());
         assert!(super::shown_band(&band, false, &[]).is_some());
         let other = json!({ "type": "Text", "props": {}, "children": ["outro mod"] });
-        let mixed = json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": [only_lead, other.clone()] });
+        let mixed = json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": [only_lead.clone(), other.clone()] });
         let shown = super::shown_band(&mixed, false, &replaced).expect("o outro mod fica");
         assert_eq!(shown["children"].as_array().map(Vec::as_slice), Some(&[other][..]));
+        // Oculto com hover próprio aparece ao passar o cursor e segura a faixa; oculto sem hover, não.
+        let revealable = json!({ "type": "Box", "props": { "display": "none" }, "hover": { "display": "flex" }, "children": ["ações"] });
+        let with_hover = json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": [only_lead.clone(), revealable.clone()] });
+        let shown = super::shown_band(&with_hover, false, &replaced).expect("o trecho com hover fica");
+        assert_eq!(shown["children"].as_array().map(Vec::as_slice), Some(&[revealable][..]));
+        let hidden = json!({ "type": "Box", "props": { "display": "none" }, "children": ["nada"] });
+        let without_hover = json!({ "type": "Box", "props": { "flexDirection": "column" }, "children": [only_lead, hidden] });
+        assert!(super::shown_band(&without_hover, false, &replaced).is_none());
     }
 
     #[test]

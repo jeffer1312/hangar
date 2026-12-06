@@ -10421,7 +10421,13 @@ impl Hangar {
         let changed = self.plugin_question_seen != next_question;
         self.plugin_question_seen = next_question;
         if changed {
-            if question.is_some() { self.plugin_question_focus.focus(window, cx); }
+            if question.is_some() {
+                // A tela grande do cartão cobriria a pergunta: ela fecha, e o cartão a reabre depois.
+                if self.plugin_expanded.is_some() {
+                    cx.defer_in(window, |this, _, cx| if this.plugin_expanded.take().is_some() { this.notify_areas(panes::AreaSet::NONE, cx); });
+                }
+                self.plugin_question_focus.focus(window, cx);
+            }
             // Indo ao painel, o campo da pergunta é o mesmo e segue com o foco: mandá-lo ao compositor tiraria o cursor.
             else if !docked && self.plugin_question_focus.contains_focused(window, cx) {
                 if self.selected.as_ref().is_some_and(|session| session.takes_messages()) {

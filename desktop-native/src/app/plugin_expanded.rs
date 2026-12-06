@@ -8,6 +8,8 @@ pub(super) struct PluginExpanded {
     key: SessionKey,
     plugin: String,
     tab: String,
+    /// Última aba pedida ao motor por `show`: enquanto a resposta não chega, `plugin_shown` ainda diz a anterior.
+    sent: Option<String>,
 }
 
 /// Aba seguinte (`step` 1) ou anterior (-1), dando a volta; `None` sem abas.
@@ -16,6 +18,16 @@ pub(super) fn step_tab(tabs: &[String], current: &str, step: isize) -> Option<St
     let at = tabs.iter().position(|tab| tab == current).unwrap_or(0) as isize;
     let len = tabs.len() as isize;
     Some(tabs[(at + step).rem_euclid(len) as usize].clone())
+}
+
+/// A aba que entra quando a da tela saiu da publicação: a primeira. `None` quando ela continua ou não há abas.
+pub(super) fn replacement_tab(ids: &[String], tab: &str) -> Option<String> {
+    if ids.iter().any(|id| id == tab) { None } else { ids.first().cloned() }
+}
+
+/// Precisa pedir `show`: o motor não tem a aba na frente, ou um `show` de outra aba ainda vai chegar depois.
+pub(super) fn needs_show(shown: Option<&str>, sent: Option<&str>, tab: &str) -> bool {
+    shown != Some(tab) || sent.is_some_and(|sent| sent != tab)
 }
 
 impl Hangar {
@@ -33,7 +45,7 @@ impl Hangar {
             Some(crate::plugin_ui::CardOpen::Expanded(tab)) => tab,
         };
         let Some(key) = self.selected_key() else { return };
-        self.plugin_expanded = Some(PluginExpanded { key, plugin: plugin.to_owned(), tab: tab.clone() });
+        self.plugin_expanded = Some(PluginExpanded { key, plugin: plugin.to_owned(), tab: tab.clone(), sent: None });
         // Fora do campo de mensagem: as teclas 1, 2, 3 trocam de aba sem virar texto.
         self.root_focus.focus(window, cx);
         self.bring_expanded_tab(tab);
@@ -53,20 +65,38 @@ impl Hangar {
 
     /// Aba que saiu da publicação: a tela grande passa à primeira e o motor a traz à frente, senão ela mostraria um
     /// painel que o motor não atualiza.
+    /// Também com outra página por cima: ao fechar ela, a tela grande já mostra uma aba que o motor atualiza.
     pub(super) fn keep_expanded_tab(&mut self) {
-        let Some(ids) = self.plugin_expanded_published()
+        let Some(ids) = self.plugin_expanded_card()
             .map(|(_, panes)| panes.filter_map(|pane| pane["id"].as_str().map(str::to_owned)).collect::<Vec<_>>()) else { return };
-        let (Some(open), Some(first)) = (self.plugin_expanded.as_mut(), ids.first()) else { return };
-        if ids.contains(&open.tab) { return; }
-        open.tab = first.clone();
-        self.bring_expanded_tab(first.clone());
+        let Some(open) = self.plugin_expanded.as_mut() else { return };
+        let Some(next) = replacement_tab(&ids, &open.tab) else { return };
+        open.tab = next.clone();
+        self.bring_expanded_tab(next);
     }
 
-    fn bring_expanded_tab(&self, tab: String) {
+    fn bring_expanded_tab(&mut self, tab: String) {
         let external = self.plugin_panes.iter().any(|p| p["id"].as_str() == Some(tab.as_str()) && p["external"].as_bool() == Some(true));
         if external || self.plugin_source == Some(crate::plugin_ui::UiSource::External)
-            || self.selected.as_ref().is_some_and(|s| s.read_only()) || self.plugin_shown.as_ref().and_then(Option::as_deref) == Some(tab.as_str()) { return; }
+            || self.selected.as_ref().is_some_and(|s| s.read_only()) { return; }
+        let Some(open) = self.plugin_expanded.as_mut() else { return };
+        if !needs_show(self.plugin_shown.as_ref().and_then(Option::as_deref), open.sent.as_deref(), &tab) { return; }
+        open.sent = Some(tab.clone());
         self.spawn_plugin("show", json!({"site": tab}), Payload::PluginShown);
+    }
+
+    /// Link para outro painel dentro da tela grande: aba dela vira a aba à vista; painel fora dela fecha a tela e abre
+    /// acima do prompt, como na conversa.
+    fn expanded_navigate(&self, tabs: Vec<String>, cx: &mut Context<Self>) -> crate::plugin_ui::Show {
+        let view = cx.entity().downgrade();
+        std::rc::Rc::new(move |site: &str, window: &mut Window, cx: &mut App| {
+            let (site, own) = (site.to_owned(), tabs.iter().any(|tab| tab == site));
+            let _ = view.update(cx, |this, cx| {
+                if own { return this.select_expanded_tab(site, cx); }
+                this.close_plugin_expanded(window, cx);
+                this.open_plugin(Some(&site), window, cx);
+            });
+        })
     }
 
     pub(super) fn close_plugin_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,14 +130,19 @@ impl Hangar {
         true
     }
 
-    /// O cartão da tela grande e os painéis dele ainda publicados, quando ela pertence à sessão aberta.
-    fn plugin_expanded_published(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, impl Iterator<Item = &Value>)> {
+    /// O cartão da tela grande e os painéis dele ainda publicados, quando ela pertence à sessão aberta, à vista ou não.
+    fn plugin_expanded_card(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, impl Iterator<Item = &Value>)> {
         let open = self.plugin_expanded.as_ref()?;
-        // Outra página por cima: a tela grande fica guardada, sem desenho nem atalhos, até ela fechar.
-        if self.selected_key().as_ref() != Some(&open.key) || self.page_open() { return None; }
+        if self.selected_key().as_ref() != Some(&open.key) { return None; }
         let card = self.plugin_context_cards.iter().find(|card| card.plugin == open.plugin)?;
         Some((card, card.expand_panes.iter()
             .filter_map(|id| self.plugin_panes.iter().find(|pane| pane["id"].as_str() == Some(id.as_str())))))
+    }
+
+    /// Como `plugin_expanded_card`, só com a tela à vista: outra página por cima a guarda, sem desenho nem atalhos.
+    fn plugin_expanded_published(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, impl Iterator<Item = &Value>)> {
+        if self.page_open() { return None; }
+        self.plugin_expanded_card()
     }
 
     /// O cartão, os painéis e a aba à vista, quando o cartão ainda tem painel publicado. Aba que saiu da publicação cai
@@ -131,7 +166,9 @@ impl Hangar {
 
     pub(super) fn render_plugin_expanded(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (card, panes, tab) = self.plugin_expanded_parts()?;
-        let view = self.plugin_view(cx);
+        let mut view = self.plugin_view(cx);
+        let navigate = self.expanded_navigate(panes.iter().filter_map(|pane| pane["id"].as_str().map(str::to_owned)).collect(), cx);
+        (view.show, view.toggle) = (navigate.clone(), navigate);
         let mut tab_bar = div().id("plugin-expanded-tabs").min_w_0().flex().items_center().gap_1().overflow_x_scroll();
         let mut page = None;
         for (index, pane) in panes.iter().enumerate() {
@@ -173,7 +210,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::step_tab;
+    use super::{needs_show, replacement_tab, step_tab};
 
     #[test]
     fn tabs_step_around_both_ways() {
@@ -182,5 +219,25 @@ mod tests {
         assert_eq!(step_tab(&tabs, "pm-jenkins", 1).as_deref(), Some("pm-pm"));
         assert_eq!(step_tab(&tabs, "pm-pm", -1).as_deref(), Some("pm-jenkins"));
         assert_eq!(step_tab(&[], "pm-pm", 1), None);
+    }
+
+    #[test]
+    fn a_tab_that_left_falls_to_the_first() {
+        let tabs = ["pm-pm".to_owned(), "pm-mr".to_owned()];
+        assert_eq!(replacement_tab(&tabs, "pm-mr"), None);
+        assert_eq!(replacement_tab(&tabs, "pm-jenkins").as_deref(), Some("pm-pm"));
+        assert_eq!(replacement_tab(&[], "pm-pm"), None);
+    }
+
+    #[test]
+    fn quick_switch_back_asks_the_engine_again() {
+        // Motor com A na frente; a pessoa vai a B e volta a A antes de o `show(B)` chegar.
+        assert!(needs_show(Some("a"), None, "b"));
+        assert!(needs_show(Some("a"), Some("b"), "a"), "senão o motor fica em B com a tela em A");
+        // Já na frente e sem pedido de outra aba no caminho: nada a pedir.
+        assert!(!needs_show(Some("a"), Some("a"), "a"));
+        assert!(!needs_show(Some("a"), None, "a"));
+        // `show` que falhou: a aba pedida não chegou à frente, e escolhê-la de novo pede outra vez.
+        assert!(needs_show(Some("a"), Some("b"), "b"));
     }
 }
