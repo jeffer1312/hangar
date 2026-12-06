@@ -167,8 +167,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      # Mesma versão do server-jobs.yml.
-      - run: npm install --global @openai/codex@0.161.0
+      # Mesma versão do server-jobs.yml, lida do cache que a main grava, sem gravar cópia por PR.
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
       - run: tmux -V
       # Só lê o cache dos testes, que o server-jobs.yml grava na main: mesmos caminhos e mesma chave de lá.
       - uses: actions/cache/restore@v4
@@ -208,7 +217,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: npm install --global @openai/codex@0.161.0
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
       - run: tmux -V
       - run: sudo apt-get update && sudo apt-get install -y mold
       - uses: actions/cache/restore@v4
@@ -262,11 +280,11 @@ jobs:
 
   server-tests:
     needs: server-prepare
-    name: server-tests (${{ matrix.fatia }}/5)
+    name: server-tests (${{ matrix.fatia }}/4)
     strategy:
       fail-fast: false
       matrix:
-        fatia: [0, 1, 2, 3, 4]
+        fatia: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -280,7 +298,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: npm install --global @openai/codex@0.161.0
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
       - run: tmux -V
       # Fixtures chamam rustc durante os testes. Instale o toolchain antes de o libtest abrir threads.
       - working-directory: crates
@@ -291,7 +318,7 @@ jobs:
           path: ${{ runner.temp }}
       - run: |
           tar -I "zstd -T0" -xf "$RUNNER_TEMP/server-tests.tar.zst" -C crates
-          python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 5
+          python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 4
 
   native:
     needs: areas

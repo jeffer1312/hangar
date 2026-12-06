@@ -1,12 +1,10 @@
 //! Descoberta local das fontes de custos, sem consultar o backend Python.
 use std::{
     collections::BTreeMap,
-    fs,
     path::{Path, PathBuf},
 };
 
-use serde_json::Value;
-
+use super::account_info;
 use super::collect::{
     AntigravityScope, ClaudeScope, CodexScope, CollectError, KimiScope, PiScope, ScopeSource, Scopes,
 };
@@ -16,18 +14,11 @@ use crate::accounts::{
     environment::AccountEnvironment,
 };
 use crate::list::discover_other::Dirs;
-use crate::transcript::py::{py_str, truthy};
 
 pub struct NativeScopes {
     accounts: AccountService,
     dirs: Dirs,
     repo: PathBuf,
-}
-
-impl ScopeSource for Option<NativeScopes> {
-    fn fetch(&self) -> Result<Scopes, CollectError> {
-        self.as_ref().ok_or(CollectError::NoScopes)?.fetch()
-    }
 }
 
 impl NativeScopes {
@@ -40,33 +31,6 @@ impl NativeScopes {
             repo,
         }
     }
-}
-
-pub(super) fn account_info(
-    config: &Path,
-    home: &Path,
-    fallback: &str,
-) -> Result<(String, String), CollectError> {
-    for file in [config.join(".claude.json"), home.join(".claude.json")] {
-        let Ok(bytes) = fs::read(file) else { continue };
-        let Ok(Value::Object(data)) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
-        let Some(oauth) = data.get("oauthAccount").filter(|v| truthy(Some(v))) else {
-            continue;
-        };
-        // Estrutura inválida não é ausência de conta: a fonte anterior também recusava essa leitura.
-        let oauth = oauth.as_object().ok_or(CollectError::NoScopes)?;
-        let Some(uuid) = oauth.get("accountUuid").filter(|v| truthy(Some(v))) else {
-            continue;
-        };
-        let label = match oauth.get("emailAddress").filter(|v| truthy(Some(v))) {
-            Some(email) => email.as_str().ok_or(CollectError::NoScopes)?,
-            None => fallback,
-        };
-        return Ok((py_str(uuid), label.to_owned()));
-    }
-    Ok((fallback.to_owned(), fallback.to_owned()))
 }
 
 impl ScopeSource for NativeScopes {

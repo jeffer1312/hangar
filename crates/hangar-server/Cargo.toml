@@ -3,7 +3,8 @@ name = "hangar-server"
 version.workspace = true
 edition.workspace = true
 publish = false
-# Os testes de integração são um executável só (tests/it/); casos com estado global reexecutam em processo isolado.
+# Os testes de integração são divididos em 3 executáveis balanceados (tests/it/) para compilar em paralelo;
+# casos com estado global reexecutam em processo isolado.
 autotests = false
 
 [[bin]]
@@ -27,6 +28,10 @@ bench = false
 
 [dependencies]
 hangar-connect-client.workspace = true
+hangar-costs.workspace = true
+hangar-voice.workspace = true
+hangar-orq-panel.workspace = true
+hangar-mods.workspace = true
 hangar-peer-store.workspace = true
 hangar-account-catalog.workspace = true
 hangar-search-hits.workspace = true
@@ -234,3 +239,11 @@ tokio = { workspace = true, features = ["test-util"] }
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
+
+[[test]]
+name = "it_surface"
+path = "tests/it/surface.rs"
+
+[[test]]
+name = "it_domain"
+path = "tests/it/domain.rs"

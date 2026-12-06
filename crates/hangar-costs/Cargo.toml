@@ -1,0 +1,27 @@
+[package]
+name = "hangar-costs"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server para não duplicar dependências no target.
+[dependencies]
+hangar-core.workspace = true
+hangar-transcript.workspace = true
+hangar-antigravity.workspace = true
+hangar-quota-history = { path = "../hangar-quota-history" }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+indexmap.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+md-5.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+rayon.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
