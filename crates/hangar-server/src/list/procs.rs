@@ -761,8 +761,8 @@ mod platform_tests {
         assert!(kids.is_some_and(|k| k.contains(&pid)), "o filho aparece no mapa sob o pai");
         let gone = SystemProcs::default();
         // No Windows o SO pode reciclar o PID imediatamente entre `wait()` e a releitura:
-        // só valida o mesmo PID se ele não tiver sido reaproveitado por um processo mais novo.
-        if gone.start_time(pid) == start {
+        // valida quando o PID sumiu (None) ou ainda aparece com o mesmo start_time, pulando só reciclagem.
+        if gone.start_time(pid).is_none_or(|s| Some(s) == start) {
             assert!(gone.argv(pid).is_empty() && gone.cwd(pid).is_none(), "processo morto responde vazio");
             assert!(gone.env_var(pid, "PSMUX_SESSION").is_err(), "morto é ilegível, não ausência");
         }

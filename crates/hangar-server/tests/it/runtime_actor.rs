@@ -1803,7 +1803,8 @@ for line in sys.stdin:
         std::fs::write(dir.path().join("die"),"").unwrap();
         let first = recorded(dir.path())[0].pid;
         until("o processo caiu",||!matches!(process::liveness(first,&key),process::Liveness::Ours)).await;
-        std::fs::remove_file(dir.path().join("die")).unwrap();
+        // O filho já consome `die` atomicamente ao sair; remove por segurança se sobrou de estado parcial.
+        let _ = std::fs::remove_file(dir.path().join("die"));
         // A recusa marca o problema; a subida recusada pode morrer antes de o `codex` falso anotar a partida.
         let handle = registry.handle(&key,1).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(20),async {

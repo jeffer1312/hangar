@@ -96,7 +96,8 @@ mod unix {
     }
 
     pub fn client(sock: &Path) -> Client<UnixStream> {
-        // Evita corrida residual entre `bind(2)` e `listen(2)` no socket Unix.
+        // Evita corrida residual entre `bind(2)` e `listen(2)` no socket Unix (até ~5 s).
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
         let mut last_err = None;
         for _ in 0..500 {
             match UnixStream::connect(sock) {
@@ -111,7 +112,7 @@ mod unix {
                     ) =>
                 {
                     last_err = Some(err);
-                    std::thread::yield_now();
+                    let _ = rx.recv_timeout(Duration::from_millis(10));
                 }
                 Err(err) => panic!("falha ao conectar em {}: {err}", sock.display()),
             }

@@ -200,10 +200,13 @@ pub fn copy_executable(source: &std::path::Path, path: &std::path::Path) {
         std::fs::copy(source, path).unwrap();
         return;
     }
+    #[cfg(target_os = "linux")]
     if std::process::Command::new("cp")
         .args(["--reflink=auto", "-p"])
         .arg(source)
         .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
     {

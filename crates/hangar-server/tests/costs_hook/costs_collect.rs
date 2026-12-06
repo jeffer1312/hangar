@@ -378,6 +378,7 @@ fn boot_warmup_waits_thirty_seconds_and_keeps_one_scan() {
     let c = collector(&base, source.clone());
     c.schedule_warmup(Duration::from_millis(150));
     c.schedule_warmup(Duration::from_millis(150));
+    assert_eq!(source.calls.load(Ordering::SeqCst), 0, "warmup não dispara antes do atraso");
     source.wait_calls(1, Duration::from_secs(10));
     wait_ready(&c);
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);

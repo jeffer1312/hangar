@@ -65,6 +65,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn op080_context_rule_targets_current_without_resolving_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let real = home.join(".hangar/versions/v1");
+        std::fs::create_dir_all(&real).unwrap();
+        let current = home.join(".hangar/current");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &current).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&real, &current).unwrap();
+        assert_eq!(installed_template(home), current.join("scripts").join("omp").join("carregar-claude-md-do-projeto.md"));
+    }
+
     #[tokio::test]
     async fn op099_public_status_requires_owner_token_and_returns_the_published_snapshot() {
         let tmp = tempfile::tempdir().unwrap();

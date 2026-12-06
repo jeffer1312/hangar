@@ -106,6 +106,14 @@ fn h82_codex_machine_repairs_point_to_the_package_commands() {
     assert!(!pre.iter().any(|c| c.contains("codex-hook-allow.py")));
 }
 
+/// O Codex também preserva o argumento homônimo de um hook pessoal.
+#[test]
+fn personal_commands_with_our_subcommand_names_stay() {
+    let mut codex = json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "notify nav-hook"}]}]}});
+    codex_hooks::reconcile(&mut codex, Path::new(PROGRAM), ALLOW, false);
+    assert_eq!(commands(&codex, "UserPromptSubmit"), vec!["notify nav-hook".to_owned(), codex_hooks::command(Path::new(PROGRAM), "nav-hook", false, false)]);
+}
+
 /// Script pessoal com o nome de um hook antigo do Hangar fica no Codex: só o de `backend/hooks` é nosso.
 #[test]
 fn codex_personal_script_named_like_an_old_hook_stays() {

@@ -105,7 +105,7 @@ def test_o_defeito_e_real_neste_sistema(tmp_path):
     alvo = tmp_path / "alvo.json"
     alvo.write_text("1", encoding="utf-8")
     leitor = subprocess.Popen(
-        [sys.executable, "-c", f"import sys; f=open(r'{alvo}'); f.read(); print('aberto', flush=True); sys.stdin.read()"],
+        [sys.executable, "-c", "import sys; f=open(sys.argv[1]); f.read(); print('aberto', flush=True); sys.stdin.read()", str(alvo)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     try:
         assert leitor.stdout.readline().strip() == "aberto", "o leitor não abriu o arquivo"
@@ -114,5 +114,10 @@ def test_o_defeito_e_real_neste_sistema(tmp_path):
         with pytest.raises(PermissionError):
             os.replace(tmp, alvo)          # o codigo VELHO, cru
     finally:
-        leitor.stdin.close()
-        leitor.wait(timeout=15)
+        if leitor.stdin and not leitor.stdin.closed:
+            leitor.stdin.close()
+        try:
+            leitor.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            leitor.kill()
+            leitor.wait(timeout=15)

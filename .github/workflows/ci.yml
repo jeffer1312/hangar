@@ -102,7 +102,8 @@ jobs:
           sudo install -m 755 omp-linux-x64 /usr/local/bin/omp
           # Extrai ~/.omp/natives uma única vez para que backend/tests/omp_runtime.py reutilize por symlink
           # em vez de reextrair ~344 MB em cada caso de teste.
-          omp --list-models >/dev/null 2>&1 || true
+          timeout 60 omp models --json </dev/null >/dev/null 2>&1 || true
+          test -d "$HOME/.omp/natives" || echo "::warning::~/.omp/natives não foi pré-extraído pelo aquecimento do OMP"
       - run: uv sync
       # Reaproveita o cache dev que o server-jobs.yml grava na main (mesmas dev-dependencies pelo `--example`),
       # sem manter uma segunda cópia no limite de cache do repositório.

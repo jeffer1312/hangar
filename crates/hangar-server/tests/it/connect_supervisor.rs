@@ -917,9 +917,12 @@ fn spawn_copy(path: &Path, args: &[&str]) -> std::process::Child {
     // `frpc` ele sai na hora. O exe continua sendo a cópia, que é o que o `kill_leftover` confere.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut command, "sleep");
-    for _ in 0..250 {
+    let (_tx, rx) = std::sync::mpsc::channel::<()>();
+    for _ in 0..500 {
         match command.spawn() {
-            Err(error) if cfg!(unix) && error.raw_os_error() == Some(26) => std::thread::yield_now(),
+            Err(error) if cfg!(unix) && error.raw_os_error() == Some(26) => {
+                let _ = rx.recv_timeout(Duration::from_millis(10));
+            }
             spawned => return spawned.unwrap(),
         }
     }

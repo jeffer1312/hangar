@@ -97,10 +97,11 @@ it('preparação i18n anterior ao tsc gera documento do zero sem Metro/Vitest', 
     writeFileSync(path.join(mobile, 'package.json'), JSON.stringify({ private: true, scripts }));
     copyFileSync(builderPath, path.join(mobile, 'scripts/build-terminal-document.cjs'));
     for (const file of ['terminalPage.js', 'terminal.css']) copyFileSync(new URL(file, import.meta.url), path.join(terminal, file));
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
     const rootModules = path.resolve(mobileDirectory, '../node_modules');
-    if (existsSync(rootModules)) symlinkSync(rootModules, path.join(fixture, 'node_modules'), 'dir');
+    if (existsSync(rootModules)) symlinkSync(rootModules, path.join(fixture, 'node_modules'), linkType);
     const mobileModules = path.join(mobileDirectory, 'node_modules');
-    if (existsSync(mobileModules)) symlinkSync(mobileModules, path.join(mobile, 'node_modules'), 'dir');
+    if (existsSync(mobileModules)) symlinkSync(mobileModules, path.join(mobile, 'node_modules'), linkType);
     const output = path.join(terminal, 'terminalDocument.generated.json');
     expect(existsSync(output)).toBe(false);
     const result = spawnSync('npm', ['run', 'prei18n:compile'], { cwd: mobile, encoding: 'utf8', timeout: 20000 });

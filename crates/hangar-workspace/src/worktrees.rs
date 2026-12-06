@@ -2165,8 +2165,9 @@ mod tests {
         let made = git::create_worktree_at(&repo, "feature", "status-timeout", &root, false, None, &location).unwrap();
         let path = Path::new(made[0].as_str().unwrap());
         std::fs::write(path.join("solto.txt"), "?").unwrap();
-        // Setup de git acima usa o prazo normal de 20 s; o bloqueio sintético no FIFO estoura em 150 ms.
-        git::set_command_timeout(std::time::Duration::from_millis(150));
+        // Setup de git acima usa o prazo normal de 20 s; o bloqueio sintético no FIFO estoura em 500 ms.
+        assert_eq!(git::TIMEOUT, std::time::Duration::from_secs(20));
+        git::set_command_timeout(std::time::Duration::from_millis(500));
         std::fs::write(std::env::var_os("HANGAR_T4_TIMEOUT_MARKER").unwrap(), "armed").unwrap();
         let failure = git::command(path, &["status", "--porcelain"]).err().expect("o comando bloqueado deveria vencer o prazo");
         assert_eq!(failure.status, 504);
@@ -2189,7 +2190,8 @@ mod tests {
         let healthy = status_of(path, &[], false, &[]);
         assert_eq!(healthy["merged"], true);
         assert_eq!(healthy["degraded"], false);
-        git::set_command_timeout(std::time::Duration::from_millis(150));
+        assert_eq!(git::TIMEOUT, std::time::Duration::from_secs(20));
+        git::set_command_timeout(std::time::Duration::from_millis(500));
         std::fs::write(std::env::var_os("HANGAR_T4_TIMEOUT_MARKER").unwrap(), "armed").unwrap();
         let failure = git::command(&feature, &["rev-list", "--left-right", "--count", "origin/main...refs/heads/feature"]).err().expect("a prova bloqueada deveria vencer o prazo");
         assert_eq!(failure.status, 504);

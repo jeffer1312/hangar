@@ -16,13 +16,27 @@ def test_second_command_waits_for_the_first(tmp_path):
     second_code = "import sys; open(sys.argv[1],'a').write('b+b-')"
     first = subprocess.Popen([sys.executable, str(SCRIPT), str(lock), sys.executable, "-c", first_code, str(log)],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    assert first.stdout.readline().strip() == "dentro", "o primeiro comando não pegou a trava"
-    second = subprocess.Popen([sys.executable, str(SCRIPT), str(lock), sys.executable, "-c", second_code, str(log)],
-                              stderr=subprocess.PIPE, text=True)
-    assert "esperando a vez" in second.stderr.readline()
-    first.stdin.close()
-    assert first.wait(timeout=60) == 0 and second.wait(timeout=60) == 0
-    assert log.read_text() == "a+a-b+b-"
+    second = None
+    try:
+        assert first.stdout.readline().strip() == "dentro", "o primeiro comando não pegou a trava"
+        second = subprocess.Popen([sys.executable, str(SCRIPT), str(lock), sys.executable, "-c", second_code, str(log)],
+                                  stderr=subprocess.PIPE, text=True)
+        seen_wait = False
+        for line in second.stderr:
+            if "esperando a vez" in line:
+                seen_wait = True
+                break
+        assert seen_wait, "o segundo comando não anunciou espera pela trava"
+        first.stdin.close()
+        assert first.wait(timeout=60) == 0 and second.wait(timeout=60) == 0
+        assert log.read_text() == "a+a-b+b-"
+    finally:
+        if first.stdin and not first.stdin.closed:
+            first.stdin.close()
+        for proc in (first, second):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=15)
 
 
 def test_without_command_the_lock_is_held_until_stdin_closes(tmp_path):
