@@ -721,11 +721,11 @@ impl Hangar {
                 let fallback = older.then(|| self.sessions_of(&key.server).iter().find(|s| s.name == key.name).and_then(repo_of_session)).flatten();
                 let result = if older { Ok(Value::Null) } else { result };
                 let partial = !older && matches!(&result, Ok(value) if value.get("children").is_none());
-                self.side.files_partial = partial.then(std::time::Instant::now);
                 let previous = self.side.beta_files_last.as_ref().filter(|(owner, _)| *owner == key).map(|(_, list)| list.rows.clone()).unwrap_or_default();
                 let mut child_failure = None;
                 let Some((owner, slot)) = self.side.files.as_mut() else { return; };
                 if owner != &key { return; }
+                self.side.files_partial = partial.then(std::time::Instant::now);
                 *slot = Some(result.map_err(|error| Self::failure(&error)).map(|value| {
                     if older {
                         let changed = fallback.as_ref().is_some_and(|row| row.files + row.added + row.removed + row.ahead > 0);
@@ -748,6 +748,8 @@ impl Hangar {
                     _ => None,
                 };
                 match failure {
+                    // A parcial não diz das filhas: a falha anterior continua valendo até a resposta delas.
+                    None if partial => {}
                     None => self.side.beta_files_failed = None,
                     Some(reason) => {
                         // Uma linha por motivo: a nova tentativa a cada prazo não enche o log.
