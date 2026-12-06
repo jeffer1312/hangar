@@ -18,7 +18,6 @@ use super::style::{
 use super::{children, chrome_chevron, View};
 use crate::i18n::tr;
 use gpui_kit::component::tooltip::Tooltip;
-use std::time::Duration;
 use crate::app::chrome;
 use crate::theme;
 
@@ -1014,12 +1013,9 @@ fn render_steps(items: &[StepItem], view: &View<'_>, id: &str) -> AnyElement {
                 StepState::Failed => theme::danger(),
                 StepState::Pending => theme::faint().alpha(0.5),
             };
-            let bar = div().w_full().h(px(6.)).rounded(px(3.)).bg(color);
             let bar = if step.state == StepState::Running && !view.still {
-                bar.with_animation(SharedString::from(format!("{id}-pulse-{i}")),
-                    Animation::new(Duration::from_millis(1400)).repeat().with_easing(pulsating_between(0.35, 1.)),
-                    |el, delta| el.opacity(delta)).into_any_element()
-            } else { bar.into_any_element() };
+                chrome::PulseBar::new(SharedString::from(format!("{id}-pulse-{i}")), color).into_any_element()
+            } else { div().w_full().h(px(6.)).rounded(px(3.)).bg(color).into_any_element() };
             let tip = match &step.duration { Some(d) => format!("{} · {d}", step.label), None => step.label.clone() };
             // A faixa de toque é mais alta que a barra: 6 px era pouco para o hover achar.
             div().id(SharedString::from(format!("{id}-seg-{i}"))).flex_1().min_w(px(6.)).h(px(14.)).flex().items_center()

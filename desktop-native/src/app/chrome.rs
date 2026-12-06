@@ -102,6 +102,34 @@ impl RenderOnce for BotMark {
     }
 }
 
+/// Barra de etapa rodando que pulsa numa view própria: a batida redesenha só ela, não a área ou a raiz que a contém.
+#[derive(IntoElement)]
+pub struct PulseBar { key: ElementId, color: Hsla }
+
+impl PulseBar {
+    pub fn new(key: impl Into<ElementId>, color: Hsla) -> Self { Self { key: key.into(), color } }
+}
+
+const PULSE_BAR: Duration = Duration::from_millis(1400);
+
+struct PulseBarView { color: Hsla }
+
+impl Render for PulseBarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wave = if motion_allowed(cx) { 0.5 - 0.5 * (pulse_phase(PULSE_BAR) * std::f32::consts::TAU).cos() } else { 1. };
+        div().w_full().h(px(6.)).rounded(px(3.)).bg(self.color).opacity(0.35 + 0.65 * wave)
+    }
+}
+
+impl RenderOnce for PulseBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let color = self.color;
+        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |_: &PulseBarView| true, cx); PulseBarView { color } });
+        view.update(cx, |view, cx| if view.color != color { view.color = color; cx.notify(); });
+        view.cached(StyleRefinement::default().w_full().h(px(6.)))
+    }
+}
+
 /// A view da animação, guardada pela chave enquanto for desenhada em quadros seguidos. Sem o `use_keyed_state`, que
 /// avisaria a view de fora a cada batida: aqui só a view pequena é marcada para redesenhar.
 fn keyed_view<V: 'static>(key: ElementId, window: &mut Window, cx: &mut App, init: impl FnOnce(&mut Context<V>) -> V) -> Entity<V> {

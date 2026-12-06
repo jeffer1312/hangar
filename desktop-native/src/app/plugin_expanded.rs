@@ -67,8 +67,11 @@ impl Hangar {
     /// painel que o motor não atualiza.
     /// Também com outra página por cima: ao fechar ela, a tela grande já mostra uma aba que o motor atualiza.
     pub(super) fn keep_expanded_tab(&mut self) {
-        let Some(ids) = self.plugin_expanded_card()
-            .map(|(card, _)| card.expand_targets(&crate::plugin_ui::pane_ids(&self.plugin_panes))) else { return };
+        if self.plugin_expanded.is_none() { return; }
+        let ids = self.plugin_expanded_card()
+            .map(|(card, _)| card.expand_targets(&crate::plugin_ui::pane_ids(&self.plugin_panes))).unwrap_or_default();
+        // Cartão ou painéis que saíram fecham a tela: guardada, ela voltaria sozinha por cima da conversa depois.
+        if ids.is_empty() { self.plugin_expanded = None; return; }
         let Some(open) = self.plugin_expanded.as_mut() else { return };
         let Some(next) = replacement_tab(&ids, &open.tab) else { return };
         open.tab = next.clone();
@@ -193,7 +196,8 @@ impl Hangar {
                     .foreground(if active { theme::text() } else { theme::muted() })
                     .hover(theme::hover()).active(theme::hover()))
                 .h(px(32.)).px(px(12.)).rounded(px(8.)).toggled(active)
-                .tooltip(format!("{} {}", tr("plugin_expanded_tab_key"), index + 1))
+                // Só as nove primeiras têm tecla: 1 a 9.
+                .when(index < 9, |button| button.tooltip(format!("{} {}", tr("plugin_expanded_tab_key"), index + 1)))
                 .child(div().flex().items_center().gap(px(8.)).text_size(px(13.5))
                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                     .child(name)

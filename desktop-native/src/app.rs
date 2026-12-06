@@ -10408,12 +10408,15 @@ impl Hangar {
         let ids = if readable { crate::plugin_ui::pane_ids(&self.plugin_panes) } else { Vec::new() };
         let active = self.active_plugin_pane(&ids);
         let key = self.selected_key();
+        // O cartão só substitui a linha minimizada com ele à vista: painel direito aberto na aba Contexto.
+        let card_shown = self.side_shown(window) && !self.side_menu_shown() && !self.subagent_tab_open()
+            && self.side_tab() == crate::appearance::SideTab::Context;
         let mut default = Presentation::default();
         let presentation = key.map(|key| self.plugin_presentations.entry(key).or_default()).unwrap_or(&mut default);
         let display = match presentation.display(active.is_some(), question.is_some()) {
             Display::Panel if docked => Display::Minimized,
             // O cartão da aba Contexto já abre esses painéis na tela grande: a linha minimizada só o repetiria.
-            Display::Minimized if crate::plugin_ui::cards_cover_panes(&self.plugin_context_cards, &ids) => Display::None,
+            Display::Minimized if card_shown && crate::plugin_ui::cards_cover_panes(&self.plugin_context_cards, &ids) => Display::None,
             display => display,
         };
         let reserve = presentation.reserves_panel(active.is_some());
@@ -10422,7 +10425,7 @@ impl Hangar {
         self.plugin_question_seen = next_question;
         if changed {
             if question.is_some() {
-                // A tela grande do cartão cobriria a pergunta: ela fecha, e o cartão a reabre depois.
+                // A tela grande do cartão cobriria a pergunta: ela fecha, e a pessoa a reabre pelo cartão depois.
                 if self.plugin_expanded.is_some() {
                     cx.defer_in(window, |this, _, cx| if this.plugin_expanded.take().is_some() { this.notify_areas(panes::AreaSet::NONE, cx); });
                 }
@@ -10435,7 +10438,8 @@ impl Hangar {
                 } else { self.root_focus.focus(window, cx); }
             }
         }
-        if display != Display::Panel { self.keep_plugin_hovered_without(active.as_deref()); }
+        // A tela grande desenha o painel ativo na raiz: o hover dele continua valendo.
+        if display != Display::Panel && !self.plugin_expanded_shown() { self.keep_plugin_hovered_without(active.as_deref()); }
         let height = plugin_space_height(window);
         let space = match display {
             Display::Question => question.map(|question| {
