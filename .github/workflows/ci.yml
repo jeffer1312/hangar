@@ -101,7 +101,7 @@ jobs:
           sha256sum --check --ignore-missing SHA256SUMS.txt
           sudo install -m 755 omp-linux-x64 /usr/local/bin/omp
           # Extrai ~/.omp/natives uma única vez para que backend/tests/omp_runtime.py reutilize por symlink
-          # em vez de reextrair ~344 MB em cada caso de teste.
+          # em vez de reextrair em cada caso de teste.
           timeout 60 omp models --json </dev/null >/dev/null 2>&1 || true
           test -d "$HOME/.omp/natives" || echo "::warning::~/.omp/natives não foi pré-extraído pelo aquecimento do OMP"
       - run: uv sync

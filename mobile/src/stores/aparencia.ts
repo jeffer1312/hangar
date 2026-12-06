@@ -276,7 +276,7 @@ function reaplicarMaterial() {
   aplicarMaterial(useAparencia.getState(), { reduzir: reduzirTransparencia, escalaTexto: tabletTextScale });
 }
 
-function lerEstadoInicial() {
+function readInitialState() {
   return {
     tema: ler(),
     idioma: lerIdioma(),
@@ -311,7 +311,7 @@ function lerEstadoInicial() {
 
 let resetAparenciaImpl: () => void = () => {};
 /** Relê as preferências do MMKV em testes, cancelando qualquer escrita coalescida pendente. */
-export function _relerAparenciaParaTestes(): void { resetAparenciaImpl(); }
+export function _reloadAparenciaForTests(): void { resetAparenciaImpl(); }
 
 export const useAparencia = create<Aparencia>((set, get) => {
   // Um apply por tick: arrastar um slider dispara um setter por quadro, e cada apply é uma escrita
@@ -323,7 +323,7 @@ export const useAparencia = create<Aparencia>((set, get) => {
   resetAparenciaImpl = () => {
     if (agendado) { clearTimeout(agendado); agendado = null; }
     aGravar.length = 0;
-    set(lerEstadoInicial());
+    set(readInitialState());
   };
   const material = (patch: Partial<Aparencia>, gravar: () => void) => {
     set(patch);

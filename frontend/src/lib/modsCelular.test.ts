@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as m from '../paraglide/messages';
 import {
-  _relerModsCelularParaTeste,
+  _reloadModsCelularForTests,
   itemModsCelular,
   modsCelular,
   modsNaTela,
@@ -20,13 +20,13 @@ function fakeStorage(initial: Record<string, string> = {}) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  _relerModsCelularParaTeste();
+  _reloadModsCelularForTests();
 });
 
 describe('preferência do aparelho', () => {
   it('sem chave salva, a interface dos mods vem oculta no celular e aparece no desktop', () => {
     vi.stubGlobal('localStorage', fakeStorage());
-    _relerModsCelularParaTeste();
+    _reloadModsCelularForTests();
     expect(modsCelular.ligado).toBe(false);
     expect(modsNaTela(false, modsCelular.ligado)).toBe(false);
     expect(modsNaTela(true, modsCelular.ligado)).toBe(true);
@@ -34,17 +34,17 @@ describe('preferência do aparelho', () => {
 
   it("'1' salvo liga; '0' salvo desliga", () => {
     vi.stubGlobal('localStorage', fakeStorage({ cp_mods_celular: '1' }));
-    _relerModsCelularParaTeste();
+    _reloadModsCelularForTests();
     expect(modsCelular.ligado).toBe(true);
     vi.stubGlobal('localStorage', fakeStorage({ cp_mods_celular: '0' }));
-    _relerModsCelularParaTeste();
+    _reloadModsCelularForTests();
     expect(modsCelular.ligado).toBe(false);
   });
 
   it('ligar e desligar grava a chave e muda na hora, sem reload', () => {
     const storage = fakeStorage();
     vi.stubGlobal('localStorage', storage);
-    _relerModsCelularParaTeste();
+    _reloadModsCelularForTests();
     modsCelular.ligado = true;
     expect([modsCelular.ligado, storage.store.get('cp_mods_celular')]).toEqual([true, '1']);
     modsCelular.ligado = false;
@@ -54,7 +54,7 @@ describe('preferência do aparelho', () => {
   it('storage bloqueado (modo privado): oculta e não quebra ao gravar', () => {
     const erro = () => { throw new Error('bloqueado'); };
     vi.stubGlobal('localStorage', { getItem: erro, setItem: erro, removeItem: erro });
-    _relerModsCelularParaTeste();
+    _reloadModsCelularForTests();
     expect(modsCelular.ligado).toBe(false);
     modsCelular.ligado = true;
     expect(modsCelular.ligado).toBe(true);

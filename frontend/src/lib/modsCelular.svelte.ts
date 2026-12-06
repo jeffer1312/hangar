@@ -22,7 +22,7 @@ export const modsCelular = {
 };
 
 /** Relê o estado inicial do localStorage em testes, sem precisar recarregar o grafo de módulos. */
-export function _relerModsCelularParaTeste(): void {
+export function _reloadModsCelularForTests(): void {
   ligado = ler();
 }
 

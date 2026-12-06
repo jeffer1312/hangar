@@ -60,7 +60,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 // conexão, pendura — sem prazo o login ficava "aguardando" pra sempre. `timeoutMs` existe porque
 // um teto único não serve a duas chamadas deste módulo: o confirmarLogin espera o backend segurar
 // o laço do OAuth por até 300s (_TIMEOUT_S) e passa 310_000 (precedente: getHistory, api.ts).
-/** Prazos do caminho explícito (em ms); expostos para os testes ajustarem sem esperar 9 s reais. */
+/** Prazos do caminho explícito (em ms); expostos para os testes ajustarem sem esperar o prazo real. */
 export const LOGIN_TIMEOUTS = { fastMs: 8_000, confirmMs: 310_000 };
 
 async function reqEm<T>(s: Server, path: string, init?: RequestInit, timeoutMs = LOGIN_TIMEOUTS.fastMs): Promise<T> {

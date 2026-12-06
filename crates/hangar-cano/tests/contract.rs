@@ -96,7 +96,7 @@ mod unix {
     }
 
     pub fn client(sock: &Path) -> Client<UnixStream> {
-        // Evita corrida residual entre `bind(2)` e `listen(2)` no socket Unix (até ~5 s).
+        // Evita corrida residual entre `bind(2)` e `listen(2)` no socket Unix.
         let (_tx, rx) = std::sync::mpsc::channel::<()>();
         let mut last_err = None;
         for _ in 0..500 {

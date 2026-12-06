@@ -9,7 +9,7 @@ fn launch(home: &Path, args: &[&str]) -> std::process::Output {
 /// Sem `current` o lançador cai no checkout acima do próprio binário (modo desenvolvedor). No CI o
 /// target fica dentro do repositório: a recusa sem `current` só se prova com uma cópia fora dele.
 /// Reutiliza um caminho determinístico em `temp_dir` chaveado por tamanho/mtime para evitar copiar
-/// centenas de MB a cada teste e não vazar diretórios temporários a cada execução.
+/// o binário inteiro a cada teste e não vazar diretórios temporários a cada execução.
 fn launch_outside_checkout(home: &Path, args: &[&str]) -> std::process::Output {
     static OUTSIDE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     let copy = OUTSIDE.get_or_init(|| {

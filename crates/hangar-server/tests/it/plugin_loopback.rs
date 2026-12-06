@@ -331,7 +331,7 @@ mod held_routes {
         let _cano = Running(cano);
         // O registro de produção comprova o agente pelos processos reais: um `claude` da conversa, filho
         // deste processo (que faz as vezes do cano). `read _` bloqueia no próprio `/bin/sh` sem fork de
-        // neto e com stdout/stderr nulos para não segurar pipes de `.output()` por 60 s após `kill()`.
+        // neto e com stdout/stderr nulos para não segurar pipes de `.output()` após `kill()`.
         let mut agent = {
             use std::os::unix::process::CommandExt;
             std::process::Command::new("/bin/sh")

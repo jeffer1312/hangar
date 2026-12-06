@@ -13,28 +13,28 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 
-import { _relerAparenciaParaTestes, papelNaPastaAtual, useAparencia } from './aparencia';
+import { _reloadAparenciaForTests, papelNaPastaAtual, useAparencia } from './aparencia';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe('aparencia', () => {
-  beforeEach(() => { mem.clear(); _relerAparenciaParaTestes(); });
+  beforeEach(() => { mem.clear(); _reloadAparenciaForTests(); });
 
   it('botões de resposta: Destacado sem nada gravado ou com valor desconhecido, e o Discreto fica gravado', () => {
     expect(useAparencia.getState().answerButtons).toBe('prominent');
     useAparencia.getState().setAnswerButtons('subtle');
     expect(mem.get('aparencia.answerButtons')).toBe('subtle');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().answerButtons).toBe('subtle');
     mem.set('aparencia.answerButtons', 'neon');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().answerButtons).toBe('prominent');
   });
 
   it('restaura a opção Terminal gravada nas chamadas de ferramenta', () => {
     useAparencia.getState().setFerramentas('terminal');
     expect(mem.get('aparencia.ferramentas')).toBe('terminal');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().ferramentas).toBe('terminal');
     useAparencia.getState().setFerramentas('classic');
     expect(mem.get('aparencia.ferramentas')).toBe('classic');
@@ -42,7 +42,7 @@ describe('aparencia', () => {
 
   it('restaura o estilo Claude Desktop gravado nas chamadas de ferramenta', () => {
     useAparencia.getState().setFerramentas('claudeDesktop');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().ferramentas).toBe('claudeDesktop');
   });
 
@@ -54,7 +54,7 @@ describe('aparencia', () => {
     useAparencia.getState().setTema('dark');
     expect(mem.get('aparencia.tema')).toBe('dark');
     mem.set('aparencia.tema', 'roxo');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().tema).toBe('system');
   });
 
@@ -71,10 +71,10 @@ describe('aparencia', () => {
     expect(useAparencia.getState().idioma).toBe('system');
     useAparencia.getState().setIdioma('en');
     expect(mem.get('aparencia.idioma')).toBe('en');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().idioma).toBe('en');
     mem.set('aparencia.idioma', 'roxo');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().idioma).toBe('system');
   });
 
@@ -82,10 +82,10 @@ describe('aparencia', () => {
     expect(useAparencia.getState().pensamentoTools).toBe('busca');
     useAparencia.getState().setPensamentoTools('tudo');
     expect(mem.get('aparencia.pensamentoTools')).toBe('tudo');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().pensamentoTools).toBe('tudo');
     mem.set('aparencia.pensamentoTools', 'roxo');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().pensamentoTools).toBe('busca');
   });
 
@@ -93,10 +93,10 @@ describe('aparencia', () => {
     expect(useAparencia.getState().agrupar).toBe('server');
     useAparencia.getState().setAgrupar('project');
     expect(mem.get('lista.agrupar')).toBe('project');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().agrupar).toBe('project');
     mem.set('lista.agrupar', 'roxo');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().agrupar).toBe('server');
   });
 
@@ -104,12 +104,12 @@ describe('aparencia', () => {
     expect(useAparencia.getState().homeScreen).toBe('sessions');
     useAparencia.getState().setHomeScreen('newConversation');
     expect(mem.get('aparencia.homeScreen')).toBe('newConversation');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().homeScreen).toBe('newConversation');
     useAparencia.getState().setHomeScreen('sessions');
     expect(mem.get('aparencia.homeScreen')).toBe('sessions');
     mem.set('aparencia.homeScreen', 'unknown');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().homeScreen).toBe('sessions');
   });
 
@@ -134,14 +134,14 @@ describe('aparencia', () => {
     expect(mem.get('aparencia.surfaceAlpha')).toBe(0.4);
     expect(mem.get('aparencia.acento')).toBe('#ff0000');
 
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().fundo).toBe('aurora');
     expect(useAparencia.getState().panelAlpha).toBe(0.5);
     expect(useAparencia.getState().acento).toBe('#ff0000');
 
     mem.set('aparencia.fundo', 'roxo');
     mem.set('aparencia.acento', 'azul');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     expect(useAparencia.getState().fundo).toBe('flat');
     expect(useAparencia.getState().acento).toBeNull();
   });
@@ -183,7 +183,7 @@ describe('aparencia', () => {
   it('setImagemUri(null) apaga a foto e volta pro fundo flat', async () => {
     mem.set('aparencia.fundo', 'image');
     mem.set('aparencia.imagemUri', 'file:///x.jpg');
-    _relerAparenciaParaTestes();
+    _reloadAparenciaForTests();
     await useAparencia.getState().setImagemUri(null);
     expect(useAparencia.getState().imagemUri).toBeNull();
     expect(useAparencia.getState().fundo).toBe('flat');
