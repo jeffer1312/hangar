@@ -3,6 +3,30 @@
 Decisões medidas, com data e número. O `CLAUDE.md` carrega a regra;
 a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 
+## Empresa no Hangar Connect (05/12/2026)
+
+- **Regra.** A empresa reúne contas do Hangar Connect com visibilidade mínima: o diretório exibe
+  apenas pessoas (`account`, `display_name` opcional, `role` e presença `online`/`offline`), nunca
+  máquinas, IPs ou sessões antes do convite. Toda entrega de sessão reaproveita a porta `8766`
+  (`Share` e `Pair` existentes) através de uma caixa efêmera no `hangar-connect` (TTL de 30 min,
+  posse estrita do link `<máquina>--guest.<from_account>.<domain>/(convite|par)/<código>`).
+- **Por quê sem mexer no Traefik nem em nova porta.** O Traefik da VPS só roteia `/v1` para a API
+  do `hangar-connect`. Convites de entrada usam `hangar://org/ORG-...` (código normalizado sem
+  diferenciar maiúsculas) e o compartilhamento/pareamento reaproveita integralmente o caminho já
+  auditado da porta `8766` com revogação local quando o remetente cancela.
+- **Rotas e isolamento.** Todas as rotas `/api/orgs*`, `/api/sessions/{name}/org-share`,
+  `/api/sessions/{name}/org-pair` e `/api/sessions/{name}/org-pair-request` moram em
+  `crates/hangar-server/src/orgs/mod.rs` sob `owner_only` (fora da porta `8766`; convidado nunca
+  enxerga). O cliente compartilhado fica em `crates/hangar-connect-client/src/orgs.rs`, as regras
+  puras em `crates/hangar-org` e os helpers TS em `packages/core/src/orgs.ts`.
+- **Agentes (MCP e `hangar-send`).** `org_members` / `hangar-send --empresa` listam colegas;
+  `org_pair_request` / `hangar-send --pedir-par` batem em `/api/sessions/{name}/org-pair-request`,
+  que trava `level = "view"` na borda HTTP (recusando `full` com `403 erro_org_agente_so_view`) e
+  passa por `shared_guard::ensure_unshared(..., ORGS)` (fail-closed em sessão compartilhada ou com
+  par externo). O aceite é sempre manual na UI (Desktop Nativo e Mobile Expo), com escolha de sessão
+  aberta de qualquer máquina própria ou abertura de nova sessão local (`open_local_for_owner` recusa
+  `machine` remota ou `"auto"`).
+
 ## Etiqueta do grupo (30/11/2026)
 
 - **Regra.** A etiqueta do grupo (`GroupTag { label, color }`: texto de até 12 caracteres Unicode, sem controle, e
@@ -6902,13 +6926,34 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Regra.** A revisão local é do autor e roda antes do `gh pr create`: mesclar a `origin/main`, `simplify`,
   `code-review high` no diff e conferência das regras do `CLAUDE.md` e de `docs/decisoes/` que o diff toca.
   Regra alterada muda no próprio PR e aparece em `## Regras alteradas` na descrição; `## Revisão local` diz o
-  commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) recusa o PR cuja
-  descrição (`--body`, heredoc ou `--body-file`) não tem `## Revisão local`, e a recusa repete os passos. Só
-  lembrar não bastava: o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
-- **Quem mescla não muda código.** A rodada do dono só confere, mescla a `origin/main` quando ela andou e mescla
-  o PR. Achado vira comentário no PR para o autor; mudança de regra listada em `## Regras alteradas` é a única
-  coisa que sobe ao dono.
-- **Por quê:** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
+  commit em que a revisão rodou. Quem barra é o portão do CI: o job `description` do `gate.yml`
+  (`scripts/check-local-review.py`, casos em `scripts/rule-tests.py local_review`) falha sem a linha
+  `## Revisão local`, e o `merge-gate` exige esse job no PR. O hook do `gh pr create`
+  (`scripts/hook-pr-novidade.mjs`) fica como aviso antes de abrir no Claude Code: recusa a abertura cuja
+  descrição (`--body`, heredoc ou `--body-file`) não tem a seção e repete os passos. Só lembrar não bastava:
+  o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
+- **Por que no CI (05/12/2026).** A trava só existia no hook do Claude Code: PR aberto pelo Codex, pelo
+  Antigravity ou à mão passava sem a seção.
+- **Seção acrescentada depois.** O `pr-description.yml` roda quando a descrição muda e reexecuta só o job
+  `description` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
+  atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
+  jobs pesados ficam com o resultado que tinham. Por isso o job lê o corpo pela API, não do evento: a
+  reexecução repete o evento antigo. Não é o `gate.yml` rodando em `edited`: o `merge-gate` desse run, com os
+  jobs pesados pulados, substituiria o verdadeiro no mesmo commit, e a proteção da branch vale pelo check mais
+  recente de mesmo nome. Rodar tudo de novo custaria de 15 a 18 min por edição. PR de fork tem token só de
+  leitura e não reexecuta: precisa de commit novo ou de reexecução pela tela. A reexecução entra num grupo de
+  concorrência próprio, porque no grupo do PR cancelaria o run de um commit mais novo. PR aberto antes do check
+  não tem o job no run e precisa de um push.
+- **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
+  (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
+  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
+  subindo ao dono. A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
+- **Por quê (revisão local do autor):** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
   merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
+- **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
+  vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
+  [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
+- **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
+  esperando o autor responder a achado que o revisor podia corrigir.

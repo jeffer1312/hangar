@@ -78,6 +78,7 @@ pub(crate) fn route(request: &Request) -> String {
         Method::Get => "GET",
         Method::Post => "POST",
         Method::Put => "PUT",
+        Method::Patch => "PATCH",
         Method::Delete => "DELETE",
     };
     format!("{method} {}{}", host(request), path(request))

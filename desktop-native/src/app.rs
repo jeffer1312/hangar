@@ -92,6 +92,8 @@ mod server_config;
 mod scheduled;
 mod worktree_settings;
 mod limit_switch;
+mod company;
+mod company_inbox;
 mod placement;
 mod auto_hide;
 mod invite;
@@ -1160,6 +1162,8 @@ pub struct Hangar {
     /// A entrada pela conta do Connect no cartão de conexão: conta, convidado e a liberação deste computador.
     sign_in: sign_in::SignIn,
     connect: connect::Connect,
+    company: company::CompanySettings,
+    company_inbox: company_inbox::CompanyInbox,
     devices: devices::Devices,
     shared: shared_config::SharedConfig,
     machines: machines::Machines,
@@ -1529,7 +1533,7 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), placement: Default::default(), auto_hide: Default::default(),
+            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
@@ -1664,7 +1668,7 @@ impl Hangar {
         self.chat.events.iter().rev().find(|e| e.kind == "assistant_msg").map(|e| e.body())
     }
 
-    fn failure(error: &Failure) -> String {
+    pub(crate) fn failure(error: &Failure) -> String {
         match error.status {
             // Rota fora da sessão do convite não é login perdido: o convidado segue autenticado.
             Some(403) if error.detail == "erro_fora_do_convite" => tr_shared("erro_fora_do_convite", &[]),
@@ -6493,6 +6497,7 @@ impl Hangar {
 
     fn render_options(&mut self, busy: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_plan_review(window, cx);
+        self.ensure_company_inbox_poll(cx);
         if self.plan_review_available() { return self.render_plan_review_card(false, busy, window, cx); }
         let state = &self.chat.state;
         if state.claude_plan_pending.is_some() { return None; }
@@ -8620,6 +8625,8 @@ impl Hangar {
                 .child(self.row_editor_button("sidebar-row-layout", cx)))
             .children(filter)
             .children(chips_row)
+            .when(!self.company_inbox.incoming.is_empty() || !self.company_inbox.outgoing.is_empty(), |el| el.child(div().flex_shrink_0().px(px(8.)).pb(px(6.)).flex().flex_wrap().gap_1()
+                .children(self.render_company_invite_chips(false, cx))))
             .child(list)
             .when_some(self.list_error.clone(), |el, text| el.child(div().px_4().py_1().flex().items_center().gap_2().text_xs().text_color(theme::warning())
                 .child(div().flex_1().min_w_0().child(text))
@@ -8723,7 +8730,8 @@ impl Hangar {
             .children(self.keyring_keys().iter().filter_map(|key| self.render_keyring_notice(key, true, cx)).collect::<Vec<_>>())
             .children(self.render_vault_chips(false, cx))
             .children(self.render_integration_chips(false, cx))
-            .children(self.render_whatsapp_chips(false, cx)),
+            .children(self.render_whatsapp_chips(false, cx))
+            .children(self.render_company_invite_chips(false, cx)),
             px(if floating { theme::PANEL_RADIUS } else { 0. }))
     }
 
@@ -10596,6 +10604,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
+        if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         self.tour.show_news(note);
         cx.notify();
@@ -10778,6 +10787,7 @@ impl Render for Hangar {
                 .font_family(theme::SANS).children(self.render_backdrop(window)).child(curtain).into_any_element();
         }
         self.sync_plan_review(window, cx);
+        self.ensure_company_inbox_poll(cx);
         self.rail_frame(window);
         let selected_name = self.selected.as_ref().map(|s| s.name.clone());
         let floating = theme::is_floating();

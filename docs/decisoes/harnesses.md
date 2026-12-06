@@ -646,6 +646,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
   nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
   Ver [seleção da versão instalada](#skills-seguem-a-versão-instalada-28112026).
+- **Com a cópia do pmedico feita pelo PPC no cliente, a ponte do Antigravity e a do Kimi não ligam as
+  skills que a cópia já traz.** A marca é `.pmedico-copia.json` em `~/.gemini/config/plugins/pmedico`
+  e em `~/.kimi-code/plugins/managed/pmedico`; o filtro é pelo nome das pastas de `skills/` da cópia.
+  Pi e Codex seguem com todas. Ver [cópia do PPC](#pontes-sem-as-skills-que-a-cópia-do-ppc-já-traz-06122026).
 - **Motor de modelo: `engines.py` é stdlib-only**, é `ANTHROPIC_AUTH_TOKEN` (nunca `_API_KEY`),
   o env entra por `execvpe` dentro do pane (nunca `tmux -e`, que expõe a chave no `cmdline`), e a
   janela é `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
@@ -2976,6 +2980,20 @@ plugins nativos do Codex continua usando o catálogo e os comandos do próprio C
 A regressão verifica uma versão instalada menor que a do cache, dois plugins do mesmo marketplace
 (incluindo revisão com hash), a troca de links antigos e a remoção de skills obsoletas nas pontes
 Kimi/Antigravity e no Codex. A CLI de sincronização é conferida com diretórios isolados.
+
+## Pontes sem as skills que a cópia do PPC já traz (06/12/2026)
+
+O PPC (programa do plugin pmedico) instala no Antigravity e no Kimi uma cópia adaptada do plugin
+(caminhos de skill e de plugin resolvidos, prefixo `pmedico:` retirado, hooks próprios) e a marca
+com `.pmedico-copia.json`. A ponte também ligava as skills cruas do plugin: cada uma aparecia duas
+vezes, e o modelo abria a do atalho, sem as adaptações. Numa máquina, os atalhos ainda apontavam para
+a versão anterior do plugin depois da atualização, e uma sessão do Antigravity usou a skill antiga.
+Com a marca presente, a ponte daquele cliente deixa de ligar as skills cujo nome existe em
+`skills/<nome>/SKILL.md` da cópia, qualquer que seja a fonte que ganhou o nome; os atalhos gerenciados
+que já existiam saem na mesma passada. O filtro é pelo conteúdo da cópia, não pelo plugin de origem:
+skill nova do plugin que a cópia ainda não recebeu continua pela ponte até o PPC atualizá-la.
+Na reconstrução medida, cada ponte passou de 167 para 99 atalhos (68 removidos), sem perder nenhum
+atalho de outra fonte.
 
 ## Preparo parcial abre a sessão (31/10/2026)
 

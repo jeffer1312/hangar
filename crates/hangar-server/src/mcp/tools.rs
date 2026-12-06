@@ -202,6 +202,23 @@ const VOICE_NEEDS_TARGET: &str = "a assistente de voz não é uma sessão: passe
 struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[serde(default)] revision: Option<u64>,
     #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String> }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrgMembersArgs {
+    #[serde(default)]
+    org: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrgPairRequestArgs {
+    member: String,
+    #[serde(default)]
+    org: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
 /// A rota de cada ação, sem efeito: criar sem destino agenda na própria sessão de quem chama.
 fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method, String, Option<Value>), String> {
     const ROOT: &str = "/api/scheduled-tasks";
@@ -735,6 +752,14 @@ impl Tools {
             },
             "integration_call" => match args::<mcp_integrations::IntegrationCallArgs>(name, raw) {
                 Ok(a) => mcp_integrations::integration_call(&self.st, &self.api, &self.server_id, headers, a, external_started).await,
+                Err(e) => Err(e),
+            },
+            "org_members" => match args::<OrgMembersArgs>(name, raw) {
+                Ok(a) => self.org_members(headers, a).await,
+                Err(e) => Err(e),
+            },
+            "org_pair_request" => match args::<OrgPairRequestArgs>(name, raw) {
+                Ok(a) => self.org_pair_request(headers, a).await,
                 Err(e) => Err(e),
             },
             other if other.starts_with("int__") => {
@@ -1395,6 +1420,90 @@ impl Tools {
         if (200..300).contains(&status) {Ok(dict(value))} else {Err(coded(status,&value))}
     }
 
+    async fn org_members(&self, headers: &HeaderMap, a: OrgMembersArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ORGS).await?;
+        }
+        let from = (!voice).then_some(me.as_str());
+        let (p_status, profile) = self.route_from(from, Method::GET, "/api/orgs/profile", None).await;
+        if !(200..300).contains(&p_status) {
+            return Err(coded(p_status, &profile));
+        }
+        let (status, value) = self.route_from(from, Method::GET, "/api/orgs", None).await;
+        if !(200..300).contains(&status) {
+            return Err(coded(status, &value));
+        }
+        let mut orgs = value["orgs"].as_array().cloned().unwrap_or_default();
+        if let Some(org_filter) = a.org.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let target = org_filter.to_ascii_lowercase();
+            orgs.retain(|o| o["slug"].as_str() == Some(target.as_str()));
+            if orgs.is_empty() {
+                return Err(format!("erro_org_nao_encontrado: você não participa da empresa '{target}'"));
+            }
+        }
+        let mut enriched = Vec::with_capacity(orgs.len());
+        for mut org in orgs {
+            if let Some(slug) = org["slug"].as_str() {
+                let mpath = format!("/api/orgs/{}/members", segment(slug));
+                let (m_status, m_val) = self.route_from(from, Method::GET, &mpath, None).await;
+                if !(200..300).contains(&m_status) {
+                    return Err(coded(m_status, &m_val));
+                }
+                let members = m_val.get("members").cloned().unwrap_or_else(|| json!([]));
+                org["members"] = members;
+            }
+            enriched.push(org);
+        }
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ORGS).await?;
+        }
+        Ok(dict(json!({
+            "account": profile["account"],
+            "display_name": profile["display_name"],
+            "orgs": enriched,
+        })))
+    }
+
+    async fn org_pair_request(&self, headers: &HeaderMap, a: OrgPairRequestArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if voice {
+            return Err("a assistente de voz não é uma sessão: o pedido de par da empresa sai de uma sessão ativa".into());
+        }
+        super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ORGS).await?;
+        let org_slug = match a.org.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(slug) => slug.to_ascii_lowercase(),
+            None => {
+                let (status, value) = self.route_from(Some(&me), Method::GET, "/api/orgs", None).await;
+                if !(200..300).contains(&status) {
+                    return Err(coded(status, &value));
+                }
+                let slugs: Vec<String> = value["orgs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o["slug"].as_str().map(str::to_owned))
+                    .collect();
+                hangar_org::select_org_slug(None, &slugs)
+                    .map_err(|e| format!("{}: {}", e.code(), e))?
+            }
+        };
+        let path = format!("/api/sessions/{}/org-pair-request", segment(&me));
+        let mut body = json!({
+            "org": org_slug,
+            "to_account": a.member.trim().trim_start_matches('@').to_ascii_lowercase(),
+        });
+        if let Some(note) = a.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            body["note"] = json!(note);
+        }
+        let (status, value) = self.route_from(Some(&me), Method::POST, &path, Some(body)).await;
+        if (200..300).contains(&status) {
+            Ok(dict(value))
+        } else {
+            Err(coded(status, &value))
+        }
+    }
+
     async fn html_render(&self, headers: &HeaderMap, a: HtmlRender) -> Outcome {
         if a.html.is_some() == a.url.is_some() {
             fail("erro_pagina_html_ou_url");
@@ -1918,9 +2027,10 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 21] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "request_secret",
+        const OWNER_ONLY: [&str; 23] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
-            "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call"];
+            "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
+            "org_members", "org_pair_request"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
         }
@@ -2387,6 +2497,7 @@ pub(super) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc
     caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
     let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
+    if let Some(session_name) = caller { request = request.header("x-hangar-session", session_name); }
     if guest.is_none() { request = request.header("authorization", format!("Bearer {token}")); }
     if body.is_some() { request = request.header("content-type", "application/json"); }
     let Ok(mut request) = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))) else {

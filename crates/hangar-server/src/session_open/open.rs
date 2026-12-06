@@ -73,6 +73,10 @@ pub trait OpenHost: Send + Sync {
     fn prewarm(&self) -> Option<&crate::prewarm::Store>;
     /// A telemetria do servidor, só quando conta; `None` no comando de terminal e no harness.
     fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry>;
+    /// Vida da sessão recém-aberta capturada antes de soltar o `NameClaim`.
+    fn session_life<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
 }
 
 /// Leitura presa (FIFO, montagem travada) ou trava que não solta recusa a abertura em vez de segurá-la
@@ -397,7 +401,7 @@ impl WorktreeUndo {
 
 /// O que a abertura devolve: o corpo da resposta e a worktree criada (quem registra o convidado a
 /// desfaz se o registro falhar).
-pub struct Opened { pub body: Value, pub undo: Option<WorktreeUndo>, pub key: String }
+pub struct Opened { pub body: Value, pub undo: Option<WorktreeUndo>, pub key: String, pub life: Option<String> }
 
 /// O provedor pedido, para o diário das recusas de antes da resolução.
 pub fn requested_provider(request: &super::SessionOpenRequest) -> &'static str {
@@ -521,7 +525,8 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
             if timed && prewarm { crate::telemetry_hooks::speed_ready(&spec.name); }
             // O Codex sem terminal já subiu dentro da abertura (`warm_codex`).
             if spec.surface == Surface::Headless && matches!(spec.provider, AgentProvider::Claude | AgentProvider::Antigravity) { host.wake(&spec.name); }
-            Ok(Opened { body: created_body(&spec, jsonl.as_deref(), warnings, route.as_ref(), codex_home.as_deref(), provider_source), undo, key: spec.key.clone() })
+            let life = host.session_life(&spec.name).await;
+            Ok(Opened { body: created_body(&spec, jsonl.as_deref(), warnings, route.as_ref(), codex_home.as_deref(), provider_source), undo, key: spec.key.clone(), life })
         }
         // Incerta, a sessão pode estar de pé na worktree: desfazer apagaria a pasta debaixo dela.
         Err(error) => {
