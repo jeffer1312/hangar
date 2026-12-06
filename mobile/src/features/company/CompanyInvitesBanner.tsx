@@ -1,9 +1,9 @@
-import { Pressable, Text, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { create } from 'zustand';
 import type { OrgSessionInvite, Server } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
-import { superficie } from '../../theme/superficie';
+import { useTourAnchor } from '../tour/TourAnchor';
 import * as m from '../../paraglide/messages';
 
 interface InboxStore {
@@ -199,96 +199,48 @@ export const useCompanyInvites = create<InboxStore>((set) => ({
     }),
 }));
 
-/** Faixa compacta exibida na lista de sessões do celular quando há convites da empresa pendentes (recebidos ou enviados). */
-export function CompanyInvitesBanner() {
-  const { theme } = useUnistyles();
+/** Botão dos convites da empresa no topo (celular e tablet). O número vermelho conta só os recebidos;
+ * com só enviados o botão fica, sem número: é a única porta da folha onde eles se cancelam. */
+export function CompanyInvitesButton({ style }: { style?: StyleProp<ViewStyle> }) {
   const receivedCount = useCompanyInvites((s) => s.received.length);
   const sentCount = useCompanyInvites((s) => s.sent.length);
   const setOpen = useCompanyInvites((s) => s.setOpen);
+  // A dica fala dos convites recebidos: só com eles o número aparece.
+  const anchor = useTourAnchor(receivedCount > 0 ? 'company-invites' : null);
   if (receivedCount === 0 && sentCount === 0) return null;
 
-  const hasIncoming = receivedCount > 0;
-  const label = hasIncoming
+  const label = receivedCount > 0
     ? m.company_inbox_badge({ n: String(receivedCount) })
     : m.company_inbox_sent_badge({ n: String(sentCount) });
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={() => setOpen(true)}
-      style={[
-        styles.banner,
-        hasIncoming
-          ? { backgroundColor: theme.tokens.accent.dim, borderColor: theme.tokens.accent.base }
-          : { backgroundColor: superficie(theme, 0.8), borderColor: theme.tokens.border.default },
-      ]}
-    >
-      <Icon name="Users" size={16} color={hasIncoming ? theme.tokens.accent.base : theme.tokens.text.secondary} />
-      <Text
-        style={[styles.bannerText, { color: hasIncoming ? theme.tokens.accent.base : theme.tokens.text.secondary }]}
-        numberOfLines={1}
-      >
-        {label}
-      </Text>
+    <Pressable ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false} accessibilityRole="button" accessibilityLabel={label}
+      onPress={() => setOpen(true)} hitSlop={4} style={[styles.button, style]}>
+      <CompanyInvitesGlyph count={receivedCount} />
     </Pressable>
   );
 }
 
-/** Botão compacto para a barra do tablet (`SessionsBar` e topo recolhido do `TabletShell`). */
-export function CompanyInvitesButton({ style }: { style?: StyleProp<ViewStyle> }) {
+/** Ícone e número vermelho: o mesmo no topo e na animação da novidade. */
+export function CompanyInvitesGlyph({ count }: { count: number }) {
   const { theme } = useUnistyles();
-  const receivedCount = useCompanyInvites((s) => s.received.length);
-  const sentCount = useCompanyInvites((s) => s.sent.length);
-  const setOpen = useCompanyInvites((s) => s.setOpen);
-  if (receivedCount === 0 && sentCount === 0) return null;
-
-  const hasIncoming = receivedCount > 0;
-  const count = hasIncoming ? receivedCount : sentCount;
-  const label = hasIncoming
-    ? m.company_inbox_badge({ n: String(receivedCount) })
-    : m.company_inbox_sent_badge({ n: String(sentCount) });
-
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={() => setOpen(true)}
-      style={[
-        styles.tabletBtn,
-        { backgroundColor: hasIncoming ? theme.tokens.accent.dim : superficie(theme, 0.8) },
-        style,
-      ]}
-    >
-      <Icon name="Users" size={16} color={hasIncoming ? theme.tokens.accent.base : theme.tokens.text.secondary} />
-      <Text style={[styles.tabletCount, { color: hasIncoming ? theme.tokens.accent.base : theme.tokens.text.secondary }]}>
-        {count}
-      </Text>
-    </Pressable>
+    <>
+      <Icon name="Users" size={20} color={theme.tokens.text.secondary} />
+      {count > 0 ? (
+        <View style={styles.badge} testID="company-invites-count">
+          <Text style={styles.badgeText} maxFontSizeMultiplier={1.3}>{count}</Text>
+        </View>
+      ) : null}
+    </>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  banner: {
-    marginHorizontal: theme.base.space[2],
-    marginBottom: theme.base.space[2],
-    minHeight: 44,
-    borderWidth: 1,
-    borderRadius: theme.base.radius.md,
-    paddingHorizontal: theme.base.space[3],
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.base.space[2],
+  button: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  badge: {
+    position: 'absolute', top: 4, right: 2, minWidth: 18, height: 18, borderRadius: theme.base.radius.full,
+    paddingHorizontal: theme.base.space[1], alignItems: 'center', justifyContent: 'center', backgroundColor: theme.tokens.status.error,
   },
-  bannerText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, flex: 1 },
-  tabletBtn: {
-    minHeight: 44,
-    minWidth: 44,
-    borderRadius: theme.base.radius.md,
-    paddingHorizontal: theme.base.space[2],
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: theme.base.space[1],
-  },
-  tabletCount: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
+  badgeText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.bold, color: theme.tokens.text.inverse, fontVariant: ['tabular-nums'] },
 }));

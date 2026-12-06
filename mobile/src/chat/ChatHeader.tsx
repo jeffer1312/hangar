@@ -9,6 +9,7 @@ import { EdgeButton } from '../ui/EdgeButton';
 import { SessionAvatar } from '../features/sessions/SessionAvatar';
 import { WorkingMark } from '../ui/WorkingMark';
 import { LiveVoiceChatButton } from '../features/voice/LiveVoiceChatButton';
+import { PairAccessChips } from '../features/pair/PairAccess';
 import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
 import { SPACE } from '../theme/scale';
@@ -127,6 +128,7 @@ export function ChatHeader({
             <SessionDescriptionLine text={description} onEdit={onEditDescription} />
           </TourAnchor>
         ) : null}
+        {serverId ? <PairAccessChips serverId={serverId} name={name} /> : null}
         </View>
         {header === 'phone' && serverId ? <LiveVoiceChatButton serverId={serverId} name={name} /> : null}
         {header === 'tablet' ? (

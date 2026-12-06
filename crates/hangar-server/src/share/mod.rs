@@ -1,5 +1,6 @@
 //! Convites, chaves de convidado, porteiro da 8766 e par externo: o Rust é o único dono.
 pub mod store;
+pub mod access_requests;
 pub mod pairs;
 pub mod tunnel;
 pub mod life;
@@ -20,6 +21,7 @@ pub struct ShareState {
     pub tailscale: Arc<dyn tunnel::Tailscale>,
     pub tunnel: tunnel::Memo,
     pub connect: Option<Arc<crate::connect::supervisor::Supervisor>>,
+    pub access_requests: access_requests::AccessRequests,
 }
 
 impl ShareState {
@@ -110,6 +112,7 @@ pub fn from_env(shares_file: Option<std::path::PathBuf>, dirs: Option<&crate::li
             tailscale: Arc::new(tunnel::Real),
             tunnel: tunnel::Memo::default(),
             connect,
+            access_requests: Default::default(),
         }
     }))
 }

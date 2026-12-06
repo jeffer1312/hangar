@@ -47,6 +47,9 @@ pub struct Share {
 }
 
 impl Share {
+    /// A raiz do par (ou do convite) a que este registro pertence: a cópia aponta para ela.
+    pub fn root_id(&self) -> &str { self.parent_id.as_deref().unwrap_or(&self.id) }
+
     pub fn active(&self, now: f64) -> bool {
         self.revoked_at.is_none() && (self.redeemed_at.is_some() || now <= self.code_expires_at)
     }

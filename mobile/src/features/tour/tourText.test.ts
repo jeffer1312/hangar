@@ -42,6 +42,18 @@ describe('texto das dicas do celular', () => {
     expect(tourText('visual-card')).toEqual({ title: m.mobile_tour_tip_visual_title(), body: m.mobile_tour_tip_visual_body() });
   });
 
+  it('a dos convites da empresa aponta o ícone do topo e fala do número vermelho', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'company-invites', anchor: 'company-invites', need: 'none', screen: 'home' });
+    expect(tourText('company-invites')).toEqual({
+      title: m.native_tour_tip_company_invites_title(), body: m.mobile_tour_tip_company_invites_body(),
+    });
+  });
+
+  it('a do acesso do par aponta o selo no cabeçalho da conversa e fala da troca de acesso', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' });
+    expect(tourText('pair-access')).toEqual({ title: m.native_tour_tip_pair_access_title(), body: m.mobile_tour_tip_pair_access_body() });
+  });
+
   it('a da mudança de máquina aponta o ⋯ da conversa e fala de levar a sessão para outra máquina', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' });
     expect(tourText('session-machine-move')).toEqual({ title: m.machine_move_tip_title(), body: m.machine_move_tip_body() });

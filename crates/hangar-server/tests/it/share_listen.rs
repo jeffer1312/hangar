@@ -22,7 +22,7 @@ fn share(dir: &std::path::Path) -> Arc<ShareState> {
 }
 
 fn share_with(dir: &std::path::Path, tailscale: Arc<dyn Tailscale>) -> Arc<ShareState> {
-    Arc::new(ShareState {
+    Arc::new(ShareState { access_requests: Default::default(),
         store: ShareStore::open(dir.join("shares.json"), Arc::new(|| 100.0)),
         pairs: PairStore::open(dir.join("external_pairs.json")),
         lives: Lives::new(Arc::new(MuxProbe::new("/nonexistent/tmux", dir.to_owned())), Arc::new(LifeFacts::default())),

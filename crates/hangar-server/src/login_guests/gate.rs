@@ -55,6 +55,7 @@ const BLOCKED: &[&str] = &[
     "pair-invite",
     "pair-accept",
     "pair-access",
+    "pair-access-decline",
     "nav-remoto",
     "navegador",
     "browser-cmd",

@@ -148,7 +148,7 @@ fn env() -> Env {
     let facts = Arc::new(LifeFacts::default());
     facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
     let ts = Arc::new(FakeTs::default());
-    let share = Arc::new(ShareState {
+    let share = Arc::new(ShareState { access_requests: Default::default(),
         store,
         pairs: PairStore::open(dir.path().join("external_pairs.json")),
         lives: Lives::new(life.clone(), facts),
@@ -424,7 +424,7 @@ async fn full_server(dir: &std::path::Path) -> (SocketAddr, Arc<ShareState>) {
         guests: dir.join("guests.json"), vault: dir.join("vault.json"), runtime_config: dir.join("runtime-config.json"),
         sync_enabled: false, bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into(),
     }));
-    let share = Arc::new(ShareState {
+    let share = Arc::new(ShareState { access_requests: Default::default(),
         store: ShareStore::open(dir.join("shares.json"), Arc::new(|| 100.0)),
         pairs: PairStore::open(dir.join("external_pairs.json")),
         lives: Lives::new(Arc::new(FakeLife::default()), Arc::new(LifeFacts::default())),

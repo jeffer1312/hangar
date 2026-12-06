@@ -33,6 +33,7 @@ concurrency:
 jobs:
   server:
     uses: ./.github/workflows/server-jobs.yml
+    secrets: inherit
     permissions:
       contents: write
       actions: write

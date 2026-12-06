@@ -80,6 +80,7 @@ export * from './linkedChildren';
 export * from './rowLayout';
 export * from './rowSummary';
 export * from './externalPairs';
+export * from './pairAccess';
 export * from './configSync';
 export * from './sessionOptions';
 export * from './tour';
