@@ -2,7 +2,7 @@ import { errorDetail, getSessions, probeServerResponse, type Server } from '@han
 import { useServers } from '../../stores/servers';
 import { toast } from '../../ui/Toast';
 import { discoverSavedMachines } from './importMachines';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export async function verifyLoginMachine(server: Server, resolveName: boolean): Promise<void> {
   await getSessions(server);

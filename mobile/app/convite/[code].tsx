@@ -5,7 +5,7 @@ import { Screen } from '../../src/ui/Screen';
 import { Glass } from '../../src/ui/Glass';
 import { InvitePanel } from '../../src/features/share/InvitePanel';
 import { useServers } from '../../src/stores/servers';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function Invite() {
   const router = useRouter();

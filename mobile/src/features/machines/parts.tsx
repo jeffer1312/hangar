@@ -8,7 +8,7 @@ import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
 import { ensureActive, reason, type Directions } from './api';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function MachineSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const insets = useSafeAreaInsets();

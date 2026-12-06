@@ -4,7 +4,7 @@ import type { CodexModelsResponse } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { PillMenuItem } from './PillMenu';
 import { pillLabels, type Chosen } from './pills';
 import { spacedModel } from '../../chat/usage';

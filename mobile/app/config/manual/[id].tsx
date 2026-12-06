@@ -15,7 +15,7 @@ import { forPhone, shortDay, useManual } from '../../../src/features/updates/doc
 import { DocStatus, EmptyText, categoryLabel } from '../../../src/features/updates/DocParts';
 import { Icon } from '../../../src/ui/Icon';
 import { useServers } from '../../../src/stores/servers';
-import * as m from '../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const IOS = Platform.OS === 'ios';
 

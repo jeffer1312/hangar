@@ -32,7 +32,7 @@ import { integrationErrorText } from './errors';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type TransportKind = 'remote_http' | 'local_stdio';
 type AuthKind = IntegrationAuthConfig['kind'];

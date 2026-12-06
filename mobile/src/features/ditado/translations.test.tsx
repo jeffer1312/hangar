@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -23,7 +23,7 @@ vi.mock('../pills/PillMenu', () => ({ PillMenu: ({ items, onSelect, error }: {
 }) => createElement('div', null, items.map((item) => createElement('button', {
   key: item.label, onClick: () => onSelect(item),
 }, item.label)), error ? createElement('output', null, error) : null) }));
-vi.mock('../../paraglide/messages', async (original) => ({
+vi.mock('@hangar/core/src/paraglide/messages', async (original) => ({
   ...await original<object>(),
   rate_reseta: ({ quando }: { quando: string }) => `reset:${quando}`,
 }));

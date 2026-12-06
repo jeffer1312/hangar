@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { discardsHeld, holdsQueue, waitsInConversation, waitsInQueue, writeHeld, type ChatEvent, type QuoteRef, type SessionInfo } from '@hangar/core';
 import { chatStore } from '../stores/chat';
 import { UserBubble } from './UserBubble';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // A ação vive separada: listas só de leitura não criam um store sem identidade de conversa.
 function DiscardQueued({ id, text, sessionName, serverId }: { id: string; text: string; sessionName: string; serverId: string }) {

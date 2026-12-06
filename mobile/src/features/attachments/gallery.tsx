@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import { fmtBytes, intlLocale, type AttachmentOrigin } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../../ui/haptics';
 import { Lightbox, type LightboxProps, type LightboxStripItem } from './Lightbox';
 import { LightboxModal } from './LightboxModal';

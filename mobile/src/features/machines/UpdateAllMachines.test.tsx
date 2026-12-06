@@ -27,7 +27,7 @@ vi.mock('expo-haptics', async (original) => ({ ...await original<typeof import('
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 import { UpdateAllMachines } from './UpdateAllMachines';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { Server, UpdateAllResult, UpdateAllState } from '@hangar/core';
 
 const first = { id: 'a', label: 'fixture-first', baseUrl: 'https://first.test', token: 'fixture-token' };

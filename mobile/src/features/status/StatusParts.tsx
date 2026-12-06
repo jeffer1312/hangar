@@ -11,7 +11,7 @@ import { hexParaRgb, type StatusGlow, type StatusPoint } from '@hangar/core';
 import { HangarMark } from '../../ui/HangarMark';
 import { INK, MONO, RADIUS, SPACE } from '../../theme/scale';
 import { BANDS, bytes, num } from './format';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Cartão de um bloco: título, a linha de resumo embaixo dele (como no celular do mock) e o realce de quem veio da lista de atenção. */
 export function Block({ title, hint, dot, right, flash, onLayout, children }: {

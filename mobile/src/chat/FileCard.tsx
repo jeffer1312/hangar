@@ -9,7 +9,7 @@ import { superficie } from '../theme/superficie';
 import { DownloadRing } from '../features/attachments/DownloadRing';
 import { percentOf, progressText, useDownload } from '../features/attachments/useDownload';
 import type { DownloadOptions } from '../features/attachments/mediaCache';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Status = 'idle' | 'opened' | 'empty' | 'missing' | 'failed' | 'no-app';
 

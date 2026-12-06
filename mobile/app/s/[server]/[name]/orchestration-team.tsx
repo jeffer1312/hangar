@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import { OrchestrationTeam } from '../../../../src/features/orchestration/OrchestrationTeam';
 import { useGlassHeader } from '../../../../src/ui/glassHeader';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function OrchestrationTeamRoute() {
   const params = useLocalSearchParams<{ server: string; name: string }>();

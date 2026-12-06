@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Sheet } from '../../ui/Sheet';
 import { MultilineInput } from '../../ui/MultilineInput';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
 
 // Renomear pede um campo de texto, e `Alert.prompt` só existe no iOS — uma folha serve os dois

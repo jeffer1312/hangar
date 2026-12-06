@@ -7,7 +7,7 @@ import { sendKey, sendTermInput } from '@hangar/core';
 import type { NavKey } from '@hangar/core';
 import { usePanePoll } from './usePanePoll';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
 
 interface Props {

@@ -11,7 +11,7 @@ import { useSettingsColors } from '../config/colors';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Field, Notice } from '../machines/parts';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `email-do-connect`: o aviso de conta sem e-mail, o Cadastrar e-mail, o e-mail e a senha, o código de 6
 // dígitos e o e-mail confirmado na conta. Mesmo roteiro da animação do desktop.

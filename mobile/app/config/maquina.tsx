@@ -6,7 +6,7 @@ import { MachineSettings } from '../../src/features/machines/MachineSettingsShee
 import type { MachineView } from '../../src/features/machines/MachineRows';
 import { MachinePage } from '../../src/features/machines/MachinePage';
 import { Notice } from '../../src/features/machines/parts';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const views: MachineView[] = ['edit', 'connection', 'discover', 'remote', 'advanced', 'identity', 'terminal', 'diagnostics', 'peers', 'maintenance', 'tag', 'devices'];
 

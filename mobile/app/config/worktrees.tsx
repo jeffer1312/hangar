@@ -18,7 +18,7 @@ import { Icon } from '../../src/ui/Icon';
 import { RADIUS } from '../../src/theme/scale';
 import { useServers } from '../../src/stores/servers';
 import { useSessions } from '../../src/stores/sessions';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Filter = 'todas' | 'uso' | 'dirty' | 'prontas' | 'paradas' | 'sem_branch';
 const PENDING_REREAD_MS = 5000;

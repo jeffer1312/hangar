@@ -6,7 +6,7 @@ import type { ServerBucket, WhatsAppDraft, WhatsAppDraftRecent, WhatsAppOutboxEv
 import { OutboxRequestSheet, OutboxRequests, SessionOutboxRequests } from './OutboxRequests';
 import { openWhatsAppDraft, useWhatsAppTarget } from './target';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const mocks = vi.hoisted(() => ({ answer: vi.fn(), sendEdited: vi.fn(), status: vi.fn(), ok: vi.fn(), erro: vi.fn() }));
 

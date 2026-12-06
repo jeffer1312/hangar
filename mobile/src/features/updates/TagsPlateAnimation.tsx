@@ -7,7 +7,7 @@ import { SessionPlate, type PlateAccount, type PlateMachine } from '../sessions/
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `etiquetas-maquina-conta`: as placas entram nas duas linhas (só a conta na sessão desta máquina,
 // máquina e conta na outra) e o anel de contexto da primeira enche até o aviso.

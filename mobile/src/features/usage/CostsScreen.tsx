@@ -13,7 +13,7 @@ import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
 import { DEMO_BASE_URL } from '../../net/demo';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
 
 const dimensionNames = () => ({ provider: m.custos_dim_provedor(), source: m.custos_dim_fonte(), project: m.custos_dim_projeto(), model: m.custos_dim_modelo(), servidor: m.custos_dim_maquina() });

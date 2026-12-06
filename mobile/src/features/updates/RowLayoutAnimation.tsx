@@ -10,7 +10,7 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { pieceName } from '../rowLayout/texts';
 import { sampleRowSession } from '../rowLayout/sample';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `linhas-das-sessoes-celular`: a linha de sempre; o Modelo sai de Ocultos para a 2ª linha e pisca; depois o
 // Plano entra na linha do nome e pisca.

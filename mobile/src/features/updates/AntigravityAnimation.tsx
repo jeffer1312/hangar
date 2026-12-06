@@ -14,7 +14,7 @@ import type { IconName } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `antigravity`: o Antigravity é escolhido entre os agentes, a sessão abre com o modelo do agy
 // na pílula, em Plano, e o modo passa a Automático.

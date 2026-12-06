@@ -42,7 +42,7 @@ import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
 import type { LivePage, Provider, SessionInfo, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 import { haptic } from '../ui/haptics';
 

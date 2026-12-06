@@ -5,7 +5,7 @@ import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { VaultApprovalRows } from '../vault/VaultApprovalRows';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `cofre-de-senhas`: o agente pede para usar um token num comando, o Permitir é apertado e a
 // saída do comando volta com o valor apagado.

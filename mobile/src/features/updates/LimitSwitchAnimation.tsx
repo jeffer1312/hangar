@@ -9,7 +9,7 @@ import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `troca-automatica-agentes`: conta Claude bate 100%, a troca percorre a ordem configurada
 // (`Claude → Antigravity → Codex → Kimi`) e a conversa segue na mesma sessão com o divisor de contexto.

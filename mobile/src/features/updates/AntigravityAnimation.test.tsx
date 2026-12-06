@@ -2,8 +2,8 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import * as m from '../../paraglide/messages';
-import { overwriteGetLocale } from '../../paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 // O mock padrão do reanimated já responde movimento reduzido.
 vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ push: vi.fn() }) }));

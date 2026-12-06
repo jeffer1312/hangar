@@ -3,7 +3,7 @@ import { Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
 import { formatElapsed, motivoCotaAntiga, quotaFailureReason, resetsIn, type Credencial } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const EASE_OUT = Easing.bezier(0.16, 1, 0.3, 1);
 

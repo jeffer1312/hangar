@@ -16,7 +16,7 @@ import { SessionsDrawer } from '../src/features/sessions/SessionsDrawer';
 import { SessionList } from '../src/features/sessions/SessionList';
 import { ServerSheet } from '../src/features/sessions/ServerSheet';
 import { CreateSessionSheet } from '../src/features/create/CreateSessionSheet';
-import * as m from '../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { LiveVoiceChatButton } from '../src/features/voice/LiveVoiceChatButton';
 import { HealthIcon } from '../src/features/status/HealthIcon';
 import { CompanyInvitesButton } from '../src/features/company/CompanyInvitesBanner';

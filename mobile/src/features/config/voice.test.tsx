@@ -4,8 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CampoConfig } from '@hangar/core';
 import Voice from '../../../app/config/voice';
-import * as m from '../../paraglide/messages';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

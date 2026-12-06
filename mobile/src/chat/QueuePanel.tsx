@@ -9,7 +9,7 @@ import * as Haptics from 'expo-haptics';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { QueuePanel as Panel } from '@hangar/core';
 import { contextRefsPlainText, formataErro, recarregarSessao } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../stores/servers';
 import { Icon } from '../ui/Icon';
 import { haptic } from '../ui/haptics';

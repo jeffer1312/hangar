@@ -86,7 +86,7 @@ import { useServers } from '../../stores/servers';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
 import { _resetCarriedForTests } from './NewConversation';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const initialGetLocale = getLocale;
 

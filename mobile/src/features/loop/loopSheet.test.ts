@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LoopState } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { cleanErr, isFinal, isForm, isPolling } from './loopSheet';
 
 const makeLoop = (status: LoopState['status']): LoopState => ({

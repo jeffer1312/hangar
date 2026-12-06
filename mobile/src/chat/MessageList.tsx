@@ -36,7 +36,7 @@ import { useAparencia } from '../stores/aparencia';
 import { TaskList } from './TaskList';
 import { sameMessage, type PendingMsg } from './pending';
 import { FlightDestination, flightRoute } from './SendFlight';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Lista de bolhas do chat. A janela de render da PWA (WINDOW=120 eventos montados) aqui é
 // a virtualização nativa do LegendList: ele só monta o visível + buffer, então o store

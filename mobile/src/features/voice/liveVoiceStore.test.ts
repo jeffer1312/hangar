@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { LiveVoiceRequestError } from '@hangar/core';
 import type { LiveVoiceHandlers, LiveVoiceSettingsReply, LiveVoiceState, Server, VoiceMemory } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 
 const api = vi.hoisted(() => ({ settings: vi.fn(), save: vi.fn(), memory: vi.fn(), forget: vi.fn(), accounts: vi.fn(), models: vi.fn(), peers: vi.fn(), diag: vi.fn(), me: vi.fn() }));

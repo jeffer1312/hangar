@@ -8,7 +8,7 @@ import { Icon } from '../ui/Icon';
 import { toast } from '../ui/Toast';
 import { useServers } from '../stores/servers';
 import { useVoiceAudioState } from '../features/voice/audioSession';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 function hora(ts?: number | null) {
   return ts ? new Date(ts * 1000).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';

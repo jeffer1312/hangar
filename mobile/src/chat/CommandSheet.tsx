@@ -6,7 +6,7 @@ import type { CommandInfo } from '@hangar/core';
 import { Sheet } from '../ui/Sheet';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Uma lista por sessão para a folha e as sugestões em linha. Cada abertura a revalida (plugins e
 // skills mudam com a sessão aberta), com a guardada na tela enquanto a nova chega. No Codex ela não

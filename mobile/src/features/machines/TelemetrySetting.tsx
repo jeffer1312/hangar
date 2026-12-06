@@ -3,7 +3,7 @@ import { SETTINGS_CONSENT_SCOPE, TELEMETRY_CONSENT_SCOPE, getTelemetry, knowsTel
 import { Notice, useMachineAction } from './parts';
 import { MachineGroup, MachineRow } from './MachineRows';
 import { confirmTelemetry, openTelemetryDoc, saveTelemetryChoice } from './startupQuestions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Contagens anônimas desta máquina. Servidor sem telemetria (404/503) não mostra a linha.
 // Outra identidade remonta a linha: a leitura em curso da anterior é cancelada e a nova sempre sai.

@@ -11,7 +11,7 @@ import { accountOptions, isCurrentAccount, sessionCredential, type AccountSessio
 import { SessionAccountCard } from './SessionAccountCard';
 import { ConversationTransfer } from './ConversationTransfer';
 import { Icon } from '../ui/Icon';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Catalog = { identity: string; loading: boolean; error: string; targets: SwitchTarget[]; credentials?: Credencial[]; restricted?: boolean };
 type AccountTransition = { scope: string; source: AccountSession; destination: AccountSession };

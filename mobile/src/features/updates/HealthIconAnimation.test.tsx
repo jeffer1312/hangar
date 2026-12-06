@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { healthOf } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { HealthIconAnimation, memoryAt, sample } from './HealthIconAnimation';
 
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));

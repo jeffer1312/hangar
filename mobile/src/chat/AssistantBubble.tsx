@@ -16,7 +16,7 @@ import { MermaidBlock } from './MermaidBlock';
 import { contextRefsKey } from '../stores/contextRefs';
 import { openCiteDialog } from '../stores/citeDialog';
 import { useQuoteFlash } from '../stores/quoteFlash';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { TableChart } from './TableChart';
 import { ArquivoChip } from './ArquivoChip';
 import { BubbleActions } from './BubbleActions';

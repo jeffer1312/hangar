@@ -36,14 +36,12 @@ vi.mock('react-native', async original => {
 vi.mock('../stores/servers', () => ({ useServers: (selector: (value: unknown) => unknown) => selector({
   ready: true, servers: [{ id: boundary.params.server, label: 'fixture-machine', baseUrl: 'https://machine.test', token: 'fixture-token' }],
 }) }));
-vi.mock('../paraglide/messages', () => ({
-  comum_voltar: () => 'fixture-back',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), comum_voltar: () => 'fixture-back',
   native_close: () => 'fixture-close',
   accounts_switch_title: () => boundary.title,
   sessao_git: () => boundary.title,
   compartilhar_titulo: ({ nome }: { nome: string }) => `${boundary.title}:${nome}`,
-  orqcfg_aba_papeis: () => boundary.title,
-}));
+  orqcfg_aba_papeis: () => boundary.title }));
 vi.mock('../chat/SessionAccount', () => ({ SessionAccount: () => null }));
 vi.mock('../features/git/GitPanel', () => ({ GitPanel: () => null }));
 vi.mock('../features/share/SharePanel', () => ({ SharePanel: () => null }));

@@ -1,5 +1,5 @@
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 /** O corpo do detalhe de um computador, só com dados: a folha e a miniatura da novidade desenham o mesmo. */
 export function ComputerDetail({ online, inApp, next, busy, canEnter, removeDisabled, onOpen, onEnter, onRemove }: {
   online: boolean;

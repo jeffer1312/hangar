@@ -1,5 +1,5 @@
 import type { AntigravityAccount } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Nome da conta Google nas listas: a padrão tem nome próprio, a adicional é o nome da pasta. */
 export function antigravityAccountLabel(account: Pick<AntigravityAccount, 'id' | 'padrao'>): string {

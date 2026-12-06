@@ -3,7 +3,7 @@ import { useReducedMotion } from 'react-native-reanimated';
 import { DAY, cashFormatter, localeAtual, type CostsWeekAccount } from '@hangar/core';
 import { WeekSpend, WeekSummary } from '../usage/WeekLimit';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { SPACE } from '../../theme/scale';
 
 // Roteiro do `limite-semanal`: a cota enche ao longo da semana até a previsão dizer que acaba antes de renovar.

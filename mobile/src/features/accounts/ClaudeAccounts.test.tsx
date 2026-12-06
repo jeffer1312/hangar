@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountDeletedNotice, type Credencial, type Server } from '@hangar/core';
 import { ClaudeAccountActions } from './ClaudeAccountActions';
 import { ClaudeAccountCreate } from './ClaudeAccountCreate';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { ClaudeAccountLogin } from './ClaudeAccountLogin';
 
 const calls = vi.hoisted(() => ({
@@ -37,8 +37,8 @@ vi.mock('../../ui/Sheet', () => ({
       createElement('button', { 'aria-label': 'dismiss-sheet', disabled: dismissible === false, onClick: () => { setVisible(false); onDismiss?.(); } }));
   }),
 }));
-vi.mock('../../paraglide/messages', async original => ({
-  ...await original<typeof import('../../paraglide/messages')>(),
+vi.mock('@hangar/core/src/paraglide/messages', async original => ({
+  ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
   mobile_accounts_claude_invalid_url: () => 'Link de autorização inválido.',
   mobile_accounts_claude_invalid_code: () => 'Código inválido.',
 }));

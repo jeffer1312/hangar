@@ -104,8 +104,7 @@ vi.mock('./PairMembers', () => ({
     React.createElement('div', { 'data-testid': 'members', 'data-busy': String(props.busy) },
       React.createElement('button', { 'data-testid': 'leave', onClick: props.onLeave })),
 }));
-vi.mock('../../paraglide/messages', () => ({
-  comum_carregando: () => 'Carregando…',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), comum_carregando: () => 'Carregando…',
   comum_voltar: () => 'Voltar',
   comum_cancelar: () => 'Cancelar',
   comum_confirmar: () => 'Confirmar',
@@ -119,8 +118,7 @@ vi.mock('../../paraglide/messages', () => ({
   par_falhou_saida: () => 'Falhou a saída do grupo.',
   pair_undo_anchor_body: ({ dono }: { dono: string }) => `desfaz ${dono}`,
   pair_not_transitive: () => 'não transitivo',
-  grupo_recusa_sem_identificador: () => 'Essa máquina ainda não tem identificador.',
-}));
+  grupo_recusa_sem_identificador: () => 'Essa máquina ainda não tem identificador.' }));
 
 import PairSheet from '../../../app/s/[server]/[name]/pair';
 

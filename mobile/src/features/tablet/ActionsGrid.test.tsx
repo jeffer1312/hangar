@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import { Alert } from 'react-native';
 import type { Shortcut } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { ActionsGrid } from './ActionsGrid';
 import { readDraft, writeDraft } from '../../stores/drafts';
 

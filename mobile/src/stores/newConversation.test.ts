@@ -47,7 +47,7 @@ vi.mock('../net/uploadFromDisk', () => ({ sendFromDisk: (uri: string) => ({ from
 
 import { useServers } from './servers';
 import { readDraft, writeDraft } from './drafts';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import {
   _resetNewConversationForTests, abandonUnknownAttempt, adoptCandidate, beginAttempt, discardAttempt, recoverAttempt,
   restoreAttempt, useNewConversation, sendFirstInput, readFirstInput, confirmFirstInput, autoSessionName,

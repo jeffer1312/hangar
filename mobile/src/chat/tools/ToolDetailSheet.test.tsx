@@ -15,7 +15,7 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 
 import { ToolDetailSheet, type ToolDetailHandle } from './ToolDetailSheet';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 it('cada trecho do patch recebe seu arquivo, inclusive vários trechos do mesmo arquivo', async () => {
   const patch = `*** Begin Patch

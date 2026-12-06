@@ -7,7 +7,7 @@ import { Pill } from '../config/PageHeader';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { cacheUsage, clearMediaCache, MEDIA_CACHE_LIMIT, type CacheKind, type CacheUsage } from './mediaCache';
 import { VIDEO_CACHE_LIMIT } from './videoCache';
 

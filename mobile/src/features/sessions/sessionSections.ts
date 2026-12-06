@@ -1,7 +1,7 @@
 import { agruparSessoes, headerTag, isFallenSession, isOrq, sortSessions, ticketCode, type AggSession, type GlobalGroup, type GroupBy, type GroupTag, type GrupoSessoes } from '@hangar/core';
 import { placeOutside } from './outsideRows';
 import { pickKey } from '../pair/groupPairs';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { sortByOrder } from './manualOrder';
 
 export interface SessionSection {

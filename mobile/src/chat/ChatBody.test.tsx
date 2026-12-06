@@ -174,7 +174,7 @@ vi.mock('./ChatBody', async (original) => {
 
 import ChatScreen from '../../app/s/[server]/[name]/index';
 import { ChatBody } from './ChatBody';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useTabletPrefs } from '../stores/tabletPrefs';
 import Layout from '../../app/_layout';
 

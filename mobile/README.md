@@ -31,10 +31,11 @@ O app é um workspace do monorepo e importa `@hangar/core` por `file:../packages
 
 ## Traduções
 
-As pastas `src/paraglide` (app) e `packages/core/src/paraglide` (core) são geradas e ignoradas
-pelo git. Os scripts `start`, `android`, `ios`, `test` e `typecheck` compilam a do app. No EAS,
-o hook `eas-build-post-install` compila as duas antes do bundle; sem a do core o build quebra em
-`Unable to resolve module .../paraglide/messages`.
+O app usa as mensagens compiladas do core (`@hangar/core/src/paraglide/messages` e `runtime`), uma
+cópia só, gerada e ignorada pelo git. Os scripts `start`, `android`, `ios`, `test` e `typecheck`
+a compilam (`i18n:compile`). No EAS, o hook `eas-build-post-install` a compila antes do bundle; sem
+ela o build quebra em `Unable to resolve module .../paraglide/messages`. Não volte a compilar uma
+cópia própria no app: o `tsc` lê as duas, e com ~3.000 chaves isso já passava do heap padrão do Node.
 
 ## Perfis de build (`eas.json`)
 

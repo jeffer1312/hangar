@@ -5,7 +5,7 @@ import { cotaDoModeloAgy, getCredentialsForServer, resumoCota, type Credencial, 
 import { Icon } from '../ui/Icon';
 import { superficie } from '../theme/superficie';
 import { sessionCredential, type AccountSession } from './sessionAccountOptions';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function SessionAccountSummary({ server, session, label, onPress }: {
   server: Server; session: AccountSession; label: string; onPress?: () => void;

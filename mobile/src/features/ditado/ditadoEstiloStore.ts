@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { dictationCeilingMs, getConfig, getConfigForServer, patchConfig, patchConfigForServer, ehEstilo, registrarDiag } from '@hangar/core';
 import type { EstiloDitado, Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const PADRAO: EstiloDitado = 'prosa';
 

@@ -10,7 +10,7 @@ import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { superficie } from '../../theme/superficie';
 import { COLOR_LABEL } from '../tags/tagVisuals';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Sessão do grupo por onde a etiqueta é lida e gravada (o servidor dela leva até a máquina dona). */
 export type GroupTagTarget = { server: Server; name: string; gid: string; tag: GroupTag | null };

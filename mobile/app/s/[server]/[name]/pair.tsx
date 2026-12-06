@@ -15,7 +15,7 @@ import { PairFeed } from '../../../../src/features/pair/PairFeed';
 import { montarFeed } from '../../../../src/features/pair/pairFeed';
 import { groupMembers, pairCandidates, type MemberView } from '../../../../src/features/pair/groupPairs';
 import { useIdentities } from '../../../../src/features/pair/identities';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../../../../src/ui/haptics';
 import { superficie } from '../../../../src/theme/superficie';
 

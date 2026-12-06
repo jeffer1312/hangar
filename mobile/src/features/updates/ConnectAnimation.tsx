@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `hangar-connect`: na lista de máquinas da conta, o toque em Entrar vira "Aguardando" enquanto a pessoa
 // aprova no computador; aprovado, a máquina fica neste aparelho.

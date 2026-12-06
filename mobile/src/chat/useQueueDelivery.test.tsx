@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, type Server } from '@hangar/core';
 import { setQueueDeliveryForeground, useDeliveryMode, useQueueDelivery } from './useQueueDelivery';
 import { DeliveryModeRow } from '../features/config/DeliveryModeRow';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const disk = vi.hoisted(() => new Map<string, string>());
 const diskFull = vi.hoisted(() => ({ on: false }));

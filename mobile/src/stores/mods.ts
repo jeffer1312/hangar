@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { prefs } from './prefs';
 import { toast } from '../ui/Toast';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const KEY = 'mods.visible';
 

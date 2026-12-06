@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export class ActivityTimeout extends Error {
   constructor() {

@@ -5,7 +5,7 @@ import { MachineSheet, Notice } from '../machines/parts';
 import { InfoNotice } from '../config/InfoNotice';
 import { haptic } from '../../ui/haptics';
 import { vaultErrorText } from './errors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Lista as máquinas do `peers.json` de `server`; `onPick(null)` só aparece com `noneLabel`. */
 export function VaultPeerSheet({ server, title, help, current, noneLabel, onPick, onClose }: {

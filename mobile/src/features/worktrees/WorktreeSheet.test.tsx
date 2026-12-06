@@ -16,7 +16,7 @@ vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('expo-router',() => ({ router: { push: vi.fn() } }));
 vi.mock('../../stores/sessions', () => ({ useSessions: () => undefined }));
 // Cada mensagem vira "chave:params", para o teste conferir qual frase saiu e com o quê.
-vi.mock('../../paraglide/messages', () => Object.fromEntries([
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries([
   'comum_carregando', 'comum_cancelar', 'worktrees_erro', 'worktrees_disco_calculando',
   'worktree_estado_sumida', 'worktree_estado_em_uso', 'worktree_estado_nao_commitado', 'worktree_estado_mesclada',
   'worktree_estado_sem_branch', 'worktree_estado_andamento', 'worktree_veredito_sumida', 'worktree_veredito_em_uso',
@@ -33,7 +33,7 @@ vi.mock('../../paraglide/messages', () => Object.fromEntries([
   'worktree_tamanho_falhou', 'worktree_tamanho_parcial', 'worktree_leitura_incompleta',
   'worktree_estado_residual', 'worktree_residual_warning', 'worktree_residual_entries',
   'worktree_residual_inventory_incomplete',
-].map((k) => [k, (p?: Record<string, unknown>) => (p ? `${k}:${Object.values(p).join(',')}` : k)])));
+].map((k) => [k, (p?: Record<string, unknown>) => (p ? `${k}:${Object.values(p).join(',')}` : k)])) }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), ...api }));
 import { WorktreeSheet } from './WorktreeSheet';
 

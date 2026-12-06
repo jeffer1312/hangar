@@ -16,7 +16,7 @@ import { superficie } from '../../theme/superficie';
 import { LevelChoice } from './PairInviteSheet';
 import { PairButton, PairLevelChip, PairRequestCard, levelText, pairCardStyles as card } from './PairCards';
 import { useTourAnchor } from '../tour/TourAnchor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const useRow = (serverId: string, name: string) => useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name));
 // Sem o servidor da linha, o pedido cairia no servidor ativo e mexeria na sessão de mesmo nome de lá.

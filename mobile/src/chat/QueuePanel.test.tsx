@@ -7,7 +7,7 @@ import { QueuePanel } from './QueuePanel';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 // Cada chave devolve o próprio nome, como nos outros testes de componente do app.
-vi.mock('../paraglide/messages', () => ({ ...Object.fromEntries(
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries(
   ('queue_panel_title queue_panel_collapse queue_panel_expand queue_panel_actions queue_panel_move_up queue_panel_move_down '
     + 'queue_panel_remove codex_orientar codex_orientar_ajuda atalhos_editar comum_apagar comum_cancelar '
     + 'problema_headless_delivery_stalled reabrir_sessao_presa chat_servidor_removido native_invalid_response erro_desconhecido')

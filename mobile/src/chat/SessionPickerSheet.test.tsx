@@ -73,7 +73,7 @@ vi.mock('react-native', async (original) => {
 });
 
 import { SessionPickerSheet } from './SessionPickerSheet';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 describe('SessionPickerSheet', () => {
   beforeEach(() => {

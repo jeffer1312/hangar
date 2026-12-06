@@ -3,7 +3,7 @@ import { ActivityIndicator, Modal, Platform, Pressable, Text, View } from 'react
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { canShareFile, openPdfFile, shareFile } from './mediaCache';

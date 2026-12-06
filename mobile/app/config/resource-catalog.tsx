@@ -10,7 +10,7 @@ import { useSettingsColors } from '../../src/features/config/colors';
 import { catalogSummary, ResourceCatalogRow } from '../../src/features/config/resource-catalog-row';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { useServers } from '../../src/stores/servers';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function CatalogSettings() {
   const server = useServers(s => s.active());

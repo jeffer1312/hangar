@@ -12,7 +12,7 @@ import { TranscriptionProviders } from '../../src/features/config/TranscriptionP
 import { useSettingsColors } from '../../src/features/config/colors';
 import { Icon } from '../../src/ui/Icon';
 import { useHandsFree } from '../../src/stores/handsFree';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const ORGANIZATION_MODES = [
   { v: 'none', label: m.native_voice_organization_none, hint: m.native_voice_organization_none_hint },

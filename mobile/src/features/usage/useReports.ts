@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { Aquecendo, fetchCostsForServer, fetchUsoForServer, motivoDoServidor, type CostReport, type Server, type UsoFiltros, type UsoReport } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type ReportKind = 'costs' | 'usage';
 type Reports = { costs: CostReport; usage: UsoReport };

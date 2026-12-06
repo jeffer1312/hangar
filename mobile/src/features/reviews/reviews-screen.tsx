@@ -10,7 +10,7 @@ import { HeaderBack, useGlassHeader } from '../../ui/glassHeader';
 import { Sheet } from '../../ui/Sheet';
 import { ReviewButton, ReviewNotice, ReviewRow, ReviewSection, styles } from './review-ui';
 import { useReviewResource } from './use-review-resource';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Row = { serverId: string; machine: string; review: ReviewSummary };
 type Filter = 'all' | 'attention' | 'requested';

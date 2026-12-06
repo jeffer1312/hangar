@@ -3,7 +3,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { relativeTime, type FolderGit } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type GitAction = 'fetch' | 'pull';
 type Props = { folder: string; git: FolderGit; busy: GitAction | null; note: { ok: boolean; text: string } | null; onAction: (action: GitAction) => void };

@@ -5,7 +5,7 @@ import Svg, { Circle } from 'react-native-svg';
 import { contarTasks, type Task } from '@hangar/core';
 import { Icon } from '../ui/Icon';
 import { superficie } from '../theme/superficie';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const R = 6;
 const CIRC = 2 * Math.PI * R;

@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { configureApi } from '@hangar/core';
 import type { AskQuestionPayload } from '@hangar/core';
 import { chatStore, _resetChatsForTests } from '../../stores/chat';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useDeliveryMode } from '../../chat/useQueueDelivery';
 vi.mock('../../stores/prefs', () => ({
   prefs: { getString: () => undefined, set: vi.fn(), remove: vi.fn() },

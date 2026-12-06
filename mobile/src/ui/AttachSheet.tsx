@@ -5,7 +5,7 @@ import { Sheet } from './Sheet';
 import { Icon, type IconName } from './Icon';
 import { pickCamera, pickFiles, pickImages, type PickedAttachment } from './attachmentPicker';
 import { useSettingsColors } from '../features/config/colors';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = {
   open: boolean;

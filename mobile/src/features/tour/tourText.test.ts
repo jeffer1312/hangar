@@ -3,7 +3,7 @@ import { MOBILE_TIPS } from '@hangar/core';
 
 vi.mock('react-native-reanimated', async (original) => ({ ...await original<object>() }));
 import { tourText } from './TourBalloon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 describe('texto das dicas do celular', () => {
   it('a do toque longo no cabeçalho do grupo aponta o cabeçalho e fala da etiqueta', () => {

@@ -1,4 +1,4 @@
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 export function scheduledError(error: unknown): string {
   const e = error as { status?: number; code?: string; message?: string } | null;
   if (e?.status === 409 && e.code?.includes('revision')) return m.scheduled_revision_conflict();

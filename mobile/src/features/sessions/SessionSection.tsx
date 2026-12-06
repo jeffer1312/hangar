@@ -11,7 +11,7 @@ import { useTourAnchor } from '../tour/TourAnchor';
 import { haptic } from '../../ui/haptics';
 import { HIDDEN_SECTION_ID, type GroupHead, type SessionSection } from './sessionSections';
 import type { ListChip } from './listChips';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function SessionSectionHeader({ section, onToggle }: { section: SessionSection; onToggle: (id: string) => void }) {
   const { theme } = useUnistyles();

@@ -8,7 +8,7 @@ import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { useServers } from '../../stores/servers';
 import { useReports } from './useReports';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Resumo das máquinas próprias na tela inicial.
 type Period = 'all' | '30d' | '7d' | '1d';

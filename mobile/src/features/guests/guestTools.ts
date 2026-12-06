@@ -2,7 +2,7 @@ import type { ConnectMachine, GuestAccount, GuestFailure, GuestMachine, Server }
 import { sameMachine } from '../connect/connectStore';
 import { ownServers } from '../../stores/servers';
 import { DEMO_BASE_URL } from '../../net/demo';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Máquinas que podem receber convidado, cada uma com o host do Connect que a conta conhece (vai ao cofre dela). */
 export function guestMachines(servers: Server[], account: ConnectMachine[] | null): GuestMachine[] {

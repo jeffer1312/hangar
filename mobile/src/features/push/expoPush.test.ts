@@ -29,7 +29,7 @@ vi.mock('@hangar/core', () => ({
   subscribeExpoPushForServer: h.subscribe,
   isOwnMachine: (s: { invite?: unknown; ephemeral?: unknown; removed?: unknown }) => !s.invite && !s.ephemeral && !s.removed,
 }));
-vi.mock('../../paraglide/runtime', () => ({ getLocale: () => 'pt' }));
+vi.mock('@hangar/core/src/paraglide/runtime', () => ({ getLocale: () => 'pt' }));
 vi.mock('../../stores/servers', () => ({ useServers: vi.fn() }));
 
 import { handleNotificationResponse, installNotificationHandler, openFromNotification, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied } from './expoPush';

@@ -5,7 +5,7 @@ import { routeKind, type RouteKind, type Server } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { SectionCard } from '../config/SectionCard';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type MachineView = 'edit' | 'connection' | 'discover' | 'remote' | 'advanced' | 'identity' | 'terminal' | 'diagnostics' | 'peers' | 'maintenance' | 'tag' | 'devices';
 

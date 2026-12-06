@@ -16,7 +16,7 @@ import { useReviewResource } from './use-review-resource';
 import { AssistantBubble } from '../../chat/AssistantBubble';
 import { Sheet } from '../../ui/Sheet';
 import { prepareReviewDraft, reviewThreadPrompt } from './review-draft';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Tab = 'threads' | 'files' | 'activity';
 type Row = { kind: 'thread'; value: ReviewThread } | { kind: 'file'; value: ReviewFile } | { kind: 'activity'; value: ReviewActivity; index: number };

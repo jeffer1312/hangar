@@ -59,16 +59,14 @@ vi.mock('react-native-webview', () => ({ WebView: ({ source }: { source: unknown
 } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
-vi.mock('../../paraglide/messages', () => ({
-  arq_pdf_sem_leitor: () => 'arq_pdf_sem_leitor',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), arq_pdf_sem_leitor: () => 'arq_pdf_sem_leitor',
   native_pdf_open: () => 'native_pdf_open',
   native_pdf_download_failed: ({ reason }: { reason: string }) => `native_pdf_download_failed:${reason}`,
   native_pdf_reader_failed: ({ reason }: { reason: string }) => `native_pdf_reader_failed:${reason}`,
   anexos_fechar_visualizacao: () => 'anexos_fechar_visualizacao',
   anexos_baixar: ({ nome }: { nome: string }) => `anexos_baixar:${nome}`,
   arquivo_carregar_erro: () => 'arquivo_carregar_erro',
-  comum_carregando: () => 'comum_carregando',
-}));
+  comum_carregando: () => 'comum_carregando' }));
 
 import { DocumentViewer } from './DocumentViewer';
 
