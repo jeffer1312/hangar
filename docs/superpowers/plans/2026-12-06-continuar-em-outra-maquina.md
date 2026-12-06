@@ -157,12 +157,14 @@ Status: ready-for-agent
 - Modify: `crates/hangar-archive-resume/src/lib.rs` (`plan()`, `move_with` passa a público no crate), `src/agent_paths.rs`
 - Create: `crates/hangar-archive-resume/src/portable.rs`, `tests/portable.rs`
 
-- [ ] **Step 1: Coletar na origem** — por harness, a lista de arquivos da conversa (Claude: `.jsonl`,
-  `<sid>/`, `file-history/<sid>/`; Codex: rollout; Pi/omp: jsonl e artefatos ao lado; Kimi: pasta
+- [ ] **Step 1: Coletar na origem** — por harness, a lista de arquivos da conversa (Claude: `.jsonl` e
+  `<sid>/`, sem `file-history`; Codex: rollout; Pi/omp: jsonl e artefatos ao lado; Kimi: pasta
   da sessão e a linha do índice); teste com árvores falsas.
 - [ ] **Step 2: Pôr no destino** — com a conta já resolvida pela abertura: arquivos postos no lugar
-  nativo do cwd de lá e o mover do Arquivo (`plan()`/`move_with`) leva à conta, com `file-history`;
-  Codex no `sessions/` da data do rollout; Pi/omp/Kimi só com o mesmo cwd (Kimi acrescenta a linha do
+  nativo do cwd de lá e o mover do Arquivo (`plan()`/`move_with`) leva à conta;
+  Codex no `sessions/` da data do rollout, retomado com o cwd de lá explícito; Pi em qualquer pasta (mesmo
+  caminho: `--session-id`; outro: `pi --fork <arquivo>`, id novo que o spec da sessão passa a guardar);
+  omp/Kimi só com o mesmo cwd (Kimi acrescenta a linha do
   índice e a confiança); cópia velha do mesmo id substituída só quando é prefixo da nova, senão
   recusa; cada um devolve o desfazer; teste.
 - [ ] **Step 3: Aposentar na origem** — no fechamento, a conversa de A vai para a lixeira do Hangar e

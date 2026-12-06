@@ -12,7 +12,7 @@ pub enum ConversationMode { Native, Summary(SummaryReason) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SummaryReason {
-    /// Pi, omp e Kimi gravam o caminho absoluto da pasta na identidade da conversa.
+    /// omp e Kimi gravam o caminho absoluto da pasta na identidade da conversa.
     OtherPath,
     /// Formato do Antigravity não documentado: a cópia não foi comprovada.
     UnprovenFormat,
@@ -21,9 +21,10 @@ pub enum SummaryReason {
 /// `planned_cwd_there` é o cwd que a oferta de B devolve.
 pub fn mode(provider: Provider, cwd_here: &Path, planned_cwd_there: &Path) -> ConversationMode {
     match provider {
-        Provider::Claude | Provider::Codex => ConversationMode::Native,
-        Provider::Pi | Provider::Omp | Provider::Kimi if cwd_here == planned_cwd_there => ConversationMode::Native,
-        Provider::Pi | Provider::Omp | Provider::Kimi => ConversationMode::Summary(SummaryReason::OtherPath),
+        // Pi em outra pasta retoma pelo `--fork`, que dá id novo à conversa.
+        Provider::Claude | Provider::Codex | Provider::Pi => ConversationMode::Native,
+        Provider::Omp | Provider::Kimi if cwd_here == planned_cwd_there => ConversationMode::Native,
+        Provider::Omp | Provider::Kimi => ConversationMode::Summary(SummaryReason::OtherPath),
         Provider::Antigravity => ConversationMode::Summary(SummaryReason::UnprovenFormat),
     }
 }

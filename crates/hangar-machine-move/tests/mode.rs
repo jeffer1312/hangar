@@ -15,8 +15,13 @@ fn claude_and_codex_always_go_native() {
 }
 
 #[test]
-fn pi_omp_and_kimi_go_native_only_on_the_same_absolute_path() {
-    for provider in [Provider::Pi, Provider::Omp, Provider::Kimi] {
+fn pi_goes_native_on_any_path_by_fork() {
+    assert_eq!(mode(Provider::Pi, Path::new(HERE), Path::new(OTHER)), ConversationMode::Native);
+}
+
+#[test]
+fn omp_and_kimi_go_native_only_on_the_same_absolute_path() {
+    for provider in [Provider::Omp, Provider::Kimi] {
         assert_eq!(mode(provider, Path::new(HERE), Path::new("/home/a/repo/")), ConversationMode::Native, "{provider:?}");
         assert_eq!(mode(provider, Path::new(HERE), Path::new(OTHER)), ConversationMode::Summary(SummaryReason::OtherPath), "{provider:?}");
     }

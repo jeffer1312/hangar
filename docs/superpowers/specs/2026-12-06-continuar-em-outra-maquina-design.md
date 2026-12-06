@@ -56,14 +56,15 @@ tabela antes da implementação.
 
 | Harness | Onde a conversa fica | Como retoma | Depende do caminho | Na outra máquina |
 |---|---|---|---|---|
-| Claude (com e sem terminal) | `<config>/projects/<cwd codificado>/<sid>.jsonl` + pasta `<sid>/` (subagentes, resultados longos) e `file-history/<sid>/` | `--resume <sid>`; o CLI procura o id no projeto e depois em todos (só se achar um) | nome da pasta do projeto, `cwd` em cada linha, caminhos dentro das ferramentas | **inteira**: arquivos copiados para a conta escolhida lá, na pasta do cwd de lá, pelo mesmo `move_with` do Arquivo |
-| Codex (com e sem terminal) | `<CODEX_HOME>/sessions/AAAA/MM/DD/rollout-*-<id>.jsonl` + sqlite de estado | `thread/resume{threadId, cwd}`; sem linha no sqlite o Codex acha o rollout pelo nome do arquivo e conserta o índice | `cwd` gravado (o `resume` aceita outro) e a confiança no `config.toml` | **inteira**: rollout copiado para o `sessions/` da conta lá, mesmo nome; retomada com o cwd novo; provedor da thread tem de existir lá |
-| Pi | `~/.pi/agent/sessions/--<cwd>--/<ts>_<id>.jsonl` | `pi --session-id <id>` na pasta | pasta codificada e `cwd` no cabeçalho | **inteira** se o cwd que B planeja for o mesmo caminho absoluto; senão **resumo** |
+| Claude (com e sem terminal) | `<config>/projects/<cwd codificado>/<sid>.jsonl` + pasta `<sid>/` (subagentes, resultados longos) e `file-history/<sid>/` | `--resume <sid>`; o CLI procura o id no projeto e depois em todos (só se achar um) | nome da pasta do projeto, `cwd` em cada linha, caminhos dentro das ferramentas, `realParentDir` no `file-history` | **inteira**: arquivos copiados para a conta escolhida lá, na pasta do cwd de lá, pelo mesmo `move_with` do Arquivo; a CLI avisa o cwd novo sozinha; com cwd diferente o `/rewind` volta só a conversa (o código é pulado) |
+| Codex (com e sem terminal) | `<CODEX_HOME>/sessions/AAAA/MM/DD/rollout-*-<id>.jsonl` + sqlite de estado | `thread/resume{threadId, cwd}`; sem linha no sqlite o Codex acha o rollout pelo nome do arquivo e conserta o índice | `cwd` gravado (o `resume` aceita outro) e a confiança no `config.toml` | **inteira**: rollout copiado para o `sessions/` da conta lá, mesmo nome (outra conta ChatGPT serve); retomada com o cwd novo passado explícito (sem ele roda no cwd gravado); provedor da thread tem de existir lá |
+| Pi | `~/.pi/agent/sessions/--<cwd>--/<ts>_<id>.jsonl` | `pi --session-id <id>` na pasta; `pi --fork <arquivo>` em outro cwd | pasta codificada e `cwd` no cabeçalho | **inteira**: mesmo caminho, arquivo na pasta do cwd e `--session-id`; caminho diferente, `pi --fork <arquivo>` no cwd de lá (id novo, `parentSession` aponta o arquivo; `--session` recusa no `-p` e pergunta na TUI) |
 | omp | `~/.omp/agent/sessions/…/<ts>_<id>.jsonl` + artefatos ao lado | `omp -r <caminho>` | `cwd` no cabeçalho | **inteira** com o mesmo caminho; senão **resumo** |
 | Kimi Code | `~/.kimi-code/sessions/wd_<slug>_<sha256(cwd)>/session_<id>/` + `session_index.jsonl` + confiança | `kimi --session <id>` | hash do cwd no nome, `sessionDir` absoluto no índice | **inteira** com o mesmo caminho (pasta, linha do índice e confiança); senão **resumo** |
 | Antigravity | `<conta>/antigravity-cli/` (`brain/<uuid>/`, `conversations/`, `history.jsonl`), formato não documentado | `agy --conversation <uuid>` / ACP `session/resume` | `workspace` no `history.jsonl` | **resumo** até a Task 1 provar a cópia |
 
-- **Na prática, Pi, omp e Kimi quase sempre vão por resumo**: B sempre abre numa worktree nova, no
+- **Na prática, omp e Kimi quase sempre vão por resumo** (o Pi vai inteiro pelo `--fork`, com id novo
+  que a sessão do Hangar passa a seguir): B sempre abre numa worktree nova, no
   lugar de worktrees de lá, e a pasta pessoal costuma ter outro nome. A oferta de B devolve o cwd
   planejado, e é com ele que a prévia decide inteira ou resumo.
 - **Resumo** é o `portable_dossier` que a troca de agente já usa: só texto de usuário e assistente,
@@ -81,7 +82,8 @@ tabela antes da implementação.
 - **Ordem em B**: primeiro a resolução da abertura (`resolve_open()`) dá a conta; depois a conversa é
   posta nessa conta, reaproveitando o `plan()` e o mover do Arquivo (`hangar-archive-resume`, que já
   acha conversa de Claude, Codex, Kimi e Antigravity e move a do Claude entre contas), com
-  `file-history/<sid>/` incluído; só então o lançador.
+  sem o `file-history/<sid>/` (com cwd diferente o `/rewind` pula o código de qualquer jeito); só então o
+  lançador.
 - **Conta lá**: a abertura de lá decide (`resolve_open()`: pedido, padrão salvo, conta de mais
   folga), no mesmo provedor; motor (`engine`) que não existe lá recusa antes de qualquer efeito.
   Modelo, esforço e modo de permissão vão explícitos, os da sessão daqui.
@@ -221,7 +223,7 @@ espera o `commit`.
   `tar` (entrada só arquivo comum ou pasta, caminho relativo sem `..`; symlink e hardlink recusados),
   e a escolha inteira/resumo por harness. Não depende do `hangar-server`.
 - **`hangar-archive-resume`**: coletar a conversa na origem e pô-la na conta e na pasta de lá
-  reaproveitando `plan()` e o mover (`move_with`, hoje privado), com `file-history` e a cópia velha
+  reaproveitando `plan()` e o mover (`move_with`, hoje privado), sem `file-history`, e a cópia velha
   substituída quando é prefixo da nova.
 - **`hangar-conversation-transfer`**: Pi e omp como origem do resumo; `hangar-server`
   `runtime/claude_reopen/transfer/destinations.rs`: Pi e omp como destino do envelope.
@@ -261,12 +263,12 @@ Levar `.env`, dependências instaladas, banco local e servidores rodando; Git LF
 sessões de uma vez; mover sessão de convidado; escolher a máquina pelo balanceamento sozinho
 (a janela já mostra a carga, a escolha é da pessoa).
 
-## Não conferido na pesquisa
+## Não conferido
 
-- Cópia e retomada reais entre duas máquinas, em qualquer harness (Task 1 mede).
-- Se o prompt de sistema gravado pelo Claude prende o cwd antigo.
-- Codex 0.172 achando rollout copiado sem a linha no sqlite, e refazendo o índice paginado.
-- Kimi `--session` sem a linha do índice; omp com cwd diferente sob o Hangar; Antigravity inteiro.
-- Se o Claude guarda algo da conta de origem no transcript que atrapalhe a retomada em outra conta.
+Medido em 06/12 nesta máquina, trocando conta e cwd (entrada "Conversa levada para outra máquina" em
+`docs/decisoes/harnesses.md`): Claude, Codex e Pi. Falta:
+
+- omp e Kimi (não instalados na máquina da medição) e Antigravity (uma conta só): ficam como na tabela.
+- `thread/resume` do app-server com cwd novo e rollout comprimido do Codex.
 - Limites de corpo do `frpc` e do serviço do Connect na VPS (repositório privado).
 - Git LFS, sistema de arquivos sem distinção de maiúsculas e o git do Windows com symlink.
