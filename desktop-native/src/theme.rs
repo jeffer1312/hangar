@@ -170,8 +170,11 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     look.border = palette.border.as_ref().map(raw);
     look.border_strong = palette.border_strong.as_ref().map(raw);
     look.accent_soft = palette.accent_soft.as_ref().filter(follows).map(raw);
-    look.accent_text = palette.accent_text.as_ref().filter(follows).map(solid);
-    look.link = palette.link.as_ref().filter(follows).map(solid);
+    // Com outro destaque (o do sistema ou a amostra), o texto que o acompanha só fica se ainda chega a 4,5:1; senão, o
+    // cálculo do app, que clareia ou escurece o destaque.
+    let readable = |c: &u32| accent == base_accent || contrast(*c, bg) >= 4.5;
+    look.accent_text = palette.accent_text.as_ref().filter(follows).map(solid).filter(readable);
+    look.link = palette.link.as_ref().filter(follows).map(solid).filter(readable);
     look.glow = palette.glow.as_ref().filter(follows).map(raw);
     look.tab_text = palette.tab_text.as_ref().filter(follows).map(solid);
     look.tab_active_background = palette.tab_active_background.as_ref().filter(follows).map(raw);
@@ -300,16 +303,20 @@ pub fn theme_swatch(theme: &ThemeFile) -> ThemeSwatch {
 
 /// Captura a paleta efetiva atual do app (modo, destaque e tinta) pronta para salvar como tema do usuário.
 pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, hangar_themes::Palette) {
+    // Desktop pintando: a tela mostra a paleta do papel de parede, sem tinta e sem os tokens do tema, como no desenho.
+    let desktop = if a.theme == ThemeMode::Desktop { desktop_active() } else { None };
     let dark = match a.theme {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
-        ThemeMode::Auto | ThemeMode::Desktop => SYSTEM_DARK.load(Ordering::Relaxed),
+        ThemeMode::Auto => SYSTEM_DARK.load(Ordering::Relaxed),
+        ThemeMode::Desktop => desktop.map_or(SYSTEM_DARK.load(Ordering::Relaxed), |c| c.dark),
     };
     let swatch = chosen_accent(a, dark);
     let system = crate::system_accent::get();
     let look = build_look(base, dark, swatch, system, false);
     let mode_colors = a.colors(dark);
     let tint = match mode_colors.tint {
+        _ if desktop.is_some() => None,
         Swatch::Preset(0) => None,
         Swatch::Preset(n) => (if dark { &TINTS[..] } else { &TINTS_LIGHT[..] }).get(n).copied(),
         Swatch::Custom(appearance::Hex(h)) => Some(h),
@@ -322,7 +329,7 @@ pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, 
         classic.palette(dark).or_else(|| classic.palette(!dark)).expect("Clássico tem paleta")
     }).clone();
     let base_accent = palette.accent.resolve(0) >> 8;
-    let c = look.colors;
+    let c = desktop.unwrap_or(look.colors);
     palette.background = hex_color(apply_tint(c.bg));
     palette.sidebar = hex_color(apply_tint(c.chrome));
     palette.surface = hex_color(c.boxed);
@@ -337,7 +344,22 @@ pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, 
     palette.text_faint = hex_color(c.faint);
     palette.accent = hex_color(c.accent);
     palette.on_accent = Some(hex_color(c.on_accent));
-    if c.accent != base_accent {
+    if desktop.is_some() {
+        palette.line = Some(hex_color(c.line));
+        palette.line_strong = Some(hex_color(c.line_strong));
+        palette.floating_background = Some(hex_color(c.float_bg));
+        palette.floating_sidebar = Some(hex_color(c.float_chrome));
+        palette.floating_surface = Some(hex_color(c.float_boxed));
+        palette.floating_bubble = Some(hex_color(c.float_bubble));
+        for slot in [
+            &mut palette.border, &mut palette.border_strong, &mut palette.accent_soft, &mut palette.accent_text, &mut palette.link,
+            &mut palette.glow, &mut palette.tab_text, &mut palette.tab_active_background, &mut palette.tab_active_border,
+            &mut palette.tab_background, &mut palette.tab_border, &mut palette.composer_background, &mut palette.composer_border,
+            &mut palette.code_background, &mut palette.code_text,
+        ] { *slot = None; }
+        for slot in [&mut palette.success, &mut palette.warning, &mut palette.danger, &mut palette.info] { *slot = None; }
+        palette.syntax = None;
+    } else if c.accent != base_accent {
         for slot in [
             &mut palette.accent_soft, &mut palette.accent_text, &mut palette.link, &mut palette.glow,
             &mut palette.tab_text, &mut palette.tab_active_background, &mut palette.tab_active_border,
@@ -1011,7 +1033,8 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     static KIT_OVERRIDDEN: AtomicBool = AtomicBool::new(false);
     let (original_font, _) = original_code_typography(cx);
     let appearance = appearance::get();
-    let dark = is_dark();
+    // O modo da paleta na tela: tema de um modo só mantém o dele mesmo com Escuro ou Claro escolhido.
+    let dark = colors().dark;
     let legacy = look().legacy;
     // Ao sair de um tema novo para Clássico/Neutro no mesmo modo, recarrega a paleta do kit para limpar os campos sobrescritos.
     let was_overridden = KIT_OVERRIDDEN.swap(!legacy, Ordering::Relaxed);

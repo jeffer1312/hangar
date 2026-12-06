@@ -441,7 +441,8 @@ pub(super) struct SettingsUi {
 /// destaque do sistema, que o tema Vidro acompanha.
 fn watch_disk(window: &mut Window, cx: &mut Context<Hangar>) -> Task<()> {
     cx.spawn_in(window, async move |this, cx| {
-        let mut accent = crate::system_accent::get();
+        // Começa sem leitura: a primeira cor do sistema pode chegar entre o `sync_kit` da abertura e este laço.
+        let mut accent = None;
         loop {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             let (read, themes_changed, request) = cx.background_executor().spawn(async {

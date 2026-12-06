@@ -470,7 +470,9 @@ impl Hangar {
 
         let body: Option<AnyElement> = if open {
             let view = self.text_view(LIVE_THINKING, LIVE_THINKING, safe_markdown(live_slice), cx);
-            let handle = self.capsule_scroll_handle("live-only", live_slice.len(), true);
+            // O tamanho do pensamento inteiro, não o do recorte: passado o recorte, ele cresce sem mudar de tamanho.
+            let live_len = self.chat.live_thinking.len();
+            let handle = self.capsule_scroll_handle("live-only", live_len, true);
             Some(div().relative().pl(px(37.)).pr(px(4.))
                 .child(div().id("capsule-live-only-scroll").pr(scroll_gutter()).pt(px(2.)).pb(px(6.))
                     .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
@@ -690,7 +692,8 @@ impl Hangar {
                     text[start..].to_owned()
                 };
                 let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx);
-                let live_handle = self.capsule_scroll_handle(&format!("live-step:{row}"), live_slice.len(), true);
+                let live_len = self.chat.live_thinking.len();
+                let live_handle = self.capsule_scroll_handle(&format!("live-step:{row}"), live_len, true);
                 let content = div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
                     .child(div().text_size(px(12.8)).font_weight(FontWeight::MEDIUM)
                         .text_color(theme::accent_text()).child(tr("capsule_thinking_live")))
@@ -754,7 +757,7 @@ impl Hangar {
                 let start = text.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
                 text[start..].to_owned()
             };
-            total_len += live_slice.len();
+            total_len += self.chat.live_thinking.len();
             views.push(self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx));
         }
         let has_any = !views.is_empty();

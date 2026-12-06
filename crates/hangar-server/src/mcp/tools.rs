@@ -1102,7 +1102,9 @@ impl Tools {
     /// Temas do app nativo pelas rotas do dono; `server` leva a outra máquina do `peers.json`, onde o app de lá aplica.
     async fn theme(&self, headers: &HeaderMap, mut a: ThemeArgs) -> Outcome {
         let (me, _) = self.caller(headers).await?;
-        let server = a.server.take().filter(|s| !s.is_empty() && *s != self.server_id);
+        // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
+        let own = self.st.current_server_id();
+        let server = a.server.take().filter(|s| !s.is_empty() && *s != own);
         let (method, path, body) = theme_request(a)
             .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
         match server {

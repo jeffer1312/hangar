@@ -94,19 +94,21 @@ pub(crate) fn color_text(text: &str, scope: &str) -> AnyElement {
     let mut swatch_idx = 0usize;
     for span in spans {
         match span {
-            ColorSpan::Text(chunk) => {
+            ColorSpan::Text(chunk) => for (n, line) in chunk.split('\n').enumerate() {
+                // Quebra explícita: um item de largura toda leva o resto para a linha de baixo do `flex_wrap`.
+                if n > 0 { row = row.child(div().w_full()); }
                 // Separa por espaços para que o `flex_wrap` quebre linha entre palavras sem estourar o cartão.
                 let mut start = 0usize;
-                let bytes = chunk.as_bytes();
+                let bytes = line.as_bytes();
                 while start < bytes.len() {
                     let mut end = start;
                     while end < bytes.len() && bytes[end] != b' ' {
-                        end += chunk[end..].chars().next().map_or(1, char::len_utf8);
+                        end += line[end..].chars().next().map_or(1, char::len_utf8);
                     }
                     while end < bytes.len() && bytes[end] == b' ' {
                         end += 1;
                     }
-                    let piece = &chunk[start..end];
+                    let piece = &line[start..end];
                     let trimmed = piece.trim_end_matches(' ');
                     let trail = piece.len() - trimmed.len();
                     if !trimmed.is_empty() {
@@ -121,7 +123,7 @@ pub(crate) fn color_text(text: &str, scope: &str) -> AnyElement {
                     }
                     start = end;
                 }
-            }
+            },
             ColorSpan::Swatch { raw, rgba: color } => {
                 let id = SharedString::from(format!("ask-swatch-{scope}-{seed:x}-{swatch_idx}"));
                 swatch_idx += 1;
@@ -137,6 +139,8 @@ pub(crate) fn color_text(text: &str, scope: &str) -> AnyElement {
                         .bg(gpui_kit::rgba(color))
                         .border_1()
                         .border_color(theme::input_border())
+                        .role(Role::Image)
+                        .aria_label(tip.clone())
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                         }),

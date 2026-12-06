@@ -50,6 +50,14 @@ pub fn from_parts(theme: ThemeFile, mut fonts: Vec<(String, Vec<u8>)>) -> Result
     Ok(Package { theme, fonts })
 }
 
+/// Lê o arquivo do pacote sem passar do teto mais um byte: o maior que o teto é recusado pelo `read` sem ser
+/// carregado por inteiro.
+pub fn read_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    std::fs::File::open(path)?.take(MAX_PACKAGE + 1).read_to_end(&mut data)?;
+    Ok(data)
+}
+
 /// Lê o pacote zip ou o JSON puro. Só confere a forma; o conteúdo é do `validate`.
 pub fn read(bytes: &[u8]) -> Result<Package, String> {
     if bytes.len() as u64 > MAX_PACKAGE { return Err("pacote maior que 64 MB".into()); }

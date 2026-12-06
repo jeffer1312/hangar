@@ -12,7 +12,7 @@ enum Expr { Rgba(u32), Accent, Mix(Box<Expr>, f32, Box<Expr>) }
 impl Color {
     pub fn parse(text: &str) -> Result<Self, String> {
         let raw = text.trim();
-        let expr = parse_expr(raw).ok_or_else(|| format!("cor inválida: \"{raw}\" (use #rrggbb, #rrggbbaa, transparent, accent ou mix(accent 20%, #ffffff))"))?;
+        let expr = parse_expr(raw, true).ok_or_else(|| format!("cor inválida: \"{raw}\" (use #rrggbb, #rrggbbaa, transparent, accent ou mix(accent 20%, #ffffff))"))?;
         Ok(Self { raw: raw.to_owned(), expr })
     }
 
@@ -41,20 +41,21 @@ impl Expr {
     }
 }
 
-fn parse_expr(text: &str) -> Option<Expr> {
+/// `allow_mix` só no nível de cima: mix dentro de mix é recusado antes de descer, sem recursão funda nem cópias do resto.
+fn parse_expr(text: &str, allow_mix: bool) -> Option<Expr> {
     let text = text.trim();
     let lower = text.to_ascii_lowercase();
     if lower == "accent" { return Some(Expr::Accent); }
     if lower == "transparent" { return Some(Expr::Rgba(0)); }
     if let Some(hex) = lower.strip_prefix('#') { return parse_hex(hex).map(Expr::Rgba); }
+    if !allow_mix { return None; }
     let inner = lower.strip_prefix("mix(")?.strip_suffix(')')?;
     let (first, second) = inner.split_once(',')?;
     let (color, share) = first.trim().rsplit_once(' ')?;
     let share: f32 = share.trim().strip_suffix('%')?.trim().parse().ok()?;
     if !(0. ..=100.).contains(&share) { return None; }
-    let (a, b) = (parse_expr(color)?, parse_expr(second)?);
     // mix dentro de mix fica de fora: o arquivo continua legível e o valor, previsível.
-    if matches!(a, Expr::Mix(..)) || matches!(b, Expr::Mix(..)) { return None; }
+    let (a, b) = (parse_expr(color, false)?, parse_expr(second, false)?);
     Some(Expr::Mix(Box::new(a), share / 100., Box::new(b)))
 }
 
@@ -144,6 +145,13 @@ mod tests {
         for bad in ["", "#12", "#gggggg", "red", "mix(accent, #fff)", "mix(accent 120%, #fff)", "mix(mix(accent 5%, #fff) 5%, #000)"] {
             assert!(Color::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn deeply_nested_mix_is_refused_without_descending() {
+        let depth = 50_000;
+        let nested = format!("{}#000{}", "mix(#fff 50%, ".repeat(depth), ")".repeat(depth));
+        assert!(Color::parse(&nested).is_err());
     }
 
     #[test]

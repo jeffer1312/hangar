@@ -1864,7 +1864,8 @@ impl Hangar {
         if !self.active_invite() {
             self.ask_consent(machines::Consent::AutoReport, window, cx);
             self.ask_consent(machines::Consent::Telemetry, window, cx);
-            self.offer_new_look(window, cx);
+            // Depois do clique em Conectar, que fecha os diálogos abertos ao voltar.
+            cx.defer_in(window, |this, window, cx| this.offer_new_look(window, cx));
             self.send_crash_telemetry();
             self.send_settings_snapshot(false, cx);
         }

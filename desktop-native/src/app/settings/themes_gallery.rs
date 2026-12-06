@@ -152,6 +152,9 @@ impl Hangar {
             .rounded(px(12.)).border_2().border_color(if active { theme::accent() } else { transparent_black() })
             .when(!active, |el| el.hover(|style| style.bg(theme::hover())))
             .cursor_pointer()
+            // Focável, a GPUI entrega Enter e Espaço como clique.
+            .focusable().tab_stop(true).role(Role::Button).aria_selected(active).aria_label(entry.name.clone())
+            .focus_visible(|el| el.border_color(theme::accent_focus()))
             .when(!entry.description.is_empty(), |el| { let tip = entry.description.clone(); el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)) })
             .when(active && custom, |el| el.tooltip(|window, cx| Tooltip::new(tr("themes_custom_hint")).build(window, cx)))
             .child(art)

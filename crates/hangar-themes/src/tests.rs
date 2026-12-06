@@ -54,6 +54,33 @@ fn low_contrast_text_is_refused_with_the_measured_ratio() {
 }
 
 #[test]
+fn accent_text_and_inline_code_are_measured_on_the_soft_accent_they_sit_on() {
+    let mut theme = tokyo_night();
+    let p = theme.dark.as_mut().unwrap();
+    p.accent_soft = Some(Color::parse("#ffffff").unwrap());
+    p.accent_text = Some(Color::parse("#ffffff").unwrap());
+    let errors = validate(&theme, &[]).errors;
+    assert!(errors.iter().any(|e| e.starts_with("dark.accent_text sobre accent_soft")), "{errors:?}");
+    let mut theme = tokyo_night();
+    let p = theme.dark.as_mut().unwrap();
+    p.code_background = None;
+    p.accent_soft = Some(Color::parse("#757575").unwrap());
+    p.code_text = Some(Color::parse("#757575").unwrap());
+    let errors = validate(&theme, &[]).errors;
+    assert!(errors.iter().any(|e| e.starts_with("dark.code_text sobre code_background")), "{errors:?}");
+}
+
+#[test]
+fn package_file_read_stops_one_byte_past_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("grande.hangar-theme");
+    std::fs::File::create(&path).unwrap().set_len(package::MAX_PACKAGE + 4096).unwrap();
+    let bytes = package::read_file(&path).unwrap();
+    assert_eq!(bytes.len() as u64, package::MAX_PACKAGE + 1);
+    assert!(package::read(&bytes).unwrap_err().contains("64 MB"));
+}
+
+#[test]
 fn tab_text_without_contrast_is_refused_and_fiorde_dims_its_closed_tabs() {
     let mut theme = tokyo_night();
     theme.dark.as_mut().unwrap().tab_text = Some(Color::parse("#2a2d36").unwrap());

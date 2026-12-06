@@ -81,7 +81,7 @@ fn package_of(body: Install) -> Result<Package, Failure> {
             package::from_parts(theme, fonts).map_err(invalid)
         }
         (None, Some(path)) => {
-            let bytes = std::fs::read(absolute(&path)?).map_err(|e| fail(StatusCode::UNPROCESSABLE_ENTITY, "theme_path_unreadable", format!("{path}: {e}")))?;
+            let bytes = package::read_file(&absolute(&path)?).map_err(|e| fail(StatusCode::UNPROCESSABLE_ENTITY, "theme_path_unreadable", format!("{path}: {e}")))?;
             package::read(&bytes).map_err(invalid)
         }
         _ => Err(fail(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido",

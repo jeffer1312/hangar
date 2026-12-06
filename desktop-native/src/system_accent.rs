@@ -22,7 +22,9 @@ fn read() -> Option<u32> { portal().or_else(kdeglobals).or_else(gnome) }
 #[cfg(target_os = "linux")]
 fn portal() -> Option<u32> {
     use zbus::zvariant::{OwnedValue, Value};
-    let bus = zbus::blocking::Connection::session().ok()?;
+    // Portal que aceita e não responde prenderia a leitura: com prazo, cai no kdeglobals e no GNOME.
+    let bus = zbus::blocking::connection::Builder::session().ok()?
+        .method_timeout(std::time::Duration::from_secs(5)).build().ok()?;
     let reply = bus.call_method(Some("org.freedesktop.portal.Desktop"), "/org/freedesktop/portal/desktop",
         Some("org.freedesktop.portal.Settings"), "ReadOne", &("org.freedesktop.appearance", "accent-color")).ok()?;
     let value: OwnedValue = reply.body().deserialize().ok()?;

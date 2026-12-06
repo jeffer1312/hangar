@@ -22,6 +22,8 @@ static PROBLEMS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 /// Sobe a cada releitura com mudança: a paleta resolvida em cache é refeita.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static STAMP: Mutex<Option<SystemTime>> = Mutex::new(None);
+/// Uma releitura por vez: a periódica que leu a pasta antes de uma instalação não publica a lista velha por último.
+static SCAN: Mutex<()> = Mutex::new(());
 type FontStamp = Option<(Option<SystemTime>, u64)>;
 static LOADED_FONTS: Mutex<Option<HashMap<PathBuf, FontStamp>>> = Mutex::new(None);
 
@@ -35,6 +37,7 @@ pub fn problems() -> Vec<String> { PROBLEMS.read().unwrap_or_else(|e| e.into_inn
 /// Bloqueante. Relê a pasta quando ela mudou (ou `force`); `true` quando a lista trocou.
 pub fn rescan(force: bool) -> bool {
     let Some(root) = dir() else { return false };
+    let _scan = SCAN.lock().unwrap_or_else(|e| e.into_inner());
     let stamp = std::fs::metadata(&root).and_then(|m| m.modified()).ok();
     {
         let mut seen = STAMP.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,12 +113,6 @@ pub fn active_id(a: &Appearance) -> &'static str {
 /// Tema pelo id; apagado ou ilegível volta ao Clássico, sem perder a escolha gravada.
 pub fn entry_for(id: &str) -> Entry {
     find(id).unwrap_or_else(|| Entry::Builtin(builtin::get(builtin::CLASSIC).expect("Clássico embutido")))
-}
-
-/// Tema apagado ou ilegível volta ao Clássico, sem perder a escolha gravada.
-pub fn active() -> Entry {
-    let a = appearance::get();
-    entry_for(active_id(&a))
 }
 
 /// A Aparência com o tema aplicado: paleta, modo (tema de um modo só), destaque e tinta da paleta, fontes, reset dos
@@ -237,7 +234,7 @@ pub fn take_request() -> Option<String> { store::take_apply_request(&dir()?) }
 /// Bloqueante. Instala o pacote ou o JSON puro; devolve o id e os avisos.
 pub fn import(path: &Path) -> Result<(String, Vec<String>), String> {
     let root = dir().ok_or("sem pasta de configuração")?;
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = package::read_file(path).map_err(|e| e.to_string())?;
     let package = package::read(&bytes)?;
     let id = package.theme.id.clone();
     let report = store::install(&root, &package).map_err(|report| report.errors.join("\n"))?;
@@ -305,7 +302,12 @@ pub(crate) fn build_user_theme(name: &str, a: &Appearance, base: &ThemeFile, tak
 
     let (dark, palette) = crate::theme::snapshot_palette(base, a);
     let mut fonts = base.fonts.clone();
-    if let Font::Named(family) = a.font { fonts.ui = Some(family.0.to_owned()); fonts.reading = None; }
+    match a.font {
+        Font::Named(family) => { fonts.ui = Some(family.0.to_owned()); fonts.reading = None; }
+        // Monoespaçada vale só nas respostas: vira a fonte de leitura, que o tema aplicado de novo usa com "Sistema".
+        Font::Mono => fonts.reading = Some(crate::theme::MONO.to_owned()),
+        Font::System => {}
+    }
     fonts.mono = match a.code_font {
         CodeFont::JetBrainsMono => Some(crate::theme::CODE_MONO.to_owned()),
         CodeFont::Named(family) => Some(family.0.to_owned()),
@@ -344,7 +346,8 @@ pub(crate) fn build_user_theme(name: &str, a: &Appearance, base: &ThemeFile, tak
 /// Bloqueante. Salva a Aparência personalizada atual como um novo tema do usuário na galeria.
 pub fn save_current_as(name: &str, a: &Appearance) -> Result<(String, Vec<String>), String> {
     let root = dir().ok_or("sem pasta de configuração")?;
-    let base = active();
+    // O tema base é o do retrato, não o ativo na hora da gravação: a pessoa pode ter trocado de tema no meio.
+    let base = entry_for(active_id(a));
     let taken: Vec<String> = all().into_iter().map(|e| e.id.clone()).collect();
     let theme = build_user_theme(name, a, &base, &taken)?;
     let fonts = match &base {

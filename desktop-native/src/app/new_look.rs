@@ -70,10 +70,16 @@ impl Hangar {
         cx.notify();
     }
 
-    fn finish_new_look(&mut self, keep_new: bool, cx: &mut Context<Self>) {
+    fn finish_new_look(&mut self, keep_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(before) = appearance::set_trial(None) else { return };
-        self.apply_appearance(if keep_new { kept_new(appearance::get()) } else { reverted(before) }, true, cx);
+        let now = appearance::get();
+        let next = if keep_new { kept_new(now) } else { reverted(before) };
+        self.apply_appearance(next, true, cx);
         self.restyle_conversation(cx);
+        // Fundo trocado durante a experiência: a imagem de antes já saiu da memória e precisa ser lida de novo.
+        if (now.background, now.wallpaper, now.background_effect) != (next.background, next.wallpaper, next.background_effect) {
+            self.refresh_backdrop(window, cx);
+        }
         cx.notify();
     }
 
@@ -83,9 +89,9 @@ impl Hangar {
         let bar = div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.))
             .child(div().text_size(px(13.)).text_color(theme::text()).child(tr("new_look_trying")))
             .child(Button::new("new-look-back").outline().small().label(tr("new_look_back"))
-                .on_click(cx.listener(|this, _, _, cx| this.finish_new_look(false, cx))))
+                .on_click(cx.listener(|this, _, window, cx| this.finish_new_look(false, window, cx))))
             .child(Button::new("new-look-stay").primary().small().label(tr("new_look_stay"))
-                .on_click(cx.listener(|this, _, _, cx| this.finish_new_look(true, cx))));
+                .on_click(cx.listener(|this, _, window, cx| this.finish_new_look(true, window, cx))));
         Some(div().absolute().top(px(topbar::height() + 12.)).left_0().right_0().flex().justify_center()
             .child(div().occlude().child(chrome::popover(bar.into_any_element(), false)))
             .into_any_element())

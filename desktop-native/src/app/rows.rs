@@ -785,10 +785,13 @@ fn line_piece<'a>(markdown: &'a str, starts: &[usize], from: usize, to: usize) -
 
 /// Anel de progresso da lista de passos: em 0% desenha o contorno em contraste legível (a trilha padrão de 20% some no escuro).
 pub(super) fn steps_progress_ring(id: impl Into<SharedString>, size: f32, color: Hsla, done: usize, total: usize) -> AnyElement {
+    let id: SharedString = id.into();
     if done == 0 && !theme::before_themes() {
-        return div().flex_shrink_0().size(px(size)).rounded_full().border_2().border_color(color.opacity(0.68)).into_any_element();
+        // O contorno leva o mesmo papel e rótulo do anel, para o leitor de tela continuar dizendo "0/N".
+        return div().id(id).role(Role::ProgressIndicator).aria_label(format!("{done}/{total}"))
+            .flex_shrink_0().size(px(size)).rounded_full().border_2().border_color(color.opacity(0.68)).into_any_element();
     }
-    ProgressCircle::new(id.into()).size(px(size)).color(color)
+    ProgressCircle::new(id).size(px(size)).color(color)
         .value(100. * done as f32 / total.max(1) as f32)
         .accessibility_label(format!("{done}/{total}"))
         .into_any_element()

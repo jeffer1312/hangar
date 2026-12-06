@@ -83,6 +83,8 @@ fn check_palette(mode: &str, p: &Palette, r: &mut Report) {
     let bg = background >> 8;
     let on_bg = |c: &Color| color::over(resolve(c), bg);
     let surfaces = [("background", bg), ("sidebar", on_bg(&p.sidebar)), ("surface", on_bg(&p.surface)), ("popover", on_bg(&p.popover))];
+    // Fundo do destaque suave como o app desenha (`theme::accent_dim`): o `accent_soft` ou o destaque com alfa baixo.
+    let soft = color::over(p.accent_soft.as_ref().map_or((accent << 8) | if mode == "dark" { 0x29 } else { 0x1f }, resolve), bg);
     let mut need = |name: &str, fg: u32, back: (&str, u32), min: f32, warn_below: Option<f32>| {
         let ratio = color::contrast(fg, back.1);
         if ratio < min {
@@ -104,6 +106,8 @@ fn check_palette(mode: &str, p: &Palette, r: &mut Report) {
     for (name, token) in [("accent_text", &p.accent_text), ("link", &p.link)] {
         if let Some(token) = token { need(name, on_bg(token), surfaces[0], MIN_TEXT, None); }
     }
+    // O `accent_text` também é o texto das pílulas e seleções sobre o destaque suave.
+    if let Some(token) = &p.accent_text { need("accent_text", on_bg(token), ("accent_soft", soft), MIN_TEXT, None); }
     // As abas ficam sobre a barra lateral (abas embaixo) ou o fundo (ou sobre `tab_background`).
     if let Some(tab) = &p.tab_text {
         for back in &surfaces[..2] { need("tab_text", on_bg(tab), *back, MIN_TEXT, None); }
@@ -120,7 +124,8 @@ fn check_palette(mode: &str, p: &Palette, r: &mut Report) {
         need("text_muted", muted, ("composer_background", comp), MIN_TEXT, None);
     }
     if let Some(code) = &p.code_text {
-        let back = p.code_background.as_ref().map_or(bg, on_bg);
+        // Sem fundo próprio, o código na linha fica sobre o destaque suave (`theme::inline_code`).
+        let back = p.code_background.as_ref().map_or(soft, on_bg);
         need("code_text", on_bg(code), ("code_background", back), MIN_TEXT, None);
     }
     for (name, semantic) in [("success", &p.success), ("warning", &p.warning), ("danger", &p.danger), ("info", &p.info)] {
