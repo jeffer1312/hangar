@@ -53,7 +53,7 @@ impl Hangar {
                             window.close_dialog(cx);
                         }))
                         .child(Button::new("new-look-try").primary().label(tr("new_look_try")).on_click(move |_, window, cx| {
-                            let _ = try_new.update(cx, |this, cx| this.try_new_look(cx));
+                            let _ = try_new.update(cx, |this, cx| this.try_new_look(window, cx));
                             window.close_dialog(cx);
                         }))))
         });
@@ -63,8 +63,10 @@ impl Hangar {
         self.apply_appearance(kept_current(appearance::get()), true, cx);
     }
 
-    fn try_new_look(&mut self, cx: &mut Context<Self>) {
+    fn try_new_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = appearance::get();
+        // Na galeria antes de mudar: ficar com o novo ou escolher um tema na experiência não perde o visual de antes.
+        self.back_up_look(now, None, window, cx);
         appearance::set_trial(Some(now));
         self.apply_appearance(trying(now), false, cx);
         self.restyle_conversation(cx);
