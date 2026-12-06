@@ -91,6 +91,13 @@ it('cada máquina da janela diz o estado e só a que aceita é escolhível', () 
   expect(machineMoveCandidate({ state: 'ready', preview: silent }, 1)).toEqual({ text: m.machine_move_status_offline(), selectable: false });
 });
 
+it('recusa com código conhecido sai na frase dele, antes do detalhe em português', () => {
+  const refused = (code: string) => readMachineMovePreview({ ok: false, refusal: { code, detail: 'detalhe do servidor' } }, 'nb');
+  expect(machineMoveCandidate({ state: 'ready', preview: refused('machine_move_git_branch_diverged') }, 1))
+    .toEqual({ text: m.machine_move_code_git_branch_diverged(), selectable: false });
+  expect(machineMoveCandidate({ state: 'ready', preview: refused('machine_move_codigo_novo') }, 1)).toEqual({ text: 'detalhe do servidor', selectable: false });
+});
+
 it('os avisos conhecidos saem no idioma do app; o de ignorados fica com as linhas dos arquivos', () => {
   const p = readMachineMovePreview({ warnings: [{ code: 'machine_move_share_closes', detail: 'pt' }, { code: 'machine_move_ignored_lost', detail: 'pt' },
     { code: 'aviso_novo', detail: 'como veio' }] }, 'nb');

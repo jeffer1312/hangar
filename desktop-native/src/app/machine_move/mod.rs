@@ -52,9 +52,15 @@ fn phase_text(phase: &str, bytes: Option<u64>) -> String {
     }
 }
 
+/// A frase do código, a mesma do Expo (`machine_move_code_*`); sem ela, a chave de mesmo nome do código.
+fn code_phrase(code: &str) -> Option<String> {
+    let key = format!("machine_move_code_{}", code.strip_prefix("machine_move_").unwrap_or(code));
+    crate::i18n::tr_web(&key, &HashMap::new()).or_else(|| crate::i18n::tr_web(code, &HashMap::new()))
+}
+
 /// A frase de um código do servidor; código sem frase aparece cru, nunca some.
 pub(super) fn code_text(code: &str) -> String {
-    crate::i18n::tr_web(code, &HashMap::new()).unwrap_or_else(|| tr("machine_move_failed_code").replace("{code}", code))
+    code_phrase(code).unwrap_or_else(|| tr("machine_move_failed_code").replace("{code}", code))
 }
 
 /// A fase da mudança de máquina na linha; `None` sem mudança (a troca de agente não tem `machine`). `machine` é o nome da
@@ -86,7 +92,7 @@ pub(super) struct Notice { pub(super) code: String, pub(super) detail: Option<St
 impl Notice {
     /// A frase do código; sem ela, o detalhe que o servidor mandou; sem os dois, o código cru.
     pub(super) fn text(&self) -> String {
-        crate::i18n::tr_web(&self.code, &HashMap::new())
+        code_phrase(&self.code)
             .or_else(|| self.detail.clone().filter(|d| !d.trim().is_empty()))
             .unwrap_or_else(|| code_text(&self.code))
     }
@@ -427,6 +433,17 @@ mod tests {
         assert_eq!(failed.tone, Tone::Failed);
         assert_eq!(failed.text, "✕ não foi: falha (erro_sem_codigo_conhecido_x) · continua aqui · não voltou: worktree, fila");
         assert_eq!(failed.back, None);
+    }
+
+    #[test]
+    fn machine_move_known_code_has_its_phrase_and_unknown_stays_raw() {
+        let failed = |code: &str| phase_of(json!({"state": "failed", "provider": "claude", "account": "", "machine": "b", "move_phase": "rolled_back",
+            "code": code}), None).unwrap().text;
+        assert_eq!(failed("machine_move_git_branch_diverged"), "✕ não foi: a branch divergiu lá · continua aqui");
+        assert_eq!(failed("group_move_pending"), "✕ não foi: a mudança anterior desta sessão ainda não chegou ao grupo · continua aqui");
+        assert_eq!(failed("machine_move_codigo_novo"), "✕ não foi: falha (machine_move_codigo_novo) · continua aqui");
+        let refused = Notice { code: "machine_move_name_taken".into(), detail: Some("já existe uma sessão s nesta máquina".into()) };
+        assert_eq!(refused.text(), "já existe uma sessão com esse nome lá", "a frase vem antes do detalhe do servidor");
     }
 
     #[test]

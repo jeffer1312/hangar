@@ -2,6 +2,7 @@
 // troca pendente. O nome segue a regra do `model_display` do nativo (desktop-native/src/app/controls/picker.rs).
 import * as m from './paraglide/messages';
 import { mensagemDeErro } from './errosApi';
+import { machineMoveCodeText } from './machineMove';
 import { providerName } from './format';
 import { rotuloModelo } from './statusline';
 import type { MachineMovePhase, SessionHandoff, SessionInfo } from './types';
@@ -51,7 +52,7 @@ export function machineMoveLine(handoff: SessionHandoff | null | undefined, mach
   if (handoff.uncertain) return line(m.machine_move_uncertain({ machine }), 'uncertain', false, !!handoff.move_id);
   if (phase === 'failed' || phase === 'rolled_back' || handoff.state === 'failed') {
     const code = handoff.code ?? '';
-    const failed = m.machine_move_failed({ reason: (code && mensagemDeErro(code)) || code || m.machine_move_failed_unknown() });
+    const failed = m.machine_move_failed({ reason: (code && (machineMoveCodeText(code) ?? mensagemDeErro(code))) || code || m.machine_move_failed_unknown() });
     const lost = handoff.not_undone?.filter(Boolean) ?? [];
     return line(lost.length ? `${failed} · ${m.machine_move_not_undone({ items: lost.join(', ') })}` : failed, 'failed');
   }

@@ -128,8 +128,46 @@ const CODE_TEXT: Record<string, () => string> = {
   machine_move_child_status_local: m.machine_move_warning_child_status_local,
 };
 
+// Frase de cada código que a pessoa vê na linha ou na janela, a mesma do nativo; mapa explícito para o tipo do Paraglide valer.
+const MOVE_CODE_TEXT: Record<string, () => string> = {
+  machine_move_git_in_progress: m.machine_move_code_git_in_progress,
+  machine_move_git_submodule: m.machine_move_code_git_submodule,
+  machine_move_git_lfs: m.machine_move_code_git_lfs,
+  machine_move_git_sparse: m.machine_move_code_git_sparse,
+  machine_move_git_no_origin: m.machine_move_code_git_no_origin,
+  machine_move_git_empty: m.machine_move_code_git_empty,
+  machine_move_git_too_big: m.machine_move_code_git_too_big,
+  machine_move_git_base_missing: m.machine_move_code_git_base_missing,
+  machine_move_git_branch_diverged: m.machine_move_code_git_branch_diverged,
+  machine_move_git_branch_checked_out: m.machine_move_code_git_branch_checked_out,
+  machine_move_git_dest_exists: m.machine_move_code_git_dest_exists,
+  machine_move_git_verify_failed: m.machine_move_code_git_verify_failed,
+  machine_move_git_undo_incomplete: m.machine_move_code_git_undo_incomplete,
+  machine_move_git_failed: m.machine_move_code_git_failed,
+  machine_move_name_taken: m.machine_move_code_name_taken,
+  machine_move_provider_missing: m.machine_move_code_provider_missing,
+  machine_move_engine_missing: m.machine_move_code_engine_missing,
+  machine_move_no_account: m.machine_move_code_no_account,
+  machine_move_repo_unavailable: m.machine_move_code_repo_unavailable,
+  machine_move_package_too_big: m.machine_move_code_package_too_big,
+  machine_move_package_hash_mismatch: m.machine_move_code_package_hash_mismatch,
+  machine_move_conversation_diverged: m.machine_move_code_conversation_diverged,
+  machine_move_conversation_other_path: m.machine_move_code_conversation_other_path,
+  machine_move_conversation_not_portable: m.machine_move_code_conversation_not_portable,
+  machine_move_peer_outdated: m.machine_move_code_peer_outdated,
+  machine_move_peer_unreachable: m.machine_move_code_peer_unreachable,
+  machine_move_offer_expired: m.machine_move_code_offer_expired,
+  machine_move_already_opened: m.machine_move_code_already_opened,
+  machine_move_interrupted: m.machine_move_code_interrupted,
+  machine_move_undone: m.machine_move_code_undone,
+  group_move_pending: m.machine_move_code_group_move_pending,
+};
+
+/** A frase do código da mudança; `null` quando ele não tem. */
+export const machineMoveCodeText = (code: string): string | null => (own(MOVE_CODE_TEXT, code) ? MOVE_CODE_TEXT[code]() : null);
+
 export const machineMoveRefusalText = (r: MachineMoveRefusal): string =>
-  (own(CODE_TEXT, r.code) ? CODE_TEXT[r.code]() : null) ?? mensagemDeErro(r.code) ?? r.detail ?? r.code;
+  (own(CODE_TEXT, r.code) ? CODE_TEXT[r.code]() : null) ?? machineMoveCodeText(r.code) ?? mensagemDeErro(r.code) ?? r.detail ?? r.code;
 
 /** Os avisos da prévia; o dos ignorados perdidos já sai nas linhas dos arquivos. */
 export const machineMoveWarnings = (p: MachineMovePreview): string[] =>

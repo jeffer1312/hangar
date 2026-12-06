@@ -67,6 +67,13 @@ describe('machineMoveLine', () => {
     expect(machineMoveLine(move({ move_phase: 'failed' }), 'Notebook')!.text).toBe(m.machine_move_failed({ reason: m.machine_move_failed_unknown() }));
   });
 
+  it('código conhecido vira frase própria; sem frase, o código aparece cru', () => {
+    const failed = (code: string) => machineMoveLine(move({ state: 'failed', move_phase: 'rolled_back', code }), 'Notebook')!.text;
+    expect(failed('machine_move_git_branch_diverged')).toBe(m.machine_move_failed({ reason: m.machine_move_code_git_branch_diverged() }));
+    expect(failed('group_move_pending')).toBe(m.machine_move_failed({ reason: m.machine_move_code_group_move_pending() }));
+    expect(failed('machine_move_codigo_novo')).toBe(m.machine_move_failed({ reason: 'machine_move_codigo_novo' }));
+  });
+
   it('concluída diz onde a sessão continua', () => {
     expect(machineMoveLine(move({ move_phase: 'complete' }), 'Notebook')).toMatchObject({ tone: 'done', text: m.machine_move_done({ machine: 'Notebook' }) });
   });
