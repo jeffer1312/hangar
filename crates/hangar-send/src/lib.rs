@@ -97,6 +97,8 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
         Some("--responder") => answer::run(&cx, &args[1..], out, err),
         Some("--tasks") => tasks::run(&cx, &args[1..], out, err),
         Some("--descricao") => description::run(&cx, &args[1..], out, err),
+        Some("--empresa") => orgs::list(&cx, &args[1..], out, err),
+        Some("--pedir-par") => orgs::pair_request(&cx, &args[1..], out, err),
         _ => message::run(&cx, args, out, err),
     }
 }
@@ -110,6 +112,7 @@ mod identity;
 mod list;
 mod message;
 mod new;
+mod orgs;
 mod peer_reach;
 mod tasks;
 pub use new::create_timeout;

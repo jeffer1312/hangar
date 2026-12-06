@@ -139,6 +139,8 @@ pub struct AppState {
     /// Convites e par externo; `None` sem `HANGAR_SHARES_FILE` (sem convites nem par) ou com
     /// [`AppState::share_unavailable`].
     pub share: Option<Arc<crate::share::ShareState>>,
+    /// Vínculos `org_invite_id -> share_id` compartilhados entre todas as entradas HTTP e persistidos em disco.
+    pub org_shares: Arc<crate::orgs::LocalShareStore>,
     /// A configuração de convites existe mas não se carregou: `share` é `None` sem provar que não há convite nem par.
     pub share_unavailable: bool,
     /// A porta do convidado já está escutando; a saúde anuncia.
@@ -345,6 +347,7 @@ impl AppState {
             origins_home: std::path::PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default()),
             prewarm: Arc::new(crate::prewarm::Store::server(&hangar_dir)),
             devices: Arc::new(crate::devices::Registry::new(hangar_dir.join("devices.json"))),
+            org_shares: Arc::new(crate::orgs::LocalShareStore::open(hangar_dir.join("org_local_shares.json"))),
             connect_devices,
             connect_supervisor,
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
@@ -739,12 +742,16 @@ fn pair_state(state: &Arc<AppState>) -> Option<Arc<PairState>> {
     Some(Arc::new(pair_routes::PairState { app: state.clone(), owner, remote: Arc::new(pair_routes::Direct) }))
 }
 
-/// Convites e par externo do dono na 8765; quem não é o dono recebe a recusa do Rust (401 ou 403).
+/// Convites, par externo e empresas do dono na 8765; quem não é o dono recebe a recusa do Rust (401 ou 403).
 fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
-    let Some(pair) = pair else { return Router::new() };
-    crate::share::owner_routes::owner_router(pair.owner.clone())
-        .merge(crate::share::pair_routes::owner_pair_router(pair.clone()))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
+    let orgs = crate::orgs::router(Arc::new(crate::orgs::OrgState::new(state.clone(), pair.cloned())));
+    let combined = match pair {
+        Some(pair) => crate::share::owner_routes::owner_router(pair.owner.clone())
+            .merge(crate::share::pair_routes::owner_pair_router(pair.clone()))
+            .merge(orgs),
+        None => orgs,
+    };
+    combined.layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 
 async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,
@@ -983,6 +990,7 @@ const NAMED_SEGMENTS: &[(&[&str], usize, usize)] = &[
     (&["api", "connect", "devices"], 0, 1), (&["api", "connect", "peers"], 0, 1), (&["api", "hangar-terminals"], 0, 1),
     (&["api", "scheduled-tasks"], 0, 1), (&["api", "dream", "runs"], 0, 1), (&["api", "mission", "actions"], 0, 1),
     (&["api", "orq"], 0, 1), (&["api", "harness", "conserto"], 0, 1),
+    (&["api", "orgs"], 0, 1),
 ];
 /// Coleções dentro da sessão cujo segmento seguinte é id (`queue/{entry_id}`, `workflows/{run}/agents/{id}`).
 const SESSION_IDS: &[&str] = &["queue", "pages", "share", "subagents", "tasks", "tool-progress", "transcript-image",
@@ -999,6 +1007,16 @@ fn masked_route(path: &str) -> String {
         for flag in named.iter_mut().skip(start).take(*count) { *flag = true; }
         if **family == ["api", "sessions"] {
             for i in start + 2..parts.len() { named[i] |= SESSION_IDS.contains(&parts[i - 1]); }
+        }
+        if **family == ["api", "orgs"] {
+            if matches!(parts.as_slice(), ["api", "orgs", "profile" | "join" | "invites"]) {
+                named[2] = false;
+            } else if parts.len() >= 4 && parts[2] == "invites" && !matches!(parts[3], "members" | "join-invites") {
+                named[2] = false;
+                named[3] = true;
+            } else {
+                for i in start + 2..parts.len() { named[i] |= matches!(parts[i - 1], "members" | "join-invites"); }
+            }
         }
     }
     let masked: Vec<&str> = parts.iter().zip(named).map(|(part, named)| {
@@ -2103,6 +2121,16 @@ mod tests {
             ("/api/peers/casa/enabled", "/api/peers/*/enabled"),
             ("/api/connect/devices/celular/approve", "/api/connect/devices/*/approve"),
             ("/api/scheduled-tasks/backup/run", "/api/scheduled-tasks/*/run"),
+            ("/api/orgs/profile", "/api/orgs/profile"),
+            ("/api/orgs/join", "/api/orgs/join"),
+            ("/api/orgs/invites", "/api/orgs/invites"),
+            ("/api/orgs/invites/convite-abc/link", "/api/orgs/invites/*/link"),
+            ("/api/orgs/promedico/members", "/api/orgs/*/members"),
+            ("/api/orgs/promedico/members/waldir", "/api/orgs/*/members/*"),
+            ("/api/orgs/promedico/join-invites/inv-abc", "/api/orgs/*/join-invites/*"),
+            ("/api/orgs/profile/members/waldir", "/api/orgs/*/members/*"),
+            ("/api/orgs/join/join-invites/inv-abc", "/api/orgs/*/join-invites/*"),
+            ("/api/orgs/invites/members/waldir", "/api/orgs/*/members/*"),
             ("/api/nada/12345/xyz", "/api/nada/*/xyz"),
         ] {
             assert_eq!(masked_route(path), expected, "{path}");

@@ -399,6 +399,7 @@ impl Hangar {
             Page::Sync => self.sync_opened(cx),
             Page::Guests => self.guests_opened(cx),
             Page::Connect => self.connect_opened(cx),
+            Page::Company => self.company_opened(cx),
             Page::Devices => self.devices_opened(cx),
             Page::SharedConfig => self.shared_config_opened(cx),
             Page::Status => self.status_opened(cx),
