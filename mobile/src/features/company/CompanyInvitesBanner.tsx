@@ -14,17 +14,17 @@ interface InboxStore {
   loadError: string | null;
   received: OrgSessionInvite[];
   sent: OrgSessionInvite[];
-  /** Convites já aceitos localmente cujo `/complete` ainda aguarda confirmação no Connect, por identidade de máquina/conta (sem token). */
+  /** Evita reaceitar convite cujo `/complete` falhou no Connect. */
   pendingCompleteByServer: Record<string, string[]>;
-  /** Convites concluídos localmente (id -> seq do poll no momento da conclusão) para que listagens iniciadas antes não os reexibam. */
+  /** Impede listagens iniciadas antes da conclusão de reexibir o convite. */
   completedAtSeqByServer: Record<string, Record<string, number>>;
-  /** Convites enviados cuja revogação local na 8766 já terminou, preservada entre tentativas por identidade de máquina/conta. */
+  /** Evita repetir `revoke-local` caso o DELETE remoto falhe e seja tentado de novo. */
   revokedLocalByServer: Record<string, string[]>;
   open: boolean;
   setOpen(open: boolean): void;
-  setLoading(serverKey: string, recoveryKey: string): void;
+  setLoading(serverKey: string, recoveryKey: string, userInitiated?: boolean): void;
   setUnlinked(serverKey: string, recoveryKey: string): void;
-  setError(serverKey: string, recoveryKey: string, error: string): void;
+  setError(serverKey: string, recoveryKey: string, error: string, userInitiated?: boolean): void;
   setData(
     serverKey: string,
     recoveryKey: string,
@@ -54,11 +54,11 @@ export const useCompanyInvites = create<InboxStore>((set) => ({
   revokedLocalByServer: {},
   open: false,
   setOpen: (open) => set({ open }),
-  setLoading: (serverKey, recoveryKey) =>
+  setLoading: (serverKey, recoveryKey, userInitiated = false) =>
     set((s) => ({
       serverKey,
       recoveryKey,
-      status: s.status === 'ready' && s.serverKey === serverKey ? 'ready' : 'loading',
+      status: !userInitiated && s.status === 'ready' && s.serverKey === serverKey ? 'ready' : 'loading',
       loadError: null,
     })),
   setUnlinked: (serverKey, recoveryKey) =>
@@ -71,13 +71,18 @@ export const useCompanyInvites = create<InboxStore>((set) => ({
       received: [],
       sent: [],
     }),
-  setError: (serverKey, recoveryKey, error) =>
-    set((s) => ({
-      serverKey,
-      recoveryKey,
-      status: s.status === 'ready' && s.serverKey === serverKey ? 'ready' : 'error',
-      loadError: s.status === 'ready' && s.serverKey === serverKey ? null : error,
-    })),
+  setError: (serverKey, recoveryKey, error, userInitiated = false) =>
+    set((s) => {
+      if (!userInitiated && s.status === 'ready' && s.serverKey === serverKey) {
+        return s;
+      }
+      return {
+        serverKey,
+        recoveryKey,
+        status: 'error',
+        loadError: error,
+      };
+    }),
   setData: (serverKey, recoveryKey, sourceServer, received, sent, requestStartedSeq) =>
     set((s) => {
       const completedMap = s.completedAtSeqByServer[recoveryKey];

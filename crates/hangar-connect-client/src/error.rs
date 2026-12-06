@@ -28,13 +28,11 @@ pub enum Code {
     ConnectEmailUnavailable,
     /// Código do e-mail errado ou vencido.
     ConnectCodeMismatch,
-    /// Já existe uma empresa com esse identificador.
     ConnectOrgTaken,
-    /// A empresa precisa manter pelo menos um administrador.
+    /// Recusa quando a remoção ou rebaixamento deixaria a empresa sem administrador.
     ConnectLastAdmin,
-    /// Esta conta já faz parte da empresa.
     ConnectAlreadyMember,
-    /// O convite expirou ou atingiu o limite de usos.
+    /// Recusa após o prazo ou ao atingir o limite de usos do convite.
     ConnectInviteExpired,
     SyncInsecure,
     SyncUnavailable,

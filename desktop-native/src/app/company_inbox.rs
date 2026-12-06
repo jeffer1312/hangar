@@ -84,7 +84,7 @@ struct CompanyInboxDialog {
     incoming: Vec<OrgSessionInvite>,
     outgoing: Vec<OrgSessionInvite>,
     pending_complete: HashSet<String>,
-    /// Convites Pair cuja resposta de rede se perdeu antes dos cabeçalhos (`uncertain`): aguardam reconciliação em `external_pairs` antes de liberar novo aceite.
+    /// Aguarda reconciliação em `external_pairs` antes de liberar novo aceite após perda de rede.
     uncertain_pairs: HashMap<String, (Api, String, String, Option<String>)>,
     sessions: Vec<OpenSessionChoice>,
     multi_machine: bool,
@@ -920,11 +920,10 @@ impl Render for CompanyInboxDialog {
             return root.child(panel);
         }
 
-        if self.loading && self.incoming.is_empty() && self.outgoing.is_empty() {
+        if self.loading && self.incoming.is_empty() {
             root = root.child(div().text_sm().text_color(theme::muted()).child(tr_shared("company_loading", &[])));
         } else if let Some(err) = self.load_error.clone()
             && self.incoming.is_empty()
-            && self.outgoing.is_empty()
         {
             root = root
                 .child(div().text_sm().text_color(theme::danger()).whitespace_normal().child(err))

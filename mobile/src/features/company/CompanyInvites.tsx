@@ -12,6 +12,7 @@ import {
   listOrgSessionInvites,
   parseInviteLink,
   redeemInvite,
+  registrar,
   revokeLocalOrgSessionInvite,
   type OrgPairLevel,
   type OrgSessionInvite,
@@ -33,6 +34,7 @@ const POLL_MS = 20_000;
 const EMPTY_IDS: string[] = [];
 
 let pollSeq = 0;
+let manualSeq = 0;
 let currentPollKey = '';
 
 function serverIdentity(server: Server | null | undefined): string {
@@ -47,12 +49,15 @@ function recoveryIdentity(server: Server | null | undefined): string {
 async function pollServer(server: Server, expectedKey: string, recoveryKey: string, userInitiated = false) {
   if (!expectedKey || currentPollKey !== expectedKey) return;
   const seq = ++pollSeq;
+  const myManual = userInitiated ? ++manualSeq : manualSeq;
+  const isStale = () =>
+    currentPollKey !== expectedKey || (userInitiated ? myManual !== manualSeq : seq !== pollSeq || myManual !== manualSeq);
   if (userInitiated || useCompanyInvites.getState().status === 'idle') {
-    useCompanyInvites.getState().setLoading(expectedKey, recoveryKey);
+    useCompanyInvites.getState().setLoading(expectedKey, recoveryKey, userInitiated);
   }
   try {
     const res = await listOrgSessionInvites(server);
-    if (seq !== pollSeq || currentPollKey !== expectedKey) return;
+    if (isStale()) return;
     let received = res.received;
     const pendingIds = useCompanyInvites.getState().pendingCompleteByServer[recoveryKey] ?? [];
     if (pendingIds.length > 0) {
@@ -68,18 +73,20 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
           // Mantém pendente para o botão "Finalizar no Connect" ou próximo ciclo.
         }
       }
-      if (seq !== pollSeq || currentPollKey !== expectedKey) return;
+      if (isStale()) return;
     }
     useCompanyInvites.getState().setData(expectedKey, recoveryKey, server, received, res.sent, seq);
   } catch (err) {
-    if (seq !== pollSeq || currentPollKey !== expectedKey) return;
+    if (isStale()) return;
     if (isConnectUnlinkedError(err)) {
       useCompanyInvites.getState().setUnlinked(expectedKey, recoveryKey);
     } else if (userInitiated) {
-      useCompanyInvites.getState().setError(expectedKey, recoveryKey, orgErrorText(err));
+      useCompanyInvites.getState().setError(expectedKey, recoveryKey, orgErrorText(err), true);
     } else {
-      // Erro transitório em polling de fundo não abre aviso na tela: mantém o último estado válido.
-      console.warn('company_inbox_poll_failed', orgErrorText(err));
+      // Erro transitório em polling de fundo não abre aviso na tela: vai apenas ao diário e ao log.
+      const detail = orgErrorText(err);
+      registrar({ evento: 'company_inbox_poll_failed', nivel: 'aviso', local_only: true, codigo: 'company_inbox_poll_failed', detalhe: detail });
+      console.warn('company_inbox_poll_failed', detail);
     }
   }
 }
@@ -92,6 +99,7 @@ export function useCompanyInvitesPolling() {
   useEffect(() => {
     currentPollKey = activeKey;
     pollSeq += 1;
+    manualSeq += 1;
     if (!server || server.invite || !activeKey) {
       useCompanyInvites.getState().clear('', '');
       return;
