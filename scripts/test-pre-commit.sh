@@ -11,7 +11,7 @@ failed=0
 d="$(mktemp -d)"
 trap 'rm -rf "$d"' EXIT
 # Nada da máquina entra: config global, padrões privados, hooks e o repositório de quem chamou.
-unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX
+unset GIT_DIR GIT_COMMON_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 HOME="$d/home" XDG_CONFIG_HOME="$d/home/.config"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 mkdir -p "$d/repo" "$HOME"
