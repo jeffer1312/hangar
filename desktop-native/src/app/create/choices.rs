@@ -235,10 +235,13 @@ pub(super) struct QuotaLine {
     #[serde(rename = "estado", default)] state: String,
     #[serde(rename = "janelas", default)] windows: Vec<QuotaWindow>,
     #[serde(rename = "motivo")] reason: Option<String>,
+    /// Desligada da troca automática: nunca é destino de troca.
+    #[serde(default)] limit_switch_off: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct QuotaWindow { #[serde(rename = "rotulo")] label: String, pct: Option<f64>, reset_ts: Option<f64> }
+struct QuotaWindow { #[serde(rename = "rotulo")] label: String, pct: Option<f64>, reset_ts: Option<f64>,
+    #[serde(rename = "por_modelo", default)] by_model: bool }
 
 impl QuotaLine {
     fn windows(&self) -> impl Iterator<Item = (&QuotaWindow, f64)> { self.windows.iter().filter_map(|w| w.pct.filter(|p| p.is_finite()).map(|p| (w, p))) }
@@ -261,12 +264,19 @@ pub(super) fn exhausted(quota: &QuotaLine, now: f64) -> Option<Option<f64>> {
     Some(full.iter().filter_map(|w| w.reset_ts).reduce(f64::max))
 }
 
-/// Uso a partir do qual a conta cede a vez: o `QUOTA_LIMIT` do servidor (session_open/resolve.rs), o `COTA_LIMITE` do core.
-const QUOTA_LIMIT: f64 = 95.;
+/// Uso a partir do qual a conta cede a vez, o mesmo do servidor e do `COTA_LIMITE` do core.
+const QUOTA_LIMIT: f64 = hangar_quota_priority::QUOTA_LIMIT;
+
+/// O uso pelas janelas gerais e a ordem do servidor (`hangar_quota_priority`) sobre as janelas desta tela.
+fn quota_rank(quota: &QuotaLine, now: f64) -> Option<(f64, hangar_quota_priority::Priority)> {
+    let windows: Vec<_> = quota.windows().map(|(w, pct)| hangar_quota_priority::Window {
+        label: &w.label, pct, reset_ts: w.reset_ts, by_model: w.by_model }).collect();
+    Some((hangar_quota_priority::usage(&windows, now)?, hangar_quota_priority::priority(&windows, now)?))
+}
 
 /// A regra do servidor ao abrir (`quota_verdict`), para a tela mostrar a conta em que a sessão vai nascer: a escolhida
-/// (`selected`) a 95% ou mais sai para a lida de menor uso (a maior janela, de qualquer tipo), se ela tiver mais folga que
-/// a escolhida; empate fica com a ativa. `None` = fica (abaixo do limite, sem cota conhecida ou nenhuma melhor).
+/// (`selected`) a 95% ou mais sai, entre as lidas de menos uso que ela (a maior janela, de qualquer tipo), para a de maior
+/// `quota_priority`; empate fica com a ativa. `None` = fica (abaixo do limite, sem cota conhecida ou nenhuma melhor).
 fn quota_switch(selected: Option<&str>, accounts: &[(&str, bool, Option<&QuotaLine>)], now: f64) -> Option<String> {
     // Como no servidor: a última leitura guardada de conta `expirada` conta; janela que já virou recomeçou do zero.
     let usage = |quota: Option<&QuotaLine>| quota?.windows().map(|(w, p)| if w.reset_ts.is_some_and(|r| r <= now) { 0. } else { p })
@@ -275,9 +285,14 @@ fn quota_switch(selected: Option<&str>, accounts: &[(&str, bool, Option<&QuotaLi
     if current < QUOTA_LIMIT { return None; }
     // Destino só com leitura atual, como no servidor: a guardada de conta expirada vale só para a escolhida.
     accounts.iter().filter(|a| Some(a.0) != selected)
-        .filter_map(|&(path, active, quota)| Some((usage(quota.filter(|q| q.state == "lida"))?, active, path)))
+        .filter_map(|&(path, active, quota)| {
+            let quota = quota.filter(|q| q.state == "lida" && !q.limit_switch_off)?;
+            let (used, priority) = quota_rank(quota, now)?;
+            Some((used, priority, active, path))
+        })
         .filter(|a| a.0 < current)
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1))).map(|(_, _, path)| path.to_owned())
+        .reduce(|best, next| if (next.1, next.2) > (best.1, best.2) { next } else { best })
+        .map(|(_, _, _, path)| path.to_owned())
 }
 
 /// "2h10", "35m", "3d4h": quanto falta para a janela voltar (`faltaPara` do web).
@@ -1793,7 +1808,7 @@ mod tests {
         };
         let used = |pct: f64| quota(serde_json::json!([{"rotulo": "7d", "pct": pct}]));
         let full = quota(serde_json::json!([{"rotulo": "5h", "pct": 100.0, "reset_ts": 2000.0}]));
-        let busy = quota(serde_json::json!([{"rotulo": "5h", "pct": 70.0}, {"rotulo": "7d", "pct": 10.0}]));
+        let busy = quota(serde_json::json!([{"rotulo": "5h", "pct": 70.0}, {"rotulo": "7d", "pct": 80.0}]));
         let free = quota(serde_json::json!([{"rotulo": "5h", "pct": 20.0}, {"rotulo": "7d opus", "pct": 40.0}]));
         let model_full = quota(serde_json::json!([{"rotulo": "7d opus", "pct": 100.0}, {"rotulo": "5h", "pct": 10.0}]));
         // Esgotada: vai para a de mais folga, contando todas as janelas; a sem leitura não entra.
@@ -1824,6 +1839,14 @@ mod tests {
         assert_eq!(switch(Some("/a"), &[("/a", true, Some(&full)), ("/b", false, Some(&full)), ("/d", false, None)]), None);
         // Sem conta escolhida conhecida: fica.
         assert_eq!(switch(None, &[("/a", true, Some(&full)), ("/c", false, Some(&free))]), None);
+        // A desligada da troca automática não é destino.
+        let mut off = used(10.);
+        off.limit_switch_off = true;
+        assert_eq!(switch(Some("/a"), &[("/a", true, Some(&used(97.))), ("/b", false, Some(&off)), ("/c", false, Some(&used(50.)))]), Some("/c".into()));
+        // Entre as de destino, vence a de mais folga por hora até o reset: 30% em 9 h contra 60% em 3 dias.
+        let week = |pct: f64, hours: f64| quota(serde_json::json!([{"rotulo": "7d", "pct": pct, "reset_ts": 1000. + hours * 3600.}]));
+        assert_eq!(switch(Some("/a"), &[("/a", true, Some(&used(97.))), ("/b", false, Some(&week(40., 72.))), ("/c", false, Some(&week(70., 9.)))]),
+            Some("/c".into()));
         // Empate fica com a ativa, em qualquer ordem.
         assert_eq!(switch(Some("/a"), &[("/a", false, Some(&full)), ("/c", true, Some(&free)), ("/e", false, Some(&free))]), Some("/c".into()));
         assert_eq!(switch(Some("/a"), &[("/a", false, Some(&full)), ("/e", false, Some(&free)), ("/c", true, Some(&free))]), Some("/c".into()));

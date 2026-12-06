@@ -34,6 +34,7 @@ const calls = vi.hoisted(() => ({
   pickerPeak: 0,
   pickerHistory: [] as number[],
   cotas: [] as unknown[],
+  suggestion: null as null | { path: string },
   worktrees: vi.fn(),
   branches: vi.fn(),
   commands: vi.fn(),
@@ -167,7 +168,9 @@ vi.mock('@hangar/core', async (original) => ({
   transcribeDictationForServer: calls.transcribe,
   listClaudeConfigsForServer: calls.configs,
   getRootsForServer: calls.roots, scanDirForServer: calls.scan, fetchSessionsForServer: calls.sessions,
-  probeServerResponse: vi.fn().mockImplementation(async () => new Response(JSON.stringify(calls.cotas))),
+  probeServerResponse: vi.fn().mockImplementation(async (_server: unknown, path: string) => path === '/api/cotas/sugestao'
+    ? new Response(JSON.stringify(calls.suggestion ?? { detail: 'sem-conta-legivel' }), { status: calls.suggestion ? 200 : 404 })
+    : new Response(JSON.stringify(calls.cotas))),
   getEnginesForServer: calls.engines,
   // Sonda de providers da folha nova: sem ela o teste fazia fetch de verdade para b.local.
   getProvidersForServer: calls.providers,
@@ -378,6 +381,7 @@ describe('CreateSessionSheet Codex', () => {
     calls.activeId = server.id;
     calls.startPending = null;
     calls.cotas = [];
+    calls.suggestion = null;
     calls.save.mockReset();
     calls.startDictation.mockReset();
     calls.stopDictation.mockReset();
@@ -2511,6 +2515,25 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => button(container, 'force_action:Conta B')!.click());
     await send(container);
     expect(calls.create.mock.calls.at(-1)?.[1]).toMatchObject({ config_dir: '/b', force_account: true });
+    root.unmount();
+  });
+
+  it('sem escolha, abre na conta que o servidor sugere e a manda no pedido', async () => {
+    calls.configs.mockResolvedValue([{ path: '/a', label: 'Conta A', active: true }, { path: '/b', label: 'Conta B', active: false }]);
+    calls.suggestion = { path: '/b' };
+    const { container, root } = await renderSheet(false, false);
+    await send(container);
+    expect(calls.create.mock.calls.at(-1)?.[1]?.config_dir).toBe('/b');
+    root.unmount();
+  });
+
+  it('a sugestão não passa por cima da conta escolhida à mão', async () => {
+    calls.configs.mockResolvedValue([{ path: '/a', label: 'Conta A', active: true }, { path: '/b', label: 'Conta B', active: false }]);
+    calls.suggestion = { path: '/b' };
+    const { container, root } = await renderSheet(false, false);
+    await pickAccount(container, 'Conta A', false);
+    await send(container);
+    expect(calls.create.mock.calls.at(-1)?.[1]?.config_dir).toBe('/a');
     root.unmount();
   });
 
