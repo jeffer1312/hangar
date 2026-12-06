@@ -33,8 +33,8 @@ OSES = {"linux-x86_64": "", "windows-x86_64": ".exe"}
 TREES = ["resources", "scripts", "skills", "plugins", "shell", "messages",
          "docs/atualizacoes", "docs/novidades", "docs/manual", "docs/tmux.conf.windows.example", "docs/tmux.conf.example",
          "VERSION", "install.sh", "install.ps1",
-         # O passo das licenças das fontes copia daqui para o app nativo já instalado.
-         "desktop-native/assets/fonts/LICENSES"]
+         # O passo das licenças de terceiros copia daqui para o app nativo já instalado.
+         "desktop-native/licenses", "desktop-native/assets/fonts/LICENSES"]
 # Testes, provas, medições e ferramentas de quem desenvolve: rodam do checkout (modo desenvolvedor).
 EXCLUDE = [
     "*__pycache__*", "*.pyc", "*node_modules*", "*/tests/*", "*/test_*", "*/test-*", "*.test.*",
@@ -43,7 +43,7 @@ EXCLUDE = [
     "scripts/verificar-*", "scripts/ci-gates.sh",
     "scripts/check-*", "scripts/checar-*", "scripts/conferir-*", "scripts/core-front-tests.mjs",
     "scripts/hook-*.mjs", "scripts/i18n-compile.mjs", "scripts/deploy.sh", "scripts/comparar-custos.py",
-    "scripts/post-merge.hook", "scripts/install-hooks.sh",
+    "scripts/post-merge.hook", "scripts/install-hooks.sh", "scripts/third-party-notices.sh",
     "scripts/migrate-to-*", "scripts/montar-pacote.py",
 ]
 

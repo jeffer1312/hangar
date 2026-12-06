@@ -2,7 +2,7 @@
 //! entre as máquinas. Contagem, fila e envio são do crate `hangar-telemetry`.
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, BufReader};
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -440,35 +440,7 @@ fn settings_snapshot(telemetry: &Telemetry, diag: &crate::diag::DiagClient, item
 }
 
 /// O tipo de ligação de um endereço; o endereço em si nunca sai daqui. `None` quando não é URL.
-pub(crate) fn classify(base_url: &str) -> Option<PeerKind> {
-    let url = reqwest::Url::parse(base_url).ok()?;
-    let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.').to_ascii_lowercase();
-    if let Ok(ip) = host.parse::<IpAddr>() { return Some(ip_kind(ip)); }
-    // ponytail: nome sem ponto (hosts, DNS da casa) conta como rede local; nome curto do MagicDNS cai aqui também.
-    let local = !host.contains('.') || [".local", ".lan", ".home.arpa", ".internal"].iter().any(|suffix| host.ends_with(suffix));
-    Some(if host.ends_with(".ts.net") { PeerKind::Tailscale }
-        else if host.ends_with(".hangar.dev.br") { PeerKind::Connect }
-        else if local { PeerKind::Lan }
-        else { PeerKind::Public })
-}
-
-/// 100.64.0.0/10 e fd7a:115c:a1e0::/48 são as faixas que o Tailscale distribui.
-fn ip_kind(ip: IpAddr) -> PeerKind {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            if a == 100 && (64..128).contains(&b) { PeerKind::Tailscale }
-            else if v4.is_private() || v4.is_loopback() || v4.is_link_local() { PeerKind::Lan }
-            else { PeerKind::Public }
-        }
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            if s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0 { PeerKind::Tailscale }
-            else if v6.is_loopback() || s[0] & 0xfe00 == 0xfc00 || s[0] & 0xffc0 == 0xfe80 { PeerKind::Lan }
-            else { PeerKind::Public }
-        }
-    }
-}
+pub(crate) use hangar_peer_store::classify;
 
 /// Conta as linhas da tela que a telemetria conhece, das `accepted` primeiras que o diário gravou
 /// (o resto a tela reenvia). Campo fora da lista vira `other`; texto nunca sai.

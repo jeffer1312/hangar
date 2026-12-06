@@ -1994,6 +1994,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-costs"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "hangar-antigravity",
+ "hangar-core",
+ "hangar-quota-history",
+ "hangar-transcript",
+ "indexmap",
+ "md-5",
+ "rayon",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-delegation"
 version = "0.1.0"
 dependencies = [
@@ -2308,6 +2331,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-mods"
+version = "0.1.0"
+dependencies = [
+ "hangar-claude-engine",
+ "hangar-core",
+ "hangar-ext-channel",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-nav-client"
 version = "0.1.0"
 dependencies = [
@@ -2421,6 +2458,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-orq-panel"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-api",
+ "hangar-core",
+ "hangar-costs",
+ "hangar-group-store",
+ "hangar-orq",
+ "hangar-session-open-policy",
+ "hangar-transcript",
+ "indexmap",
+ "regex",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-other-terminal-policy"
 version = "0.1.0"
 dependencies = [
@@ -2473,13 +2530,20 @@ dependencies = [
 name = "hangar-peer-store"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "bytes",
  "hangar-core",
+ "hangar-group-store",
+ "hangar-telemetry",
+ "hangar-transcript",
  "proptest",
  "reqwest",
  "ring",
  "serde_json",
  "tempfile",
+ "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -2781,6 +2845,7 @@ dependencies = [
  "hangar-connectors",
  "hangar-conversation-transfer",
  "hangar-core",
+ "hangar-costs",
  "hangar-delegation",
  "hangar-deploy",
  "hangar-desktop-theme",
@@ -2802,6 +2867,7 @@ dependencies = [
  "hangar-local-server",
  "hangar-mcp-stdio",
  "hangar-mission",
+ "hangar-mods",
  "hangar-nav-client",
  "hangar-notice-actions",
  "hangar-notice-ignores",
@@ -2811,6 +2877,7 @@ dependencies = [
  "hangar-optional-skills",
  "hangar-org",
  "hangar-orq",
+ "hangar-orq-panel",
  "hangar-other-terminal-policy",
  "hangar-package",
  "hangar-pages",
@@ -2857,6 +2924,7 @@ dependencies = [
  "hangar-usage-diary",
  "hangar-vault-keys",
  "hangar-visual",
+ "hangar-voice",
  "hangar-whatsapp",
  "hangar-work-review",
  "hangar-workflows",
@@ -2984,10 +3052,12 @@ name = "hangar-speech"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "hangar-core",
  "hangar-terminal-launch",
+ "hangar-transcript",
  "num-bigint 0.5.1",
  "percent-encoding",
  "proptest",
@@ -3198,6 +3268,31 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hangar-voice"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "axum",
+ "chrono",
+ "futures-util",
+ "hangar-api",
+ "hangar-codex",
+ "hangar-core",
+ "hangar-peer-store",
+ "hangar-telemetry",
+ "libc",
+ "percent-encoding",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -6235,7 +6330,6 @@ dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",

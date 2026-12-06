@@ -381,21 +381,7 @@ fn subagent_composer(screen: &str, typed: &str) -> bool {
 }
 
 /// O que o clique de mod precisa saber do pane antes de cada passo.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PaneFormats { pub mouse: bool, pub in_mode: bool, pub columns: u16, pub rows: u16 }
-/// `|` e não tab: o psmux devolve vazio para formato que não conhece, e o campo vazio precisa sobrar.
-pub const MODS_FORMATS: &str = "#{mouse_sgr_flag}|#{alternate_on}|#{pane_in_mode}|#{window_width}|#{window_height}";
-impl PaneFormats {
-    /// Valor vazio nunca vale 0: sem `mouse_sgr_flag` (psmux) o sinal do mouse é a tela alternativa, que o
-    /// Claude Code só usa em tela cheia; `pane_in_mode` vazio é ilegível, não "fora de modo".
-    pub fn parse(text: &str) -> Option<Self> {
-        let fields: Vec<&str> = text.trim_end_matches(['\n', '\r']).split('|').collect();
-        let [sgr, alternate, mode, columns, rows] = fields.as_slice() else { return None };
-        if !matches!(*mode, "0" | "1") { return None; }
-        let mouse = if sgr.is_empty() { *alternate == "1" } else { *sgr == "1" };
-        Some(Self { mouse, in_mode: *mode == "1", columns: columns.parse().ok()?, rows: rows.parse().ok()? })
-    }
-}
+pub use hangar_mods::{MODS_FORMATS, PaneFormats};
 /// As teclas da reserva por teclado (T5): uma por chamada, e só os dois acordes medidos juntos.
 const SEND_NOW_HINTS: [&str; 2] = ["ctrl+x ctrl+s to send now", "ctrl+enter to send now"];
 const MODS_KEYS: [&[&str]; 4] =[&["C-x", "Tab"], &["Tab"], &["Enter"], &["C-x", "x"]];

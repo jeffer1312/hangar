@@ -9,7 +9,12 @@ root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 pkg="$root/pkg"
 install -Dm755 "$bin" "$pkg/usr/bin/hangar-native"
 install -Dm644 "$here/assets/brand/icon.png" "$pkg/usr/share/icons/hicolor/512x512/apps/com.hangar.native.png"
+install -Dm644 -t "$pkg/usr/share/doc/hangar" "$here"/licenses/*.txt
 install -Dm644 -t "$pkg/usr/share/doc/hangar/fonts" "$here"/assets/fonts/LICENSES/*.txt
+# O License do .rpm: a do Hangar, a das fontes e a linha "Licenses:" do rust-crates.txt (as dos crates, já em SPDX).
+crate_licenses=$(sed -n 's/^Licenses: //p' "$here/licenses/rust-crates.txt")
+[[ -n "$crate_licenses" ]] || { echo 'licenses/rust-crates.txt sem a linha "Licenses:"' >&2; exit 1; }
+licenses=$(printf 'MIT AND OFL-1.1 AND %s' "$crate_licenses" | sed 's/ AND /\n/g' | sort -u | sed ':a;N;$!ba;s/\n/ AND /g')
 mkdir -p "$pkg/usr/share/applications"
 # O mesmo .desktop do install-linux.sh, com o caminho do pacote.
 printf '[Desktop Entry]\nType=Application\nName=Hangar\nExec=/usr/bin/hangar-native %%u\nIcon=com.hangar.native\nTerminal=false\nCategories=Development;\nMimeType=x-scheme-handler/hangar;\nStartupWMClass=com.hangar.native\n' \
@@ -43,7 +48,7 @@ Name: hangar
 Version: $version
 Release: 1
 Summary: Hangar desktop app
-License: MIT AND OFL-1.1
+License: $licenses
 URL: https://hangar.dev.br
 %description
 Native desktop client for the Hangar server.
