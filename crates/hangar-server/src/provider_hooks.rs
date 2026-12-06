@@ -279,15 +279,14 @@ fn ancestor_argvs() -> Vec<Vec<String>> {
 }
 
 fn agy_state(input: Result<&[u8], &'static str>) -> ExitCode {
-    if agy_ancestors_nested_or_non_interactive(&ancestor_argvs()) {
-        let _ = writeln!(std::io::stdout().lock(), "{{}}");
-        return ExitCode::SUCCESS;
-    }
+    // Fora do agy interativo do pane só o bilhete fica de fora: o `agy acp` sem terminal do Hangar precisa do texto.
+    let skip_ticket = agy_ancestors_nested_or_non_interactive(&ancestor_argvs());
     let home = std::env::home_dir();
     let value = input
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json"))
         .and_then(|value| if value.is_object() { Ok(value) } else { Err("payload_not_object") });
     let written = value.as_ref().map_err(|code| *code).and_then(|value| {
+        if skip_ticket { return Ok(()); }
         let home = home.as_deref().ok_or("home_unavailable")?;
         write_agy(
             value,

@@ -31,6 +31,25 @@ pub fn is_font(bytes: &[u8]) -> bool {
     bytes.len() > 12 && matches!(&bytes[..4], [0, 1, 0, 0] | b"OTTO" | b"true" | b"ttcf")
 }
 
+/// Confere uma fonte do pacote já lida: caminho, tamanho, teto do pacote e formato.
+fn check_font(name: &str, data: &[u8], total: &mut u64) -> Result<(), String> {
+    if !crate::validate::valid_font_path(name) { return Err(format!("{name}: nome de fonte inválido (fonts/<nome>.ttf ou .otf)")); }
+    if data.len() as u64 > MAX_FONT { return Err(format!("{name}: arquivo grande demais")); }
+    *total = total.saturating_add(data.len() as u64);
+    if *total > MAX_PACKAGE { return Err("pacote maior que 64 MB".into()); }
+    if !is_font(data) { return Err(format!("{name}: não é uma fonte TrueType ou OpenType")); }
+    Ok(())
+}
+
+/// Pacote montado do `theme.json` e das fontes que chegaram à parte (a tool `theme` do MCP), com as mesmas
+/// conferências do zip.
+pub fn from_parts(theme: ThemeFile, mut fonts: Vec<(String, Vec<u8>)>) -> Result<Package, String> {
+    let mut total = 0u64;
+    for (name, data) in &fonts { check_font(name, data, &mut total)?; }
+    fonts.retain(|(path, _)| theme.fonts.files.contains(path));
+    Ok(Package { theme, fonts })
+}
+
 /// Lê o pacote zip ou o JSON puro. Só confere a forma; o conteúdo é do `validate`.
 pub fn read(bytes: &[u8]) -> Result<Package, String> {
     if bytes.len() as u64 > MAX_PACKAGE { return Err("pacote maior que 64 MB".into()); }
@@ -64,10 +83,7 @@ pub fn read(bytes: &[u8]) -> Result<Package, String> {
             if !crate::validate::valid_font_path(&name) { return Err(format!("{name}: nome de fonte inválido (fonts/<nome>.ttf ou .otf)")); }
             let mut data = Vec::new();
             entry.by_ref().take(limit + 1).read_to_end(&mut data).map_err(|e| format!("{name}: {e}"))?;
-            if data.len() as u64 > limit { return Err(format!("{name}: arquivo grande demais")); }
-            total = total.saturating_add(data.len() as u64);
-            if total > MAX_PACKAGE { return Err("pacote maior que 64 MB descompactado".into()); }
-            if !is_font(&data) { return Err(format!("{name}: não é uma fonte TrueType ou OpenType")); }
+            check_font(&name, &data, &mut total)?;
             fonts.push((name, data));
         }
         // Outros arquivos (README, metadados do sistema) não entram nem bloqueiam.

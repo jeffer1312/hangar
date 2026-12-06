@@ -286,7 +286,7 @@ pub(crate) fn slugify_theme_id(name: &str) -> String {
 /// Monta o `ThemeFile` de um tema personalizado a partir da Aparência atual e do tema base.
 pub(crate) fn build_user_theme(name: &str, a: &Appearance, base: &ThemeFile, taken_ids: &[String]) -> Result<ThemeFile, String> {
     let name = name.trim();
-    if name.is_empty() { return Err("digite um nome para o tema".into()); }
+    if name.is_empty() { return Err(crate::i18n::tr("themes_save_name_required")); }
     let base_slug = slugify_theme_id(name);
     let mut id = base_slug.clone();
     let mut suffix = 2usize;
@@ -324,8 +324,8 @@ pub(crate) fn build_user_theme(name: &str, a: &Appearance, base: &ThemeFile, tak
         format: 1,
         id,
         name: name.to_owned(),
-        description: format!("Personalizado a partir de {}.", base.name),
-        author: "Você".to_owned(),
+        description: crate::i18n::tr("themes_saved_description").replace("{name}", &base.name),
+        author: crate::i18n::tr("themes_saved_author"),
         dark: dark.then_some(palette.clone()),
         light: (!dark).then_some(palette),
         fonts,

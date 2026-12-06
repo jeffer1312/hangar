@@ -3,7 +3,7 @@
 use axum::{body::to_bytes, extract::{ConnectInfo, Path, Request, State}, http::{Method, StatusCode}, response::Response};
 use base64::Engine;
 use hangar_core::http::{detail, json_response};
-use hangar_themes::{Package, ThemeFile, builtin, package, store, validate};
+use hangar_themes::{Package, ThemeFile, builtin, package, store};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{net::SocketAddr, path::{Path as FsPath, PathBuf}, sync::Arc, time::Duration};
@@ -73,23 +73,12 @@ fn package_of(body: Install) -> Result<Package, Failure> {
     match (body.theme, body.path) {
         (Some(theme), None) => {
             let theme: ThemeFile = serde_json::from_value(theme).map_err(|e| invalid(format!("theme.json inválido: {e}")))?;
-            let mut fonts = Vec::new();
-            let mut total = 0u64;
-            for (path, data) in body.fonts.unwrap_or_default() {
-                if !validate::valid_font_path(&path) { return Err(invalid(format!("{path}: use fonts/<nome>.ttf ou .otf"))); }
+            let fonts = body.fonts.unwrap_or_default().into_iter().map(|(path, data)| {
                 let bytes = data.as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
                     .ok_or_else(|| invalid(format!("{path}: fonte em base64 inválida")))?;
-                if bytes.len() as u64 > package::MAX_FONT { return Err(invalid(format!("{path}: arquivo grande demais"))); }
-                total = total.saturating_add(bytes.len() as u64);
-                if total > package::MAX_PACKAGE { return Err(invalid("pacote maior que 64 MB".into())); }
-                if !package::is_font(&bytes) { return Err(invalid(format!("{path}: não é uma fonte TrueType ou OpenType"))); }
-                fonts.push((path, bytes));
-            }
-            fonts.retain(|(path, _)| theme.fonts.files.contains(path));
-            if fonts.len() > validate::MAX_FONT_FILES {
-                return Err(invalid(format!("fonts.files: no máximo {} arquivos", validate::MAX_FONT_FILES)));
-            }
-            Ok(Package { theme, fonts })
+                Ok((path, bytes))
+            }).collect::<Result<Vec<_>, Failure>>()?;
+            package::from_parts(theme, fonts).map_err(invalid)
         }
         (None, Some(path)) => {
             let bytes = std::fs::read(absolute(&path)?).map_err(|e| fail(StatusCode::UNPROCESSABLE_ENTITY, "theme_path_unreadable", format!("{path}: {e}")))?;
