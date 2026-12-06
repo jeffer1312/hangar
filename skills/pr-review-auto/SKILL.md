@@ -26,6 +26,12 @@ in PR tree; `<main tree>` = line 1 of `git worktree list`.
      and stop.
    - Not checked out → ask user where to check it out (never create a worktree or switch `<main tree>` on your own).
    - Cross-repo PR with `maintainerCanModify: false` → reply to threads only; report needed fixes.
+   - Someone else (another login) watched this PR before you and you will fix, push or reply in it
+     (e.g. the admin finishing an author's PR) → post once, before your first commit or reply, the takeover
+     line `gh pr comment <N> --body "pr-review-auto: assumido por <your login>"` (skip if the newest such
+     line is already yours). Their watch sees it at its next poll and stops. Before each push or reply
+     (§4), re-read the newest takeover line (`--once`, `taken_over_by`) and stop if it names another
+     login; this narrows the window for two sessions publishing on the same branch, it does not close it.
 4. Check `git status`: exclude foreign dirty files from all commits.
 5. Read the full PR description, comments and reviews (`gh pr view <N> --json title,body,comments,reviews`
    and `gh api --paginate repos/<repo>/pulls/<N>/comments`) before analyzing or fixing anything: what the
@@ -46,7 +52,8 @@ Polls GitHub every 60 s, prints actionable events only, and persists state in
 `~/.cache/hangar-pr-watch/` (`--once` prints snapshot + `ready` for one-off checks, never loops).
 Your own notes never wake the watch — including notes the user wrote by hand under the same GitHub
 account. Re-arm the same command silently (no `--reset`) on `{"control":"window_ended"}` or Monitor
-expiry; on `{"control":"expired"}` (24 h), inform user and stop. After arming, **end the turn** (no
+expiry; on `{"control":"expired"}` (24 h), inform user and stop. The watch runs until `closed`,
+`taken_over` or `expired`, also after `ready` when you cannot merge (§5). After arming, **end the turn** (no
 sleeps, crons, or periodic updates).
 
 ## 3. Handle events
@@ -55,6 +62,8 @@ sleeps, crons, or periodic updates).
 |---|---|
 | `change` | Process new items below in order, then end turn. |
 | `ready` | Go to §5. |
+| `coderabbit_review_due` | CodeRabbit's quota is back for this head: `gh pr comment <N> --body "@coderabbitai review"`, log it, end turn (emitted once per head). |
+| `taken_over` | Tell user `by` took over the PR, stop (the script already exited; do not re-arm). |
 | `closed` | Report merged/closed PR, stop. |
 | `query_failed` | Warn once (script retries). |
 | `query_recovered` | Run `--once` and continue. |
@@ -76,7 +85,14 @@ Order inside `change` (full snapshot):
    valid findings (§4), log rest, then run
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --mark-local-review <last-pushed-head>`. For a
    subsequent head that only adds those fixes, mark it with `--mark-local-review <head>` without
-   re-reviewing (`ready` requires `SUCCESS` on the head, or `NEUTRAL` marked for that head).
+   re-reviewing. A head whose only commit above the marked one (`local_review.head` in `--once`) is a
+   merge of `origin/main` (after `git fetch origin`,
+   `git rev-list --no-merges <marked>..<head> ^origin/main` prints nothing) inherits the review: mark it
+   without re-reviewing and treat it as no new work; a merge whose conflicts you resolved by writing code
+   (not just picking a side) gets that resolution reviewed (`git show --remerge-diff <merge>`). With `coderabbit_rate_limited: true` the mark alone
+   does not give `ready`: the watch waits for CodeRabbit's review of the head (`coderabbit_review_due`
+   asks for it once the quota is back) or for `CODERABBIT_WAIT_MAX` since that head was marked, then the
+   local review counts.
 6. **`failed` checks**: `gh run view <run> --log-failed`. Caused by PR → fix. Known flaky/infra →
    `gh run rerun <run> --failed` once (fails again → report and stop). Unrelated non-flaky → report
    and stop (do not merge).
@@ -101,15 +117,17 @@ commit, reply); read after compaction so you never reply twice to the same item.
 
 ## 5. Ready → merge
 
-The script computes `ready` (open, non-draft, mergeable, CodeRabbit `SUCCESS` on the head or
-`NEUTRAL` marked for that head, zero unresolved threads, every check terminal with none failed,
-unchanged 90 s), except it does not track nitpicks.
+The script computes `ready` (open, non-draft, mergeable, CodeRabbit `SUCCESS` or a full CodeRabbit
+review on the head, or `NEUTRAL` marked for that head as in §3 step 5, zero unresolved threads, every
+check terminal with none failed, unchanged 90 s), except it does not track nitpicks.
 
 1. Confirm every nitpick in your log is handled, and verify
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`
    (else keep watching).
 2. Check `viewer_permission`: if not `ADMIN` (`main` requires 1 approval with no other reviewer),
-   do not merge — stop Monitor, tell user the PR is ready for admin approval/merge, and stop.
+   do not merge — tell user the PR is ready for admin approval/merge (the script sends this `ready`
+   once per state, across re-arms), keep the Monitor running and end the turn. Late CodeRabbit threads, reviews and failing checks are handled
+   as in §3; stop on `closed`, `taken_over` or `expired`.
 3. If `ADMIN`: `gh pr merge <N> --merge --admin --match-head-commit <head>` (merge commit, keeps
    branch; fails if new commit arrived).
 4. Stop Monitor via **TaskStop**.
