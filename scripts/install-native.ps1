@@ -43,6 +43,7 @@ if ($arq -notmatch 'AMD64') {
     Marca '{"sem_build": true}'
     # Sem build nao ha o que registrar: a marca do passo do link hangar:// so diz "passo feito nesta maquina".
     [IO.File]::WriteAllText((Join-Path $marcaDir 'scheme-hangar'), '')
+    [IO.File]::WriteAllText((Join-Path $marcaDir 'font-licenses'), '')
     exit 0
 }
 $pacote = 'Hangar-windows-x86_64.zip'
@@ -111,6 +112,15 @@ try {
     # A marca e a prova do passo de atualizacao: so existe depois da chave gravada.
     New-Item -ItemType Directory -Force -Path $marcaDir | Out-Null
     [IO.File]::WriteAllText((Join-Path $marcaDir 'scheme-hangar'), '')
+
+    # Licenca de cada fonte embutida no app, ao lado do exe. Pacote antigo sem a pasta segue sem ela, e sem a marca.
+    # A pasta velha sai antes: copiar sobre uma que ja existe aninharia licenses\licenses.
+    $licencas = Join-Path $tmp 'app\licenses'
+    if (Test-Path -LiteralPath $licencas) {
+        Remove-Item (Join-Path $destDir 'licenses') -Recurse -Force -ErrorAction SilentlyContinue
+        Copy-Item $licencas $destDir -Recurse -Force
+        [IO.File]::WriteAllText((Join-Path $marcaDir 'font-licenses'), '')
+    }
 
     # Primeira abertura ja conectada ao backend desta maquina. So quando o app ainda nao tem conexao:
     # a que a pessoa escolheu depois nunca e sobrescrita.

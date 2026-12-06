@@ -9,6 +9,7 @@ root=$(mktemp -d); trap 'rm -rf "$root"' EXIT
 pkg="$root/pkg"
 install -Dm755 "$bin" "$pkg/usr/bin/hangar-native"
 install -Dm644 "$here/assets/brand/icon.png" "$pkg/usr/share/icons/hicolor/512x512/apps/com.hangar.native.png"
+install -Dm644 -t "$pkg/usr/share/doc/hangar/fonts" "$here"/assets/fonts/LICENSES/*.txt
 mkdir -p "$pkg/usr/share/applications"
 # O mesmo .desktop do install-linux.sh, com o caminho do pacote.
 printf '[Desktop Entry]\nType=Application\nName=Hangar\nExec=/usr/bin/hangar-native %%u\nIcon=com.hangar.native\nTerminal=false\nCategories=Development;\nMimeType=x-scheme-handler/hangar;\nStartupWMClass=com.hangar.native\n' \
@@ -52,6 +53,7 @@ cp -a $pkg/. %{buildroot}/
 /usr/bin/hangar-native
 /usr/share/applications/com.hangar.native.desktop
 /usr/share/icons/hicolor/512x512/apps/com.hangar.native.png
+/usr/share/doc/hangar
 EOF
 rpmbuild -bb --define "_topdir $root/rpm" "$root/rpm/SPECS/hangar.spec"
 cp "$root"/rpm/RPMS/x86_64/hangar-*.rpm "$out/$name.rpm"

@@ -23,11 +23,13 @@ esac
 marca() { mkdir -p "$MARCA_DIR"; printf '%s\n' "$1" > "$MARCA"; }
 # Prova do passo do link hangar://: aqui (sem build, macOS) não há o que registrar, então a marca só diz "passo feito nesta máquina".
 marca_esquema() { mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/scheme-hangar"; }
+# Prova do passo das licenças das fontes: só com elas no lugar.
+marca_licencas() { mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/font-licenses"; }
 versao_de() { grep -o '"version": *"[^"]*"' "$1" 2>/dev/null | grep -o '[0-9][0-9.]*' || true; }
 
 if [ -z "$PACOTE" ]; then
   echo "app nativo: a release não tem build para $(uname -s) $(uname -m); use o Hangar pelo navegador"
-  marca '{"sem_build": true}'; marca_esquema
+  marca '{"sem_build": true}'; marca_esquema; marca_licencas
   exit 0
 fi
 # O navegador do painel lateral é um Chromium sem janela: sem ele o app funciona, só sem a linha "Navegador".
@@ -56,6 +58,7 @@ case "$PACOTE" in
   *.tar.gz)
     tar -xzf "$TMP/$PACOTE" -C "$TMP"
     "$TMP/install-linux.sh" >/dev/null
+    if [ -d "$TMP/licenses/fonts" ]; then marca_licencas; fi
     APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     # Atalho de instalação antiga, com o ícone velho: o dock escolhe qualquer um dos dois pela mesma classe de janela.
     rm -f "$APPS/hangar-native.desktop"
@@ -69,6 +72,7 @@ case "$PACOTE" in
     rm -rf "$APP.old"; [ -e "$APP" ] && mv "$APP" "$APP.old"
     if mv "$TMP/app/Hangar.app" "$APP"; then rm -rf "$APP.old"; else [ -e "$APP.old" ] && mv "$APP.old" "$APP"; exit 1; fi
     marca_esquema
+    if [ -d "$APP/Contents/Resources/licenses/fonts" ]; then marca_licencas; fi
     ;;
 esac
 # A marca é a prova do passo de atualização: só existe se o app ficou de fato no lugar.
