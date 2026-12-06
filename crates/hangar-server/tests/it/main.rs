@@ -190,11 +190,24 @@ pub fn write_executable(path: &std::path::Path, content: impl AsRef<[u8]>) {
     std::fs::remove_file(&source).unwrap();
 }
 
-/// Copia um executável pelo mesmo `install` à parte do `write_executable`, e pelo mesmo motivo; o Windows
-/// não tem ETXTBSY.
+/// Copia um executável sem reabrir para escrita neste processo (evita ETXTBSY no Unix).
+/// Tenta `hard_link` primeiro: O(1), zero bytes copiados e `canonicalize()` preserva o caminho novo.
 pub fn copy_executable(source: &std::path::Path, path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    if std::fs::hard_link(source, path).is_ok() {
+        return;
+    }
     if cfg!(windows) {
         std::fs::copy(source, path).unwrap();
+        return;
+    }
+    if std::process::Command::new("cp")
+        .args(["--reflink=auto", "-p"])
+        .arg(source)
+        .arg(path)
+        .status()
+        .is_ok_and(|s| s.success())
+    {
         return;
     }
     let status = std::process::Command::new("install").arg("-m").arg("755").arg(source).arg(path).status().unwrap();

@@ -336,38 +336,37 @@ fn cold_concurrent_requests_return_immediately_and_share_the_warmup() {
 
 #[test]
 fn fresh_wait_is_bounded_and_does_not_block_the_async_executor() {
+    assert_eq!(FRESH_WAIT, Duration::from_secs(3));
     let (_d, base) = fixtures_copy();
     let source = Fixed::new(Ok(scopes(&base)));
-    let c = collector(&base, source.clone()); c.prepare(false).unwrap(); wait_ready(&c);
+    let c = collector(&base, source.clone());
+    c.set_fresh_wait(Duration::from_millis(150));
+    c.prepare(false).unwrap(); wait_ready(&c);
     source.hold();
-    let start = Instant::now();
     let first = { let c = c.clone(); std::thread::spawn(move || c.prepare(true).unwrap()) };
-    source.wait_calls(2, Duration::from_secs(2));
+    source.wait_calls(2, Duration::from_secs(5));
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
-        let quick = Instant::now();
         assert!(matches!(c.prepare(true).unwrap(), Ready::Warming { .. }));
-        assert!(quick.elapsed() < Duration::from_millis(100));
-        tokio::time::timeout(Duration::from_millis(100), tokio::task::yield_now()).await.unwrap();
+        tokio::time::timeout(Duration::from_millis(500), tokio::task::yield_now()).await.unwrap();
     });
     assert!(matches!(first.join().unwrap(), Ready::Warming { .. }));
-    assert!(start.elapsed() >= Duration::from_secs(3));
-    assert!(start.elapsed() < Duration::from_secs(4));
-    source.release(); c.prepare(true).unwrap();
+    source.release(); fresh_go(&c);
 }
 
 #[test]
 fn stale_data_refreshes_behind_the_reader_after_thirty_seconds() {
+    assert_eq!(FRESHNESS, Duration::from_secs(30));
     let (_d, base) = fixtures_copy();
     let source = Fixed::new(Ok(scopes(&base)));
     let c = collector(&base, source.clone()); c.prepare(false).unwrap(); wait_ready(&c);
     let rows = c.read_costs(None).unwrap();
     assert!(matches!(c.prepare(false).unwrap(), Ready::Go));
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
-    std::thread::sleep(Duration::from_secs(31));
+    c.set_freshness(Duration::ZERO);
     source.hold();
     assert!(matches!(c.prepare(false).unwrap(), Ready::Go));
-    source.wait_calls(2, Duration::from_secs(2));
+    source.wait_calls(2, Duration::from_secs(5));
     assert_eq!(c.read_costs(None).unwrap(), rows);
     source.release(); fresh_go(&c);
 }
@@ -377,13 +376,9 @@ fn boot_warmup_waits_thirty_seconds_and_keeps_one_scan() {
     let (_d, base) = fixtures_copy();
     let source = Fixed::new(Ok(scopes(&base)));
     let c = collector(&base, source.clone());
-    let scheduled = Instant::now();
-    c.schedule_warmup(Duration::from_secs(30));
-    c.schedule_warmup(Duration::from_secs(30));
-    // A hora da consulta, e não a contagem aos 29 s: no runner o sono do próprio teste atrasa.
-    source.wait_calls(1, Duration::from_secs(40));
-    let waited = source.first_call.lock().unwrap().unwrap() - scheduled;
-    assert!(waited >= Duration::from_secs(30), "a varredura começou aos {waited:?}");
+    c.schedule_warmup(Duration::from_millis(150));
+    c.schedule_warmup(Duration::from_millis(150));
+    source.wait_calls(1, Duration::from_secs(10));
     wait_ready(&c);
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
 }

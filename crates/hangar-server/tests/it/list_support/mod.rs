@@ -113,7 +113,7 @@ pub fn write_marker(root: &Path, i: usize, state: &str) {
     let path = root.join(format!("home/.claude/.hangar-state/{sid}.json"));
     let body = format!(r#"{{"state":"{state}","ts":{}}}"#, now() + 60.0);
     // Escrita atômica para o watcher não acordar sobre arquivo truncado a meio caminho.
-    hangar_server::runtime::queue::atomic_write(&path, body.as_bytes()).unwrap();
+    hangar_core::fs::atomic_write(&path, body.as_bytes()).unwrap();
 }
 
 /// Próximo `sessions` em que a sessão `i` está em `state`, e quanto demorou desde `since`.

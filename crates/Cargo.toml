@@ -172,6 +172,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# PBKDF2/AES/HMAC em testes de contas e cofre roda 10-20x mais rápido com `ring` otimizado.
+[profile.dev.package.ring]
+opt-level = 3
+
 [profile.release]
 strip = true
 

@@ -405,6 +405,7 @@ async fn dictation_public_declared_audio_limit_answers_413() {
         .await
         .unwrap();
     stream.write_all(format!("POST /api/dictation/transcribe HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owner\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",100*1024*1024+1).as_bytes()).await.unwrap();
+    stream.shutdown().await.unwrap();
     let (mut reader, _writer) = stream.into_split();
     let response = tokio::time::timeout(std::time::Duration::from_secs(2), read_too_large(&mut reader))
         .await

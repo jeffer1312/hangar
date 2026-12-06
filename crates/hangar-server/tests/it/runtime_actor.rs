@@ -1713,21 +1713,25 @@ for line in sys.stdin:
     async fn cano_exit_respawns_with_backoff_up_to_three() {
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
-        let base = std::time::Duration::from_millis(300);
+        let base = std::time::Duration::from_millis(150);
         let registry = lifecycle_session(dir.path(),&key,"Full Access",base).await;
         // A partir daqui toda subida cai antes de ficar pronta.
         std::fs::write(dir.path().join("crash"),"").unwrap();
         std::fs::write(dir.path().join("die"),"").unwrap();
-        until("três subidas depois da queda",||starts(dir.path()).len() >= 4).await;
-        tokio::time::sleep(base * 8 + std::time::Duration::from_secs(1)).await;
+        let handle = registry.handle(&key,1).await.unwrap();
+        let snapshot = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let snapshot = handle.snapshot().await.unwrap();
+                if snapshot["view"]["public_state"]["problema"] == "codex_headless_nao_subiu" { return snapshot; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("teto de 3 subidas encerra com codex_headless_nao_subiu");
         let starts = starts(dir.path());
         assert_eq!(starts.len(),4,"teto de 3 subidas seguidas: {starts:?}");
         for (index,pair) in starts.windows(2).enumerate() {
             let wanted = base.as_secs_f64() * f64::from(1u32 << index);
             assert!(pair[1] - pair[0] >= wanted * 0.9,"espera {index} cresce dobrando: {:?} < {wanted}",pair[1] - pair[0]);
         }
-        let handle = registry.handle(&key,1).await.unwrap();
-        let snapshot = handle.snapshot().await.unwrap();
         assert_eq!(snapshot["view"]["public_state"]["problema"],"codex_headless_nao_subiu",
             "teto esgotado deixa a sessão com o problema: {}",snapshot["view"]["public_state"]);
         assert_eq!(sidecar(dir.path())["cano"]["pid"],recorded(dir.path())[3].pid,"cada subida grava o cano novo no arquivo da sessão");
@@ -1741,7 +1745,7 @@ for line in sys.stdin:
         use_cano_bin();
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
-        let base = std::time::Duration::from_secs(1);
+        let base = std::time::Duration::from_millis(150);
         lifecycle_codex(dir.path());
         write_sidecar(dir.path(),&key,json!({}));
         let (fake,_upstream) = crate::fake::spawn_fake().await;
@@ -2014,7 +2018,7 @@ for line in sys.stdin:
         use_cano_bin();
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
-        let base = std::time::Duration::from_millis(300);
+        let base = std::time::Duration::from_millis(150);
         let hour = std::time::Duration::from_secs(3600);
         lifecycle_codex(dir.path());
         write_sidecar(dir.path(),&key,json!({}));
@@ -2026,16 +2030,24 @@ for line in sys.stdin:
         let binding:CanoBinding = { let cano = &sidecar(dir.path())["cano"];
             CanoBinding { pid:cano["pid"].as_u64().unwrap() as u32,escuta:cano["escuta"].as_str().unwrap().into(),token:cano["token"].as_str().unwrap().into(),versao:2 } };
         let thief = cano::connect(&binding).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        let view = handle_view(&registry,&key).await;
+        let view = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let view = handle_view(&registry,&key).await;
+                if view["ready"] == false { return view; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("socket tomado tira ready sem registrar problema");
         assert!(view["ready"] == false && view["public_state"]["problema"].is_null(),"socket fora com o cano vivo não é queda: {view}");
         assert_eq!(starts(dir.path()).len(),1);
         // O cano morre durante a espera: queda de sempre, com o teto de 3 subidas.
         std::fs::write(dir.path().join("crash"),"").unwrap();
         process::kill(&recorded(dir.path())[0],&key,dir.path()).await.unwrap();
         drop(thief);
-        until("três subidas depois da queda",||starts(dir.path()).len() >= 4).await;
-        tokio::time::sleep(base * 8 + std::time::Duration::from_secs(1)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while handle_view(&registry,&key).await["public_state"]["problema"] != "codex_headless_nao_subiu" {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("teto de 3 subidas encerra com codex_headless_nao_subiu");
         assert_eq!(starts(dir.path()).len(),4,"teto de 3 subidas seguidas");
         assert_eq!(handle_view(&registry,&key).await["public_state"]["problema"],"codex_headless_nao_subiu");
         cleanup(&registry,&key,dir.path()).await;

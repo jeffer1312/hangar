@@ -8,11 +8,16 @@ fn launch(home: &Path, args: &[&str]) -> std::process::Output {
 
 /// Sem `current` o lançador cai no checkout acima do próprio binário (modo desenvolvedor). No CI o
 /// target fica dentro do repositório: a recusa sem `current` só se prova com uma cópia fora dele.
+/// Cacheia uma cópia compartilhada fora do checkout para evitar duplicar centenas de MB a cada teste.
 fn launch_outside_checkout(home: &Path, args: &[&str]) -> std::process::Output {
-    let copy = home.join("launcher-copy").join(Path::new(env!("CARGO_BIN_EXE_hangar-server")).file_name().unwrap());
-    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    crate::copy_executable(Path::new(env!("CARGO_BIN_EXE_hangar-server")), &copy);
-    launch_program(&copy, home, args).output().unwrap()
+    static OUTSIDE: std::sync::OnceLock<(tempfile::TempDir, std::path::PathBuf)> = std::sync::OnceLock::new();
+    let (_, copy) = OUTSIDE.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join(Path::new(env!("CARGO_BIN_EXE_hangar-server")).file_name().unwrap());
+        crate::copy_executable(Path::new(env!("CARGO_BIN_EXE_hangar-server")), &dst);
+        (dir, dst)
+    });
+    launch_program(copy, home, args).output().unwrap()
 }
 
 fn launch_command(home: &Path, args: &[&str]) -> std::process::Command {
