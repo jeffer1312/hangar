@@ -37,10 +37,7 @@ impl Hangar {
         let now = appearance::get();
         match themes::keep_look(now, appearance::trial(), themes::customized(&now)) {
             themes::KeepLook::Nothing => self.apply_theme(id, window, cx),
-            themes::KeepLook::Backup(look) => {
-                self.back_up_look(look, window, cx);
-                self.apply_theme(id, window, cx);
-            }
+            themes::KeepLook::Backup(look) => self.back_up_look(look, Some(id.to_owned()), window, cx),
             themes::KeepLook::Ask => self.ask_keep_look(id, now, window, cx),
         }
     }
@@ -48,26 +45,27 @@ impl Hangar {
     /// Tema aplicado sem a pessoa na galeria (agente, importação): o visual em uso é guardado sem perguntar.
     pub(in crate::app) fn apply_theme_keeping_look(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let now = appearance::get();
-        if themes::find(id).is_some() {
-            match themes::keep_look(now, appearance::trial(), themes::customized(&now)) {
-                themes::KeepLook::Nothing => {}
-                themes::KeepLook::Backup(look) => self.back_up_look(look, window, cx),
-                themes::KeepLook::Ask => self.back_up_look(now, window, cx),
-            }
+        if themes::find(id).is_none() { return self.apply_theme(id, window, cx); }
+        match themes::keep_look(now, appearance::trial(), themes::customized(&now)) {
+            themes::KeepLook::Nothing => self.apply_theme(id, window, cx),
+            themes::KeepLook::Backup(look) => self.back_up_look(look, Some(id.to_owned()), window, cx),
+            themes::KeepLook::Ask => self.back_up_look(now, Some(id.to_owned()), window, cx),
         }
-        self.apply_theme(id, window, cx);
     }
 
-    /// Guarda o visual como tema do usuário; o mesmo visual já na galeria não vira cópia.
-    pub(in crate::app) fn back_up_look(&mut self, look: Appearance, window: &mut Window, cx: &mut Context<Self>) {
+    /// Guarda o visual como tema do usuário (o mesmo visual já na galeria não vira cópia) e só depois aplica `then`:
+    /// gravação que falha deixa o visual na tela.
+    pub(in crate::app) fn back_up_look(&mut self, look: Appearance, then: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { themes::save_backup(&tr("themes_previous_name"), &look) }).await;
-            let _ = this.update_in(cx, |_, window, cx| match result {
-                Ok(None) => {}
-                Ok(Some((id, _))) => {
-                    themes::load_fonts(cx);
-                    let name = themes::find(&id).map_or(id, |theme| theme.name.clone());
-                    window.push_notification(Notification::success(tr("themes_previous_saved").replace("{name}", &name)), cx);
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(saved) => {
+                    if let Some((id, _)) = saved {
+                        themes::load_fonts(cx);
+                        let name = themes::find(&id).map_or(id, |theme| theme.name.clone());
+                        window.push_notification(Notification::success(tr("themes_previous_saved").replace("{name}", &name)), cx);
+                    }
+                    if let Some(id) = then { this.apply_theme(&id, window, cx); }
                     cx.notify();
                 }
                 Err(reason) => window.push_notification(Notification::error(tr("themes_previous_failed").replace("{reason}", &reason)), cx),

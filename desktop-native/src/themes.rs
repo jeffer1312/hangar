@@ -370,6 +370,9 @@ pub(crate) fn same_look(saved: &ThemeFile, look: &ThemeFile) -> bool {
 
 /// Bloqueante. Guarda o visual que uma troca de tema perderia; `None` quando um tema do usuário já desenha igual.
 pub fn save_backup(name: &str, a: &Appearance) -> Result<Option<(String, Vec<String>)>, String> {
+    // Experimentar e um clique logo depois guardam o mesmo visual: sem a trava, os dois passam pela conferência.
+    static SAVING: Mutex<()> = Mutex::new(());
+    let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     let look = build_user_theme(name, a, &entry_for(active_id(a)), &[])?;
     let entries = all();
     if entries.iter().any(|entry| entry.is_user() && same_look(entry, &look)) { return Ok(None); }

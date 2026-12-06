@@ -66,7 +66,7 @@ impl Hangar {
     fn try_new_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = appearance::get();
         // Na galeria antes de mudar: ficar com o novo ou escolher um tema na experiência não perde o visual de antes.
-        self.back_up_look(now, window, cx);
+        self.back_up_look(now, None, window, cx);
         appearance::set_trial(Some(now));
         self.apply_appearance(trying(now), false, cx);
         self.restyle_conversation(cx);
