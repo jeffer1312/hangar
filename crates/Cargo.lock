@@ -2039,6 +2039,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-device-install"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hangar-core",
+ "idevice",
+ "isideload",
+ "isideload-vfs",
+ "plist",
+ "reqwest",
+ "ring",
+ "rootcause",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "hangar-docs"
 version = "0.1.0"
 dependencies = [
@@ -2406,6 +2427,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-pages"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "futures-util",
+ "regex",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-pane-list"
 version = "0.1.0"
 dependencies = [
@@ -2527,6 +2565,21 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+]
+
+[[package]]
+name = "hangar-provider-hooks"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "fancy-regex",
+ "hangar-agent-hooks",
+ "hangar-antigravity",
+ "hangar-core",
+ "regex",
+ "serde_json",
+ "tempfile",
+ "unicode_names2",
 ]
 
 [[package]]
@@ -2685,7 +2738,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "eventsource-stream",
- "fancy-regex",
  "flate2",
  "form_urlencoded",
  "futures-util",
@@ -2715,6 +2767,7 @@ dependencies = [
  "hangar-delegation",
  "hangar-deploy",
  "hangar-desktop-theme",
+ "hangar-device-install",
  "hangar-docs",
  "hangar-dream",
  "hangar-ext-channel",
@@ -2741,6 +2794,7 @@ dependencies = [
  "hangar-orq",
  "hangar-other-terminal-policy",
  "hangar-package",
+ "hangar-pages",
  "hangar-pane-list",
  "hangar-peer-store",
  "hangar-placement",
@@ -2751,6 +2805,7 @@ dependencies = [
  "hangar-port-tunnel",
  "hangar-preview",
  "hangar-projects",
+ "hangar-provider-hooks",
  "hangar-psmux",
  "hangar-quota-history",
  "hangar-quota-priority",
@@ -2789,11 +2844,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "iana-time-zone",
- "idevice",
  "image",
  "indexmap",
- "isideload",
- "isideload-vfs",
  "libc",
  "md-5",
  "memchr",
@@ -2801,7 +2853,6 @@ dependencies = [
  "notify",
  "num-bigint 0.5.1",
  "percent-encoding",
- "plist",
  "portable-pty",
  "proptest",
  "qrcode",
@@ -2810,7 +2861,6 @@ dependencies = [
  "reqwest",
  "ring",
  "rmcp",
- "rootcause",
  "rqrr",
  "rusqlite",
  "serde",
@@ -2831,7 +2881,6 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "unicode-width",
- "unicode_names2",
  "windows-sys 0.61.2",
  "zbus",
  "zeroize",
