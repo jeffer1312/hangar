@@ -553,3 +553,5 @@ mod shortcut_transfer_gaps;
 mod integrations;
 
 mod mcp_integrations;
+
+mod orq_cli;
