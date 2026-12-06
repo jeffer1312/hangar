@@ -1,11 +1,12 @@
-import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
-import { deriveKeys, toBase64 } from './syncCrypto';
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { deriveKeys, syncCrypto, toBase64 } from './syncCrypto';
 import { signInAtAddress } from './addressSignIn';
 import * as m from '../../paraglide/messages';
 
 const HUB = 'https://hub.test';
 const PASSWORD = 'senha-certa';
 const ITERATIONS = 600_000;
+const FAST_TEST_ITERATIONS = 1_000;
 const salt = toBase64(new Uint8Array(16));
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -15,7 +16,9 @@ let vault: Blob;
 let loopback: Blob;
 
 beforeAll(async () => {
-  const keys = await deriveKeys(PASSWORD, salt, ITERATIONS);
+  // Usa a mesma derivação PBKDF2 real com 1.000 iterações nos casos de fluxo (o contrato de 600.000
+  // iterações continua validado pelo prelogin e pelos casos de recusa fora da faixa).
+  const keys = await deriveKeys(PASSWORD, salt, FAST_TEST_ITERATIONS);
   authHash = keys.authHash;
   const key = await crypto.subtle.importKey('raw', keys.encKey as Uint8Array<ArrayBuffer>, 'AES-GCM', false, ['encrypt']);
   const seal = async (list: unknown): Promise<Blob> => {
@@ -29,6 +32,13 @@ beforeAll(async () => {
     { id: 'c', label: 'Desligada', baseUrl: 'endereço torto', token: 'tc', disabled: true },
   ]);
   loopback = await seal([{ id: 'a', label: 'Hub', baseUrl: 'http://127.0.0.1:8765', token: 'ta' }]);
+});
+
+beforeEach(() => {
+  vi.spyOn(syncCrypto, 'deriveKeys').mockImplementation((password, saltB64, iterations) => {
+    expect(iterations).toBe(ITERATIONS);
+    return deriveKeys(password, saltB64, FAST_TEST_ITERATIONS);
+  });
 });
 
 function stubHub({ iterations = ITERATIONS, blob = () => vault as Blob | null } = {}) {

@@ -60,7 +60,10 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 // conexão, pendura — sem prazo o login ficava "aguardando" pra sempre. `timeoutMs` existe porque
 // um teto único não serve a duas chamadas deste módulo: o confirmarLogin espera o backend segurar
 // o laço do OAuth por até 300s (_TIMEOUT_S) e passa 310_000 (precedente: getHistory, api.ts).
-async function reqEm<T>(s: Server, path: string, init?: RequestInit, timeoutMs = 8000): Promise<T> {
+/** Prazos do caminho explícito (em ms); expostos para os testes ajustarem sem esperar 9 s reais. */
+export const LOGIN_TIMEOUTS = { fastMs: 8_000, confirmMs: 310_000 };
+
+async function reqEm<T>(s: Server, path: string, init?: RequestInit, timeoutMs = LOGIN_TIMEOUTS.fastMs): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`${baseOf(s)}${path}`, {
@@ -82,7 +85,7 @@ async function reqEm<T>(s: Server, path: string, init?: RequestInit, timeoutMs =
 
 // Uma porta só pros exportados: alvo null = servidor ativo (é o contrato do apiTarget). O
 // timeoutMs só vale no caminho explícito — o do ativo não tem teto (é o comportamento de sempre).
-function em<T>(alvo: Server | null, path: string, init?: RequestInit, timeoutMs = 8000): Promise<T> {
+function em<T>(alvo: Server | null, path: string, init?: RequestInit, timeoutMs = LOGIN_TIMEOUTS.fastMs): Promise<T> {
   return alvo ? reqEm<T>(alvo, path, init, timeoutMs) : req<T>(path, init);
 }
 
@@ -98,7 +101,7 @@ export function confirmarLogin(alvo: Server | null, conta: string, codigo: strin
   return em(alvo, `/api/conta-estado/${encodeURIComponent(conta)}/login/codigo`, {
     method: 'POST',
     body: JSON.stringify({ codigo }),
-  }, 310_000);
+  }, LOGIN_TIMEOUTS.confirmMs);
 }
 
 export function cancelarLogin(alvo: Server | null, conta: string): Promise<{ ok: boolean }> {

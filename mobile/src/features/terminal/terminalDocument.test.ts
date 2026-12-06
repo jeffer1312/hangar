@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -91,17 +91,19 @@ it('preparação i18n anterior ao tsc gera documento do zero sem Metro/Vitest', 
     mkdirSync(path.join(mobile, 'scripts'));
     const mobileDirectory = path.resolve(path.dirname(builderPath), '..');
     const { scripts } = JSON.parse(readFileSync(path.join(mobileDirectory, 'package.json'), 'utf8'));
+    // Garante o encadeamento pretypecheck -> i18n:compile -> prei18n:compile sem recompilar 2400 mensagens do Paraglide.
+    expect(scripts.pretypecheck).toBe('npm run i18n:compile');
+    expect(scripts['prei18n:compile']).toBe('node scripts/build-terminal-document.cjs');
     writeFileSync(path.join(mobile, 'package.json'), JSON.stringify({ private: true, scripts }));
     copyFileSync(builderPath, path.join(mobile, 'scripts/build-terminal-document.cjs'));
     for (const file of ['terminalPage.js', 'terminal.css']) copyFileSync(new URL(file, import.meta.url), path.join(terminal, file));
-    symlinkSync(path.join(mobileDirectory, 'node_modules'), path.join(mobile, 'node_modules'), 'dir');
-    symlinkSync(path.resolve(mobileDirectory, '../messages'), path.join(fixture, 'messages'), 'dir');
-    cpSync(path.resolve(mobileDirectory, '../project.inlang'), path.join(fixture, 'project.inlang'), { recursive: true });
-    mkdirSync(path.join(fixture, 'scripts'));
-    copyFileSync(path.resolve(mobileDirectory, '../scripts/i18n-compile.mjs'), path.join(fixture, 'scripts/i18n-compile.mjs'));
+    const rootModules = path.resolve(mobileDirectory, '../node_modules');
+    if (existsSync(rootModules)) symlinkSync(rootModules, path.join(fixture, 'node_modules'), 'dir');
+    const mobileModules = path.join(mobileDirectory, 'node_modules');
+    if (existsSync(mobileModules)) symlinkSync(mobileModules, path.join(mobile, 'node_modules'), 'dir');
     const output = path.join(terminal, 'terminalDocument.generated.json');
     expect(existsSync(output)).toBe(false);
-    const result = spawnSync('npm', ['run', 'i18n:compile'], { cwd: mobile, encoding: 'utf8', timeout: 20000 });
+    const result = spawnSync('npm', ['run', 'prei18n:compile'], { cwd: mobile, encoding: 'utf8', timeout: 20000 });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(existsSync(output)).toBe(true);
@@ -109,8 +111,11 @@ it('preparação i18n anterior ao tsc gera documento do zero sem Metro/Vitest', 
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 }, 30000);
 
+let cachedDocumentHtml: string | undefined;
+const terminalDocumentHtml = () => (cachedDocumentHtml ??= generateTerminalDocument());
+
 it('gera HTML autocontido com UMD/CSS/licenças instalados, CSP sem rede e runtime próprio', () => {
-  const html = generateTerminalDocument();
+  const html = terminalDocumentHtml();
   expect(html).toContain('<!doctype html>');
   const document = new DOMParser().parseFromString(html, 'text/html');
   const csp = document.querySelector('meta[http-equiv="Content-Security-Policy"]')!.getAttribute('content');
@@ -138,7 +143,7 @@ it('gera HTML autocontido com UMD/CSS/licenças instalados, CSP sem rede e runti
 
 it('prova serve o documento exato sem abrir porta e mantém a ponte fora do HTML de produção', () => {
   const { createProofServer } = require('../../../scripts/terminal-dom-proof.mjs');
-  const html = generateTerminalDocument();
+  const html = terminalDocumentHtml();
   const server = createProofServer(html);
   expect(server).not.toBeNull();
   expect(server.listening).toBe(false);

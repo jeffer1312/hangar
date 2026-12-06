@@ -1,5 +1,12 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as m from '../paraglide/messages';
+import {
+  _relerModsCelularParaTeste,
+  itemModsCelular,
+  modsCelular,
+  modsNaTela,
+  rotuloModsCelular,
+} from './modsCelular.svelte';
 
 function fakeStorage(initial: Record<string, string> = {}) {
   const store = new Map<string, string>(Object.entries(initial));
@@ -11,53 +18,43 @@ function fakeStorage(initial: Record<string, string> = {}) {
   };
 }
 
-// A primeira importação puxa o @hangar/core e o Paraglide e, com a suíte inteira em paralelo, passa dos 5 s de um
-// caso; aquece aqui, com prazo próprio, para o tempo do primeiro caso ser só o dele.
-// O resetModules de cada caso reimporta o grafo inteiro, então com a máquina carregada os casos seguintes também
-// passam dos 5 s: o prazo do arquivo cobre isso.
-vi.setConfig({ testTimeout: 30_000 });
-
-beforeAll(async () => {
-  vi.stubGlobal('localStorage', fakeStorage());
-  await import('./modsCelular.svelte');
-}, 60_000);
-
-beforeEach(() => {
-  vi.resetModules();
+afterEach(() => {
   vi.unstubAllGlobals();
+  _relerModsCelularParaTeste();
 });
 
 describe('preferência do aparelho', () => {
-  it('sem chave salva, a interface dos mods vem oculta no celular e aparece no desktop', async () => {
+  it('sem chave salva, a interface dos mods vem oculta no celular e aparece no desktop', () => {
     vi.stubGlobal('localStorage', fakeStorage());
-    const { modsCelular, modsNaTela } = await import('./modsCelular.svelte');
+    _relerModsCelularParaTeste();
     expect(modsCelular.ligado).toBe(false);
     expect(modsNaTela(false, modsCelular.ligado)).toBe(false);
     expect(modsNaTela(true, modsCelular.ligado)).toBe(true);
   });
 
-  it("'1' salvo liga; '0' salvo desliga", async () => {
+  it("'1' salvo liga; '0' salvo desliga", () => {
     vi.stubGlobal('localStorage', fakeStorage({ cp_mods_celular: '1' }));
-    expect((await import('./modsCelular.svelte')).modsCelular.ligado).toBe(true);
-    vi.resetModules();
+    _relerModsCelularParaTeste();
+    expect(modsCelular.ligado).toBe(true);
     vi.stubGlobal('localStorage', fakeStorage({ cp_mods_celular: '0' }));
-    expect((await import('./modsCelular.svelte')).modsCelular.ligado).toBe(false);
+    _relerModsCelularParaTeste();
+    expect(modsCelular.ligado).toBe(false);
   });
 
-  it('ligar e desligar grava a chave e muda na hora, sem reload', async () => {
+  it('ligar e desligar grava a chave e muda na hora, sem reload', () => {
     const storage = fakeStorage();
     vi.stubGlobal('localStorage', storage);
-    const { modsCelular } = await import('./modsCelular.svelte');
+    _relerModsCelularParaTeste();
     modsCelular.ligado = true;
     expect([modsCelular.ligado, storage.store.get('cp_mods_celular')]).toEqual([true, '1']);
     modsCelular.ligado = false;
     expect([modsCelular.ligado, storage.store.get('cp_mods_celular')]).toEqual([false, '0']);
   });
 
-  it('storage bloqueado (modo privado): oculta e não quebra ao gravar', async () => {
+  it('storage bloqueado (modo privado): oculta e não quebra ao gravar', () => {
     const erro = () => { throw new Error('bloqueado'); };
     vi.stubGlobal('localStorage', { getItem: erro, setItem: erro, removeItem: erro });
-    const { modsCelular } = await import('./modsCelular.svelte');
+    _relerModsCelularParaTeste();
     expect(modsCelular.ligado).toBe(false);
     modsCelular.ligado = true;
     expect(modsCelular.ligado).toBe(true);
@@ -65,24 +62,18 @@ describe('preferência do aparelho', () => {
 });
 
 describe('item do menu "⋯"', () => {
-  it('sessão sem mod nenhum (faixa vazia ou só o nó engine, sem painel): sem item', async () => {
-    vi.stubGlobal('localStorage', fakeStorage());
-    const { itemModsCelular } = await import('./modsCelular.svelte');
+  it('sessão sem mod nenhum (faixa vazia ou só o nó engine, sem painel): sem item', () => {
     expect(itemModsCelular(false, null, 0)).toBeNull();
     expect(itemModsCelular(false, { type: 'engine', ref: 1 } as never, 0)).toBeNull();
   });
 
-  it('com faixa ou painel, no celular: item com a contagem de painéis; no desktop, nunca', async () => {
-    vi.stubGlobal('localStorage', fakeStorage());
-    const { itemModsCelular } = await import('./modsCelular.svelte');
+  it('com faixa ou painel, no celular: item com a contagem de painéis; no desktop, nunca', () => {
     expect(itemModsCelular(false, { type: 'Box', children: [] }, 0)).toEqual({ paineis: 0 });
     expect(itemModsCelular(false, null, 3)).toEqual({ paineis: 3 });
     expect(itemModsCelular(true, { type: 'Box', children: [] }, 3)).toBeNull();
   });
 
-  it('rótulo é o destino da troca, com a contagem quando oculto', async () => {
-    vi.stubGlobal('localStorage', fakeStorage());
-    const { rotuloModsCelular } = await import('./modsCelular.svelte');
+  it('rótulo é o destino da troca, com a contagem quando oculto', () => {
     expect(rotuloModsCelular(true, 3)).toBe(m.mods_celular_ocultar());
     expect(rotuloModsCelular(false, 0)).toBe(m.mods_celular_mostrar());
     expect(rotuloModsCelular(false, 1)).toBe(m.mods_celular_mostrar_um());
