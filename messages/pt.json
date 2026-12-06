@@ -13818,5 +13818,14 @@
   "news_limit_switch_same_session": "Conversa mantida na mesma sessão",
   "native_settings_ui_text": "Texto da interface",
   "native_settings_ui_text_desc": "Aumenta todo o texto do app: abas, rodapé, status e conversa.",
-  "native_settings_ui_text_normal": "Normal"
+  "native_settings_ui_text_normal": "Normal",
+  "native_settings_composer_pills": "Seletores do compositor",
+  "native_settings_composer_pills_desc": "Aparência dos seletores internos da caixa de mensagem (Ditado, modelo e permissão).",
+  "native_settings_composer_pills_bordered": "Com borda",
+  "native_settings_composer_pills_ghost": "Limpo",
+  "native_settings_composer_button": "Botão Enviar e Parar",
+  "native_settings_composer_button_desc": "Formato do botão principal da caixa de mensagem: pílula com rótulo ou botão redondo compacto.",
+  "native_settings_composer_button_auto": "Automático",
+  "native_settings_composer_button_pill": "Pílula",
+  "native_settings_composer_button_circle": "Redondo"
 }

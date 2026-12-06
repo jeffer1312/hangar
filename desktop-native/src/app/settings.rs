@@ -83,7 +83,7 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 43] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
     ("settings_panels", Some("settings_panels_floating_desc")), ("settings_themes_group", Some("settings_themes_desc")),
@@ -99,6 +99,7 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 43] = [
     ("settings_terminal_size", None), ("settings_line_height", None), ("settings_column", None),
     ("settings_tool_calls", None), ("settings_task_list", None), ("settings_thinking_collapsed", Some("settings_thinking_collapsed_hint")), ("settings_table_chart", None),
     ("settings_ask_highlight", Some("settings_ask_highlight_desc")), ("settings_answer_buttons", Some("settings_answer_buttons_desc")),
+    ("settings_composer_pills", Some("settings_composer_pills_desc")), ("settings_composer_button", Some("settings_composer_button_desc")),
     ("settings_collapsed_nav", None), ("settings_sidebar_density", Some("settings_sidebar_density_hint")), ("settings_sidebar_height", Some("settings_only_floating")),
     ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")), ("settings_row_layout", Some("settings_row_layout_hint")),
     ("settings_session_order", Some("settings_session_order_hint")),

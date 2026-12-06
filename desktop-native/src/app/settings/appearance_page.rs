@@ -623,6 +623,32 @@ impl Hangar {
                         this.apply_appearance(next, true, cx);
                     }, cx),
                 false))
+            .child(self.mark(self.line("settings_composer_pills", Some(tr("settings_composer_pills_desc")), true,
+                segmented("composer-pills", &[tr("settings_composer_pills_bordered"), tr("settings_composer_pills_ghost")],
+                    (a.composer_pills == appearance::ComposerPills::Ghost) as usize, true,
+                    |this: &mut Hangar, index, _: &mut Window, cx| {
+                        let mut next = appearance::get();
+                        next.composer_pills = if index == 1 { appearance::ComposerPills::Ghost } else { appearance::ComposerPills::Bordered };
+                        this.apply_appearance(next, true, cx);
+                    }, cx),
+                false), "settings_composer_pills"))
+            .child(self.mark(self.line("settings_composer_button", Some(tr("settings_composer_button_desc")), true,
+                segmented("composer-button", &[tr("settings_composer_button_auto"), tr("settings_composer_button_pill"), tr("settings_composer_button_circle")],
+                    match a.composer_button {
+                        appearance::ComposerButton::Auto => 0,
+                        appearance::ComposerButton::Pill => 1,
+                        appearance::ComposerButton::Circle => 2,
+                    }, true,
+                    |this: &mut Hangar, index, _: &mut Window, cx| {
+                        let mut next = appearance::get();
+                        next.composer_button = match index {
+                            1 => appearance::ComposerButton::Pill,
+                            2 => appearance::ComposerButton::Circle,
+                            _ => appearance::ComposerButton::Auto,
+                        };
+                        this.apply_appearance(next, true, cx);
+                    }, cx),
+                false), "settings_composer_button"))
             .when_some(self.render_ignored_notices(cx), |el, list| el.child(list));
 
         const GROUPING: [appearance::SidebarGroup; 3] = [appearance::SidebarGroup::None, appearance::SidebarGroup::Project, appearance::SidebarGroup::Machine];

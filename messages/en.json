@@ -13818,5 +13818,14 @@
   "news_limit_switch_same_session": "Conversation kept in the same session",
   "native_settings_ui_text": "Interface text",
   "native_settings_ui_text_desc": "Makes all app text larger: tabs, footer, status and conversation.",
-  "native_settings_ui_text_normal": "Normal"
+  "native_settings_ui_text_normal": "Normal",
+  "native_settings_composer_pills": "Composer selectors",
+  "native_settings_composer_pills_desc": "Look of the inline selectors inside the message box (dictation, model and permission mode).",
+  "native_settings_composer_pills_bordered": "Bordered",
+  "native_settings_composer_pills_ghost": "Clean",
+  "native_settings_composer_button": "Send and Stop button",
+  "native_settings_composer_button_desc": "Shape of the primary action button in the message box: labeled pill or compact circle.",
+  "native_settings_composer_button_auto": "Auto",
+  "native_settings_composer_button_pill": "Pill",
+  "native_settings_composer_button_circle": "Circle"
 }
