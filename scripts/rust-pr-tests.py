@@ -107,24 +107,32 @@ def server(part: int, total: int) -> int:
         return 1
     tests = manifest["tests"]
     package = CRATES / SERVER
-    binary = CRATES / tests["test:it"]
-    listing = subprocess.check_output([binary, "--list", "--format", "terse"], cwd=package, text=True)
-    names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]
-    if not names:
-        print("::error::a lista dos testes de integração do servidor veio vazia")
+    integration = sorted(k for k in tests if k.startswith("test:"))
+    if not integration:
+        print("::error::nenhum executável de teste de integração no manifesto")
         return 1
-    mine = [name for name in names if zlib.crc32(name.encode()) % total == part]
-    print(f"fatia {part}/{total}: {len(mine)} de {len(names)} testes de integração", flush=True)
-    failed = bool(mine) and subprocess.run([binary, "--exact", *mine], cwd=package).returncode != 0
 
-    small = sorted(k for k in tests if k.startswith("test:") and k != "test:it")
-    extra = small[part::total]
-    if part == 0:
-        extra += sorted(k for k in tests if k.startswith(("bin:", "example:")))
+    failed = False
+    ran = 0
+    for target in integration:
+        binary = CRATES / tests[target]
+        listing = subprocess.check_output([binary, "--list", "--format", "terse"], cwd=package, text=True)
+        names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]
+        if not names:
+            print(f"::error::a lista de {target} veio vazia")
+            return 1
+        mine = [name for name in names if zlib.crc32(f"{target}:{name}".encode()) % total == part]
+        print(f"fatia {part}/{total}: {target} ({len(mine)} de {len(names)} testes)", flush=True)
+        if mine:
+            ran += len(mine)
+            failed |= subprocess.run([binary, "--exact", *mine], cwd=package).returncode != 0
+
+    extra = sorted(k for k in tests if k.startswith(("bin:", "example:"))) if part == 0 else []
     for target in extra:
         print(f"fatia {part}/{total}: {target}", flush=True)
+        ran += 1
         failed |= subprocess.run([CRATES / tests[target]], cwd=package).returncode != 0
-    if not (mine or extra):
+    if not ran:
         print(f"::error::a fatia {part}/{total} ficou sem teste")
         return 1
     return int(failed)
