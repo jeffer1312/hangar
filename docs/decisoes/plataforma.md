@@ -6902,9 +6902,24 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Regra.** A revisão local é do autor e roda antes do `gh pr create`: mesclar a `origin/main`, `simplify`,
   `code-review high` no diff e conferência das regras do `CLAUDE.md` e de `docs/decisoes/` que o diff toca.
   Regra alterada muda no próprio PR e aparece em `## Regras alteradas` na descrição; `## Revisão local` diz o
-  commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) recusa o PR cuja
-  descrição (`--body`, heredoc ou `--body-file`) não tem `## Revisão local`, e a recusa repete os passos. Só
-  lembrar não bastava: o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
+  commit em que a revisão rodou. Quem barra é o portão do CI: o job `description` do `gate.yml`
+  (`scripts/check-local-review.py`, casos em `scripts/rule-tests.py local_review`) falha sem a linha
+  `## Revisão local`, e o `merge-gate` exige esse job no PR. O hook do `gh pr create`
+  (`scripts/hook-pr-novidade.mjs`) fica como aviso antes de abrir no Claude Code: recusa a abertura cuja
+  descrição (`--body`, heredoc ou `--body-file`) não tem a seção e repete os passos. Só lembrar não bastava:
+  o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
+- **Por que no CI (05/12/2026).** A trava só existia no hook do Claude Code: PR aberto pelo Codex, pelo
+  Antigravity ou à mão passava sem a seção.
+- **Seção acrescentada depois.** O `pr-description.yml` roda quando a descrição muda e reexecuta só o job
+  `description` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
+  atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
+  jobs pesados ficam com o resultado que tinham. Por isso o job lê o corpo pela API, não do evento: a
+  reexecução repete o evento antigo. Não é o `gate.yml` rodando em `edited`: o `merge-gate` desse run, com os
+  jobs pesados pulados, substituiria o verdadeiro no mesmo commit, e a proteção da branch vale pelo check mais
+  recente de mesmo nome. Rodar tudo de novo custaria de 15 a 18 min por edição. PR de fork tem token só de
+  leitura e não reexecuta: precisa de commit novo ou de reexecução pela tela. A reexecução entra num grupo de
+  concorrência próprio, porque no grupo do PR cancelaria o run de um commit mais novo. PR aberto antes do check
+  não tem o job no run e precisa de um push.
 - **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
   (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
   de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
