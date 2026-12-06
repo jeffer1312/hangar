@@ -40,7 +40,8 @@ export function VisualReviewSection({ serverId, name, entry, divided = true }: {
     if (saving) return;
     haptic.selection();
     setSaving(true);
-    setVisualSession(server, name, value)
+    // Desligar grava a escolha; ligar volta ao padrão, que é ligado (como no desktop).
+    setVisualSession(server, name, value ? null : false)
       .then((next) => applyVisualListing(serverId, name, next),
         (e: unknown) => toast.erro(errorText(e)))
       .finally(() => setSaving(false));

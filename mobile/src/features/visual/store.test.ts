@@ -13,7 +13,7 @@ import { _resetVisualForTests, applyVisualPair, reloadVisual, useVisualStore, vi
 const server: Server = { id: 'srv', label: 'pc', baseUrl: 'http://pc:8765', token: 'tok' };
 const pair = (id: string, changed = 0.1) => parseVisualPair({ id, url: 'http://x/a', source: 'auto', created_at: 1, width: 10, height: 10,
   before_bytes: 1, after_bytes: 1, changed, regions: [], masks: [] })!;
-const listing = (...pairs: ReturnType<typeof pair>[]): VisualListing => ({ enabled: true, session: null, global: true, pairs });
+const listing = (...pairs: ReturnType<typeof pair>[]): VisualListing => ({ enabled: true, session: null, pairs });
 const entry = () => useVisualStore.getState().entries[visualKey('srv', 'sess')];
 // As leituras são promessas já resolvidas: algumas voltas de microtarefa bastam.
 const settle = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };

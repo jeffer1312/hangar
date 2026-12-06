@@ -11,9 +11,9 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn right(&self) -> u32 { self.x + self.w }
+    fn right(&self) -> u32 { self.x.saturating_add(self.w) }
 
-    fn bottom(&self) -> u32 { self.y + self.h }
+    fn bottom(&self) -> u32 { self.y.saturating_add(self.h) }
 
     fn near(&self, other: &Rect, gap: u32) -> bool {
         self.x <= other.right() + gap && other.x <= self.right() + gap && self.y <= other.bottom() + gap && other.y <= self.bottom() + gap

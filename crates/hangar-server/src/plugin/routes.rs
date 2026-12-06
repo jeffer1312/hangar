@@ -150,7 +150,7 @@ struct AgentSent { id: String, is_delivered: bool, reason: Option<String>, attem
 #[derive(Deserialize)]
 struct Rate { tokens: u64, seconds: f64, session_id: String }
 #[derive(Deserialize)]
-struct Visual { momento: String }
+struct Visual { moment: String }
 
 /// O workspace não liga a feature `json` do axum; corpo que não desserializa é `plugin_body_invalid`.
 struct Json<T>(T);
@@ -456,21 +456,21 @@ async fn suggest(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<Su
     let identity = match admit(&st, &body).await { Ok(identity) => identity, Err(error) => return fail(error) };
     match st.store.suggest(&identity.binding, body.body.texto, body.body.mostrada) { Ok(()) => ok(), Err(error) => fail(error) }
 }
-/// Sinal de ciclo de vida de um subagente (`agent.spawn`, fim do turno dele, retomada).
-/// `antes`: print de antes na primeira edição do turno; `depois`: print de depois no Stop, e o texto que volta ao agente.
+/// `before`: print de antes na primeira edição do turno; `after`: print de depois no Stop, e o texto que volta ao agente.
 async fn visual(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<Visual>>) -> Response {
     let identity = match admit(&st, &body).await { Ok(identity) => identity, Err(error) => return fail(error) };
-    let moment = match body.body.momento.as_str() {
-        "antes" => VisualMoment::Before,
-        "depois" => VisualMoment::After,
+    let moment = match body.body.moment.as_str() {
+        "before" => VisualMoment::Before,
+        "after" => VisualMoment::After,
         _ => return fail(ServiceError("plugin_body_invalid")),
     };
     match st.sources.visual(&identity, moment).await {
-        Ok(report) => Json(json!({"ok": true, "bloquear": report})).into_response(),
+        Ok(report) => Json(json!({"ok": true, "block": report})).into_response(),
         Err(error) => fail(error),
     }
 }
 
+/// Sinal de ciclo de vida de um subagente (`agent.spawn`, fim do turno dele, retomada).
 async fn agent(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<AgentEvent>>) -> Response {
     let identity = match admit(&st, &body).await { Ok(identity) => identity, Err(error) => return fail(error) };
     let AgentEvent { agent_id, estado, at } = body.body;

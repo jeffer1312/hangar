@@ -13,7 +13,7 @@ allowed-tools: Bash(hangar-preview:*)
 
 Com o MCP `hangar` na sessão, prefira as tools (sem Bash; `erro:` volta como erro da tool e `shot`
 retorna imagem + caminho): `browser_open`=`open`, `browser`=`<verbo>`, `browser_batch`=`batch`,
-`browser_goal`=`objetivo`, `browser_check`=`confere`. Prints de antes e depois de uma mudança de front, com a diferença: tool `visual_check` (`estado` `antes`, depois `depois`); em sessão Claude o par sai sozinho no turno que edita com página local aberta.
+`browser_goal`=`objetivo`, `browser_check`=`confere`. Prints de antes e depois de uma mudança de front, com a diferença: tool `visual_check` (`state` `before`, depois `after`); em sessão Claude o par sai sozinho no turno que edita com página local aberta.
 
 No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transporte); `snapshot`,
 `text`, `console` e `network` vêm em várias linhas.

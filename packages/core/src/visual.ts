@@ -24,9 +24,8 @@ export interface VisualPair {
   regions: VisualRect[];
   masks: VisualRect[];
 }
-/** `GET /api/sessions/{nome}/visual`: `enabled` é o efetivo; `session` nulo segue o geral. */
-export interface VisualListing { enabled: boolean; session: boolean | null; global: boolean; pairs: VisualPair[] }
-export interface VisualSettings { enabled: boolean }
+/** `GET /api/sessions/{nome}/visual`: `enabled` é o efetivo; `session` nulo é o padrão, ligado. */
+export interface VisualListing { enabled: boolean; session: boolean | null; pairs: VisualPair[] }
 export type VisualImage = 'before' | 'after' | 'diff';
 
 /** Teto de máscaras que o servidor aceita por par. */
@@ -67,11 +66,11 @@ export function parseVisualPair(v: unknown): VisualPair | null {
 
 // Par torto sai sozinho, como as linhas da lista: os outros continuam comparáveis.
 export function parseVisualListing(raw: unknown): VisualListing | null {
-  if (!isObject(raw) || typeof raw.enabled !== 'boolean' || typeof raw.global !== 'boolean') return null;
+  if (!isObject(raw) || typeof raw.enabled !== 'boolean') return null;
   if (raw.session !== null && raw.session !== undefined && typeof raw.session !== 'boolean') return null;
   if (!Array.isArray(raw.pairs)) return null;
   const pairs = raw.pairs.map(parseVisualPair).filter((p): p is VisualPair => p !== null);
-  return { enabled: raw.enabled, session: typeof raw.session === 'boolean' ? raw.session : null, global: raw.global, pairs };
+  return { enabled: raw.enabled, session: typeof raw.session === 'boolean' ? raw.session : null, pairs };
 }
 
 const invalid = () => Object.assign(new Error('invalid_response'), { code: 'invalid_response' });
@@ -84,7 +83,7 @@ export async function getVisual(server: Server, name: string): Promise<VisualLis
   return parsed;
 }
 
-/** Escolha da conversa; `null` volta a seguir o interruptor geral. */
+/** Escolha da conversa; `null` volta ao padrão, ligado. */
 export async function setVisualSession(server: Server, name: string, enabled: boolean | null): Promise<VisualListing> {
   const parsed = parseVisualListing(await apiFetchForServer<unknown>(server, route(name),
     { method: 'PUT', body: JSON.stringify({ enabled }) }));
@@ -98,18 +97,6 @@ export async function setVisualMasks(server: Server, name: string, id: string, m
     { method: 'PUT', body: JSON.stringify({ masks: masks.slice(0, VISUAL_MAX_MASKS) }) }));
   if (!parsed) throw invalid();
   return parsed;
-}
-
-export async function getVisualSettings(server: Server): Promise<VisualSettings> {
-  const raw = await apiFetchForServer<unknown>(server, '/api/visual/settings');
-  if (!isObject(raw) || typeof raw.enabled !== 'boolean') throw invalid();
-  return { enabled: raw.enabled };
-}
-
-export async function setVisualSettings(server: Server, enabled: boolean): Promise<VisualSettings> {
-  const raw = await apiFetchForServer<unknown>(server, '/api/visual/settings', { method: 'PUT', body: JSON.stringify({ enabled }) });
-  if (!isObject(raw) || typeof raw.enabled !== 'boolean') throw invalid();
-  return { enabled: raw.enabled };
 }
 
 // djb2: curto e estável; só precisa mudar quando as máscaras mudam.

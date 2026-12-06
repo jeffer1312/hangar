@@ -37,7 +37,11 @@ pub struct Store {
     root: PathBuf,
 }
 
-/// O nome da sessão vira um nome de pasta que não sai da raiz.
+/// Pasta de print de antes sem par completo (turno que caiu, servidor que reiniciou) sai depois disso.
+const ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// O nome da sessão vira um nome de pasta que não sai da raiz. Nome que precisou de troca de caractere ganha o hash
+/// dele: "web.1" e "web-1" não dividem pasta.
 pub fn folder(name: &str) -> String {
     let mut out = String::new();
     let mut gap = false;
@@ -50,7 +54,9 @@ pub fn folder(name: &str) -> String {
         }
     }
     if gap { out.push('-'); }
-    if out.is_empty() { "sessao".into() } else { out }
+    if out == name { return out }
+    let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    format!("{}-{hash:08x}", if out.is_empty() { "sessao" } else { &out })
 }
 
 /// Só ids gerados aqui: dígitos e hífen, nunca um caminho.
@@ -78,20 +84,12 @@ impl Store {
         Ok(self.dir(name, id)?.join(format!("{side}.png")))
     }
 
-    pub fn global_enabled(&self) -> bool {
-        read::<Settings>(&self.root.join("settings.json")).and_then(|s| s.enabled).unwrap_or(true)
-    }
-
-    pub fn set_global_enabled(&self, enabled: bool) -> io::Result<()> {
-        write(&self.root.join("settings.json"), &Settings { enabled: Some(enabled) })
-    }
-
-    /// O da conversa; sem escolha própria, segue o geral.
+    /// A escolha da conversa; sem ela, ligado.
     pub fn session_choice(&self, name: &str) -> Option<bool> {
         read::<Settings>(&self.session(name).join("settings.json")).and_then(|s| s.enabled)
     }
 
-    pub fn enabled(&self, name: &str) -> bool { self.session_choice(name).unwrap_or_else(|| self.global_enabled()) }
+    pub fn enabled(&self, name: &str) -> bool { self.session_choice(name).unwrap_or(true) }
 
     pub fn set_session_enabled(&self, name: &str, enabled: Option<bool>) -> io::Result<()> {
         write(&self.session(name).join("settings.json"), &Settings { enabled })
@@ -123,10 +121,16 @@ impl Store {
         Ok(pair)
     }
 
-    /// Troca as máscaras e refaz a diferença (o cache de diff.png vale para as máscaras gravadas).
+    /// Troca as máscaras e refaz a diferença (o cache de diff.png vale para as máscaras gravadas). Cada máscara é
+    /// recortada ao print; a que fica fora dele sai.
     pub fn set_masks(&self, name: &str, id: &str, masks: Vec<Rect>) -> io::Result<Pair> {
         let mut pair = self.pair(name, id)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "par nao encontrado"))?;
-        pair.masks = masks;
+        let (w, h) = (pair.width, pair.height);
+        pair.masks = masks.into_iter().filter_map(|m| {
+            let (x, y) = (m.x.min(w), m.y.min(h));
+            let r = Rect { x, y, w: m.x.saturating_add(m.w).min(w) - x, h: m.y.saturating_add(m.h).min(h) - y };
+            (r.w > 0 && r.h > 0).then_some(r)
+        }).collect();
         self.analyze(name, &mut pair)?;
         Ok(pair)
     }
@@ -155,7 +159,30 @@ impl Store {
 
     fn prune(&self, name: &str) -> io::Result<()> {
         for old in self.list(name).into_iter().skip(KEPT) { self.discard(name, &old.id)?; }
+        let Ok(entries) = std::fs::read_dir(self.session(name)) else { return Ok(()) };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > ORPHAN_AGE);
+            if old && path.is_dir() && !path.join("pair.json").exists() { let _ = std::fs::remove_dir_all(&path); }
+        }
         Ok(())
+    }
+
+    /// A sessão trocou de nome: os pares e o interruptor vão junto. `Ok(false)`: não havia o que mover.
+    pub fn rename(&self, old: &str, new: &str) -> io::Result<bool> {
+        let (from, to) = (self.session(old), self.session(new));
+        if !from.exists() { return Ok(false) }
+        if to.exists() { return Err(io::Error::new(io::ErrorKind::AlreadyExists, "o nome novo já tem prints")) }
+        std::fs::rename(from, to)?;
+        Ok(true)
+    }
+
+    /// A sessão fechou: os prints dela saem.
+    pub fn forget(&self, name: &str) -> io::Result<()> {
+        match std::fs::remove_dir_all(self.session(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -224,16 +251,39 @@ mod tests {
     }
 
     #[test]
-    fn the_session_choice_wins_over_the_global_one() {
+    fn masks_are_clipped_to_the_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_owned());
+        store.save("s", "1-0", "before", &png([255, 255, 255, 255])).unwrap();
+        store.save("s", "1-0", "after", &png([0, 0, 0, 255])).unwrap();
+        store.complete("s", "1-0", "u", "auto", 1).unwrap();
+        let pair = store.set_masks("s", "1-0", vec![Rect { x: 90, y: 40, w: u32::MAX, h: 100 }, Rect { x: 4_000_000_000, y: 0, w: 10, h: 10 }]).unwrap();
+        assert_eq!(pair.masks, vec![Rect { x: 90, y: 40, w: 10, h: 10 }]);
+    }
+
+    #[test]
+    fn renaming_moves_the_pairs_and_forgetting_removes_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_owned());
+        store.save("a", "1-0", "before", &png([1, 1, 1, 255])).unwrap();
+        store.save("a", "1-0", "after", &png([1, 1, 1, 255])).unwrap();
+        store.complete("a", "1-0", "u", "auto", 1).unwrap();
+        assert!(store.rename("a", "b").unwrap());
+        assert!(store.list("a").is_empty());
+        assert_eq!(store.list("b").len(), 1);
+        store.forget("b").unwrap();
+        assert!(store.list("b").is_empty());
+    }
+
+    #[test]
+    fn the_session_starts_on_and_only_its_choice_turns_it_off() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
         assert!(store.enabled("s"));
-        store.set_global_enabled(false).unwrap();
+        store.set_session_enabled("s", Some(false)).unwrap();
         assert!(!store.enabled("s"));
-        store.set_session_enabled("s", Some(true)).unwrap();
-        assert!(store.enabled("s"));
         store.set_session_enabled("s", None).unwrap();
-        assert!(!store.enabled("s"));
+        assert!(store.enabled("s"));
     }
 
     #[test]
@@ -241,6 +291,8 @@ mod tests {
         let store = Store::new(PathBuf::from("/x"));
         assert!(store.dir("s", "../a").is_err());
         assert!(store.file("s", "1-0", "../../etc").is_err());
-        assert_eq!(folder("../x"), "-x");
+        assert!(folder("../x").starts_with("-x-") && !folder("../x").contains('/'));
+        assert_ne!(folder("web.1"), folder("web-1"));
+        assert_eq!(folder("minha_sessao"), "minha_sessao");
     }
 }

@@ -9,14 +9,19 @@ const BEFORE_MS = 12_000;
 // O depois recarrega a página, espera assentar e compara; o Stop espera por ele.
 const AFTER_MS = 60_000;
 
+// Teto de voltas do aviso num turno: o agente que edita a cada diferença recebida não fica em laço.
+const REPORTS_PER_TURN = 3;
+
 let asked = false;
+let reports = 0;
 
 /** Chamado pelo `turn.start` do state.ts: dois arquivos não podem hookar o mesmo evento sem matcher. */
 export function visualTurnStart() {
   asked = false;
+  reports = 0;
 }
 
-async function post($: EngineInterface, momento: "antes" | "depois", ms: number): Promise<string | undefined> {
+async function post($: EngineInterface, moment: "before" | "after", ms: number): Promise<string | undefined> {
   const p = bridge();
   if (!p) return undefined;
   try {
@@ -24,16 +29,16 @@ async function post($: EngineInterface, momento: "antes" | "depois", ms: number)
       $.http.fetch(`${p.url}/visual`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sessao: p.sessao, token: p.token, momento }),
+        body: JSON.stringify({ sessao: p.sessao, token: p.token, moment }),
       }),
       $.clock.sleep(ms).then(() => null),
     ]);
     if (!r || r.status !== 200) return undefined;
-    const { bloquear } = JSON.parse(r.text) as { bloquear?: string | null };
-    return bloquear ?? undefined;
+    const { block } = JSON.parse(r.text) as { block?: string | null };
+    return block ?? undefined;
   } catch (err) {
     // Sem servidor o turno segue igual: o print é um extra, nunca uma trava.
-    $.ui.log(`hangar: print ${momento} da tela não saiu: ${String(err)}`, { to: "debug" });
+    $.ui.log(`hangar: print ${moment} da tela não saiu: ${String(err)}`, { to: "debug" });
     return undefined;
   }
 }
@@ -43,7 +48,7 @@ export function registerVisual(on: On) {
     on("tool.call", { tool }, async ($, e, next) => {
       if (!asked) {
         asked = true;
-        await post($, "antes", BEFORE_MS);
+        await post($, "before", BEFORE_MS);
       }
       return next(e);
     });
@@ -51,10 +56,13 @@ export function registerVisual(on: On) {
 
   on("classic.Stop", async ($, e, next) => {
     const r = await next(e);
-    // O Stop que volta do próprio aviso já não tem antes pendente.
-    if (!asked || (e as { stop_hook_active?: boolean }).stop_hook_active) return r;
+    // Só há depois a pedir com edição desde o último Stop; o Stop que volta do próprio aviso sem nova edição sai aqui.
+    if (!asked || reports >= REPORTS_PER_TURN) return r;
     asked = false;
-    const report = await post($, "depois", AFTER_MS);
-    return report && !r.block ? { ...r, block: report } : r;
+    const report = await post($, "after", AFTER_MS);
+    if (!report) return r;
+    reports += 1;
+    // Outro hook já bloqueou: o aviso vai junto, não no lugar.
+    return { ...r, block: r.block ? `${r.block}\n\n${report}` : report };
   });
 }

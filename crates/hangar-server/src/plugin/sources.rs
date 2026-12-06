@@ -223,10 +223,14 @@ impl Sources for NativeSources {
             Ok(match moment {
                 VisualMoment::Start => { state.visual.reset(name); None }
                 VisualMoment::Before => {
-                    let lock = crate::visual::nav_lock(&state, name);
-                    let _held = lock.lock().await;
+                    // O plugin desiste em 12 s e a edição segue: um antes tirado depois disso já mostraria a mudança.
+                    let taken = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                        let lock = crate::visual::nav_lock(&state, name);
+                        let _held = lock.lock().await;
+                        state.visual.before(&state, name, crate::visual::Origin::Auto, None).await
+                    }).await.unwrap_or_else(|_| Err("o print de antes passou do prazo".into()));
                     // Sem print de antes o turno segue igual: a falha vai ao diário, nunca à edição.
-                    if let Err(error) = state.visual.before(&state, name, crate::visual::Origin::Auto, None).await {
+                    if let Err(error) = taken {
                         tracing::warn!(session = %name, %error, "print de antes falhou");
                         state.diag.report("visual.before", name, "visual_before_failed", "o print de antes da tela falhou");
                     }

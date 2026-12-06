@@ -12880,8 +12880,6 @@
   "visual_agent_note": "The difference image went back to the agent at the end of the turn",
   "visual_turn_at": "turn at {time}",
   "visual_load_error": "Could not read the screenshots: {msg}",
-  "visual_settings_title": "Screen before and after screenshots",
-  "visual_settings_hint": "With a local page open in the session browser, Hangar takes a screenshot before the first edit of each turn and another at the end, and shows the difference. Each conversation can turn it on or off in the Context panel.",
   "visual_pinch_hint": "Pinch to zoom",
   "visual_before": "Before",
   "visual_after": "After",

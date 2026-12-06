@@ -118,7 +118,6 @@ pub struct Tools {
     api: Router,
     http: reqwest::Client,
     server_id: String,
-    /// Duas chamadas do mesmo turno não intercalam `click` e `snapshot` no navegador de uma sessão.
     /// Índice das tools fixadas (`int__<id>__<tool>`) descobertas no último `tools/list`.
     pinned_tools: mcp_integrations::PinnedToolIndex,
 }
@@ -431,7 +430,7 @@ struct HtmlRender { title: String, html: Option<String>, url: Option<String>, he
 struct Browser { verbo: String, args: Option<Value>, aba: Option<i64>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
-struct VisualCheck { estado: String, url: Option<String>, #[serde(default)] sessao: String }
+struct VisualCheck { state: String, url: Option<String>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
 struct Batch { #[serde(deserialize_with = "steps")] passos: Vec<Map<String, Value>>, #[serde(default)] sessao: String }
@@ -1554,12 +1553,12 @@ impl Tools {
         Ok(result)
     }
 
-    /// `antes`: print da tela (abre `url` se o navegador ainda não existe); `depois`: print, diferença e a imagem dela.
+    /// `before`: print da tela (abre `url` se o navegador ainda não existe); `after`: print, diferença e a imagem dela.
     async fn visual_check(&self, headers: &HeaderMap, a: VisualCheck) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
         let url = a.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
-        match a.estado.as_str() {
-            "antes" => {
+        match a.state.as_str() {
+            "before" => {
                 // Sem navegador nesta sessão, abre na `url` pelo mesmo caminho do `browser_open`.
                 let home = self.home();
                 let open = url.is_some() && !self.remote_browser(&me, &home).unwrap_or(false) && nav::url_before(&home, &me).is_none();
@@ -1570,23 +1569,23 @@ impl Tools {
                 let _held = lock.lock().await;
                 let page = self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, if open { None } else { url }).await?
                     .ok_or("nenhuma página para fotografar")?;
-                Ok(text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com estado depois.")))
+                Ok(text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after.")))
             }
-            "depois" => {
+            "after" => {
                 let pairs = {
                     let lock = self.nav_lock(&me);
                     let _held = lock.lock().await;
                     self.st.visual.after(&self.st, &me, url).await
                 };
                 let report = self.st.visual.report(&me, &pairs)
-                    .ok_or("não há print de antes desta tela: chame visual_check com estado antes, antes da mudança")?;
+                    .ok_or("não há print de antes desta tela: chame visual_check com state before, antes da mudança")?;
                 let mut blocks = vec![ContentBlock::text(report)];
                 for pair in pairs.iter().flatten() {
                     if let Ok(path) = self.st.visual.store.file(&me, &pair.id, "diff") && let Some(shot) = image(&path) { blocks.push(shot); }
                 }
                 Ok(CallToolResult::success(blocks))
             }
-            _ => { fail("invalid_verb_args"); Err("estado precisa ser antes ou depois".into()) }
+            _ => { fail("invalid_verb_args"); Err("state precisa ser before ou after".into()) }
         }
     }
 

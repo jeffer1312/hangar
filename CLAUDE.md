@@ -946,9 +946,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [atualização](docs/decisoes/plataforma.md#whatsapp-atualiza-sozinho-26112026).
 - **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
   O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
-  NotebookEdit) só com página local aberta e o interruptor ligado (geral, padrão ligado; o da conversa
-  vence); o depois sai no `classic.Stop`, recarrega, volta à rolagem, congela animações por CSS e compara.
-  A diferença volta ao agente como bloqueio do Stop, uma vez por turno; os outros agentes usam a tool
+  NotebookEdit) só com página local aberta; sempre ligado, sem interruptor geral, e só o da conversa (no
+  Contexto) desliga. O depois sai no `classic.Stop`, recarrega, volta à rolagem, congela animações por CSS e
+  compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A diferença volta
+  ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
   `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
   máscaras mudam; os clientes só exibem. [Decisão](docs/decisoes/plataforma.md#prints-de-antes-e-depois-da-tela-05122026).
 - **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o

@@ -23,6 +23,8 @@ use crate::routes::{AppState, cors};
 const FREEZE: &str = "(()=>{const id='hangar-visual-freeze';if(!document.getElementById(id)){const s=document.createElement('style');s.id=id;\
 s.textContent='*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';\
 document.documentElement.appendChild(s)}return JSON.stringify({x:scrollX,y:scrollY})})()";
+/// Devolve à página as animações e o cursor depois do print: ela continua sendo a da pessoa.
+const UNFREEZE: &str = "document.getElementById('hangar-visual-freeze')?.remove()";
 /// Fontes carregadas, dois quadros e um respiro: a página que recarregou assenta antes do print.
 const SETTLE: &str = "new Promise(r=>document.fonts.ready.then(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>setTimeout(r,400))))).then(()=>true)";
 const VERB_TIMEOUT: Duration = Duration::from_secs(20);
@@ -65,6 +67,9 @@ pub fn percent(changed: f64) -> String {
     if p == 0.0 { "0%".into() } else if tenth < 1.0 { format!("{:.1}%", tenth.max(0.1)).replace('.', ",") } else { format!("{}%", p.round() as u64) }
 }
 
+/// A mesma página escrita de outro jeito (barra final, porta padrão) compara igual.
+fn normal(url: &str) -> String { reqwest::Url::parse(url).map_or_else(|_| url.to_owned(), |u| u.to_string()) }
+
 /// A porta de uma página http(s) e se o host dela é a própria máquina (loopback, `localhost`, `0.0.0.0`).
 fn page_host(url: &str) -> Option<(bool, Option<u16>)> {
     let parsed = reqwest::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
@@ -89,6 +94,20 @@ impl Visual {
     fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Pending>>> { self.pending.lock().unwrap_or_else(PoisonError::into_inner) }
 
     pub fn has_pending(&self, name: &str) -> bool { self.pending().get(name).is_some_and(|p| !p.is_empty()) }
+
+    /// A sessão fechou: o antes pendente e os pares dela saem.
+    pub fn forget(&self, name: &str) {
+        self.reset(name);
+        if let Err(error) = self.store.forget(name) { tracing::warn!(session = %name, %error, "prints da sessão fechada ficaram no disco"); }
+    }
+
+    /// A sessão trocou de nome: o antes pendente e os pares vão junto.
+    pub fn rename(&self, old: &str, new: &str) -> std::io::Result<bool> {
+        let moved = self.store.rename(old, new)?;
+        let mut pending = self.pending();
+        if let Some(left) = pending.remove(old) { pending.insert(new.to_owned(), left); }
+        Ok(moved)
+    }
 
     /// Turno novo: o antes que sobrou de um turno interrompido sai.
     pub fn reset(&self, name: &str) {
@@ -142,7 +161,7 @@ impl Visual {
         if origin == Origin::Auto && (!self.store.enabled(name) || self.has_pending(name)) { return Ok(None) }
         if let Some(url) = url { self.verb(st, name, "goto", &[url.to_owned()]).await?; }
         let current = match self.verb(st, name, "url", &[]).await {
-            Ok(answer) => nav::ok_value(&answer).unwrap_or_default(),
+            Ok(answer) => normal(&nav::ok_value(&answer).unwrap_or_default()),
             Err(_) if origin == Origin::Auto => return Ok(None),
             Err(e) => return Err(e),
         };
@@ -159,7 +178,9 @@ impl Visual {
         let (x, y) = self.frozen(st, name).await?;
         let id = format!("{}-{}", now_ms(), self.seq.fetch_add(1, Ordering::Relaxed));
         let path = self.store.file(name, &id, "before").map_err(|e| e.to_string())?;
-        if let Err(e) = self.shot(st, name, &path).await { let _ = self.store.discard(name, &id); return Err(e) }
+        let shot = self.shot(st, name, &path).await;
+        let _ = self.verb(st, name, "eval", &[UNFREEZE.into()]).await;
+        if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
         let source = if origin == Origin::Auto { "auto" } else { "tool" };
         self.pending().entry(name.to_owned()).or_default().push(Pending { id, url: current.clone(), x, y, source, created_at: now_ms() });
         Ok(Some(current))
@@ -170,7 +191,7 @@ impl Visual {
         let taken: Vec<Pending> = {
             let mut all = self.pending();
             let list = all.entry(name.to_owned()).or_default();
-            let (now, keep): (Vec<_>, Vec<_>) = list.drain(..).partition(|p| url.is_none_or(|u| p.url == u));
+            let (now, keep): (Vec<_>, Vec<_>) = list.drain(..).partition(|p| url.is_none_or(|u| p.url == normal(u)));
             *list = keep;
             now
         };
@@ -185,12 +206,14 @@ impl Visual {
     }
 
     async fn finish(&self, st: &AppState, name: &str, p: &Pending) -> Result<Pair, String> {
-        let current = self.verb(st, name, "url", &[]).await.ok().and_then(|a| nav::ok_value(&a)).unwrap_or_default();
+        let current = self.verb(st, name, "url", &[]).await.ok().and_then(|a| nav::ok_value(&a)).map(|u| normal(&u)).unwrap_or_default();
         if current == p.url { self.verb(st, name, "reload", &[]).await?; } else { self.verb(st, name, "goto", &[p.url.clone()]).await?; }
         self.verb(st, name, "eval", &[SETTLE.into()]).await?;
         self.verb(st, name, "eval", &[format!("scrollTo({},{})", p.x, p.y)]).await?;
         self.frozen(st, name).await?;
-        self.shot(st, name, &self.store.file(name, &p.id, "after").map_err(|e| e.to_string())?).await?;
+        let shot = self.shot(st, name, &self.store.file(name, &p.id, "after").map_err(|e| e.to_string())?).await;
+        let _ = self.verb(st, name, "eval", &[UNFREEZE.into()]).await;
+        shot?;
         let (store, name, p) = (self.store.clone(), name.to_owned(), p.clone());
         tokio::task::spawn_blocking(move || store.complete(&name, &p.id, &p.url, p.source, p.created_at))
             .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
@@ -232,8 +255,8 @@ fn json_ok<T: serde::Serialize>(value: &T) -> Response {
 }
 
 fn listing(store: &Store, name: &str) -> Value {
-    let (session, global) = (store.session_choice(name), store.global_enabled());
-    json!({"enabled": session.unwrap_or(global), "session": session, "global": global, "pairs": store.list(name)})
+    let session = store.session_choice(name);
+    json!({"enabled": session.unwrap_or(true), "session": session, "pairs": store.list(name)})
 }
 
 #[derive(Deserialize)]
@@ -258,7 +281,7 @@ async fn body<T: for<'de> Deserialize<'de>>(req: Request) -> Result<T, Response>
 
 fn finish(headers: &header::HeaderMap, mut response: Response) -> Response { cors(headers, response.headers_mut()); response }
 
-/// GET a lista e o interruptor da conversa; PUT {enabled: true|false|null} (null volta a seguir o geral).
+/// GET a lista e o interruptor da conversa; PUT {enabled: true|false|null} (null volta ao padrão, ligado).
 pub async fn session_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(name): Path<String>, req: Request) -> Response {
     let headers = req.headers().clone();
     if let Err(r) = owner(&st, peer, &req).await { return finish(&headers, r) }
@@ -315,26 +338,6 @@ pub async fn masks_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     finish(&headers, response)
 }
 
-/// GET/PUT {enabled}: o interruptor geral, que vale para as conversas sem escolha própria.
-pub async fn settings_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
-    let headers = req.headers().clone();
-    if let Err(r) = owner(&st, peer, &req).await { return finish(&headers, r) }
-    let store = st.visual.store.clone();
-    let response = if req.method() == Method::PUT {
-        match body::<Choice>(req).await {
-            Err(r) => r,
-            Ok(Choice { enabled: None }) => refuse(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "enabled precisa ser true ou false"),
-            Ok(Choice { enabled: Some(on) }) => match store.set_global_enabled(on) {
-                Ok(()) => json_ok(&json!({"enabled": on})),
-                Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "visual_write_failed", &e.to_string()),
-            },
-        }
-    } else {
-        json_ok(&json!({"enabled": store.global_enabled()}))
-    };
-    finish(&headers, response)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +353,13 @@ mod tests {
         assert!(!local_page("https://github.com/", &[]));
         assert!(!local_page("file:///tmp/x.html", &[]));
         assert!(!local_page("about:blank", &[]));
+        assert!(local_page("http://[::ffff:127.0.0.1]:3000/", &[]));
+    }
+
+    #[test]
+    fn the_same_page_written_differently_matches() {
+        assert_eq!(normal("http://localhost:5173"), normal("http://localhost:5173/"));
+        assert_eq!(normal("http://localhost:80/a"), normal("http://localhost/a"));
     }
 
     #[test]

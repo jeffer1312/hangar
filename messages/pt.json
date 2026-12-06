@@ -12880,8 +12880,6 @@
   "visual_agent_note": "A imagem da diferença voltou ao agente no fim do turno",
   "visual_turn_at": "turno das {time}",
   "visual_load_error": "Não foi possível ler os prints: {msg}",
-  "visual_settings_title": "Prints de antes e depois da tela",
-  "visual_settings_hint": "Com uma página local aberta no navegador da sessão, o Hangar tira um print antes da primeira edição de cada turno e outro no fim, e mostra a diferença. Cada conversa pode ligar ou desligar no painel Contexto.",
   "visual_pinch_hint": "Pinça para aproximar",
   "visual_before": "Antes",
   "visual_after": "Depois",

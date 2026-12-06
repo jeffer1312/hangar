@@ -41,12 +41,10 @@ impl Pair {
 pub(in crate::app) struct Listing {
     #[serde(default)] pub(in crate::app) enabled: bool,
     #[serde(default)] pub(in crate::app) session: Option<bool>,
-    #[serde(default = "on")] pub(in crate::app) global: bool,
     /// Do mais novo para o mais velho.
     #[serde(default)] pub(in crate::app) pairs: Vec<Pair>,
 }
 
-fn on() -> bool { true }
 
 /// O teto de máscaras por par no servidor.
 pub(in crate::app) const MAX_MASKS: usize = 32;
@@ -66,12 +64,9 @@ impl Shot {
     }
 }
 
-/// O que o PUT do interruptor da conversa leva ao trocar o estado efetivo `enabled`: o mesmo valor do geral volta a
-/// segui-lo (`None`), em vez de fixar na conversa uma escolha igual a ele.
-pub(in crate::app) fn session_choice(enabled: bool, global: bool) -> Option<bool> {
-    let next = !enabled;
-    (next != global).then_some(next)
-}
+/// O que o PUT do interruptor da conversa leva ao trocar o estado `enabled`: desligar grava `false`; ligar volta ao
+/// padrão (`None`), que é ligado.
+pub(in crate::app) fn session_choice(enabled: bool) -> Option<bool> { enabled.then_some(false) }
 
 /// "14%", "0,4%", "0%": abaixo de 1% uma casa, com a vírgula ou o ponto do idioma (`decimal`).
 pub(in crate::app) fn percent(changed: f64, decimal: &str) -> String {
@@ -203,14 +198,9 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_goes_back_to_the_general_choice_when_it_matches() {
-        // Geral ligado e conversa desligada: ligar volta a seguir o geral.
-        assert_eq!(session_choice(false, true), None);
-        // Geral ligado: desligar só esta conversa fica gravado nela.
-        assert_eq!(session_choice(true, true), Some(false));
-        // Geral desligado: ligar esta conversa fica gravado nela.
-        assert_eq!(session_choice(false, false), Some(true));
-        assert_eq!(session_choice(true, false), None);
+    fn turning_off_is_recorded_and_turning_on_goes_back_to_the_default() {
+        assert_eq!(session_choice(true), Some(false));
+        assert_eq!(session_choice(false), None);
     }
 
     #[test]
@@ -248,11 +238,11 @@ mod tests {
 
     #[test]
     fn the_listing_reads_the_contract() {
-        let json = serde_json::json!({"enabled": true, "session": null, "global": true, "pairs": [{"id": "1-0", "url": "http://localhost:5173/",
+        let json = serde_json::json!({"enabled": true, "session": null, "pairs": [{"id": "1-0", "url": "http://localhost:5173/",
             "source": "auto", "created_at": 1, "width": 1280, "height": 800, "before_bytes": 1, "after_bytes": 2, "changed": 0.5,
             "regions": [{"x": 1, "y": 2, "w": 3, "h": 4}], "masks": []}]});
         let listing: Listing = serde_json::from_value(json).unwrap();
-        assert!(listing.enabled && listing.session.is_none() && listing.global);
+        assert!(listing.enabled && listing.session.is_none());
         assert_eq!(listing.pairs[0].regions, vec![Rect { x: 1, y: 2, w: 3, h: 4 }]);
         let masked = Pair { masks: vec![Rect { x: 1, y: 1, w: 5, h: 5 }], ..listing.pairs[0].clone() };
         assert_ne!(masked.masks_tag(), listing.pairs[0].masks_tag(), "máscara nova pede outra imagem da diferença");

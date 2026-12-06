@@ -46,7 +46,7 @@ beforeEach(() => {
   _resetVisualForTests();
   masks.calls = [];
   useVisualStore.setState({ entries: { [visualKey('srv', 'sess')]: {
-    listing: { enabled: true, session: null, global: true, pairs: [first, second] }, error: null, loading: false,
+    listing: { enabled: true, session: null, pairs: [first, second] }, error: null, loading: false,
   } } });
   container = document.createElement('div');
   root = createRoot(container);

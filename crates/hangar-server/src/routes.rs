@@ -1131,7 +1131,6 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/visual", get(crate::visual::session_route).put(crate::visual::session_route))
         .route("/api/sessions/{name}/visual/{id}/masks", axum::routing::put(crate::visual::masks_route))
         .route("/api/sessions/{name}/visual/{id}/{file}", get(crate::visual::image_route))
-        .route("/api/visual/settings", get(crate::visual::settings_route).put(crate::visual::settings_route))
         // Continuar sozinho depois de queda: interruptor e Cancelar, só do dono (o Python não tem a rota).
         .route("/api/sessions/{name}/auto-continue", axum::routing::put(crate::auto_continue::route).delete(crate::auto_continue::route))
         .route("/api/peers", axum::routing::any(crate::machine_peers::handle))

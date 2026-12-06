@@ -48,18 +48,12 @@ pub(super) struct Panel {
     mask_error: Option<String>,
     /// Lugar dos cartões na conversa e a (leitura, versão dos eventos, linhas) em que foi calculado.
     placed: Option<((u64, u64, usize), Placement)>,
-    /// Interruptor geral da máquina ativa; `Ok(None)`: servidor sem a rota. A conexão diz de qual máquina ele é.
-    global: Remote<Option<bool>>,
-    global_connection: Option<u64>,
-    global_saving: bool,
-    global_error: Option<String>,
 }
 
 impl Default for Panel {
     fn default() -> Self {
         Self { owner: None, read: Remote::default(), reads: 0, round: 0, images: MediaCache::with_budget(IMAGE_BUDGET), failed: HashMap::new(),
-            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, placed: None, global: Remote::default(),
-            global_connection: None, global_saving: false, global_error: None }
+            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, placed: None }
     }
 }
 
@@ -305,12 +299,12 @@ impl Hangar {
         });
     }
 
-    /// O interruptor da conversa: troca o estado efetivo; igual ao geral, volta a seguir o geral.
+    /// O interruptor da conversa: desligar grava a escolha; ligar volta ao padrão (ligado).
     fn toggle_visual_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.visual.toggling { return; }
         let Some((server, name)) = self.visual.owner.clone() else { return };
         let Some(listing) = self.visual.listing() else { return };
-        let choice = model::session_choice(listing.enabled, listing.global);
+        let choice = model::session_choice(listing.enabled);
         let Some(api) = self.api_for(&server) else { return };
         (self.visual.toggling, self.visual.toggle_error) = (true, None);
         let round = self.visual.round;
@@ -468,76 +462,5 @@ impl Hangar {
         Some(card_frame(SharedString::from(format!("visual-card-{key}")), title, rows)
             .on_click(cx.listener(move |this, _, window, cx| this.open_visual_compare(&all, 0, window, cx)))
             .into_any_element())
-    }
-
-    /// Configurações › Geral aberta: lê o interruptor geral da máquina ativa.
-    pub(super) fn visual_settings_opened(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
-        let connection = self.connection;
-        if self.visual.global.loading && self.visual.global_connection == Some(connection) { return; }
-        let seq = self.visual.global.start();
-        (self.visual.global_connection, self.visual.global_error) = (Some(connection), None);
-        let task = self.runtime.spawn(async move { api.server_read(&["visual", "settings"], &[], 15).await });
-        cx.spawn(async move |this, cx| {
-            // A tarefa que some é falha como outra, com aviso.
-            let result = task.await.unwrap_or_else(|error| Err(Failure::local(error.to_string())));
-            let _ = this.update(cx, |this: &mut Hangar, cx| {
-                if this.visual.global_connection != Some(connection) { return; }
-                let value = match result {
-                    Ok(value) => value.get("enabled").and_then(Value::as_bool).map(Some).ok_or_else(|| tr("invalid_response")),
-                    Err(error) if matches!(error.status, Some(403 | 404 | 405)) => Ok(None),
-                    Err(error) => Err(Hangar::read_failure(&error)),
-                };
-                this.visual.global.finish(seq, value);
-                cx.notify();
-            });
-        }).detach();
-        cx.notify();
-    }
-
-    fn set_visual_global(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.visual.global_saving { return; }
-        let Some(api) = self.api.clone() else { return };
-        let connection = self.connection;
-        (self.visual.global_saving, self.visual.global_error) = (true, None);
-        let request = async move { api.server_send(reqwest::Method::PUT, &["visual", "settings"], Some(json!({"enabled": on})), 15).await };
-        run(&self.runtime, request, window, cx, move |this: &mut Hangar, result, window, cx| {
-            this.visual.global_saving = false;
-            if this.connection != connection { return; }
-            match result.map(|value| value.get("enabled").and_then(Value::as_bool)) {
-                Ok(Some(on)) => {
-                    this.visual.global.set(Ok(Some(on)));
-                    // A conversa sem escolha própria segue o geral: o painel relê o estado efetivo.
-                    if this.visual.owner.is_some() { this.load_visual(window, cx); }
-                }
-                Ok(None) => this.visual.global_error = Some(tr("invalid_response")),
-                Err(error) => this.visual.global_error = Some(Self::read_failure(&error)),
-            }
-        });
-        cx.notify();
-    }
-
-    /// A linha do interruptor geral, na caixa da conversa de Configurações › Geral; servidor sem a rota não mostra nada.
-    pub(super) fn render_visual_setting(&self, cx: &mut Context<Self>) -> Option<Div> {
-        self.api.as_ref()?;
-        let state = &self.visual.global;
-        let on = match &state.value {
-            Some(Ok(None)) => return None,
-            Some(Ok(Some(on))) => Some(*on),
-            _ => None,
-        };
-        let mut description = div().flex().flex_col().gap(px(4.)).child(tr_shared("visual_settings_hint", &[]));
-        if let Some(Err(error)) = &state.value {
-            description = description.child(div().id("visual-settings-read-error").role(Role::Alert).text_color(theme::warning()).child(error.clone()));
-        }
-        if let Some(error) = &self.visual.global_error {
-            description = description.child(div().id("visual-settings-error").role(Role::Alert).text_color(theme::danger()).child(error.clone()));
-        }
-        let title = tr_shared("visual_settings_title", &[]);
-        // Padrão ligado: até a leitura chegar a chave mostra ligado, sem deixar mexer.
-        let toggle = Switch::new("visual-settings").checked(on.unwrap_or(true)).disabled(on.is_none() || self.visual.global_saving)
-            .accessibility_label(title.clone())
-            .on_click(cx.listener(|this, on: &bool, window, cx| this.set_visual_global(*on, window, cx)));
-        Some(super::settings::setting_row(self.settings_ui.live, IconName::Image, title, description, true, toggle.into_any_element()))
     }
 }

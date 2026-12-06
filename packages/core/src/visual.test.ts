@@ -65,14 +65,14 @@ describe('endereço', () => {
 
 describe('leitura da resposta', () => {
   it('lê a lista e deixa de fora o par torto', () => {
-    const listing = parseVisualListing({ enabled: true, session: null, global: true, pairs: [pairRaw('a', 1), { id: 'b' }, pairRaw('c', 2, { width: 0 })] });
+    const listing = parseVisualListing({ enabled: true, session: null, pairs: [pairRaw('a', 1), { id: 'b' }, pairRaw('c', 2, { width: 0 })] });
     expect(listing?.session).toBeNull();
     expect(listing?.pairs.map((p) => p.id)).toEqual(['a']);
   });
 
   it('forma errada no topo é null', () => {
-    expect(parseVisualListing({ enabled: 'sim', global: true, pairs: [] })).toBeNull();
-    expect(parseVisualListing({ enabled: true, global: true, session: 'x', pairs: [] })).toBeNull();
+    expect(parseVisualListing({ enabled: 'sim', pairs: [] })).toBeNull();
+    expect(parseVisualListing({ enabled: true, session: 'x', pairs: [] })).toBeNull();
     expect(parseVisualListing(null)).toBeNull();
   });
 
