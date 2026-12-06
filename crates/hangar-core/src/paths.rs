@@ -15,11 +15,14 @@ pub fn log_base_in(env: &AccountEnvironment) -> Option<PathBuf> {
     hangar_local_server::diary::log_base_from(home, env.base.get("LOCALAPPDATA").map(std::ffi::OsStr::new))
 }
 
-/// Raiz de uma cópia do Hangar: versão do pacote (`manifest.json`) ou checkout (`.git` e
-/// `backend/app`, a mesma marca do `migrate-package` e do modo desenvolvedor). A versão do pacote
+/// Raiz de uma cópia do Hangar: versão do pacote (`manifest.json`) ou checkout (`.git` com
+/// `crates/hangar-server/Cargo.toml`, ou `backend/app` em checkouts anteriores). A versão do pacote
 /// pode não ter `backend/`, por isso a marca é da raiz.
 pub fn is_install_root(dir: &Path) -> bool {
-    dir.join("manifest.json").is_file() || (dir.join(".git").exists() && dir.join("backend").join("app").is_dir())
+    dir.join("manifest.json").is_file()
+        || (dir.join(".git").exists()
+            && (dir.join("crates").join("hangar-server").join("Cargo.toml").is_file()
+                || dir.join("backend").join("app").is_dir()))
 }
 
 /// Pasta `backend/` de uma cópia do Hangar: a que ainda tem o `.env` (máquina não migrada) ou a de
@@ -57,13 +60,16 @@ mod tests {
     #[test]
     fn the_install_marker_is_the_root_and_both_cwds_find_the_backend() {
         let dir = tempfile::tempdir().unwrap();
-        let (version, checkout, other) = (dir.path().join("v"), dir.path().join("c"), dir.path().join("x"));
+        let (version, checkout, rust_checkout, other) = (dir.path().join("v"), dir.path().join("c"), dir.path().join("r"), dir.path().join("x"));
         std::fs::create_dir_all(&version).unwrap();
         std::fs::write(version.join("manifest.json"), "{}").unwrap();
         std::fs::create_dir_all(checkout.join("backend/app")).unwrap();
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::create_dir_all(rust_checkout.join("crates/hangar-server")).unwrap();
+        std::fs::write(rust_checkout.join("crates/hangar-server/Cargo.toml"), "").unwrap();
+        std::fs::create_dir_all(rust_checkout.join(".git")).unwrap();
         std::fs::create_dir_all(other.join("backend/app")).unwrap();
-        assert!(is_install_root(&version) && is_install_root(&checkout) && !is_install_root(&other));
+        assert!(is_install_root(&version) && is_install_root(&checkout) && is_install_root(&rust_checkout) && !is_install_root(&other));
         assert_eq!(backend_of(&version), Some(version.join("backend")), "a versão sem backend/ ainda tem onde procurar o .env");
         assert_eq!(backend_of(&checkout), Some(checkout.join("backend")));
         assert_eq!(backend_of(&checkout.join("backend")), Some(checkout.join("backend")));

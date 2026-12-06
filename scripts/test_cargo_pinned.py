@@ -1,17 +1,17 @@
-"""Wrapper contra Cargo externo de ensaio: nenhum compilador Rust é iniciado."""
+"""Wrapper contra Cargo externo de ensaio e fixação do par de autenticação (sem compilar Rust)."""
 import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
-
-import pytest
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="wrapper usa flock/ionice no Linux")
 
 
 def _module(name, path):
@@ -62,97 +62,13 @@ sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 '''
 
 
-@pytest.fixture
-def checkout(tmp_path):
-    root = tmp_path / "checkout"
-    scripts = root / "scripts"
-    scripts.mkdir(parents=True)
-    for name in ("cargo-pinned", "pin-auth-pair.py", "cargo-freshness.sh"):
-        shutil.copyfile(ROOT / "scripts" / name, scripts / name)
-    for name in ("hangar-auth", "hangar-server"):
-        manifest = root / "crates" / name / "Cargo.toml"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    cargo = tools / "cargo"
-    cargo.write_text(f"#!{sys.executable}\n" + FAKE_CARGO)
-    cargo.chmod(0o755)
-    git = tools / "git"
-    git.write_text('#!/bin/sh\n[ "$1" = rev-parse ] && [ "$2" = --show-toplevel ] || exit 1\nprintf "%s\\n" "$FAKE_REPO"\n')
-    git.chmod(0o755)
-    pinned = root / "crates/target/debug"
-    pinned.mkdir(parents=True)
-    server, library = pinned / "hangar-server", pinned / "libhangar_auth.so"
-    server.write_bytes(b"old-server")
-    server.chmod(0o755)
-    library.write_bytes(b"old-library")
-    publisher = _module("pin_auth_for_wrapper", ROOT / "scripts/pin-auth-pair.py")
-    publisher.publish(server, library)
-    environment = {"PATH": str(tools) + os.pathsep + os.defpath, "HOME": str(tmp_path),
-        "FAKE_REPO": str(root), "FAKE_TARGET": str(tmp_path / "shared-target"),
-        "HANGAR_BUILD_LOCK": str(tmp_path / "build.lock"), "CARGO_BUILD_JOBS": "3"}
-    return root, server, library, environment
-
-
 def _published(server):
     return {path.relative_to(server.parent): path.read_bytes() for path in server.parent.rglob("*") if path.is_file()}
 
 
-@pytest.mark.parametrize("target", ["shared", "local", "explicit-local"])
-def test_failed_cargo_after_artifact_output_preserves_the_whole_pair(checkout, target):
-    root, server, library, environment = checkout
-    before = _published(server)
-    args = ["build", "-p", "hangar-server"]
-    if target == "local":
-        environment["FAKE_TARGET"] = str(root / "crates/target")
-    elif target == "explicit-local":
-        args.extend(["--target-dir", str(root / "crates/target")])
-    result = subprocess.run(["bash", str(root / "scripts/cargo-pinned"), *args], cwd=root,
-                            env={**environment, "FAKE_EXIT": "37"}, capture_output=True, text=True)
-    assert result.returncode == 37, result.stdout + result.stderr
-    assert "saída do teste de ensaio" in result.stdout
-    assert _published(server) == before
-    assert server.read_bytes() == b"old-server" and library.read_bytes() == b"old-library"
-
-
-def test_successful_cargo_pairs_the_attested_cdylib_from_deps(checkout):
-    root, server, _, environment = checkout
-    result = subprocess.run(["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
-                            cwd=root, env=environment, capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-    metadata = json.loads(server.with_suffix(".auth.json").read_bytes())
-    digest = metadata["library_sha256"]
-    assert server.read_bytes() == b"new-server-from-cargo"
-    assert (server.parent / metadata["library"]).read_bytes() == b"new-library-from-cargo"
-    assert digest == hashlib.sha256(b"new-library-from-cargo").hexdigest()
-    assert metadata["library"] == f"auth/{digest}/libhangar_auth.so"
-    assert "saída do teste de ensaio" in result.stdout
-    assert metadata["server_sha256"] == hashlib.sha256(server.read_bytes()).hexdigest()
-
-
-@pytest.mark.parametrize("wrong", ["profile", "target", "workspace", "missing"])
-def test_unattested_library_never_reuses_another_pair_or_filesystem_candidate(checkout, wrong):
-    root, server, _, environment = checkout
-    before = _published(server)
-    result = subprocess.run(["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
-                            cwd=root, env={**environment, "FAKE_WRONG": wrong}, capture_output=True, text=True)
-    assert result.returncode != 0
-    assert _published(server) == before
-
-
-def test_corrupt_immutable_library_preserves_the_whole_pair(checkout):
-    root, server, _, environment = checkout
-    digest = hashlib.sha256(b"new-library-from-cargo").hexdigest()
-    immutable = server.parent / "auth" / digest / "libhangar_auth.so"
-    immutable.parent.mkdir(parents=True)
-    immutable.write_bytes(b"corrupt-immutable-library")
-    before = _published(server)
-    result = subprocess.run(["bash", str(root / "scripts/cargo-pinned"), "build", "-p", "hangar-server"],
-                            cwd=root, env=environment, capture_output=True, text=True)
-    assert result.returncode != 0
-    assert "auth_library_hash_mismatch" in result.stderr
-    assert _published(server) == before
+def _pair(server):
+    manifest = json.loads(server.with_suffix(".auth.json").read_bytes())
+    return server.parent / manifest["library"], manifest["library_sha256"]
 
 
 def _attested_artifacts(root, source_target):
@@ -171,54 +87,204 @@ def _attested_artifacts(root, source_target):
     ]
 
 
-@pytest.mark.parametrize("after_replace", [False, True])
-def test_metadata_publication_failure_restores_the_whole_pair(checkout, monkeypatch, after_replace):
-    root, server, _, environment = checkout
-    source_target = Path(environment["FAKE_TARGET"])
-    records = _attested_artifacts(root, source_target)
-    publisher = _module("pin_auth_metadata_failure", ROOT / "scripts/pin-auth-pair.py")
-    before = _published(server)
-    replace, injected = publisher.os.replace, []
+class SharedAuthPairTests(unittest.TestCase):
+    def test_pair_uses_only_chosen_worktree_and_preserves_open_immutable_library(self):
+        publish = _module("pin_auth_pair_test", ROOT / "scripts/pin-auth-pair.py").publish
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            first, second = tmp_path / "first", tmp_path / "second"
+            for directory in (first, second):
+                directory.mkdir()
+                (directory / "hangar-server.exe").write_bytes(directory.name.encode())
+                (directory / "hangar_auth.dll").write_bytes(("library-" + directory.name).encode())
+                publish(directory / "hangar-server.exe", directory / "hangar_auth.dll")
+            library, digest = _pair(first / "hangar-server.exe")
+            self.assertEqual(library.parent.name, digest)
+            self.assertTrue(library.is_relative_to(first))
+            with library.open("rb") as old:
+                (first / "hangar_auth.dll").write_bytes(b"new-library")
+                (first / "hangar-server.exe").write_bytes(b"new-server")
+                publish(first / "hangar-server.exe", first / "hangar_auth.dll")
+                new_library, new_digest = _pair(first / "hangar-server.exe")
+                self.assertNotEqual(new_digest, digest)
+                self.assertNotEqual(new_library, library)
+                self.assertEqual(old.read(), b"library-first")
+                self.assertEqual(library.read_bytes(), b"library-first")
+            self.assertTrue(_pair(second / "hangar-server.exe")[0].is_relative_to(second))
 
-    def fail_metadata(source, destination):
-        if Path(destination) == server.with_suffix(".auth.json") and not injected:
-            injected.append(True)
-            assert server.read_bytes() == b"new-server-from-cargo"
-            if after_replace:
-                replace(source, destination)
-            raise OSError("metadata_publication_failed")
-        return replace(source, destination)
 
-    monkeypatch.setattr(publisher.os, "replace", fail_metadata)
-    with pytest.raises(OSError, match="metadata_publication_failed"):
-        publisher.pin_artifacts(records, source_target, root / "crates/target", root / "crates")
-    digest = hashlib.sha256(b"new-library-from-cargo").hexdigest()
-    immutable = Path("auth") / digest / "libhangar_auth.so"
-    assert _published(server) == {**before, immutable: b"new-library-from-cargo"}
+@unittest.skipUnless(sys.platform.startswith("linux"), "wrapper usa flock/ionice no Linux")
+class CargoPinnedTests(unittest.TestCase):
+    def _checkout(self, tmp_path):
+        root = tmp_path / "checkout"
+        scripts = root / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("cargo-pinned", "pin-auth-pair.py", "cargo-freshness.sh"):
+            shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+        for name in ("hangar-auth", "hangar-server"):
+            manifest = root / "crates" / name / "Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        cargo = tools / "cargo"
+        cargo.write_text(f"#!{sys.executable}\n" + FAKE_CARGO)
+        cargo.chmod(0o755)
+        git = tools / "git"
+        git.write_text('#!/bin/sh\n[ "$1" = rev-parse ] && [ "$2" = --show-toplevel ] || exit 1\nprintf "%s\\n" "$FAKE_REPO"\n')
+        git.chmod(0o755)
+        pinned = root / "crates/target/debug"
+        pinned.mkdir(parents=True)
+        server, library = pinned / "hangar-server", pinned / "libhangar_auth.so"
+        server.write_bytes(b"old-server")
+        server.chmod(0o755)
+        library.write_bytes(b"old-library")
+        publisher = _module("pin_auth_for_wrapper", ROOT / "scripts/pin-auth-pair.py")
+        publisher.publish(server, library)
+        environment = {
+            "PATH": str(tools) + os.pathsep + os.defpath,
+            "HOME": str(tmp_path),
+            "FAKE_REPO": str(root),
+            "FAKE_TARGET": str(tmp_path / "shared-target"),
+            "HANGAR_BUILD_LOCK": str(tmp_path / "build.lock"),
+            "CARGO_BUILD_JOBS": "3",
+        }
+        return root, server, library, environment
+
+    def test_failed_cargo_after_artifact_output_preserves_the_whole_pair(self):
+        for target in ("shared", "local", "explicit-local"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
+                root, server, library, environment = self._checkout(Path(tmp))
+                before = _published(server)
+                args = ["build", "-p", "hangar-server"]
+                if target == "local":
+                    environment["FAKE_TARGET"] = str(root / "crates/target")
+                elif target == "explicit-local":
+                    args.extend(["--target-dir", str(root / "crates/target")])
+                result = subprocess.run(
+                    ["bash", str(root / "scripts/cargo-pinned"), *args],
+                    cwd=root,
+                    env={**environment, "FAKE_EXIT": "37"},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
+                self.assertIn("saída do teste de ensaio", result.stdout)
+                self.assertEqual(_published(server), before)
+                self.assertEqual(server.read_bytes(), b"old-server")
+                self.assertEqual(library.read_bytes(), b"old-library")
+
+    def test_successful_cargo_pairs_the_attested_cdylib_from_deps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, server, _, environment = self._checkout(Path(tmp))
+            result = subprocess.run(
+                ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
+                cwd=root,
+                env=environment,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            metadata = json.loads(server.with_suffix(".auth.json").read_bytes())
+            digest = metadata["library_sha256"]
+            self.assertEqual(server.read_bytes(), b"new-server-from-cargo")
+            self.assertEqual((server.parent / metadata["library"]).read_bytes(), b"new-library-from-cargo")
+            self.assertEqual(digest, hashlib.sha256(b"new-library-from-cargo").hexdigest())
+            self.assertEqual(metadata["library"], f"auth/{digest}/libhangar_auth.so")
+            self.assertIn("saída do teste de ensaio", result.stdout)
+            self.assertEqual(metadata["server_sha256"], hashlib.sha256(server.read_bytes()).hexdigest())
+
+    def test_unattested_library_never_reuses_another_pair_or_filesystem_candidate(self):
+        for wrong in ("profile", "target", "workspace", "missing"):
+            with self.subTest(wrong=wrong), tempfile.TemporaryDirectory() as tmp:
+                root, server, _, environment = self._checkout(Path(tmp))
+                before = _published(server)
+                result = subprocess.run(
+                    ["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
+                    cwd=root,
+                    env={**environment, "FAKE_WRONG": wrong},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(_published(server), before)
+
+    def test_corrupt_immutable_library_preserves_the_whole_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, server, _, environment = self._checkout(Path(tmp))
+            digest = hashlib.sha256(b"new-library-from-cargo").hexdigest()
+            immutable = server.parent / "auth" / digest / "libhangar_auth.so"
+            immutable.parent.mkdir(parents=True)
+            immutable.write_bytes(b"corrupt-immutable-library")
+            before = _published(server)
+            result = subprocess.run(
+                ["bash", str(root / "scripts/cargo-pinned"), "build", "-p", "hangar-server"],
+                cwd=root,
+                env=environment,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("auth_library_hash_mismatch", result.stderr)
+            self.assertEqual(_published(server), before)
+
+    def test_metadata_publication_failure_restores_the_whole_pair(self):
+        for after_replace in (False, True):
+            with self.subTest(after_replace=after_replace), tempfile.TemporaryDirectory() as tmp:
+                root, server, _, environment = self._checkout(Path(tmp))
+                source_target = Path(environment["FAKE_TARGET"])
+                records = _attested_artifacts(root, source_target)
+                publisher = _module("pin_auth_metadata_failure", ROOT / "scripts/pin-auth-pair.py")
+                before = _published(server)
+                replace, injected = publisher.os.replace, []
+
+                def fail_metadata(source, destination):
+                    if Path(destination) == server.with_suffix(".auth.json") and not injected:
+                        injected.append(True)
+                        self.assertEqual(server.read_bytes(), b"new-server-from-cargo")
+                        if after_replace:
+                            replace(source, destination)
+                        raise OSError("metadata_publication_failed")
+                    return replace(source, destination)
+
+                with mock.patch.object(publisher.os, "replace", fail_metadata):
+                    with self.assertRaisesRegex(OSError, "metadata_publication_failed"):
+                        publisher.pin_artifacts(records, source_target, root / "crates/target", root / "crates")
+                digest = hashlib.sha256(b"new-library-from-cargo").hexdigest()
+                immutable = Path("auth") / digest / "libhangar_auth.so"
+                self.assertEqual(_published(server), {**before, immutable: b"new-library-from-cargo"})
+
+    def test_metadata_publication_and_rollback_failures_are_both_visible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, server, _, environment = self._checkout(Path(tmp))
+            source_target = Path(environment["FAKE_TARGET"])
+            records = _attested_artifacts(root, source_target)
+            publisher = _module("pin_auth_rollback_failure", ROOT / "scripts/pin-auth-pair.py")
+            replace, injected = publisher.os.replace, []
+
+            def fail_publication_and_rollback(source, destination):
+                if Path(destination) == server.with_suffix(".auth.json") and not injected:
+                    injected.append(True)
+                    raise OSError("metadata_publication_failed")
+                if injected and Path(destination) == server:
+                    raise PermissionError("server_rollback_failed")
+                return replace(source, destination)
+
+            with mock.patch.object(publisher.os, "replace", fail_publication_and_rollback):
+                with self.assertRaisesRegex(BaseExceptionGroup, "auth_pair_publication_and_rollback_failed") as failure:
+                    publisher.pin_artifacts(records, source_target, root / "crates/target", root / "crates")
+            original, rollback = failure.exception.exceptions
+            self.assertIsInstance(original, OSError)
+            self.assertEqual(str(original), "metadata_publication_failed")
+            self.assertIsInstance(rollback, RuntimeError)
+            self.assertEqual(str(rollback), f"auth_pair_rollback_failed: {server}")
+            self.assertIsInstance(rollback.__cause__, PermissionError)
+            self.assertEqual(str(rollback.__cause__), "server_rollback_failed")
+            saved = list(server.parent.glob(".cargo-pinned-backup-*"))
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0].read_bytes(), b"old-server")
+            self.assertEqual(rollback.__notes__, [f"previous_artifact: {saved[0]}"])
 
 
-def test_metadata_publication_and_rollback_failures_are_both_visible(checkout, monkeypatch):
-    root, server, _, environment = checkout
-    source_target = Path(environment["FAKE_TARGET"])
-    records = _attested_artifacts(root, source_target)
-    publisher = _module("pin_auth_rollback_failure", ROOT / "scripts/pin-auth-pair.py")
-    replace, injected = publisher.os.replace, []
-
-    def fail_publication_and_rollback(source, destination):
-        if Path(destination) == server.with_suffix(".auth.json") and not injected:
-            injected.append(True)
-            raise OSError("metadata_publication_failed")
-        if injected and Path(destination) == server:
-            raise PermissionError("server_rollback_failed")
-        return replace(source, destination)
-
-    monkeypatch.setattr(publisher.os, "replace", fail_publication_and_rollback)
-    with pytest.raises(BaseExceptionGroup, match="auth_pair_publication_and_rollback_failed") as failure:
-        publisher.pin_artifacts(records, source_target, root / "crates/target", root / "crates")
-    original, rollback = failure.value.exceptions
-    assert isinstance(original, OSError) and str(original) == "metadata_publication_failed"
-    assert isinstance(rollback, RuntimeError) and str(rollback) == f"auth_pair_rollback_failed: {server}"
-    assert isinstance(rollback.__cause__, PermissionError) and str(rollback.__cause__) == "server_rollback_failed"
-    saved = list(server.parent.glob(".cargo-pinned-backup-*"))
-    assert len(saved) == 1 and saved[0].read_bytes() == b"old-server"
-    assert rollback.__notes__ == [f"previous_artifact: {saved[0]}"]
+if __name__ == "__main__":
+    unittest.main()
