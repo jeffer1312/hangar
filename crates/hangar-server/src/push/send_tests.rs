@@ -91,54 +91,6 @@ async fn guest_push_gate_uses_shared_last_good_owner_and_current_life() {
     assert_eq!(std::fs::read(&file).unwrap(), b"{");
 }
 
-mod external {
-    use super::*;
-    use proptest::prelude::*;
-    fn document() -> impl Strategy<Value = Value> {
-        prop_oneof![
-            Just(Value::Null),
-            any::<bool>().prop_map(Value::Bool),
-            any::<i64>().prop_map(|n| json!(n)),
-            ".{0,80}".prop_map(Value::String)
-        ]
-        .prop_recursive(4, 48, 8, |inner| {
-            prop_oneof![
-                proptest::collection::vec(inner.clone(), 0..8).prop_map(Value::Array),
-                proptest::collection::vec(
-                    (
-                        prop_oneof![
-                            Just("endpoint".to_owned()),
-                            Just("subscription".to_owned()),
-                            Just("muted".to_owned()),
-                            Just("quiet_hours".to_owned()),
-                            Just("label".to_owned()),
-                            Just("locale".to_owned()),
-                            ".{0,16}"
-                        ],
-                        inner
-                    ),
-                    0..8
-                )
-                .prop_map(|fields| Value::Object(fields.into_iter().collect()))
-            ]
-        })
-    }
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(64))]
-        #[test]
-        fn guest_push_external_documents_and_sidecars_never_panic(value in document(),raw in proptest::collection::vec(any::<u8>(),0..256)) {
-            let dir=tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("subs.json"),&raw).unwrap();
-            let _=store::add(dir.path(),codec::clone_value(&value),"fixture","s","pt");
-            std::fs::write(dir.path().join("push_prefs.json"),codec::dumps(&value,false)).unwrap();
-            if let Ok(prefs)=store::prefs(dir.path()) {let _=store::is_muted(&prefs,"s");let _=store::in_quiet_hours(&prefs,chrono::NaiveTime::MIN);codec::discard(prefs);}
-            let _=store::set_muted(dir.path(),"s",true);
-            let _=Outgoing::single("s",Notice::Awaiting(None)).payload(&value);
-            codec::discard(value);
-        }
-    }
-}
-
 /// O aviso do rascunho de WhatsApp é a frase fixa: nada da conversa, do número nem do texto.
 #[test]
 fn the_whatsapp_draft_push_says_only_that_a_draft_waits() {

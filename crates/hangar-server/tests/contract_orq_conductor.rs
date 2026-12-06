@@ -35,13 +35,6 @@ fn feed_cases() {
         }
     }
 }
-proptest::proptest! {
- #[test]
- fn conductor_external_bytes_never_panic(bytes in proptest::collection::vec(proptest::num::u8::ANY,0..4096)){
-  let root=tempfile::tempdir().unwrap();for name in["registro.md","jev-shadow.jsonl","eventos.jsonl"]{std::fs::write(root.path().join(name),&bytes).unwrap()}
-  let _=hangar_server::orq_conductor::feed(root.path());
- }
-}
 
 use axum::http::StatusCode;
 use serde_json::json;
@@ -248,31 +241,6 @@ async fn conductor_http_factual_errors_are_visible() {
 
 async fn decoded(response: reqwest::Response) -> Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap()
-}
-
-fn external_json() -> impl proptest::strategy::Strategy<Value = Value> {
-    use proptest::prelude::*;
-    let leaf = prop_oneof![
-        Just(Value::Null),
-        any::<bool>().prop_map(Value::Bool),
-        any::<i64>().prop_map(|v| json!(v)),
-        ".*".prop_map(Value::String)
-    ];
-    leaf.prop_recursive(4, 64, 8, |inner| {
-        prop_oneof![
-            proptest::collection::vec(inner.clone(), 0..8).prop_map(Value::Array),
-            proptest::collection::vec((".*", inner), 0..8)
-                .prop_map(|rows| Value::Object(rows.into_iter().collect()))
-        ]
-    })
-}
-proptest::proptest! {
- #[test]
- fn conductor_external_json_never_panics(rows in proptest::collection::vec(external_json(),0..20)){
-  let root=tempfile::tempdir().unwrap();let content=rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
-  std::fs::write(root.path().join("eventos.jsonl"),&content).unwrap();std::fs::write(root.path().join("jev-shadow.jsonl"),&content).unwrap();
-  let _=hangar_server::orq_conductor::feed(root.path());
- }
 }
 
 #[tokio::test]

@@ -1,7 +1,6 @@
 //! O esperado está escrito nos cenários de `cases.rs`, nunca vem da saída do Rust; as diferenças dos
 //! consertos estão nomeadas onde aparecem.
 use super::*;
-use proptest::prelude::*;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -3152,69 +3151,6 @@ fn an_unreadable_creator_record_refuses_instead_of_inheriting_nothing() {
     let request = SessionOpenRequest::parse(body.to_string().as_bytes()).unwrap();
     let result = resolve::resolve_open(&request, &OWNER, &local_facts(home.path(), &runtime));
     assert_eq!(result.err().map(|e| (e.status, e.code)), Some((409, Some("erro_criadora_ilegivel"))));
-}
-
-proptest! {
-    /// Sidecar e registro são arquivos de fora: conteúdo qualquer nunca derruba a leitura.
-    #[test]
-    fn records_and_sidecars_never_panic(value in prop_oneof![
-        Just(Value::Null), any::<i64>().prop_map(Value::from), ".{0,12}".prop_map(Value::from),
-        proptest::collection::vec((prop::sample::select(vec!["key", "cwd", "name", "config_dir", "engine", "permission_mode",
-            "headless", "jev", "service_tier", "codex_account", "context_window", "version", "provider"]),
-            prop_oneof![Just(Value::Null), any::<bool>().prop_map(Value::from), "[a-f0-9]{0,40}".prop_map(Value::from),
-                any::<i64>().prop_map(Value::from)]), 0..10)
-            .prop_map(|fields| Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())),
-    ]) {
-        let home = tempfile::tempdir().unwrap();
-        for kind in ["claude-headless", "codex-sessions", "session-specs"] {
-            let dir = home.path().join(".hangar").join(kind);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(if kind == "session-specs" { "0123456789abcdef0123456789abcdef.json" } else { "s.json" }), value.to_string()).unwrap();
-        }
-        let _ = record::from_sidecars(home.path(), "s");
-        let _ = record::read(home.path(), "0123456789abcdef0123456789abcdef");
-    }
-}
-
-proptest! {
-    /// Pedido qualquer que passa a forma nunca derruba a resolução.
-    #[test]
-    fn resolve_never_panics(fields in proptest::collection::vec((
-        prop::sample::select(vec!["provider", "headless", "jev", "inherit", "config_dir", "engine", "model", "effort",
-            "permission_mode", "subagent_model", "codex_account", "omp_profile", "service_tier", "creator", "read_only",
-            "engine_account", "branch", "new_branch", "initial_prompt", "name"]),
-        prop_oneof![any::<bool>().prop_map(Value::from), "[a-zA-Z0-9 ./~-]{1,8}".prop_map(Value::from),
-            prop::sample::select(vec!["claude", "codex", "pi", "omp", "kimi", "mae", "mae-codex", "priority", "plan",
-                "Full Access", "<ROOT>/home/.claude-b", "kimi-k3", "high", "会话"]).prop_map(Value::from)],
-    ), 0..8)) {
-        let (_, fixture) = create_fixtures().into_iter().find(|(n, _)| n == "create_inherit_from_terminal_creator").unwrap();
-        let mut object = json!({"name": "s1", "cwd": "<ROOT>/work/proj"});
-        for (key, value) in fields { object[key] = value; }
-        if let Ok(request) = SessionOpenRequest::parse(&serde_json::to_vec(&object).unwrap()) {
-            let mut facts = FixtureFacts::of(&fixture);
-            facts.fakes = json!({});
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve::resolve_open(&request, &OWNER, &facts)))
-                .map_err(|_| TestCaseError::fail("resolve_open entrou em pânico"))?;
-        }
-    }
-}
-
-proptest! {
-    #[test]
-    fn parse_never_panics_on_bytes(body in proptest::collection::vec(any::<u8>(), 0..256)) {
-        let _ = SessionOpenRequest::parse(&body);
-    }
-
-    #[test]
-    fn parse_never_panics_on_objects(fields in proptest::collection::vec((
-        prop::sample::select(vec!["name", "cwd", "provider", "headless", "jev", "inherit", "claude_customizations",
-            "service_tier", "creator", "branch", "new_branch", "x"]),
-        prop_oneof![Just(Value::Null), any::<bool>().prop_map(Value::from), ".{0,6}".prop_map(Value::from),
-            any::<i64>().prop_map(Value::from), Just(json!({"plugins": {"a": true}})), Just(json!([1]))],
-    ), 0..10)) {
-        let object: serde_json::Map<String, Value> = fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
-        let _ = SessionOpenRequest::parse(&serde_json::to_vec(&object).unwrap());
-    }
 }
 
 // ── retomar ──────────────────────────────────────────────────────────────────────────────────

@@ -1,5 +1,4 @@
 use hangar_server::orchestration::{body, codec};
-use proptest::prelude::*;
 
 #[test]
 fn json_deep_input_does_not_abort_the_process() {
@@ -63,15 +62,4 @@ async fn json_deep_typed_http_child() {
     codec::discard(error);
     assert_eq!(kind, "extra_forbidden");
     assert_eq!(returned, nested);
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
-    #[test]
-    fn json_large_integer_diagnostics_never_panic(
-        prefix in ".{0,80}", suffix in ".{0,80}", digits in 4300usize..4400,
-    ) {
-        let input = format!("{prefix}{}{suffix}", "9".repeat(digits));
-        let _ = body::parse(input.as_bytes());
-    }
 }

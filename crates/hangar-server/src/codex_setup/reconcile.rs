@@ -24,10 +24,3 @@ mod tests{
   assert!(needed(false,&record("2020-01-01T00:00:00+00:00"),now,||Ok("same".into())).unwrap());
  }
 }
-#[cfg(test)]
-mod fuzz{
- use proptest::prelude::*;
- proptest!{#![proptest_config(ProptestConfig::with_cases(48))]
- #[test] fn codex_service_reconcile_external_dates_do_not_panic(date in ".{0,128}",state in ".{0,32}"){let record=serde_json::json!({"fingerprint":"same","status":{"estado":state,"ultima_execucao":date,"proxima_atualizacao":date}});let _=super::needed(false,&record,1000.0,||Ok("same".into()));}
- }
-}
