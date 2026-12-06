@@ -145,8 +145,12 @@ pub(in crate::app) struct Placement { pub(in crate::app) at: BTreeMap<usize, Vec
 /// antes de cada par. O turno do par começa na última mensagem da pessoa até a hora dele e vai até a seguinte. Par de
 /// antes da primeira mensagem carregada é de um turno fora da janela: fica só no painel Contexto.
 pub(in crate::app) fn place(events: &[(Author, Option<f64>)], created: &[u64]) -> Placement {
-    let users: Vec<(usize, f64)> = events.iter().enumerate()
-        .filter_map(|(i, (role, ts))| (*role == Author::User).then_some((i, (*ts)? * 1000.))).collect();
+    // A mensagem digitada do Claude vem sem hora: o turno começa na primeira fala datada dele, e turno sem nenhuma não conta.
+    let users: Vec<(usize, f64)> = events.iter().enumerate().filter(|(_, (role, _))| *role == Author::User)
+        .filter_map(|(i, (_, ts))| {
+            let at = ts.or_else(|| events[i + 1..].iter().take_while(|(role, _)| *role != Author::User).find_map(|(_, ts)| *ts))?;
+            Some((i, at * 1000.))
+        }).collect();
     let mut placement = Placement::default();
     let mut order: Vec<usize> = (0..created.len()).collect();
     order.sort_by_key(|&p| created[p]);
@@ -225,6 +229,15 @@ mod tests {
         assert_eq!(placed.at.get(&7), Some(&vec![2]));
         assert_eq!(placed.tail, vec![1], "turno sem resposta do agente: no fim da conversa");
         assert!(!placed.at.values().flatten().chain(&placed.tail).any(|&p| p == 3), "par de fora da janela fica só no painel");
+    }
+
+    #[test]
+    fn a_message_without_time_starts_its_turn_at_its_first_dated_event() {
+        use Author::*;
+        let events = [(User, None), (Agent, Some(100.)), (User, None), (Agent, Some(200.)), (User, None)];
+        let placed = place(&events, &[150_000, 250_000]);
+        assert_eq!(placed.at.get(&1), Some(&vec![0]));
+        assert_eq!(placed.at.get(&3), Some(&vec![1]), "turno sem nada datado ainda não tira o par do anterior");
     }
 
     #[test]

@@ -40,7 +40,8 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 1. O CLI acha o navegador da sua sessão sozinho (sidecar sem terminal, tmux com terminal).
    `open <url>` (nasce em 1280×800 mesmo fora da tela; passa ao tamanho do painel quando o usuário
    abre a sessão) → agir/ler → `close` (**feche ao terminar**; deixe aberto só se continuar usando
-   ou se o usuário for testar, informando isso).
+   ou se o usuário for testar, informando isso). Num turno que editou arquivo com página local aberta,
+   não feche antes de o turno acabar: o print de depois sai dessa página no fim do turno.
 2. Com navegador já aberto, prefira `goto <url>`, `back` (`Alt+ArrowLeft` não volta) ou `reload`
    (`open` traz o painel à frente se a sessão estiver na tela).
 3. O painel só aparece na tela do usuário quando ele abre a sessão: diga sempre que a página está

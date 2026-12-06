@@ -295,7 +295,18 @@ export function projectConversation(before: ConversationProjection | null, input
 }
 
 
-const opensTurn = (ev: ChatEvent) => ev.kind === 'user_msg' && ev.ts != null && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:');
+const opensTurn = (ev: ChatEvent) => ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:');
+
+// A mensagem digitada do Claude vem sem hora: o turno começa na primeira fala datada dele; sem nenhuma, não conta.
+function turnStart(rows: MessageRow[], i: number): number | null {
+  for (let j = i; j < rows.length; j++) {
+    const row = rows[j];
+    if (row.type !== 'event') continue;
+    if (j > i && opensTurn(row.ev)) return null;
+    if (row.ev.ts != null) return row.ev.ts * 1000;
+  }
+  return null;
+}
 
 /**
  * Põe o cartão de antes e depois de cada turno depois da última fala do agente nele; turno sem fala ainda
@@ -309,8 +320,9 @@ export function placeVisualRows(rows: MessageRow[], pairs: readonly VisualPair[]
   const lastAgent: number[] = [];
   const lastRow: number[] = [];
   rows.forEach((row, i) => {
-    if (row.type === 'event' && opensTurn(row.ev)) {
-      starts.push(row.ev.ts! * 1000);
+    const start = row.type === 'event' && opensTurn(row.ev) ? turnStart(rows, i) : null;
+    if (start !== null && row.type === 'event') {
+      starts.push(start);
       opener.push(row.ev.id);
       lastAgent.push(-1);
       lastRow.push(i);

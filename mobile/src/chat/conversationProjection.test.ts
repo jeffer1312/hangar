@@ -278,6 +278,13 @@ describe('cartão de antes e depois no fim do turno', () => {
     expect(ids(placeVisualRows(rows, [visual('p1', 120_000)]))).toEqual(['u1', 'f-t1', '[p1]', 'u2', 'a2']);
   });
 
+  it('mensagem sem hora: o turno começa na primeira fala datada dele', () => {
+    const plain = (id: string): ChatEvent => ({ id, kind: 'user_msg', text: id });
+    const said = (id: string, ts: number): ChatEvent => ({ id, kind: 'assistant_msg', text: id, ts });
+    const rows = projectConversation(null, input([plain('u1'), said('a1', 100), plain('u2'), said('a2', 200), plain('u3')])).data;
+    expect(ids(placeVisualRows(rows, [visual('p1', 150_000), visual('p2', 250_000)]))).toEqual(['u1', 'a1', '[p1]', 'u2', 'a2', '[p2]', 'u3']);
+  });
+
   it('a mesma linha volta quando os pares não mudaram', () => {
     const rows = projectConversation(null, input([ask('u1', 100), reply('a1')])).data;
     const pairs = [visual('p1', 120_000)];
