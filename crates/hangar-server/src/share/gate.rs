@@ -72,6 +72,16 @@ impl Watcher {
         }
     }
 
+    /// O acesso ainda permite este canal agora, sem esperar a volta do vigia: o terminal confere antes de cada escrita,
+    /// para o dono baixar o par para "ver" valer já na tecla seguinte.
+    pub fn allows_now(&self) -> bool {
+        match &self.source {
+            Source::Guest { share, token, method, path, .. } => share.store.lookup_token(token)
+                .is_some_and(|guest| allowed(method, path, SessionPath::parse(path).as_ref(), &GuestGrant::new(token, &guest))),
+            Source::Device { store, id } => store.is_active(id),
+        }
+    }
+
     /// Fim do acesso de quem tem vigia; sem vigia (o dono) nunca resolve.
     pub async fn ended(watcher: Option<&Watcher>) {
         match watcher {

@@ -339,6 +339,7 @@ async fn run(st: Arc<AppState>, socket: WebSocket, target: String, cols: u16, ro
             _ = tokio::time::sleep_until(pong_due.unwrap_or(start)), if pong_due.is_some() => break End::PingTimeout,
             msg = stream.next() => match msg {
                 // Escrita parada (tmux sem ler) não pode segurar a troca de painel.
+                Some(Ok(Message::Binary(_))) if watcher.as_ref().is_some_and(|w| !w.allows_now()) => break End::Revoked,
                 Some(Ok(Message::Binary(b))) => tokio::select! {
                     sent = input.send(b) => if sent.is_err() { break End::InputGone },
                     _ = claim.stop.notified() => break End::TakenOver,

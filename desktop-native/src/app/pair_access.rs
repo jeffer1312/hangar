@@ -171,7 +171,7 @@ impl Hangar {
                     .child(level_text(full)).into_any_element()))
                 .collect();
         }
-        let focus = self.pair_access.focus.get_or_insert_with(|| [cx.focus_handle(), cx.focus_handle()]).clone();
+        let focus = self.pair_access.focus.get_or_insert_with(|| [cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)]).clone();
         let pairs = session.outside_pairs().into_owned();
         pairs.into_iter().enumerate().map(|(i, p)| {
             let start = focus[usize::from(p.level == "full")].clone();
