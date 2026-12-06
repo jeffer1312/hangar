@@ -2,8 +2,8 @@
 
 Drive live Claude Code, Codex, Pi, omp, Kimi, and Antigravity sessions from your phone over LAN/VPN. Terminal
 sessions run in `tmux`; Claude and Codex can instead run as Hangar-managed headless processes.
-Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only the
-Python tools that are not the server yet (Codex launcher, orq scripts, push keys). Frontend: Svelte 5 PWA (`frontend/`).
+Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only test
+fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Frontend: Svelte 5 PWA (`frontend/`).
 
 - **Architecture + full API table + run guide:** [`README.md`](README.md).
 - **End-user / setup guide** (pairing, Tailscale, install as PWA, every feature): [`docs/USAGE.md`](docs/USAGE.md).
@@ -76,7 +76,7 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
 ## Dev commands
 
 Requirements: `tmux`, `claude` (Claude Code), a current `codex` CLI with `--remote`,
-Python 3.14 + [`uv`](https://docs.astral.sh/uv/), Node 20+. Optional, one per provider you use:
+`python3` (standard library only, for `scripts/`), Node 20+. Optional, one per provider you use:
 `pi`, `omp` (oh-my-pi), `kimi`.
 Frontend uses **npm** (has `package-lock.json`).
 
@@ -443,7 +443,7 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 
 ### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
-**Antes de mexer em** `backend/app/adapters/codex/`, `codex_*.py`, `crates/hangar-server/src/harness_setup/`,
+**Antes de mexer em** `crates/hangar-server/src/harness_setup/`,
 `crates/hangar-antigravity/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
 `crates/hangar-server/src/session_write/limit_switch.rs`,
 `crates/hangar-server/src/runtime/` (atores Claude/Codex,
@@ -453,7 +453,7 @@ bug calado.
 
 ### Windows → [`docs/decisoes/windows.md`](docs/decisoes/windows.md)
 
-**Antes de mexer em** `install.ps1`, `scripts/*.ps1`, `atomico.py`, psmux, encoding de
+**Antes de mexer em** `install.ps1`, `scripts/*.ps1`, `crates/hangar-core/src/fs.rs`, psmux, encoding de
 arquivo gerado, `subprocess`/código de retorno, ou teste que simula `os.name`: **leia "Regras
 vigentes" de `docs/decisoes/windows.md`**.
 
@@ -980,13 +980,13 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
   incerta nunca; agentes usam a tool `scheduled_tasks` ou `hangar-send --tasks`.
   [Regras](docs/decisoes/plataforma.md#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026).
-- **Nada nasce no Python: o objetivo é tirá-lo do projeto.** Rota, ponte, poller, integração e
-  qualquer recurso novo vão para o Rust (`crates/`). Sem pedido explícito do usuário, no
-  `backend/app/` só se apaga código. Toda linha que ACRESCENTA no Python — lógica, releitura,
-  cache, ponte, rota, repasse ao Rust, condição de modo, compatibilidade — é perguntada ao usuário
-  ANTES de escrever, dizendo o que é, por que o Rust sozinho não basta e o que se perde sem ela.
-  Vale para migração, correção e subagente (que para e pergunta pela sessão). Linha nova no Python
-  sem essa autorização é defeito na revisão, mesmo que "só repasse".
+- **Nada nasce no Python: o servidor, o pacote e os instaladores não têm Python.** O `backend/app/`
+  foi apagado; rota, ponte, poller, integração e qualquer recurso novo vão para o Rust (`crates/`).
+  Python só em ferramenta do fluxo git e do CI (`scripts/`, só biblioteca padrão). Código Python que
+  volte ao servidor, ao pacote ou aos instaladores é perguntado ao usuário ANTES de escrever, dizendo
+  o que é, por que o Rust sozinho não basta e o que se perde sem ele. Vale para migração, correção e
+  subagente (que para e pergunta pela sessão); sem essa autorização é defeito na revisão. O
+  `scripts/check-rules.py` barra linha nova em `backend/app` sem `HANGAR_PYTHON_AUTORIZADO`.
 - **Módulo Rust novo nasce como crate próprio sobre o `hangar-core`.** Vale também
   para migração do Python. O `hangar-core` existe (`crates/hangar-core`): todo módulo novo nasce
   como crate próprio sobre ele, e o servidor só o liga (rota, estado). O que o módulo precisar do
@@ -1073,9 +1073,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   - Partida: o `hangar-server` sobe sozinho (`crates/hangar-boot`), sem processo Python. Travada,
     limite e queda são avisados pelo Rust (`push/watch.rs`); a retomada dos loops ativos na subida
     também é só do Rust (`loops/watch.rs`). O systemd religa e vigia pelo `WatchdogSec`.
-  - O que sobra no `backend/app/`: o `atomico` que o `preview_hook.py` antigo importa (o pacote
-    ainda leva `python/` e `backend/` por uma versão) e o que os testes da orquestração importam.
-    Instaladores, passos de atualização e lançadores não chamam Python.
+  - `backend/app/`, hooks Python e a `python/` do pacote: nada; foram apagados. O `backend/` guarda
+    só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
+    atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
+    Python do pacote dela.
 - **Qual conversa é a da sessão é o Rust que decide** (`locate.rs`, a descoberta da lista), e a
   troca de transcript só vale lida duas vezes seguidas; provider, modo do Codex ou outra vida da
   sessão trocam na hora. Com o chat ao vivo aberto, o `/history` segue o transcript que o hub
@@ -1108,7 +1109,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   rodando direto no tmux é digitado com prova, só com o campo vazio e pronto (senão 409
   `codex_composer_busy` ou `codex_menu_open`, sem fila); shell ou programa desconhecido, 400 na
   hora; nome inexistente, 404. `model-effort` fora do Claude é 409 `erro_model_effort_so_claude`.
-  As outras rotas sem entrada no Rust e as de pane de sessão sem terminal seguem ao Python. Entrada doente é 503
+  As outras rotas sem entrada no Rust levam o 404 do Rust. Entrada doente é 503
   `runtime_unhealthy`, corpo fora de forma é 422 `erro_corpo_invalido`, nunca repasse. Sessão sem
   terminal religando ao mesmo cano vivo não é entrada doente: a escrita vai ao ator e espera na
   fila até religar. Cada sessão
@@ -1234,7 +1235,6 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `RuntimeRegistry`; pergunta segurada e presença do app no Claude, do `plugin::Store`. Falha
   nunca vira lista vazia nem a do Python: 503 com código no `GET`, `list_error` com código no SSE,
   `problema` interno na linha quando só os fatos caíram (a saída o tira e o registra no diário).
-  Convidado e outros métodos seguem ao Python.
   Medidas em [plataforma.md](docs/decisoes/plataforma.md#lista-do-dono-no-hangar-server).
 - **Os grupos são só do Rust; o Python não tem lógica de grupo.** Sidecars, fusão, contrato,
   texto do protocolo e a varredura de membro morto (ausência por tempo, lista sem fatos não varre)
@@ -1309,11 +1309,11 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `message`/`queue_confirmed` pelo retrato; o login de convidado lê o mesmo hub no Rust. A
   baixa da fila do Codex sem terminal é pedida pelo hub ao ator, em processo. Contrato e diferenças em
   [plataforma.md](docs/decisoes/plataforma.md#fila-durável-ao-vivo-no-hub-do-rust).
-- **O Python não lê o arquivo de estado da fila (`runtime/<chave>.json`).** No
-  Windows a leitura no meio da troca do Rust falha e faz a troca falhar. O que precisava dele é do
-  Rust (`patch_meta`/`clear_cano` do Claude, `native_message`, recibos na caixa do Rust). O sidecar do
-  Claude é gravado só pelo Rust, sob a trava `<nome>.lock`; leitura de sidecar no Python
-  passa por `atomico.read`, que no Windows compartilha a exclusão. Evidência em
+- **Só o Rust lê o arquivo de estado da fila (`runtime/<chave>.json`).** No Windows a leitura de
+  fora no meio da troca do Rust falha e faz a troca falhar. O que precisava dele é do Rust
+  (`patch_meta`/`clear_cano` do Claude, `native_message`, recibos na caixa do Rust). O sidecar do
+  Claude é gravado só pelo Rust, sob a trava `<nome>.lock`; leitura de sidecar passa por
+  `hangar_core::fs::read_replaced`, que no Windows espera a troca em andamento. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#o-python-fora-do-arquivo-de-estado-da-fila).
 
 ## tmux + Claude Code truecolor
