@@ -181,15 +181,25 @@ impl LocalShareStore {
         if guard.unreadable {
             return Err(std::io::Error::other("arquivo de vínculos locais da empresa ilegível"));
         }
+        let now_secs = unix_now_secs();
         let mut next_entries = guard.entries.clone();
+        let mut next_revoked = guard.revoked.clone();
         if let Some(store) = share_store {
             let live_ids = store.live_ids();
-            next_entries.retain(|_, sid| live_ids.contains(sid));
+            // Vínculo cujo share local já foi revogado e persistido (ex.: ao fechar a sessão) migra para `revoked`,
+            // preservando a prova de revogação local até o cancelamento no Connect ou expiração do TTL.
+            next_entries.retain(|oid, sid| {
+                if live_ids.contains(sid) {
+                    true
+                } else {
+                    next_revoked.insert(oid.clone(), now_secs);
+                    false
+                }
+            });
         }
         next_entries.insert(org_invite_id.clone(), share_id);
-        let mut next_revoked = guard.revoked.clone();
         next_revoked.remove(&org_invite_id);
-        prune_revoked(&mut next_revoked, unix_now_secs());
+        prune_revoked(&mut next_revoked, now_secs);
         self.write_snapshot(&next_entries, &next_revoked)?;
         guard.entries = next_entries;
         guard.revoked = next_revoked;
@@ -556,8 +566,8 @@ async fn send_org_pair(State(st): St, Path(session_name): Path<String>, bytes: B
 
 /// Rota dedicada para agentes (MCP / `hangar-send`): força nível `view` e trava fail-closed de sessão compartilhada na borda HTTP.
 async fn send_org_pair_agent(State(st): St, Path(session_name): Path<String>, bytes: Bytes) -> Response {
-    let verified_life = match shared_guard::ensure_unshared_http(&st.app, &session_name, shared_guard::ORGS).await {
-        Ok(life) => life,
+    let (verified_life, _) = match shared_guard::ensure_unshared_http(&st.app, &session_name, shared_guard::ORGS).await {
+        Ok(res) => res,
         Err(msg) => return detail(StatusCode::FORBIDDEN, "erro_org_sessao_compartilhada", &msg),
     };
     send_org_pair_impl(st, session_name, bytes, true, Some(verified_life)).await
@@ -592,9 +602,9 @@ async fn send_org_pair_impl(
     }
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
 
-    let expected_life = if let Some(initial_life) = verified_life {
+    let (expected_life, unshared_members) = if let Some(initial_life) = verified_life {
         match shared_guard::ensure_unshared_http(&st.app, &session_name, shared_guard::ORGS).await {
-            Ok(current_life) if current_life == initial_life => current_life,
+            Ok((current_life, members)) if current_life == initial_life => (current_life, Some(members)),
             Ok(_) => {
                 return detail(
                     StatusCode::FORBIDDEN,
@@ -605,11 +615,20 @@ async fn send_org_pair_impl(
             Err(msg) => return detail(StatusCode::FORBIDDEN, "erro_org_sessao_compartilhada", &msg),
         }
     } else {
-        None
+        (None, None)
     };
 
     let kind_level = match level { InviteLevel::Full => Kind::Share, InviteLevel::View => Kind::Pair };
-    let (share_id, link, _) = match create_connect_pair_invite(pair, &session_name, kind_level, ORG_INVITE_TTL_SECS, expected_life.as_deref()).await {
+    let (share_id, link, _) = match create_connect_pair_invite(
+        pair,
+        &session_name,
+        kind_level,
+        ORG_INVITE_TTL_SECS,
+        expected_life.as_deref(),
+        unshared_members.as_deref(),
+    )
+    .await
+    {
         Ok(v) => v,
         Err(r) => return r,
     };

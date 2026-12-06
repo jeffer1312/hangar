@@ -149,7 +149,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_sessao_esperando_resposta", "erro_sessao_indisponivel", "erro_sessao_inexistente", "erro_sessao_iniciando",
     "erro_sessao_nao_encontrada", "erro_sessao_nao_encontrada_detalhe", "erro_sessao_nao_pareada",
     "erro_sessao_ocupada", "erro_sessao_opcao_nao_enviada", "erro_sessao_orq", "erro_sessao_parada",
-    "erro_sessao_recado_nao_enfileirado", "erro_sessao_sem_grupo", "erro_sessao_tmux_em_uso",
+    "erro_sessao_recado_nao_enfileirado", "erro_sessao_sem_grupo", "erro_sessao_substituida", "erro_sessao_tmux_em_uso",
     "erro_sessao_trabalhando", "erro_sessao_usa_conta", "erro_session_id_invalido", "erro_shell_criacao_falhou",
     "erro_shortcut_export_invalido", "erro_shortcut_falhou", "erro_shortcut_hangar_convidado",
     "erro_shortcut_import_invalido", "erro_shortcut_io", "erro_shortcut_mux_indisponivel", "erro_shortcut_pasta",

@@ -323,9 +323,32 @@ async fn with_lives(share: &ShareState, sessions: impl IntoIterator<Item = Strin
 }
 
 /// O nível vale para cada sessão daqui do grupo da ponta do par, cada uma com a própria vida.
-async fn grant_group(app: &AppState, share: &ShareState, root_id: &str, name: &str, kind: Kind) -> Result<(), String> {
-    let sessions = with_lives(share, group_locals(app, name).await?).await;
-    share.store.grant_many(root_id, &sessions, kind).map_err(|e| e.to_string())
+async fn grant_group(
+    app: &AppState,
+    share: &ShareState,
+    root_id: &str,
+    name: &str,
+    kind: Kind,
+    validated_life: Option<&str>,
+) -> Result<(), String> {
+    let mut sessions = with_lives(share, group_locals(app, name).await?).await;
+    if let Some(expected) = validated_life {
+        for (sess, life) in &mut sessions {
+            if sess == name {
+                if life.as_deref() != Some(expected) {
+                    return Err("a sessão de destino mudou durante a concessão".into());
+                }
+                *life = Some(expected.to_owned());
+            }
+        }
+    }
+    share.store.grant_many(root_id, &sessions, kind).map_err(|e| e.to_string())?;
+    if let Some(expected) = validated_life
+        && share.lives.life(name, true).await.as_deref() != Some(expected)
+    {
+        return Err("a sessão de destino mudou durante a concessão".into());
+    }
+    Ok(())
 }
 
 /// Membro local do grupo sem acesso pelo par de fora ganha "ver e recado", qualquer que seja o
@@ -430,6 +453,7 @@ pub(crate) async fn create_connect_pair_invite(
     level: Kind,
     ttl: f64,
     expected_life: Option<&str>,
+    unshared_members: Option<&[String]>,
 ) -> Result<(String, String, f64), Response> {
     let share = &st.owner.share;
     let Some(life) = share.lives.life(name, true).await else {
@@ -461,7 +485,21 @@ pub(crate) async fn create_connect_pair_invite(
             json!({}),
         ));
     }
-    let (s, code) = share.store.create_pair_invite_with_ttl(name, Some(life), level, ttl).map_err(io_failed)?;
+    let (s, code) = if let Some(members) = unshared_members {
+        match share.store.create_pair_invite_if_unshared(name, Some(life), level, ttl, members).map_err(io_failed)? {
+            Some(created) => created,
+            None => {
+                return Err(detail(
+                    StatusCode::FORBIDDEN,
+                    "erro_org_sessao_compartilhada",
+                    "sessão ou membro do grupo já possui compartilhamento ativo",
+                    json!({}),
+                ));
+            }
+        }
+    } else {
+        share.store.create_pair_invite_with_ttl(name, Some(life), level, ttl).map_err(io_failed)?
+    };
     if let Some(refusal) = reach_or_revoke(&st.owner, &base, format!("/par/{code}"), &s.id).await {
         return Err(refusal);
     }
@@ -634,7 +672,7 @@ pub(crate) async fn execute_pair_accept_with_base(
         if share.lives.life(&name, true).await.as_deref() != Some(life.as_str()) {
             return Err("a sessão de destino mudou durante o pareamento".into());
         }
-        grant_group(app, share, &mine.id, &name, given).await?;
+        grant_group(app, share, &mine.id, &name, given, Some(life.as_str())).await?;
         notify_paired(app, &name, &peer, owner).await
     }.await;
     if let Err(e) = done {
@@ -890,7 +928,7 @@ async fn pair_redeem(State(st): St, bytes: Bytes) -> Response {
         return respond(undone());
     }
     let given = clamp_for_old(ask.get("level"), invite.level.unwrap_or(Kind::Pair));
-    if let Err(e) = grant_group(app, share, &redeemed.id, &name, given).await {
+    if let Err(e) = grant_group(app, share, &redeemed.id, &name, given, None).await {
         tracing::warn!(code = "external_pair_grant_failed", session = %name, error = %e, "par externo: nível não gravado, resgate desfeito");
         undo_local(app, share, &name, &peer, &redeemed.id).await;
         return respond(undone());

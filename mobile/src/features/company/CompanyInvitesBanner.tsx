@@ -10,7 +10,7 @@ interface InboxStore {
   serverKey: string;
   recoveryKey: string;
   sourceServer: Server | null;
-  status: 'idle' | 'loading' | 'ready' | 'error';
+  status: 'idle' | 'loading' | 'ready' | 'unlinked' | 'error';
   loadError: string | null;
   received: OrgSessionInvite[];
   sent: OrgSessionInvite[];
@@ -23,6 +23,7 @@ interface InboxStore {
   open: boolean;
   setOpen(open: boolean): void;
   setLoading(serverKey: string, recoveryKey: string): void;
+  setUnlinked(serverKey: string, recoveryKey: string): void;
   setError(serverKey: string, recoveryKey: string, error: string): void;
   setData(
     serverKey: string,
@@ -60,6 +61,16 @@ export const useCompanyInvites = create<InboxStore>((set) => ({
       status: s.status === 'ready' && s.serverKey === serverKey ? 'ready' : 'loading',
       loadError: null,
     })),
+  setUnlinked: (serverKey, recoveryKey) =>
+    set({
+      serverKey,
+      recoveryKey,
+      sourceServer: null,
+      status: 'unlinked',
+      loadError: null,
+      received: [],
+      sent: [],
+    }),
   setError: (serverKey, recoveryKey, error) =>
     set((s) => ({
       serverKey,

@@ -44,10 +44,12 @@ function recoveryIdentity(server: Server | null | undefined): string {
   return server && !server.invite ? `${server.id}@${server.baseUrl}|${server.connectHost ?? ''}` : '';
 }
 
-async function pollServer(server: Server, expectedKey: string, recoveryKey: string) {
+async function pollServer(server: Server, expectedKey: string, recoveryKey: string, userInitiated = false) {
   if (!expectedKey || currentPollKey !== expectedKey) return;
   const seq = ++pollSeq;
-  useCompanyInvites.getState().setLoading(expectedKey, recoveryKey);
+  if (userInitiated || useCompanyInvites.getState().status === 'idle') {
+    useCompanyInvites.getState().setLoading(expectedKey, recoveryKey);
+  }
   try {
     const res = await listOrgSessionInvites(server);
     if (seq !== pollSeq || currentPollKey !== expectedKey) return;
@@ -72,9 +74,12 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
   } catch (err) {
     if (seq !== pollSeq || currentPollKey !== expectedKey) return;
     if (isConnectUnlinkedError(err)) {
-      useCompanyInvites.getState().clear(expectedKey, recoveryKey);
-    } else {
+      useCompanyInvites.getState().setUnlinked(expectedKey, recoveryKey);
+    } else if (userInitiated) {
       useCompanyInvites.getState().setError(expectedKey, recoveryKey, orgErrorText(err));
+    } else {
+      // Erro transitório em polling de fundo não abre aviso na tela: mantém o último estado válido.
+      console.warn('company_inbox_poll_failed', orgErrorText(err));
     }
   }
 }
@@ -150,6 +155,12 @@ export function CompanyInvitesSheet() {
   const originServer = sourceServer ?? (activeServer && !activeServer.invite ? activeServer : null);
   const originKey = sourceKey || serverIdentity(originServer);
   const originRecoveryKey = sourceRecoveryKey || recoveryIdentity(originServer);
+
+  // Ao abrir a folha manualmente, dispara consulta iniciada pelo usuário para mostrar erro com retry caso falhe.
+  useEffect(() => {
+    if (!open || !originServer || !originKey) return;
+    void pollServer(originServer, originKey, originRecoveryKey, true);
+  }, [open, originKey, originRecoveryKey]);
 
   const baseOwnRows = rows.filter((r) => r.state !== 'dead' && !r.outside && servers.some((s) => s.id === r.serverId && !s.invite));
   const ownRows = createdFallback && !baseOwnRows.some((r) => r.serverId === createdFallback.serverId && r.name === createdFallback.name)
@@ -454,7 +465,9 @@ export function CompanyInvitesSheet() {
           </>
         ) : (
           <>
-            {status === 'loading' || status === 'idle' ? (
+            {status === 'unlinked' ? (
+              <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.company_connect_off_body()}</Text>
+            ) : status === 'loading' || status === 'idle' ? (
               <View style={styles.loadingRow}>
                 <ActivityIndicator color={theme.tokens.accent.base} accessibilityLabel={m.company_loading()} />
                 <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.company_loading()}</Text>
@@ -468,7 +481,7 @@ export function CompanyInvitesSheet() {
                   <Pressable
                     accessibilityRole="button"
                     disabled={busy}
-                    onPress={() => void pollServer(originServer, originKey, originRecoveryKey)}
+                    onPress={() => void pollServer(originServer, originKey, originRecoveryKey, true)}
                     style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}
                   >
                     <Text style={[styles.modeBtnText, { color: theme.tokens.text.primary }]}>{m.company_retry()}</Text>

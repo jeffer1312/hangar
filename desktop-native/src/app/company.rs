@@ -614,6 +614,10 @@ impl Hangar {
                                             .on_click(cx.listener(|this, _, _, cx| this.load_company_inner(true, cx))),
                                     ),
                                 )
+                        } else if org.members.is_empty() {
+                            settings_box()
+                                .p_4()
+                                .child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_share_no_colleagues", &[])))
                         } else {
                             settings_box().p_4().gap_2().children(org.members.iter().enumerate().map(|(i, m)| {
                             let role_text = tr_shared(if m.role == "admin" { "company_role_admin" } else { "company_role_member" }, &[]);

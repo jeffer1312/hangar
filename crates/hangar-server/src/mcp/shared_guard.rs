@@ -149,12 +149,12 @@ pub(super) async fn ensure_unshared(
 
 /// Variante para rotas HTTP fora do MCP (ex.: `/api/sessions/{name}/org-pair-request` chamada via
 /// `hangar-send`): executa as mesmas checagens fail-closed de grupo, convites 8766, pares externos e
-/// convidados com login, revalidando a vida de `me` e dos membros locais antes de retornar a vida verificada.
+/// convidados com login, revalidando a vida de `me` e dos membros locais e devolvendo `(vida, membros_locais)`.
 pub(crate) async fn ensure_unshared_http(
     st: &AppState,
     me: &str,
     messages: GuardMessages,
-) -> Result<Option<String>, String> {
+) -> Result<(Option<String>, Vec<String>), String> {
     let link = async {
         match &st.groups {
             Some(groups) => groups.link_strict(me).await.map_err(|_| messages.failed("grupo da sessão ilegível")),
@@ -194,7 +194,10 @@ pub(crate) async fn ensure_unshared_http(
             return Err(messages.failed("estado do grupo alterado durante verificação"));
         }
     }
-    Ok(life)
+    let mut all_local = Vec::with_capacity(1 + others.len());
+    all_local.push(me.to_owned());
+    all_local.extend(others);
+    Ok((life, all_local))
 }
 
 /// Nenhum convidado com login vê a sessão nem um membro do grupo dela nesta máquina (nome e vida de cada um).

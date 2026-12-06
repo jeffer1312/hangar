@@ -345,6 +345,8 @@ export default function CompanyScreen() {
                           <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.company_retry()}</Text>
                         </Pressable>
                       </>
+                    ) : currentMembers.length === 0 ? (
+                      <Text style={[styles.hint, { color: c.muted }]}>{m.company_share_no_colleagues()}</Text>
                     ) : currentMembers.map((member) => {
                       const isSelf = member.account === state.profile.account;
                       const label = isSelf

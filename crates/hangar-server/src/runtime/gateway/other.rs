@@ -728,8 +728,9 @@ impl RuntimeRegistry {
             },
         };
         if !expected_life.starts_with("k:") {
-            // Sem chave (`t:<segundos>`), duas sessões criadas no mesmo segundo colidem; não encerrar no rollback.
-            return Some(Ok(json!({"closed": false, "replaced": true})));
+            // Sem chave (`t:<segundos>`), duas sessões criadas no mesmo segundo colidem; não encerrar, mas
+            // propagar como erro para que o chamador informe `created_session` em vez de tratar como substituída.
+            return Some(Err(failure("other_terminal_life_unverifiable")));
         }
         let key_life = crate::list::links::session_life(Some(life.key()), None);
         if key_life.as_deref() != Some(expected_life) {

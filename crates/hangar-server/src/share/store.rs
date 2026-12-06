@@ -161,6 +161,43 @@ impl ShareStore {
         self.create_with(session, life, Kind::Pair, false, Some(level), ttl)
     }
 
+    /// Verifica sob o mesmo lock do estado que nenhuma das sessões do grupo tem compartilhamento/par ativo
+    /// antes de inserir o convite de par do agente, impedindo criação concorrente durante a guarda.
+    pub fn create_pair_invite_if_unshared(
+        &self,
+        session: &str,
+        life: Option<String>,
+        level: Kind,
+        ttl: f64,
+        check_sessions: &[String],
+    ) -> io::Result<Option<(Share, String)>> {
+        let mut state = self.lock();
+        let now = self.now();
+        if state.values().any(|x| check_sessions.iter().any(|s| s == &x.session) && x.active(now)) {
+            return Ok(None);
+        }
+        let code = new_code();
+        let share = Share {
+            id: new_id(),
+            session: session.into(),
+            life,
+            created_at: now,
+            code_expires_at: now + ttl,
+            code_hash: hash(&code),
+            token_hash: None,
+            device: None,
+            redeemed_at: None,
+            revoked_at: None,
+            local: false,
+            kind: Kind::Pair,
+            parent_id: None,
+            level: Some(level),
+        };
+        state.insert(share.id.clone(), share.clone());
+        self.persist(state)?;
+        Ok(Some((share, code)))
+    }
+
     fn create_with(&self, session: &str, life: Option<String>, kind: Kind, local: bool, level: Option<Kind>, ttl: f64) -> io::Result<(Share, String)> {
         let now = self.now();
         let code = new_code();
@@ -353,13 +390,17 @@ impl ShareStore {
         self.lock().values().cloned().collect()
     }
 
-    /// IDs ainda utilizáveis (não revogados e já resgatados ou com código válido), lendo relógio sob lock.
+    /// IDs ainda utilizáveis ou com revogação pendente de gravação em disco, lendo relógio sob lock.
     pub fn live_ids(&self) -> HashSet<String> {
         let state = self.lock();
         let now = self.now();
+        let unpersisted = self.persisted.load(Ordering::Acquire) < self.taken.load(Ordering::Acquire);
         state
             .values()
-            .filter(|s| s.revoked_at.is_none() && (s.redeemed_at.is_some() || s.code_expires_at > now))
+            .filter(|s| {
+                (s.revoked_at.is_none() && (s.redeemed_at.is_some() || s.code_expires_at >= now))
+                    || (unpersisted && s.revoked_at.is_some())
+            })
             .map(|s| s.id.clone())
             .collect()
     }
