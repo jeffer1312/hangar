@@ -3,7 +3,7 @@
 # aviso: a maquina fica com o Electron que ja tinha, ou com o navegador. Tambem poe a libmpv do player de video ao
 # lado do exe (scripts/install-libmpv.ps1). Arquivo so em ASCII: o PowerShell 5.1 le sem BOM como cp1252.
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/install-native.ps1 [-Forcar]
-#      -Licenses: so copia as licencas das fontes desta versao para o app instalado.
+#      -Licenses: so copia as licencas de terceiros desta versao para o app instalado.
 param([switch]$Forcar, [switch]$Licenses)
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
@@ -18,14 +18,19 @@ function Marca($texto) {
     New-Item -ItemType Directory -Force -Path $marcaDir | Out-Null
     [IO.File]::WriteAllText($marca, $texto)
 }
-# Licenca de cada fonte embutida no app, ao lado do exe. Copia o conteudo: copiar a pasta sobre uma que ja existe aninharia.
-function Copy-FontLicenses($source) {
-    $target = Join-Path $destDir 'licenses\fonts'
-    New-Item -ItemType Directory -Force -Path $target | Out-Null
+# Licencas de terceiros ao lado do exe: os textos em licenses\ e a de cada fonte embutida em licenses\fonts\. Copia o
+# conteudo: copiar a pasta sobre uma que ja existe aninharia.
+function Copy-LicenseFiles($source, $target) {
     # -LiteralPath: um [ no caminho do perfil viraria curinga e o Copy-Item nao copiaria nada, calado.
     $files = @(Get-ChildItem -LiteralPath $source -Filter '*.txt' -File)
     if ($files.Count -eq 0) { throw "nenhuma licenca em $source" }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
     $files | Copy-Item -Destination $target -Force
+}
+function Copy-Licenses($source, $fonts) {
+    $target = Join-Path $destDir 'licenses'
+    Copy-LicenseFiles $source $target
+    Copy-LicenseFiles $fonts (Join-Path $target 'fonts')
 }
 function Versao-De($texto) { if ("$texto" -match '"version":\s*"([0-9.]+)"') { $Matches[1] } else { '' } }
 # A libmpv do player de video, ao lado do exe. Roda tambem com o app ja em dia; falhar so avisa (o video abre
@@ -51,11 +56,16 @@ function Instala-Libmpv {
 # que sai depois e as vezes sem algum sistema. Sem app instalado so fica a marca: passo de maquina sem prova
 # desfaz a atualizacao, e a instalacao futura do app ja traz as licencas no pacote.
 if ($Licenses) {
-    $licenseSource = Join-Path $raiz 'desktop-native\assets\fonts\LICENSES'
-    if (-not (Test-Path -LiteralPath $licenseSource)) { Write-Host "licencas das fontes: $licenseSource nao esta nesta versao"; exit 1 }
-    if (Test-Path -LiteralPath $app) { Copy-FontLicenses $licenseSource }
+    $licenseSource = Join-Path $raiz 'desktop-native\licenses'
+    $fontSource = Join-Path $raiz 'desktop-native\assets\fonts\LICENSES'
+    foreach ($d in @((Join-Path $licenseSource 'rust-crates.txt'), $fontSource)) {
+        if (-not (Test-Path -LiteralPath $d)) { Write-Host "licencas de terceiros: $d nao esta nesta versao"; exit 1 }
+    }
+    if (Test-Path -LiteralPath $app) { Copy-Licenses $licenseSource $fontSource }
+    # Uma marca por passo que roda este modo: o das fontes e o das demais licencas.
     New-Item -ItemType Directory -Force -Path $marcaDir | Out-Null
     [IO.File]::WriteAllText((Join-Path $marcaDir 'font-licenses'), '')
+    [IO.File]::WriteAllText((Join-Path $marcaDir 'third-party-licenses'), '')
     exit 0
 }
 
@@ -113,10 +123,16 @@ try {
     catch { if (Test-Path $velho) { Rename-Item $velho $app -Force }; throw }
     if (-not (Test-Path $app)) { Write-Host "app nativo: $app nao ficou no lugar; nada foi marcado"; exit 1 }
     # Pacote antigo sem a pasta segue sem ela. Falha aqui so avisa: o exe novo ja esta no lugar e os atalhos vem a seguir.
-    $packageLicenses = Join-Path $tmp 'app\licenses\fonts'
-    if (Test-Path -LiteralPath $packageLicenses) {
-        try { Copy-FontLicenses $packageLicenses }
-        catch { Write-Host "app nativo: aviso - licencas das fontes nao copiadas ($($_.Exception.Message))" }
+    # Pacote antigo traz so licenses\fonts; a raiz entra quando vem o rust-crates.txt, como no install-linux.sh.
+    $packageLicenses = Join-Path $tmp 'app\licenses'
+    $licenseTarget = Join-Path $destDir 'licenses'
+    $packageFonts = Join-Path $packageLicenses 'fonts'
+    $parts = @(@($packageLicenses, $licenseTarget, (Join-Path $packageLicenses 'rust-crates.txt')),
+               @($packageFonts, (Join-Path $licenseTarget 'fonts'), $packageFonts))
+    foreach ($part in $parts) {
+        if (-not (Test-Path -LiteralPath $part[2])) { continue }
+        try { Copy-LicenseFiles $part[0] $part[1] }
+        catch { Write-Host "app nativo: aviso - licencas de terceiros nao copiadas ($($_.Exception.Message))" }
     }
 
     $ws = New-Object -ComObject WScript.Shell
