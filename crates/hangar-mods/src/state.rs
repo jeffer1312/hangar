@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::model::{ModsCall, ModsError, BAND_SITE, TOAST_DEFAULT_MS};
-use crate::side::{WeakHubs, TOASTS_KEPT};
+use crate::{ModsDelivery, TOASTS_KEPT};
 
 pub type CallFuture = Pin<Box<dyn Future<Output = Result<Value, ModsError>> + Send>>;
 
@@ -46,7 +46,7 @@ pub trait TerminalProbe: SurfaceLink {
 pub const SHOWN_READ_WINDOW: Duration = Duration::from_millis(300);
 /// Com terminal o press vem depois da leitura, da roda ou da reserva por teclado: a janela cobre o
 /// orçamento do pedido inteiro, nada além dele, porque a rota fecha o clique no fim (`finish_click`).
-const TERMINAL_CLICK_WINDOW: Duration = super::routes::REQUEST_BUDGET;
+const TERMINAL_CLICK_WINDOW: Duration = crate::REQUEST_BUDGET;
 const PRESSED_KEPT: usize = 20;
 const FOCUS_KEPT: usize = 20;
 
@@ -176,7 +176,7 @@ impl Terminal {
 /// Mesmos tetos do Python (`plugin_bridge`): o app trata o aviso igual nas duas fontes. O máximo e a
 /// quantidade guardada são os do `side.rs`, que já os aplica aos avisos que vêm do Python.
 const TOAST_MIN_MS: u64 = 1000;
-const TOAST_MAX_MS: u64 = crate::side::TOAST_MAX_MS as u64;
+const TOAST_MAX_MS: u64 = crate::TOAST_MAX_MS as u64;
 const TOAST_MAX_CHARS: usize = 2000;
 const TOAST_PLUGIN_CHARS: usize = 64;
 /// Por quanto tempo o efeito (cópia, URL) ainda é do clique: a mesma janela do plugin (`APP_PRESS_MS`).
@@ -515,7 +515,7 @@ fn push_toast(toasts: &mut Vec<(Instant, Value)>, now: Instant, seq: u64, plugin
 #[derive(Clone, Default)]
 pub struct Mods {
     inner: Arc<Mutex<Inner>>,
-    hubs: Arc<OnceLock<WeakHubs>>,
+    hubs: Arc<OnceLock<Arc<dyn ModsDelivery>>>,
     lives: Arc<std::sync::atomic::AtomicU64>,
     /// Acorda quem espera press, fechar, foco e rolagem da sessão com terminal.
     notify: Arc<Notify>,
@@ -527,7 +527,7 @@ pub struct Mods {
 /// dependerem da carga da máquina.
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-pub(crate) use hangar_core::ids::random_hex;
+pub use hangar_core::ids::random_hex;
 
 /// O número dos avisos recomeça a cada subida: o prefixo impede o app de tomar um aviso novo por um
 /// já mostrado, como o `_TOAST_BOOT` do Python.
@@ -542,8 +542,8 @@ fn empty_ui(source: &str) -> Value {
 }
 
 impl Mods {
-    pub fn bind_hubs(&self, hubs: WeakHubs) {
-        let _ = self.hubs.set(hubs);
+    pub fn bind_hubs(&self, hubs: impl ModsDelivery + 'static) {
+        let _ = self.hubs.set(Arc::new(hubs));
     }
 
     /// Vale para todas as cópias deste `Mods`; só o primeiro relógio fica.
@@ -933,7 +933,7 @@ impl Mods {
         let mut frames: Vec<(&'static str, String)> = ui.iter().map(|ui| ("plugin_ui", ui.to_string())).collect();
         for (until, toast) in toasts.iter().filter(|(until, _)| *until > now) {
             let mut toast = toast.clone();
-            toast["timeoutMs"] = json!(crate::side::remaining_ms(*until, now));
+            toast["timeoutMs"] = json!(crate::remaining_ms(*until, now));
             frames.push(("plugin_toast", toast.to_string()));
         }
         frames
@@ -1342,26 +1342,26 @@ impl Mods {
     }
 
     fn deliver(&self, name: &str, event: &str, data: &str) {
-        if let Some(hubs) = self.hubs.get().and_then(WeakHubs::upgrade) {
+        if let Some(hubs) = self.hubs.get() {
             hubs.deliver_mods(name, event, data);
         }
     }
 
     fn deliver_external(&self, name: &str, event: &str, data: &str) {
-        if let Some(hubs) = self.hubs.get().and_then(WeakHubs::upgrade) {
+        if let Some(hubs) = self.hubs.get() {
             hubs.deliver_external_mods(name, event, data);
         }
     }
 
     fn deliver_external_ui(&self, name: &str, with_native: &str, ext_only: &str) {
-        if let Some(hubs) = self.hubs.get().and_then(WeakHubs::upgrade) {
+        if let Some(hubs) = self.hubs.get() {
             hubs.deliver_external_ui(name, with_native, ext_only);
         }
     }
 
     /// O nome solto passou a outro processo: a faixa e os avisos do anterior saem do retrato do hub e dos aparelhos.
     fn forget_loose(&self, name: &str, replacement_ui: Option<&str>) {
-        if let Some(hubs) = self.hubs.get().and_then(WeakHubs::upgrade) {
+        if let Some(hubs) = self.hubs.get() {
             let empty = json!({"above": null, "panes": []}).to_string();
             hubs.forget_mods(name, replacement_ui.unwrap_or(&empty));
         }

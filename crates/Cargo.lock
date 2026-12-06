@@ -2331,6 +2331,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-mods"
+version = "0.1.0"
+dependencies = [
+ "hangar-claude-engine",
+ "hangar-core",
+ "hangar-ext-channel",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-nav-client"
 version = "0.1.0"
 dependencies = [
@@ -2853,6 +2867,7 @@ dependencies = [
  "hangar-local-server",
  "hangar-mcp-stdio",
  "hangar-mission",
+ "hangar-mods",
  "hangar-nav-client",
  "hangar-notice-actions",
  "hangar-notice-ignores",

@@ -15,7 +15,7 @@ use super::model::*;
 use super::screen::{self, COLLAPSED_TEXT, Screen};
 use super::state::{FocusSeen, Mods, TerminalView};
 use super::tree;
-use crate::terminal_input::PaneFormats;
+use crate::PaneFormats;
 
 /// O que o clique pede ao pane. Linha e coluna a partir de 0.
 #[derive(Clone, Debug, PartialEq)]
@@ -875,7 +875,7 @@ fn back_budget(limits: &Limits, back: &Back) -> Duration {
 /// age sob ela.
 async fn renew(ctx: &Ctx<'_>, cover: Duration) -> Duration {
     let margin = HOLD_MARGIN + ctx.undo.with(|p| p.slowest);
-    let cover = cover.min(crate::runtime::terminal::MAX_MODS_HOLD.saturating_sub(margin));
+    let cover = cover.min(crate::MAX_MODS_HOLD.saturating_sub(margin));
     let millis = u64::try_from((cover + margin).as_millis()).unwrap_or(u64::MAX);
     let _ = ctx.op(PaneOp::Hold { millis }, ctx.until).await;
     cover

@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::terminal_state::is_rule;
+use hangar_core::terminal_state::is_rule;
 
 /// Borda do painel ao lado da conversa quando ele tem o teclado ((i), (z)).
 pub const FOCUS_BORDER: (u8, u8, u8) = (177, 185, 249);
