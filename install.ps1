@@ -546,38 +546,34 @@ function Nativo-ComPrazo([int]$Prazo, [string]$Programa, [string[]]$Argumentos =
       no prazo, e a arvore dele foi morta) e Saida (stdout e stderr, por linha).
 
       Sem prazo, um `python --version` ou um `tmux` que nao volta segura o instalador ate o executor
-      da atualizacao desistir dele inteiro. A saida vai para arquivo, nao para cano: um neto que herda
-      o cano (como o servidor que o `tmux new-session` pode deixar de pe) seguraria a leitura.
+      da atualizacao desistir dele inteiro. A leitura da saida tambem tem prazo: um neto que herda o
+      cano (como o servidor que o `tmux new-session` pode deixar de pe) o mantem aberto depois que o
+      programa sai. Process.Start, e nao Start-Process: o objeto deste guarda o processo desde a
+      criacao, e o ExitCode de quem sai em milissegundos nao se perde.
     #>
     $exe = Get-Command $Programa -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $exe) { return [pscustomobject]@{ Rc = -1; Saida = @("$Programa nao encontrado") } }
-    $base = Join-Path $env:TEMP "hangar-prazo-$PID-$([guid]::NewGuid().ToString('N'))"
-    $out = "$base.out"
-    $err = "$base.err"
-    # Start-Process junta os argumentos sem aspas: as regras do argv do Windows ficam aqui.
     $linha = (@($Argumentos) | ForEach-Object {
         if ($_ -and $_ -notmatch '[\s"]') { $_ }
         else { '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
     }) -join ' '
-    $opcoes = @{ FilePath = $exe.Source; NoNewWindow = $true; PassThru = $true
-                 RedirectStandardOutput = $out; RedirectStandardError = $err }
-    if ($linha) { $opcoes.ArgumentList = $linha }
-    try {
-        try { $p = Start-Process @opcoes }
-        catch { return [pscustomobject]@{ Rc = -1; Saida = @("$Programa nao abriu: $($_.Exception.Message)") } }
-        $null = $p.Handle   # sem o handle aberto o PowerShell 5.1 perde o ExitCode
-        if ($p.WaitForExit($Prazo * 1000)) { $rc = $p.ExitCode }
-        else {
-            $rc = $null
-            Nativo taskkill /PID $p.Id /T /F | Out-Null
-        }
-        $saida = @(foreach ($f in $out, $err) {
-            if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -ErrorAction SilentlyContinue }
-        })
-        return [pscustomobject]@{ Rc = $rc; Saida = $saida }
-    } finally {
-        Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
+    $info = New-Object Diagnostics.ProcessStartInfo $exe.Source, $linha
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    try { $p = [Diagnostics.Process]::Start($info) }
+    catch { return [pscustomobject]@{ Rc = -1; Saida = @("$Programa nao abriu: $($_.Exception.Message)") } }
+    $lerSaida = $p.StandardOutput.ReadToEndAsync()
+    $lerErro = $p.StandardError.ReadToEndAsync()
+    if ($p.WaitForExit($Prazo * 1000)) { $rc = $p.ExitCode }
+    else {
+        $rc = $null
+        Nativo taskkill /PID $p.Id /T /F | Out-Null
     }
+    $saida = @(foreach ($leitura in $lerSaida, $lerErro) {
+        if ($leitura.Wait(2000)) { $leitura.Result -split '\r?\n' | Where-Object { $_ } }
+    })
+    return [pscustomobject]@{ Rc = $rc; Saida = $saida }
 }
 
 # Um tmux que nao voltou no prazo nao volta no comando seguinte: a checagem segue sem ele, com aviso.
@@ -588,6 +584,7 @@ function Tmux-ComPrazo {
     if ($null -eq $r.Rc) {
         $script:tmuxTravou = $true
         Falta "o multiplexador nao respondeu em 30s (tmux $($args -join ' ')); parei o comando e sigo sem testar sessao"
+        Write-Host '##HANGAR-AVISO## o multiplexador nao respondeu em 30s na checagem final; abrir e apagar sessao pode falhar'
     }
     return $r
 }
@@ -2829,7 +2826,10 @@ if (Test-Path -LiteralPath (Join-Path $HOME '.claude\skills\orquestrar')) {
     if ($orqPython) {
         $rPython = Nativo-ComPrazo 30 $orqPython.Source '--version'
         $pythonTravou = ($null -eq $rPython.Rc)
-        if ($pythonTravou) { Falta "o $($orqPython.Source) nao respondeu ao --version em 30s; parei o comando" }
+        if ($pythonTravou) {
+            Falta "o $($orqPython.Source) nao respondeu ao --version em 30s; parei o comando"
+            Write-Host '##HANGAR-AVISO## o python3 nao respondeu em 30s; a orquestracao pode nao rodar'
+        }
         $orqPythonVersion = $rPython.Saida | Out-String
     }
     if (-not $pythonTravou -and -not ($orqPythonVersion -match 'Python 3\.(\d+)' -and [int]$Matches[1] -ge 10)) {
@@ -2848,6 +2848,7 @@ $sessao = "cp-fumaca-$PID"
 $rcSessao = (Tmux-ComPrazo new-session -d -s $sessao -c $env:TEMP 'cmd').Rc
 if ($script:tmuxTravou) {
     Mark-Item 'multiplexador' 'pendente' 'sessoes abrem e fecham'
+    Nota "se sobrar a sessao de teste, limpar na mao:  tmux kill-session -t '=$sessao'"
 } else {
     if ($rcSessao -ne 0) {
         Erro 'o psmux nao criou uma sessao de teste - o app nao vai abrir sessao'

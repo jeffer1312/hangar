@@ -45,6 +45,18 @@ try {
         Assert (-not (Get-Process -Id $neto -ErrorAction SilentlyContinue)) 'o neto morre junto com o filho'
     }
 
+    $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $codigos = @(foreach ($i in 1..20) { (Nativo-ComPrazo 30 $cmd '/d', '/c', 'exit 3').Rc })
+    Assert (@($codigos | Where-Object { $_ -ne 3 }).Count -eq 0) 'programa que sai na hora devolve o codigo todas as vezes'
+
+    # O filho sai e o neto fica vivo, como o servidor que o new-session deixa: o codigo do filho volta.
+    $marca2 = Join-Path $dir 'neto2.pid'
+    $sai = Join-Path $dir 'sai.ps1'
+    Set-Content -LiteralPath $sai -Value "`$n = Start-Process ping -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru; Set-Content -LiteralPath '$marca2' -Value `$n.Id; exit 5"
+    $r = Nativo-ComPrazo 60 $ps '-NoProfile', '-File', $sai
+    Assert ($r.Rc -eq 5) 'filho que sai deixando o neto vivo devolve o codigo dele'
+    if (Test-Path -LiteralPath $marca2) { Stop-Process -Id ([int](Get-Content -LiteralPath $marca2)) -Force -ErrorAction SilentlyContinue }
+
     $r = Nativo-ComPrazo 5 'hangar-programa-que-nao-existe'
     Assert ($null -ne $r.Rc -and $r.Rc -ne 0) 'programa ausente e falha, nao prazo estourado'
 
