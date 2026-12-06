@@ -57,10 +57,11 @@ export function registerVisual(on: On) {
   on("classic.Stop", async ($, e, next) => {
     const r = await next(e);
     // Só há depois a pedir com edição desde o último Stop; o Stop que volta do próprio aviso sem nova edição sai aqui.
-    if (!before || reports >= REPORTS_PER_TURN) return r;
+    if (!before) return r;
     before = null;
+    // O depois sai sempre (o par vai ao cartão e ao Contexto); o teto vale só para o aviso que volta ao agente.
     const report = await post($, "after", AFTER_MS);
-    if (!report) return r;
+    if (!report || reports >= REPORTS_PER_TURN) return r;
     reports += 1;
     // Outro hook já bloqueou: o aviso vai junto, não no lugar.
     return { ...r, block: r.block ? `${r.block}\n\n${report}` : report };

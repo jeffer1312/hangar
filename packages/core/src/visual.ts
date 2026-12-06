@@ -1,4 +1,4 @@
-// Prints de antes e depois da tela (#771): a forma da resposta do servidor, as rotas e as contas
+// Prints de antes e depois da tela: a forma da resposta do servidor, as rotas e as contas
 // que os clientes repetiriam (porcentagem, tamanho, agrupamento por turno).
 import { apiFetchForServer, fileAuthHeader } from './api';
 import { localeAtual, type Locale } from './i18n';

@@ -56,7 +56,8 @@ pub fn folder(name: &str) -> String {
         }
     }
     if gap { out.push('-'); }
-    if out == name { return out }
+    // Com maiúscula, o hash: em disco sem distinção de caixa, "Web" e "web" cairiam na mesma pasta.
+    if out == name && !name.chars().any(char::is_uppercase) { return out }
     let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
     format!("{}-{hash:08x}", if out.is_empty() { "sessao" } else { &out })
 }
@@ -171,11 +172,12 @@ impl Store {
         Ok(())
     }
 
-    /// A sessão trocou de nome: os pares e o interruptor vão junto. `Ok(false)`: não havia o que mover.
+    /// A sessão trocou de nome: os pares e o interruptor vão junto. `Ok(false)`: não havia o que mover. A pasta que
+    /// sobrou no nome novo é de sessão que já acabou (o nome está sendo tomado agora) e sai.
     pub fn rename(&self, old: &str, new: &str) -> io::Result<bool> {
         let (from, to) = (self.session(old), self.session(new));
-        if !from.exists() { return Ok(false) }
-        if to.exists() { return Err(io::Error::new(io::ErrorKind::AlreadyExists, "o nome novo já tem prints")) }
+        if from == to || !from.exists() { return Ok(false) }
+        if to.exists() { self.forget(new)?; }
         std::fs::rename(from, to)?;
         Ok(true)
     }
@@ -271,9 +273,11 @@ mod tests {
         store.save("a", "1-0", "before", &png([1, 1, 1, 255])).unwrap();
         store.save("a", "1-0", "after", &png([1, 1, 1, 255])).unwrap();
         store.complete("a", "1-0", "u", "auto", 1).unwrap();
-        assert!(store.rename("a", "b").unwrap());
+        store.save("b", "9-0", "before", &png([1, 1, 1, 255])).unwrap();
+        assert!(store.rename("a", "b").unwrap(), "a sobra no nome novo sai");
         assert!(store.list("a").is_empty());
         assert_eq!(store.list("b").len(), 1);
+        assert!(!store.rename("b", "b").unwrap());
         store.forget("b").unwrap();
         assert!(store.list("b").is_empty());
     }
@@ -297,5 +301,6 @@ mod tests {
         assert!(folder("../x").starts_with("-x-") && !folder("../x").contains('/'));
         assert_ne!(folder("web.1"), folder("web-1"));
         assert_eq!(folder("minha_sessao"), "minha_sessao");
+        assert_ne!(folder("Web").to_lowercase(), folder("web").to_lowercase(), "caixa diferente não divide pasta");
     }
 }

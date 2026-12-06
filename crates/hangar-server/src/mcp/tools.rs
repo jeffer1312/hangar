@@ -1567,7 +1567,7 @@ impl Tools {
                 }
                 let lock = self.nav_lock(&me);
                 let _held = lock.lock().await;
-                let page = self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, if open { None } else { url }, None).await?
+                let page = self.st.visual.before(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, None).await?
                     .ok_or("nenhuma página para fotografar")?;
                 Ok(text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after.")))
             }
@@ -1575,7 +1575,7 @@ impl Tools {
                 let pairs = {
                     let lock = self.nav_lock(&me);
                     let _held = lock.lock().await;
-                    self.st.visual.after(&self.st, &me, url).await
+                    self.st.visual.after(&crate::visual::ServerBrowser(&self.st), &me, url).await
                 };
                 let report = self.st.visual.report(&me, &pairs)
                     .ok_or("não há print de antes desta tela: chame visual_check com state before, antes da mudança")?;

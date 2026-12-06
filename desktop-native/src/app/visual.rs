@@ -1,5 +1,5 @@
-//! Prints de antes e depois da página aberta no navegador da sessão: a seção Telas do painel Contexto, o cartão no fim
-//! do turno da conversa, o interruptor geral das Configurações e a comparação (a cortina de `work_review::compare`).
+//! Prints de antes e depois da página aberta no navegador da sessão: a seção Telas do painel Contexto (com o interruptor da
+//! conversa), o cartão no fim do turno da conversa e a comparação (a cortina de `work_review::compare`).
 //! Tudo vem das rotas `visual` da sessão, só do dono; o evento `visual` do chat manda reler a lista.
 use super::*;
 use super::device::Remote;
@@ -369,7 +369,13 @@ impl Hangar {
     /// `None` quando o servidor não tem a rota, enquanto a primeira leitura não chegou, ou sem sessão do dono.
     pub(super) fn render_visual_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         self.sync_visual(window, cx);
-        let value = self.visual.read.value.clone()?;
+        let Some(value) = self.visual.read.value.clone() else {
+            if !self.visual.read.loading { return None }
+            let label = tr_shared("visual_section", &[]).to_uppercase();
+            return Some(div().flex().items_center().gap_2()
+                .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(label))
+                .child(chrome::Spinner::new("visual-loading", IconName::LoaderCircle, px(14.), theme::accent())));
+        };
         let title = |count: Option<usize>| {
             let label = tr_shared("visual_section", &[]).to_uppercase();
             div().flex_1().min_w_0().truncate().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint())

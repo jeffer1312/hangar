@@ -36,7 +36,7 @@ impl Pair {
     }
 }
 
-/// `GET /api/sessions/{name}/visual`: `enabled` é o efetivo; `session`, a escolha da conversa (`None` segue o geral).
+/// `GET /api/sessions/{name}/visual`: `enabled` é o efetivo; `session`, a escolha da conversa (`None` = padrão, ligado).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub(in crate::app) struct Listing {
     #[serde(default)] pub(in crate::app) enabled: bool,

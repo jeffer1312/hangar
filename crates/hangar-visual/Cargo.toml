@@ -9,6 +9,7 @@ hangar-core.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
 
 [dev-dependencies]
 tempfile.workspace = true

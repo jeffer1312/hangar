@@ -369,9 +369,7 @@ impl Hangar {
         if page != Page::Status { self.status_left(); }
         if page != Page::WhatsApp { self.whatsapp_page_left(); }
         match page {
-            Page::General => {
-                if !self.device.rate.loading && self.device.rate_value().is_none() { self.load_rate(cx); }
-            }
+            Page::General if !self.device.rate.loading && self.device.rate_value().is_none() => self.load_rate(cx),
             Page::Diary => {
                 // Voltar à página começa um relatório novo; o envio em curso continua na tela.
                 if !matches!(self.device.report, Some(Report::Sending)) { self.device.report = None; }
