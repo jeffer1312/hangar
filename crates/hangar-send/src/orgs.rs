@@ -91,8 +91,14 @@ pub(crate) fn list(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
             crate::http::report(&local, cx.fetch_with(&local, "GET", path, None, &session_headers), err)
         }
     };
-    let profile = get("/api/orgs/profile", err).ok().and_then(|b| parse(&b));
-    let my_account = profile.as_ref().and_then(|p| p["account"].as_str()).unwrap_or("");
+    let raw_profile = match get("/api/orgs/profile", err) {
+        Ok(raw) => raw,
+        Err(code) => return code,
+    };
+    let Some(profile) = parse(&raw_profile) else {
+        return unreadable(err, "/api/orgs/profile");
+    };
+    let my_account = profile["account"].as_str().unwrap_or("");
     let raw = match get("/api/orgs", err) {
         Ok(raw) => raw,
         Err(code) => return code,
@@ -112,19 +118,24 @@ pub(crate) fn list(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn
     for mut org in orgs {
         if let Some(slug) = org["slug"].as_str() {
             let mpath = format!("/api/orgs/{}/members", path_segment(slug));
-            if let Ok(mraw) = get(&mpath, err)
-                && let Some(mval) = parse(&mraw)
-                && let Some(members) = mval.get("members").cloned()
-            {
-                org["members"] = members;
-            }
+            let mraw = match get(&mpath, err) {
+                Ok(raw) => raw,
+                Err(code) => return code,
+            };
+            let Some(mval) = parse(&mraw) else {
+                return unreadable(err, &mpath);
+            };
+            let Some(members) = mval.get("members").cloned() else {
+                return unreadable(err, &mpath);
+            };
+            org["members"] = members;
         }
         enriched.push(org);
     }
     if parsed.as_json {
         let out_val = json!({
             "account": my_account,
-            "display_name": profile.as_ref().and_then(|p| p["display_name"].as_str()),
+            "display_name": profile["display_name"].as_str(),
             "orgs": enriched,
         });
         let _ = writeln!(out, "{}", serde_json::to_string_pretty(&out_val).unwrap_or_default());
@@ -174,7 +185,9 @@ pub(crate) fn pair_request(cx: &Ctx, args: &[String], out: &mut dyn Write, err: 
     let org_slug = match parsed.org {
         Some(slug) => slug,
         None => {
-            let raw = match cx.api(&cx.local(), "GET", "/api/orgs", None, err) {
+            let session_headers = [("X-Hangar-Session", me.clone())];
+            let local = cx.local();
+            let raw = match crate::http::report(&local, cx.fetch_with(&local, "GET", "/api/orgs", None, &session_headers), err) {
                 Ok(raw) => raw,
                 Err(code) => return code,
             };

@@ -185,7 +185,7 @@ export function sendOrgShareInvite(
     server,
     `/api/sessions/${enc(sessionName)}/org-share`,
     { method: 'POST', body: JSON.stringify(body) },
-    60_000,
+    240_000,
   );
 }
 
@@ -198,7 +198,7 @@ export function sendOrgPairInvite(
     server,
     `/api/sessions/${enc(sessionName)}/org-pair`,
     { method: 'POST', body: JSON.stringify(body) },
-    60_000,
+    240_000,
   );
 }
 
@@ -218,15 +218,41 @@ export function declineOrgSessionInvite(server: Server, id: string): Promise<{ o
   return apiFetchForServer<{ ok: true }>(server, `/api/orgs/invites/${enc(id)}/decline`, { method: 'POST' }, WAIT);
 }
 
-export function cancelOrgSessionInvite(server: Server, id: string): Promise<{ ok: true }> {
-  return apiFetchForServer<{ ok: true }>(server, `/api/orgs/invites/${enc(id)}`, { method: 'DELETE' }, WAIT);
+export function revokeLocalOrgSessionInvite(
+  server: Server,
+  id: string,
+): Promise<{ found: boolean; revoked: boolean }> {
+  return apiFetchForServer<{ found: boolean; revoked: boolean }>(
+    server,
+    `/api/orgs/invites/${enc(id)}/revoke-local`,
+    { method: 'POST' },
+    5_000,
+  );
+}
+
+export function cancelOrgSessionInvite(server: Server, id: string): Promise<{ ok: true; local_revoked?: boolean }> {
+  return apiFetchForServer<{ ok: true; local_revoked?: boolean }>(
+    server,
+    `/api/orgs/invites/${enc(id)}`,
+    { method: 'DELETE' },
+    WAIT,
+  );
 }
 
 export function acceptOrgPairInvite(
   server: Server,
   id: string,
   body: { session?: string; new_session?: Record<string, unknown>; level: OrgPairLevel },
-): Promise<{ ok: true; alias: string; owner: string; session: string; level: OrgPairLevel; level_given: OrgPairLevel }> {
+): Promise<{
+  ok: true;
+  alias: string;
+  owner: string;
+  session: string;
+  level: OrgPairLevel;
+  level_given: OrgPairLevel;
+  complete_pending?: boolean;
+  complete_error?: string;
+}> {
   return apiFetchForServer(
     server,
     `/api/orgs/invites/${enc(id)}/accept-pair`,

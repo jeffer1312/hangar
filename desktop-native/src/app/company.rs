@@ -20,6 +20,7 @@ struct CompanyInputs {
     join_code: Entity<InputState>,
     display_name: Entity<InputState>,
     display_synced: Option<String>,
+    profile_identity: Option<(u64, String)>,
 }
 
 #[derive(Default)]
@@ -27,9 +28,12 @@ pub(in crate::app) struct CompanySettings {
     generation: u64,
     connection: u64,
     opened: bool,
+    refreshing: bool,
     read: CompanyRead,
     selected_slug: Option<String>,
     join_invites: Vec<OrgJoinInvite>,
+    join_invites_slug: Option<String>,
+    join_invites_seq: u64,
     join_invites_loading: bool,
     join_invites_error: Option<String>,
     busy: bool,
@@ -54,6 +58,7 @@ impl CompanySettings {
             join_code,
             display_name,
             display_synced: None,
+            profile_identity: None,
         });
     }
 
@@ -98,28 +103,45 @@ pub(super) fn slug_from_name(name: &str) -> String {
 
 impl Hangar {
     pub(in crate::app) fn company_opened(&mut self, cx: &mut Context<Self>) {
-        if self.company.opened && self.company.connection == self.connection && matches!(self.company.read, CompanyRead::Ready(_)) {
-            return;
-        }
-        self.load_company(cx);
+        let same_conn = self.company.opened && self.company.connection == self.connection;
+        let keep_snapshot = same_conn && matches!(self.company.read, CompanyRead::Ready(_));
+        self.load_company_inner(keep_snapshot, cx);
     }
 
     pub(in crate::app) fn load_company(&mut self, cx: &mut Context<Self>) {
+        self.load_company_inner(false, cx);
+    }
+
+    fn load_company_inner(&mut self, keep_snapshot: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
+        let conn_changed = self.company.connection != self.connection;
         let generation = self.company.generation + 1;
         self.company.generation = generation;
         self.company.connection = self.connection;
         self.company.opened = true;
-        self.company.read = CompanyRead::Loading;
+        self.company.refreshing = true;
+        if conn_changed {
+            self.company.busy = false;
+            self.company.selected_slug = None;
+            self.company.join_invites.clear();
+            self.company.join_invites_slug = None;
+            self.company.join_invites_seq += 1;
+            self.company.join_invites_loading = false;
+            self.company.join_invites_error = None;
+        }
+        if !keep_snapshot || conn_changed {
+            self.company.read = CompanyRead::Loading;
+        }
         self.company.action_error = None;
         self.company.action_ok = None;
-        let task = self.runtime.spawn(async move { api.orgs_list().await });
+        let task = self.runtime.spawn(async move { api.list_organizations().await });
         cx.spawn(async move |this, cx| {
             let answer = task.await.unwrap_or_else(|_| Err(Failure::local("invalid_response")));
             let _ = this.update(cx, |this, cx| {
                 if this.company.generation != generation {
                     return;
                 }
+                this.company.refreshing = false;
                 match answer {
                     Ok(overview) => {
                         let first_admin = overview
@@ -134,11 +156,17 @@ impl Hangar {
                             this.load_company_join_invites(slug, cx);
                         } else {
                             this.company.join_invites.clear();
+                            this.company.join_invites_slug = None;
+                            this.company.join_invites_seq += 1;
+                            this.company.join_invites_loading = false;
+                            this.company.join_invites_error = None;
                         }
                     }
                     Err(error) => {
                         this.company.read = classify_company_error(&error);
                         this.company.join_invites.clear();
+                        this.company.join_invites_slug = None;
+                        this.company.join_invites_seq += 1;
                     }
                 }
                 cx.notify();
@@ -151,19 +179,30 @@ impl Hangar {
     fn load_company_join_invites(&mut self, slug: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let generation = self.company.generation;
+        self.company.join_invites_seq += 1;
+        let seq = self.company.join_invites_seq;
+        if self.company.join_invites_slug.as_deref() != Some(slug.as_str()) {
+            self.company.join_invites.clear();
+            self.company.join_invites_slug = None;
+        }
         self.company.join_invites_loading = true;
         self.company.join_invites_error = None;
-        let task = self.runtime.spawn(async move { api.org_join_invites(&slug).await });
+        let req_slug = slug.clone();
+        let task = self.runtime.spawn(async move { api.org_join_invites(&req_slug).await });
         cx.spawn(async move |this, cx| {
             let answer = task.await.unwrap_or_else(|_| Err(Failure::local("invalid_response")));
             let _ = this.update(cx, |this, cx| {
-                if this.company.generation != generation {
+                if this.company.generation != generation
+                    || this.company.join_invites_seq != seq
+                    || this.company.selected_slug.as_deref() != Some(slug.as_str())
+                {
                     return;
                 }
                 this.company.join_invites_loading = false;
                 match answer {
                     Ok(list) => {
                         this.company.join_invites = list;
+                        this.company.join_invites_slug = Some(slug);
                         this.company.join_invites_error = None;
                     }
                     Err(err) => {
@@ -308,7 +347,11 @@ impl Hangar {
                 }
                 this.company.busy = false;
                 match result {
-                    Ok(_) => this.load_company_join_invites(reload_slug, cx),
+                    Ok(_) => {
+                        if this.company.selected_slug.as_deref() == Some(reload_slug.as_str()) {
+                            this.load_company_join_invites(reload_slug, cx);
+                        }
+                    }
                     Err(error) => this.company.action_error = Some(org_failure_text(&error)),
                 }
                 cx.notify();
@@ -336,7 +379,11 @@ impl Hangar {
                 }
                 this.company.busy = false;
                 match result {
-                    Ok(_) => this.load_company_join_invites(reload_slug, cx),
+                    Ok(_) => {
+                        if this.company.selected_slug.as_deref() == Some(reload_slug.as_str()) {
+                            this.load_company_join_invites(reload_slug, cx);
+                        }
+                    }
                     Err(error) => this.company.action_error = Some(org_failure_text(&error)),
                 }
                 cx.notify();
@@ -404,18 +451,30 @@ impl Hangar {
         self.company.ensure_inputs(window, cx);
         if let CompanyRead::Ready(overview) = &self.company.read {
             let want = overview.display_name.clone().unwrap_or_default();
+            let identity = (self.company.connection, overview.account.clone());
             if let Some(inputs) = self.company.inputs.as_mut()
-                && inputs.display_synced.as_deref() != Some(want.as_str())
+                && (inputs.profile_identity.as_ref() != Some(&identity)
+                    || inputs.display_synced.as_deref() != Some(want.as_str()))
             {
                 let entity = inputs.display_name.clone();
+                inputs.profile_identity = Some(identity);
                 inputs.display_synced = Some(want.clone());
                 entity.update(cx, |state, cx| state.set_value(want, window, cx));
             }
         }
 
+        let refreshing = self.company.refreshing;
         let header = PageHeader::new(Page::Company.title())
             .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
-            .lead(tr_shared("company_subtitle", &[]));
+            .lead(tr_shared("company_subtitle", &[]))
+            .action(
+                Button::new("company-refresh")
+                    .ghost()
+                    .small()
+                    .label(tr_shared("company_refresh", &[]))
+                    .disabled(refreshing)
+                    .on_click(cx.listener(|this, _, _, cx| this.load_company_inner(true, cx))),
+            );
 
         let mut body = div().flex().flex_col().gap_4();
         if let Some(err) = self.company.action_error.clone() {
@@ -512,10 +571,14 @@ impl Hangar {
                                 .label(format!("{} ({})", org.name, org.member_count))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.company.selected_slug = Some(slug.clone());
+                                    this.company.join_invites.clear();
+                                    this.company.join_invites_slug = None;
+                                    this.company.join_invites_seq += 1;
+                                    this.company.join_invites_error = None;
                                     if is_admin {
                                         this.load_company_join_invites(slug.clone(), cx);
                                     } else {
-                                        this.company.join_invites.clear();
+                                        this.company.join_invites_loading = false;
                                     }
                                     cx.notify();
                                 }))
@@ -526,7 +589,27 @@ impl Hangar {
                         let is_admin = org.role == "admin";
                         let slug_for_leave = org.slug.clone();
                         let self_account = overview.account.clone();
-                        let members_box = settings_box().p_4().gap_2().children(org.members.iter().enumerate().map(|(i, m)| {
+                        let members_failed = org.members_error.clone().or_else(|| {
+                            (org.member_count > org.members.len() as u64)
+                                .then(|| tr_shared("company_members_load_failed", &[]))
+                        });
+                        let members_box = if let Some(err) = members_failed {
+                            settings_box()
+                                .p_4()
+                                .gap_2()
+                                .child(div().text_sm().text_color(theme::danger()).whitespace_normal().child(err))
+                                .child(
+                                    div().child(
+                                        Button::new("company-members-retry")
+                                            .outline()
+                                            .small()
+                                            .label(tr_shared("company_retry", &[]))
+                                            .disabled(refreshing)
+                                            .on_click(cx.listener(|this, _, _, cx| this.load_company_inner(true, cx))),
+                                    ),
+                                )
+                        } else {
+                            settings_box().p_4().gap_2().children(org.members.iter().enumerate().map(|(i, m)| {
                             let role_text = tr_shared(if m.role == "admin" { "company_role_admin" } else { "company_role_member" }, &[]);
                             let status_text = tr_shared(if m.online { "company_member_online" } else { "company_member_offline" }, &[]);
                             let dot_color = if m.online { theme::success() } else { theme::faint() };
@@ -578,7 +661,8 @@ impl Hangar {
                                             })),
                                     )
                                 })
-                        }));
+                            }))
+                        };
 
                         body = body
                             .child(
@@ -606,7 +690,11 @@ impl Hangar {
 
                         if is_admin {
                             let slug_gen = org.slug.clone();
-                            let invites = self.company.join_invites.clone();
+                            let invites = if self.company.join_invites_slug.as_deref() == Some(org.slug.as_str()) {
+                                self.company.join_invites.clone()
+                            } else {
+                                Vec::new()
+                            };
                             let copied = self.company.copied_invite.clone();
                             let mut inv_box = settings_box()
                                 .p_4()

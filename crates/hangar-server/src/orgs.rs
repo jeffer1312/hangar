@@ -1,6 +1,7 @@
 //! Rotas `/api/orgs*` do dono no `hangar-server`: empresas no Hangar Connect e caixa efêmera de convites
 //! ligada ao `Share`/`Pair` da porta 8766. Nunca montado na 8766 (convidado nunca enxerga).
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use hangar_org::{
     InviteLevel, ORG_INVITE_TTL_SECS, OrgValidationError, normalize_display_name, normalize_join_code,
     normalize_note, normalize_org_name, normalize_slug, resolve_agent_pair_level,
 };
+use http_body_util::BodyExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,38 +25,152 @@ use crate::mcp::shared_guard;
 use crate::routes::AppState;
 use crate::session_write::json_response;
 use crate::share::owner_routes::create_connect_share;
-use crate::share::pair_routes::{PairState, check_connect_pair_prereqs, check_pair_session_eligible, create_connect_pair_invite, execute_pair_accept_with_base};
-use crate::share::store::Kind;
+use crate::share::pair_routes::{
+    PairState, check_connect_pair_prereqs, check_pair_session_eligible, create_connect_pair_invite,
+    execute_pair_accept_with_base, probe_pair_link,
+};
+use crate::share::store::{Kind, ShareStore};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_LOCAL_SHARES: usize = 256;
+
+type St = State<Arc<OrgState>>;
+
+/// Mapa persistido `org_invite_id -> local_share_id` para revogar o convite local na 8766 ao cancelar,
+/// preservado entre entradas do servidor e entre reinícios enquanto o link puder ser usado.
+pub struct LocalShareStore {
+    path: PathBuf,
+    entries: Mutex<BTreeMap<String, String>>,
+}
 
 pub struct OrgState {
     pub app: Arc<AppState>,
     pub pair: Option<Arc<PairState>>,
-    /// Fila limitada `(org_invite_id, share_id)` para revogar o convite local na 8766 ao cancelar.
-    local_shares: Mutex<VecDeque<(String, String)>>,
+    local_shares: Arc<LocalShareStore>,
+}
+
+#[derive(Deserialize)]
+struct ProfilePutBody {
+    display_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CreateOrgBody {
+    slug: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct JoinOrgBody {
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct UpdateRoleBody {
+    role: String,
+}
+
+#[derive(Deserialize, Default)]
+struct CreateJoinInviteBody {
+    max_uses: Option<u32>,
+    ttl_days: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct OrgShareBody {
+    org: String,
+    to_account: String,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OrgPairBody {
+    org: String,
+    to_account: String,
+    level: Option<String>,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AcceptPairBody {
+    session: Option<String>,
+    new_session: Option<Value>,
+    level: Option<String>,
+}
+
+impl LocalShareStore {
+    pub fn open(path: PathBuf) -> Self {
+        let entries = std::fs::read(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<BTreeMap<String, String>>(&raw).ok())
+            .unwrap_or_default();
+        Self { path, entries: Mutex::new(entries) }
+    }
+
+    fn persist_locked(&self, map: &BTreeMap<String, String>) {
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let Ok(bytes) = serde_json::to_vec(map) else { return };
+        if let Err(err) = crate::runtime::queue::atomic_write(&self.path, &bytes) {
+            tracing::warn!(path = %self.path.display(), error = %err, "falha ao persistir vínculos locais de convites da empresa");
+        }
+    }
+
+    fn remember(&self, org_invite_id: String, share_id: String, share_store: Option<&ShareStore>) {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(store) = share_store {
+            let now = store.now();
+            let live_ids: HashSet<String> = store
+                .all()
+                .into_iter()
+                .filter(|s| s.revoked_at.is_none() && (s.redeemed_at.is_some() || s.code_expires_at > now))
+                .map(|s| s.id)
+                .collect();
+            map.retain(|_, sid| live_ids.contains(sid));
+        }
+        map.insert(org_invite_id, share_id);
+        self.persist_locked(&map);
+    }
+
+    fn get(&self, org_invite_id: &str) -> Option<String> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner()).get(org_invite_id).cloned()
+    }
+
+    fn remove(&self, org_invite_id: &str) {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if map.remove(org_invite_id).is_some() {
+            self.persist_locked(&map);
+        }
+    }
 }
 
 impl OrgState {
     pub fn new(app: Arc<AppState>, pair: Option<Arc<PairState>>) -> Self {
-        Self { app, pair, local_shares: Mutex::new(VecDeque::new()) }
+        let local_shares = app.org_shares.clone();
+        Self { app, pair, local_shares }
     }
+}
 
-    fn remember_share(&self, org_invite_id: String, share_id: String) {
-        let mut queue = self.local_shares.lock().unwrap_or_else(|e| e.into_inner());
-        queue.retain(|(k, _)| k != &org_invite_id);
-        while queue.len() >= MAX_LOCAL_SHARES {
-            queue.pop_front();
-        }
-        queue.push_back((org_invite_id, share_id));
-    }
-
-    fn take_share(&self, org_invite_id: &str) -> Option<String> {
-        let mut queue = self.local_shares.lock().unwrap_or_else(|e| e.into_inner());
-        let pos = queue.iter().position(|(k, _)| k == org_invite_id)?;
-        queue.remove(pos).map(|(_, share_id)| share_id)
-    }
+pub fn router(state: Arc<OrgState>) -> Router {
+    Router::new()
+        .route("/api/orgs/profile", get(profile_get).put(profile_put))
+        .route("/api/orgs", get(list_orgs).post(create_org))
+        .route("/api/orgs/join", post(join_org))
+        .route("/api/orgs/{slug}/members", get(list_members))
+        .route("/api/orgs/{slug}/members/{account}", patch(update_member_role).delete(remove_member))
+        .route("/api/orgs/{slug}/join-invites", get(list_join_invites).post(create_join_invite))
+        .route("/api/orgs/{slug}/join-invites/{id}", delete(revoke_join_invite))
+        .route("/api/sessions/{name}/org-share", post(send_org_share))
+        .route("/api/sessions/{name}/org-pair", post(send_org_pair))
+        .route("/api/sessions/{name}/org-pair-request", post(send_org_pair_agent))
+        .route("/api/orgs/invites", get(list_session_invites))
+        .route("/api/orgs/invites/{id}/link", get(get_session_invite_link))
+        .route("/api/orgs/invites/{id}/complete", post(complete_session_invite))
+        .route("/api/orgs/invites/{id}/decline", post(decline_session_invite))
+        .route("/api/orgs/invites/{id}/revoke-local", post(revoke_local_session_invite))
+        .route("/api/orgs/invites/{id}", delete(cancel_session_invite))
+        .route("/api/orgs/invites/{id}/accept-pair", post(accept_pair))
+        .with_state(state)
 }
 
 async fn guard_caller_session(st: &AppState, headers: &HeaderMap) -> Result<(), Response> {
@@ -70,8 +186,6 @@ async fn guard_caller_session(st: &AppState, headers: &HeaderMap) -> Result<(), 
         .await
         .map_err(|msg| detail(StatusCode::FORBIDDEN, "erro_org_sessao_compartilhada", &msg))
 }
-
-type St = State<Arc<OrgState>>;
 
 fn detail(status: StatusCode, code: &str, msg: &str) -> Response {
     json_response(status, json!({"detail": {"code": code, "params": {}, "msg": msg}}))
@@ -127,6 +241,20 @@ fn require_pair(st: &OrgState) -> Result<&Arc<PairState>, Response> {
     st.pair.as_ref().ok_or_else(|| detail(StatusCode::SERVICE_UNAVAILABLE, "erro_compartilhar_indisponivel", "compartilhamento indisponível neste servidor"))
 }
 
+fn is_deterministic_invite_refusal(code: &str) -> bool {
+    matches!(
+        code,
+        "erro_convite_revogado"
+            | "erro_convite_vencido"
+            | "erro_convite_usado"
+            | "erro_convite_inexistente"
+            | "erro_par_link_invalido"
+            | "erro_par_repetido"
+            | "erro_par_externo_orq"
+            | "erro_sessao_inexistente"
+    )
+}
+
 // --- Perfil e empresas ---
 
 async fn profile_get(State(st): St, headers: HeaderMap) -> Response {
@@ -136,11 +264,6 @@ async fn profile_get(State(st): St, headers: HeaderMap) -> Response {
         Ok(profile) => json_response(StatusCode::OK, serde_json::to_value(profile).unwrap_or_default()),
         Err(e) => map_connect_err(e),
     }
-}
-
-#[derive(Deserialize)]
-struct ProfilePutBody {
-    display_name: Option<String>,
 }
 
 async fn profile_put(State(st): St, bytes: Bytes) -> Response {
@@ -162,12 +285,6 @@ async fn list_orgs(State(st): St, headers: HeaderMap) -> Response {
     }
 }
 
-#[derive(Deserialize)]
-struct CreateOrgBody {
-    slug: String,
-    name: String,
-}
-
 async fn create_org(State(st): St, bytes: Bytes) -> Response {
     let body: CreateOrgBody = match parse_body(&bytes) { Ok(b) => b, Err(r) => return r };
     let slug = match normalize_slug(&body.slug) { Ok(v) => v, Err(e) => return validation_err(e) };
@@ -177,11 +294,6 @@ async fn create_org(State(st): St, bytes: Bytes) -> Response {
         Ok(org) => json_response(StatusCode::CREATED, serde_json::to_value(org).unwrap_or_default()),
         Err(e) => map_connect_err(e),
     }
-}
-
-#[derive(Deserialize)]
-struct JoinOrgBody {
-    code: String,
 }
 
 async fn join_org(State(st): St, bytes: Bytes) -> Response {
@@ -202,11 +314,6 @@ async fn list_members(State(st): St, headers: HeaderMap, Path(slug): Path<String
         Ok(resp) => json_response(StatusCode::OK, serde_json::to_value(resp).unwrap_or_default()),
         Err(e) => map_connect_err(e),
     }
-}
-
-#[derive(Deserialize)]
-struct UpdateRoleBody {
-    role: String,
 }
 
 async fn update_member_role(State(st): St, Path((slug, account)): Path<(String, String)>, bytes: Bytes) -> Response {
@@ -244,12 +351,6 @@ async fn list_join_invites(State(st): St, Path(slug): Path<String>) -> Response 
     }
 }
 
-#[derive(Deserialize, Default)]
-struct CreateJoinInviteBody {
-    max_uses: Option<u32>,
-    ttl_days: Option<u32>,
-}
-
 async fn create_join_invite(State(st): St, Path(slug): Path<String>, bytes: Bytes) -> Response {
     let slug = match normalize_slug(&slug) { Ok(v) => v, Err(e) => return validation_err(e) };
     let body: CreateJoinInviteBody = if bytes.is_empty() {
@@ -275,13 +376,6 @@ async fn revoke_join_invite(State(st): St, Path((slug, id)): Path<(String, Strin
 
 // --- Caixa efêmera de convites de sessão (Share / Pair) ---
 
-#[derive(Deserialize)]
-struct OrgShareBody {
-    org: String,
-    to_account: String,
-    note: Option<String>,
-}
-
 async fn send_org_share(State(st): St, Path(session_name): Path<String>, bytes: Bytes) -> Response {
     let body: OrgShareBody = match parse_body(&bytes) { Ok(b) => b, Err(r) => return r };
     let org = match normalize_slug(&body.org) { Ok(v) => v, Err(e) => return validation_err(e) };
@@ -304,7 +398,7 @@ async fn send_org_share(State(st): St, Path(session_name): Path<String>, bytes: 
     };
     match client.create_org_session_invite(&session, &org, &req).await {
         Ok(created) => {
-            st.remember_share(created.id.clone(), share_id);
+            st.local_shares.remember(created.id.clone(), share_id, Some(&pair.owner.share.store));
             json_response(StatusCode::CREATED, serde_json::to_value(created).unwrap_or_default())
         }
         Err(e) => {
@@ -312,14 +406,6 @@ async fn send_org_share(State(st): St, Path(session_name): Path<String>, bytes: 
             map_connect_err(e)
         }
     }
-}
-
-#[derive(Deserialize)]
-struct OrgPairBody {
-    org: String,
-    to_account: String,
-    level: Option<String>,
-    note: Option<String>,
 }
 
 async fn send_org_pair(State(st): St, Path(session_name): Path<String>, bytes: Bytes) -> Response {
@@ -369,7 +455,7 @@ async fn send_org_pair_impl(st: Arc<OrgState>, session_name: String, bytes: Byte
     };
     match client.create_org_session_invite(&session, &org, &req).await {
         Ok(created) => {
-            st.remember_share(created.id.clone(), share_id);
+            st.local_shares.remember(created.id.clone(), share_id, Some(&pair.owner.share.store));
             json_response(StatusCode::CREATED, serde_json::to_value(created).unwrap_or_default())
         }
         Err(e) => {
@@ -411,30 +497,43 @@ async fn decline_session_invite(State(st): St, Path(id): Path<String>) -> Respon
     }
 }
 
+/// Revoga apenas o vínculo local na porta 8766 desta máquina (usado pelo app quando o cancelamento parte de outra máquina).
+async fn revoke_local_session_invite(State(st): St, Path(id): Path<String>) -> Response {
+    let Some(share_id) = st.local_shares.get(&id) else {
+        return json_response(StatusCode::OK, json!({"found": false, "revoked": false}));
+    };
+    let Some(pair) = &st.pair else {
+        return detail(StatusCode::SERVICE_UNAVAILABLE, "erro_compartilhar_indisponivel", "compartilhamento indisponível neste servidor");
+    };
+    if let Err(err) = pair.owner.share.store.revoke(&share_id) {
+        return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao revogar convite local: {err}"));
+    }
+    st.local_shares.remove(&id);
+    json_response(StatusCode::OK, json!({"found": true, "revoked": true}))
+}
+
 async fn cancel_session_invite(State(st): St, Path(id): Path<String>) -> Response {
-    // Revoga o share local na 8766 sempre (mesmo se o Connect já tiver expirado/removido ou falhar).
-    let local_share = st.take_share(&id);
-    if let Some(share_id) = local_share
-        && let Some(pair) = &st.pair
-    {
-        let _ = pair.owner.share.store.revoke(&share_id);
+    // Revoga primeiro o share local na 8766; se a gravação falhar, mantém o vínculo e não responde sucesso.
+    let local_share = st.local_shares.get(&id);
+    if let Some(share_id) = &local_share {
+        let Some(pair) = &st.pair else {
+            return detail(StatusCode::SERVICE_UNAVAILABLE, "erro_compartilhar_indisponivel", "compartilhamento indisponível neste servidor");
+        };
+        if let Err(err) = pair.owner.share.store.revoke(share_id) {
+            return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao revogar convite local: {err}"));
+        }
+        st.local_shares.remove(&id);
     }
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
     if let Err(e) = client.cancel_org_session_invite(&session, &id).await {
         return map_connect_err(e);
     }
-    json_response(StatusCode::OK, json!({"ok": true}))
+    json_response(StatusCode::OK, json!({"ok": true, "local_revoked": local_share.is_some()}))
 }
 
-#[derive(Deserialize)]
-struct AcceptPairBody {
-    session: Option<String>,
-    new_session: Option<Value>,
-    level: Option<String>,
-}
-
-/// Aceita um pedido de par da empresa: valida entrada Connect, destino e convite no Connect **antes**
-/// de abrir qualquer nova sessão local (evitando sessões órfãs), e só finaliza (`complete`) após sucesso.
+/// Aceita um pedido de par da empresa: valida entrada Connect, destino e disponibilidade do link
+/// **antes** de abrir qualquer nova sessão local (evitando sessões órfãs), e sinaliza explicitamente
+/// quando `complete` no Connect não confirmar.
 async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Response {
     let body: AcceptPairBody = match parse_body(&bytes) { Ok(b) => b, Err(r) => return r };
     let level = match body.level.as_deref() {
@@ -483,6 +582,11 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
         return detail(StatusCode::BAD_REQUEST, "erro_org_tipo_convite", "este convite não é um pedido de par");
     }
 
+    let opened_new = matches!(plan, TargetPlan::OpenNew(_));
+    if opened_new && let Err(r) = probe_pair_link(pair, &fetched.link).await {
+        return r;
+    }
+
     let target_session = match plan {
         TargetPlan::Existing(name) => name,
         TargetPlan::OpenNew(req) => {
@@ -493,34 +597,43 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
         }
     };
 
-    let resp = execute_pair_accept_with_base(pair, target_session, &fetched.link, level, Some(my_base)).await;
-    if resp.status().is_success() {
-        if let Err(e) = client.complete_org_session_invite(&session_conn, &id).await {
-            tracing::warn!(code = "org_invite_complete_failed", error = %e, "falha ao finalizar convite de empresa no Connect");
+    let resp = execute_pair_accept_with_base(pair, target_session.clone(), &fetched.link, level, Some(my_base)).await;
+    let status = resp.status();
+    let raw = resp.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+    let mut payload: Value = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
+
+    if !status.is_success() {
+        if opened_new {
+            let code = payload
+                .get("detail")
+                .and_then(|d| d.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if is_deterministic_invite_refusal(code) {
+                crate::session_write::bridge::close_opened_local(&st.app, &target_session).await;
+            } else if let Some(params) = payload
+                .get_mut("detail")
+                .and_then(Value::as_object_mut)
+                .and_then(|d| d.entry("params").or_insert_with(|| json!({})).as_object_mut())
+            {
+                params.insert("created_session".into(), json!(target_session));
+            }
+        }
+        return json_response(status, payload);
+    }
+
+    let mut complete_err = client.complete_org_session_invite(&session_conn, &id).await.err();
+    if complete_err.is_some() {
+        complete_err = client.complete_org_session_invite(&session_conn, &id).await.err();
+    }
+    if let Some(err) = complete_err {
+        tracing::warn!(code = "org_invite_complete_failed", error = %err, "falha ao finalizar convite de empresa no Connect");
+        if let Some(map) = payload.as_object_mut() {
+            map.insert("complete_pending".into(), json!(true));
+            map.insert("complete_error".into(), json!(err.to_string()));
         }
     }
-    resp
-}
-
-pub fn router(state: Arc<OrgState>) -> Router {
-    Router::new()
-        .route("/api/orgs/profile", get(profile_get).put(profile_put))
-        .route("/api/orgs", get(list_orgs).post(create_org))
-        .route("/api/orgs/join", post(join_org))
-        .route("/api/orgs/{slug}/members", get(list_members))
-        .route("/api/orgs/{slug}/members/{account}", patch(update_member_role).delete(remove_member))
-        .route("/api/orgs/{slug}/join-invites", get(list_join_invites).post(create_join_invite))
-        .route("/api/orgs/{slug}/join-invites/{id}", delete(revoke_join_invite))
-        .route("/api/sessions/{name}/org-share", post(send_org_share))
-        .route("/api/sessions/{name}/org-pair", post(send_org_pair))
-        .route("/api/sessions/{name}/org-pair-request", post(send_org_pair_agent))
-        .route("/api/orgs/invites", get(list_session_invites))
-        .route("/api/orgs/invites/{id}/link", get(get_session_invite_link))
-        .route("/api/orgs/invites/{id}/complete", post(complete_session_invite))
-        .route("/api/orgs/invites/{id}/decline", post(decline_session_invite))
-        .route("/api/orgs/invites/{id}", delete(cancel_session_invite))
-        .route("/api/orgs/invites/{id}/accept-pair", post(accept_pair))
-        .with_state(state)
+    json_response(status, payload)
 }
 
 #[cfg(test)]
@@ -528,7 +641,6 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::{Method, Request};
-    use http_body_util::BodyExt;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -581,5 +693,20 @@ mod tests {
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let parsed: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed["detail"]["code"], "erro_org_accept_maquina_remota");
+    }
+
+    #[test]
+    fn local_share_store_persists_across_restarts_without_fifo_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("org_local_shares.json");
+        let store = LocalShareStore::open(path.clone());
+        for i in 0..300 {
+            store.remember(format!("inv-{i}"), format!("share-{i}"), None);
+        }
+        let reopened = LocalShareStore::open(path);
+        assert_eq!(reopened.get("inv-0").as_deref(), Some("share-0"));
+        assert_eq!(reopened.get("inv-299").as_deref(), Some("share-299"));
+        reopened.remove("inv-0");
+        assert_eq!(reopened.get("inv-0"), None);
     }
 }

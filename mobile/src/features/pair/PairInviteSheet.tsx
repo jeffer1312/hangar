@@ -15,18 +15,28 @@ export interface PairTarget { server: Server; name: string; members: string[] }
 const mensagemDe = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Escolha do nível, a mesma no convite e no aceite: acesso completo lista o que fica aberto. */
-export function LevelChoice({ level, onChange, opens }: { level: PairLevel; onChange: (l: PairLevel) => void; opens: string[] }) {
+export function LevelChoice({ level, onChange, opens, disabled = false }: {
+  level: PairLevel;
+  onChange: (l: PairLevel) => void;
+  opens: string[];
+  disabled?: boolean;
+}) {
   const { theme } = useUnistyles();
   const opcao = (l: PairLevel, title: string, hint: string) => {
     const on = level === l;
     return (
       <Pressable
         key={l}
+        disabled={disabled}
         onPress={() => onChange(l)}
-        style={[styles.opcao, { borderColor: on ? theme.tokens.accent.base : theme.tokens.border.subtle, backgroundColor: superficie(theme, on ? 0.8 : 0.4) }]}
+        style={[
+          styles.opcao,
+          { borderColor: on ? theme.tokens.accent.base : theme.tokens.border.subtle, backgroundColor: superficie(theme, on ? 0.8 : 0.4) },
+          disabled && { opacity: 0.5 },
+        ]}
         accessibilityRole="radio"
         accessibilityLabel={title}
-        accessibilityState={{ checked: on }}
+        accessibilityState={{ checked: on, disabled }}
       >
         <Icon name={on ? 'CircleCheck' : 'Circle'} size={18} color={on ? theme.tokens.accent.base : theme.tokens.text.muted} />
         <View style={styles.opcaoTxt}>
@@ -52,6 +62,7 @@ export function LevelChoice({ level, onChange, opens }: { level: PairLevel; onCh
 export function PairInviteSheet({ target, onClose }: { target: PairTarget | null; onClose: () => void }) {
   const { theme } = useUnistyles();
   const [level, setLevel] = useState<PairLevel>('view');
+  const [orgSentActive, setOrgSentActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [erro, setErro] = useState('');
   const [link, setLink] = useState('');
@@ -59,6 +70,7 @@ export function PairInviteSheet({ target, onClose }: { target: PairTarget | null
 
   useEffect(() => {
     setLevel('view');
+    setOrgSentActive(false);
     setBusy(false);
     setErro('');
     setLink('');
@@ -116,8 +128,16 @@ export function PairInviteSheet({ target, onClose }: { target: PairTarget | null
         ) : (
           <>
             <Text style={[styles.secao, { color: theme.tokens.text.secondary }]}>{m.pair_level_title()}</Text>
-            <LevelChoice level={level} onChange={setLevel} opens={target ? [target.name, ...target.members] : []} />
-            {target ? <OrgColleaguePicker server={target.server} sessionName={target.name} kind="pair" level={level} /> : null}
+            <LevelChoice level={level} onChange={setLevel} opens={target ? [target.name, ...target.members] : []} disabled={orgSentActive} />
+            {target ? (
+              <OrgColleaguePicker
+                server={target.server}
+                sessionName={target.name}
+                kind="pair"
+                level={level}
+                onSentChange={setOrgSentActive}
+              />
+            ) : null}
             {busy ? (
               <View style={styles.esperando}>
                 <ActivityIndicator color={theme.tokens.text.muted} />

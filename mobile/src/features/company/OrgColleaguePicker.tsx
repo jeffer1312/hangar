@@ -23,13 +23,14 @@ interface Props {
   sessionName: string;
   kind: 'share' | 'pair';
   level?: OrgPairLevel;
+  onSentChange?: (active: boolean) => void;
 }
 
 /**
  * Seletor de colegas da empresa para enviar compartilhamento ou pedido de par direto sem copiar link.
  * Fica silenciosamente oculto quando a máquina não tem Connect ligado ou não faz parte de empresa.
  */
-export function OrgColleaguePicker({ server, sessionName, kind, level = 'view' }: Props) {
+export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', onSentChange }: Props) {
   const { theme } = useUnistyles();
   const [orgs, setOrgs] = useState<OrgSummary[]>([]);
   const [membersByOrg, setMembersByOrg] = useState<Record<string, OrgMember[]>>({});
@@ -38,7 +39,11 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view' }
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState<{ id: string; label: string } | null>(null);
+  const [sent, setSent] = useState<{ id: string; label: string; level?: OrgPairLevel } | null>(null);
+
+  useEffect(() => {
+    onSentChange?.(sent !== null);
+  }, [sent, onSentChange]);
 
   useEffect(() => {
     let alive = true;
@@ -82,7 +87,7 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view' }
         : await sendOrgShareInvite(server, sessionName, { org: activeOrg.slug, to_account: selectedMember, note: cleanNote });
       const chosen = colleagues.find((c) => c.account === selectedMember);
       const label = chosen ? formatMemberLabel(chosen.account, chosen.display_name) : `@${selectedMember}`;
-      setSent({ id: created.id, label });
+      setSent({ id: created.id, label, level: kind === 'pair' ? level : undefined });
       haptic.success();
     } catch (err) {
       toast.erro(orgErrorText(err));
@@ -132,6 +137,11 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view' }
           <Text style={[styles.sentText, { color: theme.tokens.status.success }]}>
             {m.company_share_sent({ who: sent.label })}
           </Text>
+          {sent.level ? (
+            <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>
+              {sent.level === 'full' ? m.pair_level_full() : m.pair_level_view()}
+            </Text>
+          ) : null}
           <Pressable accessibilityRole="button" disabled={sending} onPress={() => void cancel()} style={styles.cancelBtn}>
             <Text style={[styles.cancelText, { color: theme.tokens.status.error }]}>{m.company_share_cancel_btn()}</Text>
           </Pressable>

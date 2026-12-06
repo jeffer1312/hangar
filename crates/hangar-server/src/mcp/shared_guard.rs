@@ -177,6 +177,16 @@ pub(crate) async fn ensure_unshared_http(
         Some(_) => {}
     }
     guest_unseen(st, members, messages).await?;
+    match &st.share {
+        None if st.share_unavailable => return Err(messages.failed("estado de compartilhamento indisponível")),
+        None => {}
+        Some(share) if share.store.unreadable() => return Err(messages.failed("arquivo de convites ilegível")),
+        Some(share) if share.pairs.unreadable() => return Err(messages.failed("arquivo de pares externos ilegível")),
+        Some(share) if shared_here(&share.store, &share.pairs, me, link.as_ref()) => {
+            return Err(messages.shared_refusal.into());
+        }
+        Some(_) => {}
+    }
     if let Some(groups) = &st.groups {
         let current_link = groups
             .link_strict(me)

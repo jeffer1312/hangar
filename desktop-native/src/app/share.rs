@@ -170,12 +170,14 @@ impl ShareDialog {
     fn load_orgs(&mut self, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let (done, result) = tokio::sync::oneshot::channel();
-        self.runtime.spawn(async move { let _ = done.send(api.orgs_list().await); });
+        self.runtime.spawn(async move { let _ = done.send(api.list_organizations().await); });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(overview)) = result.await else { return };
             let _ = this.update(cx, |d, cx| {
                 d.orgs = overview.orgs;
-                if d.org_selected_slug.is_none() {
+                if d.org_selected_slug.is_none()
+                    || !d.orgs.iter().any(|o| Some(o.slug.as_str()) == d.org_selected_slug.as_deref())
+                {
                     d.org_selected_slug = d.orgs.first().map(|o| o.slug.clone());
                 }
                 cx.notify();
@@ -265,12 +267,44 @@ impl ShareDialog {
         }
 
         if let Some((who, _)) = self.org_sent.as_ref() {
+            box_el = box_el.child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .bg(theme::inset())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().text_color(theme::success()).whitespace_normal()
+                        .child(tr_shared("company_share_sent", &[("who", who)])))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(Button::new("org-share-cancel").ghost().xsmall()
+                                .label(tr_shared("company_share_cancel_btn", &[])).disabled(self.org_sending)
+                                .on_click(cx.listener(|d, _, _, cx| d.cancel_org_sent(cx))))
+                            .child(Button::new("org-share-another").ghost().xsmall()
+                                .label(tr_shared("company_share_send_another", &[])).disabled(self.org_sending)
+                                .on_click(cx.listener(|d, _, _, cx| {
+                                    d.org_sent = None;
+                                    d.org_selected_member = None;
+                                    cx.notify();
+                                }))),
+                    ),
+            );
+        }
+
+        let members_failed = org.members_error.clone().or_else(|| {
+            (org.member_count > org.members.len() as u64).then(|| tr_shared("company_members_load_failed", &[]))
+        });
+
+        if let Some(err) = members_failed {
             box_el = box_el
-                .child(div().text_sm().text_color(theme::success()).whitespace_normal()
-                    .child(tr_shared("company_share_sent", &[("who", who)])))
-                .child(div().child(Button::new("org-share-cancel").ghost().xsmall()
-                    .label(tr_shared("company_share_cancel_btn", &[])).disabled(self.org_sending)
-                    .on_click(cx.listener(|d, _, _, cx| d.cancel_org_sent(cx)))));
+                .child(div().text_xs().text_color(theme::danger()).whitespace_normal().child(err))
+                .child(div().child(Button::new("org-share-retry").outline().xsmall()
+                    .label(tr_shared("company_retry", &[])).disabled(self.org_sending)
+                    .on_click(cx.listener(|d, _, _, cx| d.load_orgs(cx)))));
         } else if colleagues.is_empty() {
             box_el = box_el.child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_share_no_colleagues", &[])));
         } else {

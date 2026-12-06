@@ -429,6 +429,9 @@ pub(crate) async fn create_connect_pair_invite(st: &PairState, name: &str, level
     let Some(life) = share.lives.life(name, true).await else {
         return Err(detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({})));
     };
+    if let Err(r) = link_refusal(&st.app, name).await {
+        return Err(respond(r));
+    }
     if st.owner.owner_port == GUEST_PORT {
         let msg = format!("o app roda na porta do convite ({GUEST_PORT}): troque CP_PORT no backend/.env e reinicie");
         return Err(detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", &msg, json!({"port": GUEST_PORT})));
@@ -439,6 +442,47 @@ pub(crate) async fn create_connect_pair_invite(st: &PairState, name: &str, level
         return Err(refusal);
     }
     Ok((s.id, format!("{base}/par/{code}"), s.code_expires_at))
+}
+
+/// Valida o formato do link de par e sonda a disponibilidade do código sem consumi-lo (`GET /par/{code}`),
+/// evitando abrir uma nova sessão local quando o convite já foi revogado, usado ou expirou.
+pub(crate) async fn probe_pair_link(st: &PairState, link: &str) -> Result<(), Response> {
+    let parsed = pairs::parse_pair_link(link)
+        .filter(|(_, code)| (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let Some((address, code)) = parsed else {
+        return Err(detail(StatusCode::BAD_REQUEST, "erro_par_link_invalido", "link de par inválido", json!({})));
+    };
+    let url = format!("{}/par/{code}", address.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| detail(StatusCode::BAD_GATEWAY, "erro_par_fora_do_ar", "cliente HTTP indisponível", json!({})))?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| respond(offline(&e.to_string(), false)))?;
+    let status = resp.status();
+    let header_code = resp
+        .headers()
+        .get("x-hangar-pair-code")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    if !status.is_success() {
+        let _ = st;
+        return Err(respond(offline(&format!("HTTP {}", status.as_u16()), true)));
+    }
+    if let Some(code_str) = header_code
+        && code_str != "ok"
+    {
+        return Err(detail(StatusCode::GONE, &code_str, "convite de par indisponível", json!({})));
+    }
+    let body = resp.text().await.unwrap_or_default();
+    if body.contains("Convite indisponível") {
+        return Err(detail(StatusCode::GONE, "erro_convite_revogado", "convite de par indisponível", json!({})));
+    }
+    Ok(())
 }
 
 /// Valida pré-requisitos locais do aceite de par antes de ler/consumir o convite no Connect.
@@ -738,17 +782,24 @@ pub fn owner_pair_router(state: Arc<PairState>) -> Router {
 
 /// GET nunca gasta o código: prévia de link (WhatsApp) também faz GET.
 async fn pair_page(State(st): St, Path(code): Path<String>) -> Response {
-    let body = match st.owner.share.store.peek(&code, Kind::Pair) {
-        Err(e) => format!("<h1>Convite indisponível</h1><p>{}.</p>", html_escape(reason(&e).2)),
-        Ok(_) => format!("<h1>{} quer parear uma sessão com a tua</h1>\
+    let (pair_code, body) = match st.owner.share.store.peek(&code, Kind::Pair) {
+        Err(e) => {
+            let (_, err_code, msg) = reason(&e);
+            (err_code, format!("<h1>Convite indisponível</h1><p>{}.</p>", html_escape(msg)))
+        }
+        Ok(_) => (
+            "ok",
+            format!("<h1>{} quer parear uma sessão com a tua</h1>\
             <p>No app desktop do Hangar, clique com o botão direito na sessão que vai \
             trabalhar junto e escolha <b>Parear por convite…</b>. Ou cole este link \
             na conversa da sessão e peça para ela aceitar.</p>\
             <button onclick=\"navigator.clipboard.writeText(location.href);this.textContent='Link copiado'\">Copiar link</button>",
             html_escape(&machine(&st.app))),
+        ),
     };
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store"),
-      (header::REFERRER_POLICY, "no-referrer")], page(&body)).into_response()
+      (header::REFERRER_POLICY, "no-referrer"),
+      (header::HeaderName::from_static("x-hangar-pair-code"), pair_code)], page(&body)).into_response()
 }
 
 async fn pair_redeem(State(st): St, bytes: Bytes) -> Response {

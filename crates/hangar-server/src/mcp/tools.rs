@@ -1447,13 +1447,16 @@ impl Tools {
             if let Some(slug) = org["slug"].as_str() {
                 let mpath = format!("/api/orgs/{}/members", segment(slug));
                 let (m_status, m_val) = self.route_from(from, Method::GET, &mpath, None).await;
-                if (200..300).contains(&m_status)
-                    && let Some(members) = m_val.get("members").cloned()
-                {
-                    org["members"] = members;
+                if !(200..300).contains(&m_status) {
+                    return Err(coded(m_status, &m_val));
                 }
+                let members = m_val.get("members").cloned().unwrap_or_else(|| json!([]));
+                org["members"] = members;
             }
             enriched.push(org);
+        }
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ORGS).await?;
         }
         Ok(dict(json!({
             "account": profile["account"],
@@ -2494,6 +2497,7 @@ pub(super) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc
     caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
     let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
+    if let Some(session_name) = caller { request = request.header("x-hangar-session", session_name); }
     if guest.is_none() { request = request.header("authorization", format!("Bearer {token}")); }
     if body.is_some() { request = request.header("content-type", "application/json"); }
     let Ok(mut request) = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))) else {

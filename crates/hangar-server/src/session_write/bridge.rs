@@ -432,3 +432,41 @@ fn set_aside(path:&std::path::Path)->std::io::Result<()> {
     tracing::warn!(file=%dest.display(),"nomes de sessão fechada ilegíveis; guardados ao lado");
     std::fs::rename(path,dest)
 }
+
+/// Encerra uma sessão recém-aberta pelo próprio servidor quando o aceite de par falha com erro determinístico.
+pub(crate) async fn close_opened_local(st: &Arc<AppState>, name: &str) {
+    let Some(runtime) = st.state.runtime.get().cloned() else { return };
+    if runtime.close_other(name).await.is_some() {
+        return;
+    }
+    if runtime.wait_watcher().await.is_err() {
+        return;
+    }
+    let Ok(closing) = runtime.begin_close(st.list.env().dirs.as_ref().map(|dirs| dirs.home.clone()), name).await else {
+        return;
+    };
+    let closed = match runtime.kill_codex_terminal(name).await {
+        Some(res) => res,
+        None => {
+            let known = runtime.context_transcript(name).await.ok().map(|(_, path)| path);
+            match runtime.kill_claude(name).await {
+                Some(res) => res,
+                None => match runtime.kill_antigravity(name_env(st), name).await {
+                    Some(res) => res,
+                    None => runtime.close_by_name(name_env(st), name, known, listed_transcript(st, name)).await,
+                },
+            }
+        }
+    };
+    if closed.is_ok() {
+        let _ = close_shortcuts(st, name).await;
+        forget_session_indexes(st, name);
+    }
+    drop(closing);
+    if closed.is_ok() {
+        crate::auto_continue::forget(st, name);
+        if let Some(dirs) = st.list.env().dirs.as_ref() {
+            crate::session_open::restore::forget(&dirs.home, name);
+        }
+    }
+}

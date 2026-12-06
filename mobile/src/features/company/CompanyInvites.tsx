@@ -11,6 +11,7 @@ import {
   listOrgSessionInvites,
   parseInviteLink,
   redeemInvite,
+  revokeLocalOrgSessionInvite,
   type OrgPairLevel,
   type OrgSessionInvite,
   type Server,
@@ -29,13 +30,23 @@ export { CompanyInvitesBanner, CompanyInvitesButton, useCompanyInvites };
 
 const POLL_MS = 20_000;
 
-async function pollServer(server: Server) {
+let pollSeq = 0;
+let currentPollKey = '';
+
+function serverIdentity(server: Server | null | undefined): string {
+  return server && !server.invite ? `${server.id}@${server.baseUrl}#${server.token ?? ''}` : '';
+}
+
+async function pollServer(server: Server, expectedKey: string) {
+  const seq = ++pollSeq;
   try {
     const res = await listOrgSessionInvites(server);
-    useCompanyInvites.getState().setData(res.received, res.sent);
+    if (seq !== pollSeq || currentPollKey !== expectedKey) return;
+    useCompanyInvites.getState().setData(expectedKey, server, res.received, res.sent);
   } catch (err) {
+    if (seq !== pollSeq || currentPollKey !== expectedKey) return;
     if (isConnectUnlinkedError(err)) {
-      useCompanyInvites.getState().clear();
+      useCompanyInvites.getState().clear(expectedKey);
     }
     // Erro transitório fica silencioso (sem banner).
   }
@@ -43,17 +54,29 @@ async function pollServer(server: Server) {
 
 export function useCompanyInvitesPolling() {
   const server = useServers((s) => s.active());
-  const activeKey = server && !server.invite ? `${server.id}@${server.baseUrl}` : '';
+  const activeKey = serverIdentity(server);
 
   useEffect(() => {
-    if (!server || server.invite) {
-      useCompanyInvites.getState().clear();
+    currentPollKey = activeKey;
+    pollSeq += 1;
+    if (!server || server.invite || !activeKey) {
+      useCompanyInvites.getState().clear('');
       return;
     }
-    void pollServer(server);
-    const id = setInterval(() => void pollServer(server), POLL_MS);
+    useCompanyInvites.getState().clear(activeKey);
+    void pollServer(server, activeKey);
+    const id = setInterval(() => void pollServer(server, activeKey), POLL_MS);
     return () => clearInterval(id);
   }, [activeKey]);
+}
+
+function createdSessionFromError(err: unknown): string | null {
+  if (!err || typeof err !== 'object') return null;
+  const params = (err as { params?: unknown; detail?: { params?: unknown } }).params
+    ?? (err as { detail?: { params?: unknown } }).detail?.params;
+  if (!params || typeof params !== 'object') return null;
+  const created = (params as { created_session?: unknown }).created_session;
+  return typeof created === 'string' && created.trim() ? created.trim() : null;
 }
 
 /** Folha global de convites da empresa, montada em `DeferredOverlays`. */
@@ -64,6 +87,9 @@ export function CompanyInvitesSheet() {
   const setOpen = useCompanyInvites((s) => s.setOpen);
   const received = useCompanyInvites((s) => s.received);
   const sent = useCompanyInvites((s) => s.sent);
+  const pendingComplete = useCompanyInvites((s) => s.pendingComplete);
+  const sourceServer = useCompanyInvites((s) => s.sourceServer);
+  const sourceKey = useCompanyInvites((s) => s.serverKey);
   const activeServer = useServers((s) => s.active());
   const servers = useServers((s) => s.servers);
   const rows = useSessions((s) => s.rows);
@@ -71,28 +97,72 @@ export function CompanyInvitesSheet() {
   const [responding, setResponding] = useState<OrgSessionInvite | null>(null);
   const [mode, setMode] = useState<'existing' | 'new'>('existing');
   const [chosenKey, setChosenKey] = useState<string | null>(null);
+  const [createdFallback, setCreatedFallback] = useState<{ serverId: string; name: string } | null>(null);
   const [level, setLevel] = useState<OrgPairLevel>('view');
   const [newName, setNewName] = useState('');
   const [newCwd, setNewCwd] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const ownRows = rows.filter((r) => r.state !== 'dead' && !r.outside && servers.some((s) => s.id === r.serverId && !s.invite));
+  // Limpa qualquer resposta em andamento quando o servidor de origem dos convites mudar.
+  useEffect(() => {
+    setResponding(null);
+    setCreatedFallback(null);
+  }, [sourceKey]);
 
-  const acceptShare = async (invite: OrgSessionInvite) => {
-    if (!activeServer || busy) return;
+  const originServer = sourceServer ?? (activeServer && !activeServer.invite ? activeServer : null);
+  const originKey = sourceKey || serverIdentity(originServer);
+
+  const baseOwnRows = rows.filter((r) => r.state !== 'dead' && !r.outside && servers.some((s) => s.id === r.serverId && !s.invite));
+  const ownRows = createdFallback && !baseOwnRows.some((r) => r.serverId === createdFallback.serverId && r.name === createdFallback.name)
+    ? [
+        ...baseOwnRows,
+        {
+          serverId: createdFallback.serverId,
+          serverLabel: servers.find((s) => s.id === createdFallback.serverId)?.label ?? createdFallback.serverId,
+          name: createdFallback.name,
+        },
+      ]
+    : baseOwnRows;
+
+  const retryComplete = async (id: string) => {
+    if (!originServer || busy) return;
     setBusy(true);
     try {
-      const fetched = await getOrgSessionInviteLink(activeServer, invite.id);
+      await completeOrgSessionInvite(originServer, id);
+      useCompanyInvites.getState().clearPendingComplete(id);
+      await pollServer(originServer, originKey);
+      haptic.success();
+      toast.ok(m.company_inbox_accepted_pair());
+    } catch (err) {
+      toast.erro(orgErrorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const acceptShare = async (invite: OrgSessionInvite) => {
+    if (!originServer || busy) return;
+    setBusy(true);
+    try {
+      const fetched = await getOrgSessionInviteLink(originServer, invite.id);
       const parsed = parseInviteLink(fetched.link);
       if (!parsed) throw new Error(m.convite_link_invalido());
+      const ownMatch = servers.some((s) => !s.invite && s.baseUrl.replace(/\/+$/, '') === parsed.address.replace(/\/+$/, ''));
+      if (ownMatch) throw new Error(m.native_invite_own_server());
       const existing = servers.find((s) => s.invite && !s.ephemeral && s.baseUrl === parsed.address)?.token;
       const redeemed = await redeemInvite(fetched.link.trim(), Platform.OS, undefined, existing);
       useServers.getState().addInvite(redeemed, true);
-      await completeOrgSessionInvite(activeServer, invite.id).catch(() => {});
-      await pollServer(activeServer);
-      haptic.success();
-      toast.ok(m.company_inbox_accepted_share());
-      setOpen(false);
+      try {
+        await completeOrgSessionInvite(originServer, invite.id);
+        useCompanyInvites.getState().clearPendingComplete(invite.id);
+        await pollServer(originServer, originKey);
+        haptic.success();
+        toast.ok(m.company_inbox_accepted_share());
+        setOpen(false);
+      } catch {
+        useCompanyInvites.getState().markPendingComplete(invite.id);
+        toast.erro(m.company_inbox_complete_pending());
+      }
     } catch (err) {
       toast.erro(orgErrorText(err));
     } finally {
@@ -101,46 +171,71 @@ export function CompanyInvitesSheet() {
   };
 
   const confirmPair = async () => {
-    if (!activeServer || !responding || busy) return;
+    if (!originServer || !responding || busy) return;
     setBusy(true);
     try {
+      let completePending = false;
       if (mode === 'new') {
         const name = newName.trim();
         if (!name) throw new Error(m.company_inbox_new_name_placeholder());
         const newSession: Record<string, unknown> = { name };
         if (newCwd.trim()) newSession.cwd = newCwd.trim();
-        await acceptOrgPairInvite(activeServer, responding.id, { new_session: newSession, level });
+        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: newSession, level });
+        completePending = Boolean(res.complete_pending);
       } else {
         const picked = ownRows.find((r) => `${r.serverId}::${r.name}` === chosenKey);
         if (!picked) throw new Error(m.native_par_escolha_sessao());
-        if (picked.serverId === activeServer.id) {
-          await acceptOrgPairInvite(activeServer, responding.id, { session: picked.name, level });
+        if (picked.serverId === originServer.id) {
+          const res = await acceptOrgPairInvite(originServer, responding.id, { session: picked.name, level });
+          completePending = Boolean(res.complete_pending);
         } else {
           const targetServer = servers.find((s) => s.id === picked.serverId);
           if (!targetServer) throw new Error(m.native_connection_failed());
-          const fetched = await getOrgSessionInviteLink(activeServer, responding.id);
+          const fetched = await getOrgSessionInviteLink(originServer, responding.id);
           await acceptPair(picked.name, fetched.link, level, targetServer);
-          await completeOrgSessionInvite(activeServer, responding.id).catch(() => {});
+          try {
+            await completeOrgSessionInvite(originServer, responding.id);
+          } catch {
+            completePending = true;
+          }
         }
       }
-      await pollServer(activeServer);
-      haptic.success();
-      toast.ok(m.company_inbox_accepted_pair());
-      setResponding(null);
-      setOpen(false);
+      if (completePending) {
+        useCompanyInvites.getState().markPendingComplete(responding.id);
+        setResponding(null);
+        setCreatedFallback(null);
+        toast.erro(m.company_inbox_complete_pending());
+      } else {
+        useCompanyInvites.getState().clearPendingComplete(responding.id);
+        await pollServer(originServer, originKey);
+        haptic.success();
+        toast.ok(m.company_inbox_accepted_pair());
+        setResponding(null);
+        setCreatedFallback(null);
+        setOpen(false);
+      }
     } catch (err) {
-      toast.erro(orgErrorText(err));
+      const created = mode === 'new' ? createdSessionFromError(err) : null;
+      if (created && originServer) {
+        setCreatedFallback({ serverId: originServer.id, name: created });
+        setMode('existing');
+        setChosenKey(`${originServer.id}::${created}`);
+        toast.erro(`${orgErrorText(err)} — ${m.company_inbox_session_created_retry({ session: created })}`);
+      } else {
+        toast.erro(orgErrorText(err));
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const decline = async (id: string) => {
-    if (!activeServer || busy) return;
+    if (!originServer || busy) return;
     setBusy(true);
     try {
-      await declineOrgSessionInvite(activeServer, id);
-      await pollServer(activeServer);
+      await declineOrgSessionInvite(originServer, id);
+      useCompanyInvites.getState().clearPendingComplete(id);
+      await pollServer(originServer, originKey);
       toast.ok(m.company_inbox_declined());
     } catch (err) {
       toast.erro(orgErrorText(err));
@@ -150,11 +245,34 @@ export function CompanyInvitesSheet() {
   };
 
   const cancelSent = async (id: string) => {
-    if (!activeServer || busy) return;
+    if (!originServer || busy) return;
     setBusy(true);
     try {
-      await cancelOrgSessionInvite(activeServer, id);
-      await pollServer(activeServer);
+      const localRes = await revokeLocalOrgSessionInvite(originServer, id);
+      let revokedAnywhere = localRes.found;
+      let unreachableOther = false;
+      if (!revokedAnywhere) {
+        for (const srv of servers.filter((s) => !s.invite && s.id !== originServer.id)) {
+          try {
+            const res = await revokeLocalOrgSessionInvite(srv, id);
+            if (res.found) {
+              revokedAnywhere = true;
+              break;
+            }
+          } catch (err) {
+            const status = (err as { status?: number } | null)?.status;
+            if (typeof status === 'number' && status >= 400) {
+              throw err;
+            }
+            unreachableOther = true;
+          }
+        }
+      }
+      if (!revokedAnywhere && unreachableOther) {
+        throw new Error(m.company_inbox_cancel_origin_unreachable());
+      }
+      await cancelOrgSessionInvite(originServer, id);
+      await pollServer(originServer, originKey);
     } catch (err) {
       toast.erro(orgErrorText(err));
     } finally {
@@ -163,7 +281,7 @@ export function CompanyInvitesSheet() {
   };
 
   return (
-    <Sheet open={open} sizes={['auto', 'large']} onDismiss={() => { setResponding(null); setOpen(false); }} scrollable>
+    <Sheet open={open} sizes={['auto', 'large']} onDismiss={() => { if (!busy) { setResponding(null); setOpen(false); } }} scrollable>
       <View style={styles.sheetInner}>
         <Text style={[styles.sheetTitle, { color: theme.tokens.text.primary }]} accessibilityRole="header">
           {responding ? m.company_inbox_accept_title() : m.company_inbox_title()}
@@ -265,6 +383,7 @@ export function CompanyInvitesSheet() {
             ) : (
               received.map((inv) => {
                 const isPair = inv.kind === 'pair';
+                const isPendingComplete = pendingComplete.includes(inv.id);
                 return (
                   <View key={inv.id} style={[styles.card, { borderColor: theme.tokens.border.default }]}>
                     <Text style={[styles.cardTitle, { color: theme.tokens.text.primary }]}>
@@ -278,34 +397,52 @@ export function CompanyInvitesSheet() {
                     </Text>
                     {inv.session_name ? <Text style={[styles.mono, { color: theme.tokens.text.primary }]}>{inv.session_name}</Text> : null}
                     {inv.note ? <Text style={[styles.body, { color: theme.tokens.text.primary }]}>{inv.note}</Text> : null}
+                    {isPendingComplete ? (
+                      <Text style={[styles.hint, { color: theme.tokens.status.warning }]}>{m.company_inbox_complete_pending()}</Text>
+                    ) : null}
                     <View style={styles.rowBtns}>
-                      <Pressable
-                        accessibilityRole="button"
-                        disabled={busy}
-                        onPress={() => {
-                          if (isPair) {
-                            setResponding(inv);
-                            setMode(ownRows.length > 0 ? 'existing' : 'new');
-                            setChosenKey(ownRows[0] ? `${ownRows[0].serverId}::${ownRows[0].name}` : null);
-                            setLevel('view');
-                          } else {
-                            void acceptShare(inv);
-                          }
-                        }}
-                        style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy ? 0.5 : 1 }]}
-                      >
-                        <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
-                          {isPair ? m.company_inbox_respond_pair() : m.company_inbox_open_share()}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        disabled={busy}
-                        onPress={() => void decline(inv.id)}
-                        style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}
-                      >
-                        <Text style={[styles.modeBtnText, { color: theme.tokens.text.secondary }]}>{m.company_inbox_decline()}</Text>
-                      </Pressable>
+                      {isPendingComplete ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={busy}
+                          onPress={() => void retryComplete(inv.id)}
+                          style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy ? 0.5 : 1 }]}
+                        >
+                          <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
+                            {m.company_inbox_finish_connect()}
+                          </Text>
+                        </Pressable>
+                      ) : (
+                        <>
+                          <Pressable
+                            accessibilityRole="button"
+                            disabled={busy}
+                            onPress={() => {
+                              if (isPair) {
+                                setResponding(inv);
+                                setMode(ownRows.length > 0 ? 'existing' : 'new');
+                                setChosenKey(ownRows[0] ? `${ownRows[0].serverId}::${ownRows[0].name}` : null);
+                                setLevel('view');
+                              } else {
+                                void acceptShare(inv);
+                              }
+                            }}
+                            style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy ? 0.5 : 1 }]}
+                          >
+                            <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
+                              {isPair ? m.company_inbox_respond_pair() : m.company_inbox_open_share()}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            disabled={busy}
+                            onPress={() => void decline(inv.id)}
+                            style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}
+                          >
+                            <Text style={[styles.modeBtnText, { color: theme.tokens.text.secondary }]}>{m.company_inbox_decline()}</Text>
+                          </Pressable>
+                        </>
+                      )}
                     </View>
                   </View>
                 );

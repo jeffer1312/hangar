@@ -31,9 +31,16 @@ import { formatMemberLabel, isConnectUnlinkedError, orgErrorText, suggestSlugFro
 
 type LoadState =
   | { kind: 'loading' }
+  | { kind: 'no_server' }
   | { kind: 'connect_off' }
   | { kind: 'error'; error: string }
-  | { kind: 'ready'; profile: OrgProfile; orgs: OrgSummary[]; members: Record<string, OrgMember[]> };
+  | {
+      kind: 'ready';
+      profile: OrgProfile;
+      orgs: OrgSummary[];
+      members: Record<string, OrgMember[]>;
+      memberErrors: Record<string, string>;
+    };
 
 export default function CompanyScreen() {
   const c = useSettingsColors();
@@ -45,36 +52,55 @@ export default function CompanyScreen() {
 
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
-  const [joinInvites, setJoinInvites] = useState<OrgJoinInvite[]>([]);
+  const [joinInvitesState, setJoinInvitesState] = useState<{
+    serverKey: string;
+    slug: string;
+    items: OrgJoinInvite[];
+  } | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [newName, setNewName] = useState('');
   const [newSlug, setNewSlug] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
+  const invitesSeq = useRef(0);
+  const selectedSlugRef = useRef<string | null>(null);
+  selectedSlugRef.current = selectedSlug;
 
-  const loadJoinInvites = useCallback(async (slug: string) => {
+  const loadJoinInvites = useCallback(async (slug: string, expectedServerKey: string) => {
     if (!server) return;
+    const reqId = ++invitesSeq.current;
     try {
       const res = await listOrgJoinInvites(server, slug);
-      setJoinInvites(res.invites);
+      if (reqId !== invitesSeq.current || selectedSlugRef.current !== slug) return;
+      setJoinInvitesState({ serverKey: expectedServerKey, slug, items: res.invites });
     } catch {
-      setJoinInvites([]);
+      if (reqId !== invitesSeq.current || selectedSlugRef.current !== slug) return;
+      setJoinInvitesState({ serverKey: expectedServerKey, slug, items: [] });
     }
   }, [server]);
 
-  const load = useCallback(async () => {
-    if (!server) return;
+  const load = useCallback(async (preferredSlug?: string) => {
+    if (!server) {
+      setState({ kind: 'no_server' });
+      setJoinInvitesState(null);
+      return;
+    }
     const n = ++seq.current;
+    const currentKey = serverKey;
     setState({ kind: 'loading' });
+    setJoinInvitesState(null);
+    invitesSeq.current += 1;
     try {
       const [profile, { orgs }] = await Promise.all([getOrgProfile(server), listOrgs(server)]);
+      const memberErrors: Record<string, string> = {};
       const entries = await Promise.all(
         orgs.map(async (org) => {
           try {
             const res = await listOrgMembers(server, org.slug);
             return [org.slug, res.members] as const;
-          } catch {
+          } catch (err) {
+            memberErrors[org.slug] = orgErrorText(err);
             return [org.slug, [] as OrgMember[]] as const;
           }
         }),
@@ -82,13 +108,15 @@ export default function CompanyScreen() {
       if (n !== seq.current) return;
       const members = Object.fromEntries(entries);
       setDisplayName(profile.display_name ?? '');
-      setState({ kind: 'ready', profile, orgs, members });
-      const activeOrg = orgs.find((o) => o.slug === selectedSlug) ?? orgs[0] ?? null;
+      setState({ kind: 'ready', profile, orgs, members, memberErrors });
+      const want = preferredSlug ?? selectedSlugRef.current;
+      const activeOrg = orgs.find((o) => o.slug === want) ?? orgs[0] ?? null;
+      selectedSlugRef.current = activeOrg?.slug ?? null;
       setSelectedSlug(activeOrg?.slug ?? null);
       if (activeOrg && activeOrg.role === 'admin') {
-        void loadJoinInvites(activeOrg.slug);
+        void loadJoinInvites(activeOrg.slug, currentKey);
       } else {
-        setJoinInvites([]);
+        setJoinInvitesState(null);
       }
     } catch (err) {
       if (n !== seq.current) return;
@@ -98,10 +126,18 @@ export default function CompanyScreen() {
         setState({ kind: 'error', error: orgErrorText(err) });
       }
     }
-  }, [server, selectedSlug, loadJoinInvites]);
+  }, [server, serverKey, loadJoinInvites]);
 
   useEffect(() => {
-    if (ready && server) void load();
+    if (!ready) return;
+    if (!server) {
+      seq.current += 1;
+      invitesSeq.current += 1;
+      setJoinInvitesState(null);
+      setState({ kind: 'no_server' });
+      return;
+    }
+    void load();
   }, [ready, serverKey]);
 
   const runAction = async (fn: () => Promise<void>) => {
@@ -139,9 +175,10 @@ export default function CompanyScreen() {
       const created = await createOrg(server, slug, name);
       setNewName('');
       setNewSlug('');
+      selectedSlugRef.current = created.slug;
       setSelectedSlug(created.slug);
       haptic.success();
-      await load();
+      await load(created.slug);
     });
   };
 
@@ -150,9 +187,10 @@ export default function CompanyScreen() {
     void runAction(async () => {
       const joined = await joinOrg(server, joinCode);
       setJoinCode('');
+      selectedSlugRef.current = joined.slug;
       setSelectedSlug(joined.slug);
       haptic.success();
-      await load();
+      await load(joined.slug);
     });
   };
 
@@ -160,6 +198,13 @@ export default function CompanyScreen() {
     ? (state.orgs.find((o) => o.slug === selectedSlug) ?? state.orgs[0] ?? null)
     : null;
   const currentMembers = state.kind === 'ready' && currentOrg ? (state.members[currentOrg.slug] ?? []) : [];
+  const currentMembersError = state.kind === 'ready' && currentOrg
+    ? (state.memberErrors[currentOrg.slug]
+        ?? (currentOrg.member_count > currentMembers.length ? m.company_members_load_failed() : null))
+    : null;
+  const joinInvites = currentOrg && joinInvitesState && joinInvitesState.serverKey === serverKey && joinInvitesState.slug === currentOrg.slug
+    ? joinInvitesState.items
+    : [];
 
   return (
     <Pagina>
@@ -169,8 +214,21 @@ export default function CompanyScreen() {
         <View style={styles.center}>
           <ActivityIndicator color={theme.tokens.accent.base} accessibilityLabel={m.company_loading()} />
         </View>
+      ) : state.kind === 'no_server' ? (
+        <SectionCard icon="Server" title={m.company_no_server_title()}>
+          <View style={styles.pad}>
+            <Text style={[styles.body, { color: c.muted }]}>{m.company_no_server_body()}</Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push('/config/maquinas' as never)}
+              style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base }]}
+            >
+              <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>{m.company_open_machines()}</Text>
+            </Pressable>
+          </View>
+        </SectionCard>
       ) : state.kind === 'connect_off' ? (
-        <SectionCard title={m.company_connect_off_title()}>
+        <SectionCard icon="Globe" title={m.company_connect_off_title()}>
           <View style={styles.pad}>
             <Text style={[styles.body, { color: c.muted }]}>{m.company_connect_off_body()}</Text>
             <Pressable
@@ -183,7 +241,7 @@ export default function CompanyScreen() {
           </View>
         </SectionCard>
       ) : state.kind === 'error' ? (
-        <SectionCard title={m.native_settings_page_company()}>
+        <SectionCard icon="CircleAlert" tone="danger" title={m.native_settings_page_company()}>
           <View style={styles.pad}>
             <Text style={[styles.body, { color: theme.tokens.status.error }]}>
               {m.company_load_failed({ error: state.error })}
@@ -199,7 +257,7 @@ export default function CompanyScreen() {
         </SectionCard>
       ) : (
         <>
-          <SectionCard title={m.company_profile_title()}>
+          <SectionCard icon="User" title={m.company_profile_title()}>
             <View style={styles.pad}>
               <Text style={[styles.hint, { color: c.muted }]}>
                 {m.company_profile_hint({ account: state.profile.account })}
@@ -224,7 +282,7 @@ export default function CompanyScreen() {
           </SectionCard>
 
           {state.orgs.length === 0 ? (
-            <SectionCard title={m.company_empty_title()}>
+            <SectionCard icon="Users" title={m.company_empty_title()}>
               <View style={styles.pad}>
                 <Text style={[styles.body, { color: c.muted }]}>{m.company_empty_body()}</Text>
               </View>
@@ -240,9 +298,11 @@ export default function CompanyScreen() {
                         key={org.slug}
                         accessibilityRole="button"
                         onPress={() => {
+                          selectedSlugRef.current = org.slug;
                           setSelectedSlug(org.slug);
-                          if (org.role === 'admin') void loadJoinInvites(org.slug);
-                          else setJoinInvites([]);
+                          invitesSeq.current += 1;
+                          setJoinInvitesState(null);
+                          if (org.role === 'admin') void loadJoinInvites(org.slug, serverKey);
                         }}
                         style={[
                           styles.chip,
@@ -260,9 +320,20 @@ export default function CompanyScreen() {
               ) : null}
 
               {currentOrg ? (
-                <SectionCard title={`${currentOrg.name} · ${m.company_members_title({ n: String(currentMembers.length) })}`}>
+                <SectionCard icon="Users" title={`${currentOrg.name} · ${m.company_members_title({ n: String(currentMembers.length) })}`}>
                   <View style={styles.pad}>
-                    {currentMembers.map((member) => {
+                    {currentMembersError ? (
+                      <>
+                        <Text style={[styles.body, { color: theme.tokens.status.error }]}>{currentMembersError}</Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void load(currentOrg.slug)}
+                          style={[styles.outlineBtn, { borderColor: c.border }]}
+                        >
+                          <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.company_retry()}</Text>
+                        </Pressable>
+                      </>
+                    ) : currentMembers.map((member) => {
                       const isSelf = member.account === state.profile.account;
                       const label = isSelf
                         ? `${formatMemberLabel(member.account, member.display_name)} (${m.company_member_you()})`
@@ -332,15 +403,17 @@ export default function CompanyScreen() {
               ) : null}
 
               {currentOrg && currentOrg.role === 'admin' && server ? (
-                <SectionCard title={m.company_invites_section()}>
+                <SectionCard icon="Link2" title={m.company_invites_section()}>
                   <View style={styles.pad}>
                     <Text style={[styles.hint, { color: c.muted }]}>{m.company_invites_hint()}</Text>
                     <Pressable
                       accessibilityRole="button"
                       disabled={busy}
                       onPress={() => void runAction(async () => {
-                        await createOrgJoinInvite(server, currentOrg.slug, { max_uses: 20, ttl_days: 7 });
-                        await loadJoinInvites(currentOrg.slug);
+                        const slug = currentOrg.slug;
+                        const key = serverKey;
+                        await createOrgJoinInvite(server, slug, { max_uses: 20, ttl_days: 7 });
+                        if (selectedSlugRef.current === slug) await loadJoinInvites(slug, key);
                         haptic.success();
                       })}
                       style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy ? 0.5 : 1 }]}
@@ -372,8 +445,10 @@ export default function CompanyScreen() {
                               accessibilityRole="button"
                               disabled={busy}
                               onPress={() => void runAction(async () => {
-                                await revokeOrgJoinInvite(server, currentOrg.slug, inv.id);
-                                await loadJoinInvites(currentOrg.slug);
+                                const slug = currentOrg.slug;
+                                const key = serverKey;
+                                await revokeOrgJoinInvite(server, slug, inv.id);
+                                if (selectedSlugRef.current === slug) await loadJoinInvites(slug, key);
                               })}
                               style={[styles.outlineBtn, styles.flexBtn, { borderColor: c.border }]}
                             >
@@ -389,7 +464,7 @@ export default function CompanyScreen() {
             </>
           )}
 
-          <SectionCard title={m.company_create_section()}>
+          <SectionCard icon="Plus" title={m.company_create_section()}>
             <View style={styles.pad}>
               <TextInput
                 value={newName}
@@ -423,7 +498,7 @@ export default function CompanyScreen() {
             </View>
           </SectionCard>
 
-          <SectionCard title={m.company_join_section()}>
+          <SectionCard icon="KeyRound" title={m.company_join_section()}>
             <View style={styles.pad}>
               <TextInput
                 value={joinCode}

@@ -56,12 +56,12 @@ impl ShareState {
 
     /// `public_guest_url` com a entrada aberta: só para rota do dono.
     pub async fn open_guest_url(&self) -> Result<String, tunnel::TunnelError> {
-        let (Some(supervisor), Some(linked)) = (self.connect.clone(), self.connect_entrance().await) else {
+        let (Some(supervisor), Some(_)) = (self.connect.clone(), self.connect_entrance().await) else {
             return self.ensure_on().await;
         };
         // Tarefa própria: quem vem pelo Connect perde a conexão na troca dos filhos, e o pedido cancelado os deixaria parados.
         match tokio::spawn(async move { supervisor.publish_guest().await }).await {
-            Ok(Ok(())) => Ok(format!("https://{}", linked.guest_host)),
+            Ok(Ok(linked)) => Ok(format!("https://{}", linked.guest_host)),
             Ok(Err(error)) => Err(tunnel::TunnelError::plain(error.msg)),
             Err(error) => Err(tunnel::TunnelError::plain(error.to_string())),
         }
@@ -73,11 +73,11 @@ impl ShareState {
         let Some(supervisor) = self.connect.clone() else {
             return Err(tunnel::TunnelError::plain("esta máquina não está ligada ao Connect"));
         };
-        let Some(linked) = supervisor.linked().await else {
+        if supervisor.linked().await.is_none() {
             return Err(tunnel::TunnelError::plain("esta máquina não está ligada ao Connect"));
-        };
+        }
         match tokio::spawn(async move { supervisor.publish_guest().await }).await {
-            Ok(Ok(())) => Ok(format!("https://{}", linked.guest_host)),
+            Ok(Ok(linked)) => Ok(format!("https://{}", linked.guest_host)),
             Ok(Err(error)) => Err(tunnel::TunnelError::plain(error.msg)),
             Err(error) => Err(tunnel::TunnelError::plain(error.to_string())),
         }

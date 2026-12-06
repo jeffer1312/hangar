@@ -8607,7 +8607,7 @@ impl Hangar {
                 .child(self.row_editor_button("sidebar-row-layout", cx)))
             .children(filter)
             .children(chips_row)
-            .when(!self.company_inbox.incoming.is_empty(), |el| el.child(div().flex_shrink_0().px(px(8.)).pb(px(6.)).flex().flex_wrap().gap_1()
+            .when(!self.company_inbox.incoming.is_empty() || !self.company_inbox.outgoing.is_empty(), |el| el.child(div().flex_shrink_0().px(px(8.)).pb(px(6.)).flex().flex_wrap().gap_1()
                 .children(self.render_company_invite_chips(false, cx))))
             .child(list)
             .when_some(self.list_error.clone(), |el, text| el.child(div().px_4().py_1().flex().items_center().gap_2().text_xs().text_color(theme::warning())

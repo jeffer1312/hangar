@@ -3,10 +3,10 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Api, Failure, PairLevel};
+use super::{Api, Failure, PairLevel, SendBy};
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct OrgProfile {
+pub struct OrganizationProfile {
     pub account: String,
     #[serde(default)]
     pub display_name: Option<String>,
@@ -44,6 +44,8 @@ pub struct OrgSummary {
     pub online_count: u64,
     #[serde(default)]
     pub members: Vec<OrgMember>,
+    #[serde(skip)]
+    pub members_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,25 +144,40 @@ pub struct AcceptPairNewSession {
     pub cwd: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub enum AcceptPairOutcome {
+    Done { complete_pending: bool },
+    Failed { error: Failure, created_session: Option<String> },
+}
+
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
     serde_json::from_value(value).map_err(|_| Failure::local("invalid_response"))
 }
 
 impl Api {
     /// Carrega perfil, lista de empresas e os membros de cada empresa para a UI.
-    pub async fn orgs_list(&self) -> Result<OrgsOverview, Failure> {
-        let profile: OrgProfile = parse(self.server_read(&["orgs", "profile"], &[], 15).await?)?;
+    pub async fn list_organizations(&self) -> Result<OrgsOverview, Failure> {
+        let profile: OrganizationProfile = parse(self.server_read(&["orgs", "profile"], &[], 15).await?)?;
         let raw = self.server_read(&["orgs"], &[], 15).await?;
         let mut orgs: Vec<OrgSummary> = parse(raw.get("orgs").cloned().unwrap_or(Value::Array(Vec::new())))?;
         for org in &mut orgs {
-            if let Ok(members_raw) = self.server_read(&["orgs", &org.slug, "members"], &[], 15).await {
-                if let Ok(mut members) = parse::<Vec<OrgMember>>(
+            match self.server_read(&["orgs", &org.slug, "members"], &[], 15).await {
+                Ok(members_raw) => match parse::<Vec<OrgMember>>(
                     members_raw.get("members").cloned().unwrap_or(Value::Array(Vec::new())),
                 ) {
-                    for m in &mut members {
-                        m.is_self = m.account == profile.account;
+                    Ok(mut members) => {
+                        for m in &mut members {
+                            m.is_self = m.account == profile.account;
+                        }
+                        org.members = members;
+                        org.members_error = None;
                     }
-                    org.members = members;
+                    Err(err) => {
+                        org.members_error = Some(org_failure_text(&err));
+                    }
+                },
+                Err(err) => {
+                    org.members_error = Some(org_failure_text(&err));
                 }
             }
         }
@@ -215,14 +232,14 @@ impl Api {
     pub async fn org_send_share(&self, session: &str, org_slug: &str, to_account: &str, note: Option<&str>) -> Result<OrgInviteSent, Failure> {
         let mut body = json!({"org": org_slug, "to_account": to_account});
         if let Some(note) = note.map(str::trim).filter(|s| !s.is_empty()) { body["note"] = json!(note); }
-        parse(self.server_send(Method::POST, &["sessions", session, "org-share"], Some(body), 30).await?)
+        parse(self.server_send(Method::POST, &["sessions", session, "org-share"], Some(body), 220).await?)
     }
 
     pub async fn org_send_pair(&self, session: &str, org_slug: &str, to_account: &str, level: PairLevel, note: Option<&str>) -> Result<OrgInviteSent, Failure> {
         let level = match level { PairLevel::Full => "full", PairLevel::View => "view" };
         let mut body = json!({"org": org_slug, "to_account": to_account, "level": level});
         if let Some(note) = note.map(str::trim).filter(|s| !s.is_empty()) { body["note"] = json!(note); }
-        parse(self.server_send(Method::POST, &["sessions", session, "org-pair"], Some(body), 30).await?)
+        parse(self.server_send(Method::POST, &["sessions", session, "org-pair"], Some(body), 220).await?)
     }
 
     pub async fn org_invite_link(&self, id: &str) -> Result<OrgInviteLink, Failure> {
@@ -237,6 +254,11 @@ impl Api {
         self.server_send(Method::POST, &["orgs", "invites", id, "decline"], None, 15).await
     }
 
+    pub async fn org_invite_revoke_local(&self, id: &str) -> Result<bool, Failure> {
+        let value = self.server_send(Method::POST, &["orgs", "invites", id, "revoke-local"], None, 8).await?;
+        Ok(value.get("found").and_then(Value::as_bool).unwrap_or(false))
+    }
+
     pub async fn org_invite_cancel(&self, id: &str) -> Result<Value, Failure> {
         self.server_send(Method::DELETE, &["orgs", "invites", id], None, 15).await
     }
@@ -247,12 +269,36 @@ impl Api {
         session: Option<&str>,
         new_session: Option<AcceptPairNewSession>,
         level: PairLevel,
-    ) -> Result<Value, Failure> {
+    ) -> AcceptPairOutcome {
         let level = match level { PairLevel::Full => "full", PairLevel::View => "view" };
         let mut body = json!({"level": level});
         if let Some(s) = session { body["session"] = json!(s); }
         if let Some(ns) = new_session { body["new_session"] = json!(ns); }
-        self.server_send(Method::POST, &["orgs", "invites", id, "accept-pair"], Some(body), 45).await
+        let url = self.server_url(&["orgs", "invites", id, "accept-pair"], &[]);
+        let resp = match self.client.post(url).json(&body).timeout(std::time::Duration::from_secs(90)).send_by(self).await {
+            Ok(r) => r,
+            Err(e) => return AcceptPairOutcome::Failed { error: Failure::lost("POST", &e, true), created_session: None },
+        };
+        let status = resp.status().as_u16();
+        if resp.status().is_success() {
+            let value = resp.json::<Value>().await.unwrap_or(Value::Null);
+            let complete_pending = value.get("complete_pending").and_then(Value::as_bool).unwrap_or(false);
+            return AcceptPairOutcome::Done { complete_pending };
+        }
+        let raw = resp.json::<Value>().await.ok();
+        let created_session = raw
+            .as_ref()
+            .and_then(|v| v.get("detail"))
+            .and_then(|d| d.get("params"))
+            .and_then(|p| p.get("created_session"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let code = super::envelope_code(raw.as_ref());
+        let detail = super::failure_detail(raw, status).chars().take(500).collect();
+        AcceptPairOutcome::Failed {
+            error: Failure { status: Some(status), detail, retry_after: None, uncertain: false, code },
+            created_session,
+        }
     }
 }
 

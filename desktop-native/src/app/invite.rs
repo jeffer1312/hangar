@@ -40,7 +40,7 @@ pub(super) fn device_label() -> String {
 
 /// Este endereço já é um servidor do próprio usuário (não convite): o resgate nem sai, para não gastar o código, e a entrada
 /// dele nunca é tocada.
-fn own_server_at(list: &[servers::ServerEntry], address: &str) -> bool {
+pub(super) fn own_server_at(list: &[servers::ServerEntry], address: &str) -> bool {
     list.iter().any(|s| !s.invite && servers::norm(&s.address) == servers::norm(address))
 }
 
@@ -157,7 +157,8 @@ impl Hangar {
     }
 
     /// O convite vira um servidor a mais e a sessão compartilhada abre na hora, como a de qualquer outra máquina.
-    pub(super) fn add_invite_server(&mut self, redeemed: api::Redeemed, window: &mut Window, cx: &mut Context<Self>) {
+    /// Retorna `false` quando o endereço colide com uma máquina própria já cadastrada.
+    pub(super) fn add_invite_server(&mut self, redeemed: api::Redeemed, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = servers::norm(&redeemed.address);
         self.invite_ended.remove(&key);
         let entry = servers::ServerEntry { id: servers::new_id(), label: tr_shared("convite_rotulo", &[("dono", &redeemed.owner)]),
@@ -165,7 +166,7 @@ impl Hangar {
         // Um servidor próprio pode ter entrado na lista enquanto o resgate corria: ele fica intacto.
         if !place_invite(&mut self.servers, entry) {
             window.push_notification(Notification::warning(tr("invite_own_server")), cx);
-            return;
+            return false;
         }
         // A entrada só do par virou a do convite (o upsert a torna gravada); o par entra nela pelo attach da reconciliação.
         self.apply_external_pairs(cx);
@@ -173,6 +174,7 @@ impl Hangar {
         self.persist_servers();
         self.start_remote_lists(cx);
         self.open_remote(&key, redeemed.session, window, cx);
+        true
     }
 
     pub(super) fn active_invite(&self) -> bool {

@@ -75,6 +75,7 @@ vi.mock('../vault/VaultRequests', () => ({ VaultRequestsButton: () => null, Vaul
 vi.mock('../integrations/IntegrationRequests', () => ({ IntegrationRequestsButton: () => null, IntegrationRequestSheet: () => null }));
 vi.mock('../whatsapp/OutboxRequests', () => ({ OutboxRequestsButton: () => null, OutboxRequestSheet: () => null }));
 vi.mock('../company/CompanyInvites', () => ({ CompanyInvitesButton: () => null, CompanyInvitesSheet: () => null }));
+vi.mock('../company/CompanyInvitesBanner', () => ({ CompanyInvitesButton: () => null, CompanyInvitesBanner: () => null }));
 vi.mock('../activity/ActivityPanel', () => ({ ActivityPanel: () => null }));
 vi.mock('../git/GitPanel', () => ({ GitPanel: ({ name }: { name: string }) => createElement('section', { 'data-git-session': name }) }));
 vi.mock('./ContextTab', () => ({ ContextTab: ({ name }: { name: string }) => createElement('section', { 'data-context-session': name }) }));
