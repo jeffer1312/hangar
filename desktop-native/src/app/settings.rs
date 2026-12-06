@@ -275,26 +275,31 @@ impl Knob {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Area { Text, Code, Terminal }
 
+/// Base do 100% do texto, maior opção e teto do "Personalizado", em px. Antes dos temas o 100% dizia 14 px.
+fn text_scale() -> (f32, u16, f32) {
+    if theme::before_themes() { (14., 20, 21.) } else { (super::CONVERSATION_BASE_PX, 19, 19.5) }
+}
+
 impl Area {
     const ALL: [Area; 3] = [Area::Text, Area::Code, Area::Terminal];
 
-    /// Tamanhos oferecidos, como o arquivo os grava: texto em % de `CONVERSATION_BASE_PX` (13 px), código em meio pixel, terminal em px.
+    /// Tamanhos oferecidos, como o arquivo os grava: texto em % da base de `text_scale`, código em meio pixel, terminal em px.
     fn sizes(self) -> Vec<u16> {
         match self {
-            Area::Text => (9..=19).map(|px| (px as f32 * 100. / super::CONVERSATION_BASE_PX).round() as u16).collect(),
+            Area::Text => { let (base, top, _) = text_scale(); (9..=top).map(|px| (px as f32 * 100. / base).round() as u16).collect() }
             Area::Code => (20..=36).collect(),
             Area::Terminal => (8..=24).collect(),
         }
     }
 
     fn px(self, stored: u16) -> f32 {
-        match self { Area::Text => super::CONVERSATION_BASE_PX * stored as f32 / 100., Area::Code => stored as f32 / 2., Area::Terminal => stored as f32 }
+        match self { Area::Text => text_scale().0 * stored as f32 / 100., Area::Code => stored as f32 / 2., Area::Terminal => stored as f32 }
     }
 
     /// O tamanho digitado em "Personalizado", preso na faixa que o arquivo aceita (`Appearance::clamped`).
     fn stored(self, px: f32) -> u16 {
         match self {
-            Area::Text => (px.clamp(7., 19.5) * 100. / super::CONVERSATION_BASE_PX).round() as u16,
+            Area::Text => { let (base, _, max) = text_scale(); (px.clamp(7., max) * 100. / base).round() as u16 }
             Area::Code => (px.clamp(8., 24.) * 2.).round() as u16,
             Area::Terminal => px.clamp(8., 24.).round() as u16,
         }
@@ -1581,6 +1586,24 @@ fn segment_button(id: &str, n: usize, count: usize, label: &str, on: bool, enabl
 #[cfg(test)]
 mod tests {
     use super::{fold, matching};
+
+    #[test]
+    fn text_sizes_keep_the_old_labels_before_the_themes() {
+        use crate::appearance::{Appearance, with_test_appearance};
+        use super::Area;
+        let new = Appearance::default();
+        with_test_appearance(Appearance { before_themes: true, ..new }, || {
+            assert_eq!(Area::Text.sizes().len(), 12, "9 a 20 px");
+            assert_eq!(Area::Text.px(100), 14.);
+            assert_eq!(Area::Text.stored(15.), 107);
+            assert!(Area::Text.sizes().contains(&107));
+            assert_eq!(Area::Text.stored(30.), 150, "personalizado até 21 px");
+        });
+        with_test_appearance(new, || {
+            assert_eq!(Area::Text.sizes().len(), 11, "9 a 19 px");
+            assert_eq!(Area::Text.px(100), 13.);
+        });
+    }
 
     #[test]
     fn search_ignores_accents_and_case_and_reads_descriptions() {

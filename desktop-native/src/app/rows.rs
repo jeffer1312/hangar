@@ -785,7 +785,7 @@ fn line_piece<'a>(markdown: &'a str, starts: &[usize], from: usize, to: usize) -
 
 /// Anel de progresso da lista de passos: em 0% desenha o contorno em contraste legível (a trilha padrão de 20% some no escuro).
 pub(super) fn steps_progress_ring(id: impl Into<SharedString>, size: f32, color: Hsla, done: usize, total: usize) -> AnyElement {
-    if done == 0 {
+    if done == 0 && !theme::before_themes() {
         return div().flex_shrink_0().size(px(size)).rounded_full().border_2().border_color(color.opacity(0.68)).into_any_element();
     }
     ProgressCircle::new(id.into()).size(px(size)).color(color)

@@ -94,6 +94,7 @@ mod worktree_settings;
 mod limit_switch;
 mod company;
 mod company_inbox;
+mod new_look;
 mod placement;
 mod auto_hide;
 mod invite;
@@ -345,6 +346,7 @@ fn turn_stop_button(stopping: bool, cx: &App) -> Button {
 
 /// Botão "Carregar anteriores" acima da conversa e dos subagentes: segue a superfície do tema em vez do branco do kit.
 pub(crate) fn older_button(id: &'static str, disabled: bool, cx: &App) -> Button {
+    if theme::before_themes() { return Button::new(id).small().outline().label(tr("older")).disabled(disabled); }
     let fill = theme::raised();
     let hover = theme::hover();
     Button::new(id)
@@ -381,7 +383,7 @@ fn beta_send_button(enabled: bool, label: String, cx: &App) -> Button {
     Button::new("send").custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.88)).active(fill.opacity(0.8)))
         .bg(fill).text_color(ink).h(px(32.)).p_0().rounded(px(8.)).disabled(!enabled)
         .child(div().h_full().px(px(12.)).rounded(px(8.))
-            .when(!enabled, |el| el.border_1().border_color(theme::control_border().opacity(0.65)))
+            .when(!enabled && !theme::before_themes(), |el| el.border_1().border_color(theme::control_border().opacity(0.65)))
             .flex().items_center().gap(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)
             .child(chrome::small_icon(IconName::ArrowUp, 14., ink)).child(label.clone()).child(beta_button_key("↵", ink)))
         .tooltip(tr("send_hint")).accessibility_label(label)
@@ -493,6 +495,8 @@ fn apply_list_error(rows_on_screen: bool, shown: &mut Option<String>, data: &ser
 pub(crate) const CONVERSATION_BASE_PX: f32 = 13.;
 
 fn conversation_metrics(user: bool) -> (f32, f32) {
+    // Antes dos temas, os tamanhos do web no desktop: resposta 17 px/1,7 e bolha do usuário 16 px/1,55.
+    if theme::before_themes() { return if user { (16., 1.55) } else { (17., 1.7) }; }
     if user { (CONVERSATION_BASE_PX, 1.5) } else { (CONVERSATION_BASE_PX, 1.62) }
 }
 
@@ -1851,6 +1855,7 @@ impl Hangar {
         if !self.active_invite() {
             self.ask_consent(machines::Consent::AutoReport, window, cx);
             self.ask_consent(machines::Consent::Telemetry, window, cx);
+            self.offer_new_look(window, cx);
             self.send_crash_telemetry();
             self.send_settings_snapshot(false, cx);
         }
@@ -6648,6 +6653,15 @@ impl Hangar {
     }
 
     fn interaction_card(&self, title: String, body: AnyElement, footer: AnyElement) -> AnyElement {
+        if theme::before_themes() {
+            // Pedido que espera você: mesmo material do compositor (legível sobre papel de parede e vidro), com a
+            // moldura na cor escolhida em Aparência (destaque ou âmbar).
+            return in_column(div().p(px(14.)).rounded(px(14.)).border_1().border_color(theme::ask_highlight().opacity(0.55))
+                    .bg(theme::boxed()).shadow(theme::card_shadow()).flex().flex_col().gap(px(10.))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(body).child(footer)).py_2()
+                .into_any_element();
+        }
         // Pedido que espera você: superfície elevada com faixa e borda na cor escolhida em Aparência (destaque ou âmbar).
         let header = div().flex().items_center().gap_2().px(px(14.)).py(px(10.)).bg(theme::ask_card_header_bg())
             .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
@@ -7206,7 +7220,7 @@ impl Hangar {
                     .when(dirty, |el| el.child(div().text_color(theme::warning()).child("*")))))
                 .when_some(added, |el, a| el.child(count(div()).text_color(theme::success()).child(format!("+{a}"))))
                 .when_some(removed, |el, r| el.child(count(div()).text_color(theme::removed()).child(format!("−{r}"))))
-                .when_some(ahead, |el, n| el.child(div().text_color(theme::accent_text()).child(format!("↑{n}"))))
+                .when_some(ahead, |el, n| el.child(div().text_color(if theme::before_themes() { theme::accent() } else { theme::accent_text() }).child(format!("↑{n}"))))
                 .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))));
             // Com repositório, a faixa abre o git da sessão (o `repo-chip` do web); o recuo negativo mantém o texto no lugar.
             let place = if has_git {
@@ -7697,12 +7711,13 @@ fn citation_extensions(row: &str, owner: WeakEntity<Hangar>) -> gpui_kit::base::
             let owner = self.owner.clone();
             let label = format!("{}{}", composer::basename(&path), line.map(|n| format!(":{n}")).unwrap_or_default());
             let title = tr("citation_open").replace("{path}", node.as_text());
-            let chip_bg = theme::inline_code().1;
-            Button::new(format!("citation-{}-{}", self.row, node.source_range().map_or(0, |range| range.start)))
-                .custom(ButtonCustomVariant::new(cx).color(chip_bg).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-                .h(px(20.)).px(px(6.)).rounded(px(5.)).border_1().border_color(theme::border_strong())
-                .font_family(theme::ui_font()).text_size(px(12.))
-                .tooltip(title.clone()).accessibility_label(title)
+            let chip = Button::new(format!("citation-{}-{}", self.row, node.source_range().map_or(0, |range| range.start)));
+            let chip = if theme::before_themes() { chip.small().outline() } else {
+                chip.custom(ButtonCustomVariant::new(cx).color(theme::inline_code().1).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+                    .h(px(20.)).px(px(6.)).rounded(px(5.)).border_1().border_color(theme::border_strong())
+                    .font_family(theme::ui_font()).text_size(px(12.))
+            };
+            chip.tooltip(title.clone()).accessibility_label(title)
                 .child(crate::fileicons::citation_icon(composer::basename(&path)))
                 .child(div().min_w_0().whitespace_nowrap().text_ellipsis().child(label))
                 .on_click(move |_, window, cx| {
@@ -8032,7 +8047,8 @@ fn file_card(row: &str, n: usize, name: &str, state: Option<FileCard>, openable:
     let saved = match &state { Some(FileCard::Saved(path)) => Some(path.clone()), _ => None };
     // Largura do pai, com teto: na bolha do usuário o nome trunca em vez de empurrar o botão para fora.
     div().id(SharedString::from(format!("file-card-{row}-{n}"))).w_full().max_w(px(420.)).flex().items_center().gap_3()
-        .px_3().py_2().rounded_lg().bg(theme::boxed()).border_1().border_color(theme::control_border()).font_family(theme::ui_font())
+        .px_3().py_2().rounded_lg().border_1().border_color(theme::control_border())
+        .when(!theme::before_themes(), |el| el.bg(theme::boxed()).font_family(theme::ui_font()))
         .child(crate::fileicons::citation_icon(name).size_6())
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().truncate().text_sm().text_color(theme::text()).child(name.to_owned()))
@@ -9068,7 +9084,7 @@ impl Hangar {
         parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().id(SharedString::from(format!("row-sync-{row_key}")))
             .flex_shrink_0().flex().gap(px(4.)).font_weight(FontWeight::SEMIBOLD)
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(sync_title.clone()).build(window, cx))
-            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent_text()).child(format!("↑{n}"))))
+            .when_some(ahead, |el, n| el.child(div().text_color(if theme::before_themes() { theme::accent() } else { theme::accent_text() }).child(format!("↑{n}"))))
             .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))));
         parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(6.))
             .when_some(added, |el, a| el.child(div().text_color(theme::success()).child(format!("+{a}"))))
@@ -11406,6 +11422,7 @@ impl Render for Hangar {
             .children(live)
             .children(row_editor)
             .children(root_integration_float)
+            .children(self.render_new_look_trial(cx))
             .children(self.render_landing_ghost(cx))
             // O painel aberto pelo compositor da prévia (modelo, histórico, comandos) é desenhado com a conversa dela.
             .children(if preview_popup { None } else { self.render_popup(window, cx) })
@@ -12154,6 +12171,20 @@ mod tests {
         assert_eq!(super::diff_list_keys(&s(&["a", "b", "c"]), &s(&["b", "c"])), Some((0..1, 0)));
         assert_eq!(super::coalesce_indices(&[]), Vec::<std::ops::Range<usize>>::new());
         assert_eq!(super::coalesce_indices(&[1, 2, 3, 7, 9, 10]), vec![1..4, 7..8, 9..11]);
+    }
+
+    #[test]
+    fn conversation_text_keeps_the_old_sizes_before_the_themes() {
+        use crate::appearance::{Appearance, with_test_appearance};
+        let new = Appearance::default();
+        with_test_appearance(new, || {
+            assert_eq!(super::conversation_metrics(false), (13., 1.62));
+            assert_eq!(super::conversation_metrics(true), (13., 1.5));
+        });
+        with_test_appearance(Appearance { before_themes: true, ..new }, || {
+            assert_eq!(super::conversation_metrics(false), (17., 1.7));
+            assert_eq!(super::conversation_metrics(true), (16., 1.55));
+        });
     }
 
     #[test]

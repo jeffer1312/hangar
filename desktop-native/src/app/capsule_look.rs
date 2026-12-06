@@ -10,16 +10,25 @@ const LIST_BASE_MAX: f32 = 288. + 48.;
 const LIST_EXPANDED_MAX: f32 = 540.;
 /// Teto aproximado de 10 linhas para um bloco de raciocínio aberto em 100% (escala com `text_size`).
 pub(super) const THOUGHT_MAX_H: f32 = 216.;
+/// Tetos fixos de antes dos temas: o pensamento aberto e o ao vivo na timeline mista.
+pub(super) const BEFORE_THEMES_THOUGHT_MAX_H: f32 = 384.;
+const BEFORE_THEMES_LIVE_THOUGHT_MAX_H: f32 = 240.;
 /// Caracteres do fim do pensamento ao vivo na prévia recolhida: cabem nas quatro linhas da coluna.
 const LIVE_PREVIEW_CHARS: usize = 320;
 
-/// Tamanho do texto do raciocínio: acompanha a preferência de texto da conversa.
-fn thought_text_size() -> Pixels {
+/// Tamanho do texto do raciocínio: acompanha a preferência de texto da conversa; antes dos temas, `fixed`.
+fn thought_text_size(fixed: f32) -> Pixels {
+    if theme::before_themes() { return px(fixed); }
     px((12.5 * appearance::get().text_size as f32 / 100.).clamp(10., 20.))
 }
 
-/// Altura máxima de 10 linhas do bloco de raciocínio, escalada junto com `text_size` e `line_height`.
-fn thought_max_height() -> f32 {
+/// Recuo à direita para a barra de rolagem por cima do texto; antes dos temas o texto ia até a borda.
+fn scroll_gutter() -> Pixels { px(if theme::before_themes() { 0. } else { 10. }) }
+
+/// Altura máxima de 10 linhas do bloco de raciocínio, escalada junto com `text_size` e `line_height`; antes dos
+/// temas, `fixed`.
+fn thought_max_height(fixed: f32) -> f32 {
+    if theme::before_themes() { return fixed; }
     let a = appearance::get();
     let line = (12.5 * a.text_size as f32 / 100.).clamp(10., 20.) * 1.6 * (a.line_height as f32 / 100.);
     (line * 10. + 16.).clamp(160., 360.)
@@ -364,6 +373,11 @@ fn timeline_step(last: bool, node: Div, content: Div) -> Div {
 }
 
 fn thought_node() -> Div {
+    if theme::before_themes() {
+        return div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(theme::accent().alpha(0.15))
+            .flex().items_center().justify_center()
+            .child(chrome::small_icon(IconName::Brain, 13., theme::accent_text()));
+    }
     div().flex_none().size(px(22.)).mt(px(1.)).rounded_full().bg(theme::raised())
         .border_1().border_color(theme::border())
         .flex().items_center().justify_center()
@@ -458,9 +472,9 @@ impl Hangar {
             let view = self.text_view(LIVE_THINKING, LIVE_THINKING, safe_markdown(live_slice), cx);
             let handle = self.capsule_scroll_handle("live-only", live_slice.len(), true);
             Some(div().relative().pl(px(37.)).pr(px(4.))
-                .child(div().id("capsule-live-only-scroll").pr(px(10.)).pt(px(2.)).pb(px(6.))
-                    .max_h(px(thought_max_height())).overflow_y_scroll().track_scroll(&handle)
-                    .child(chat_text(&view, cx).text_size(thought_text_size()).text_color(theme::text())))
+                .child(div().id("capsule-live-only-scroll").pr(scroll_gutter()).pt(px(2.)).pb(px(6.))
+                    .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
+                    .child(chat_text(&view, cx).text_size(thought_text_size(13.)).text_color(theme::text())))
                 .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Scrolling)))
                 .into_any_element())
         } else {
@@ -653,7 +667,7 @@ impl Hangar {
 
             let list_handle = self.capsule_scroll_handle(&format!("list:{row}"), visible.len(), false);
             let mut steps = div().id(SharedString::from(format!("capsule-list-{row}")))
-                .pl(px(5.)).pr(px(12.)).pt(px(2.)).pb(px(4.))
+                .pl(px(5.)).pr(px(if theme::before_themes() { 4. } else { 12. })).pt(px(2.)).pb(px(4.))
                 .max_h(px(list_max)).overflow_y_scroll().track_scroll(&list_handle)
                 .flex().flex_col().gap(px(8.));
             // Ações seguidas do mesmo tipo numa linha só: a que chega depois só muda a contagem e o alvo da linha.
@@ -682,8 +696,8 @@ impl Hangar {
                         .text_color(theme::accent_text()).child(tr("capsule_thinking_live")))
                     .child(div().relative()
                         .child(div().id(SharedString::from(format!("capsule-live-step-{row}")))
-                            .pr(px(10.)).max_h(px(thought_max_height())).overflow_y_scroll().track_scroll(&live_handle)
-                            .child(chat_text(&view, cx).text_size(thought_text_size()).text_color(theme::text())))
+                            .pr(scroll_gutter()).max_h(px(thought_max_height(BEFORE_THEMES_LIVE_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&live_handle)
+                            .child(chat_text(&view, cx).text_size(thought_text_size(12.8)).text_color(theme::text())))
                         .child(div().absolute().inset_0().child(Scrollbar::vertical(&live_handle).mode(ScrollbarMode::Scrolling))));
                 steps = steps.child(timeline_step(true, thought_node(), content));
             }
@@ -745,10 +759,10 @@ impl Hangar {
         }
         let has_any = !views.is_empty();
         let handle = self.capsule_scroll_handle(&format!("trace:{row}"), total_len, true);
-        let text_size = thought_text_size();
+        let text_size = thought_text_size(13.);
         let mut trace = div().id(SharedString::from(format!("capsule-trace-{row}")))
-            .pr(px(10.)).pt(px(2.)).pb(px(6.))
-            .max_h(px(thought_max_height())).overflow_y_scroll().track_scroll(&handle)
+            .pr(scroll_gutter()).pt(px(2.)).pb(px(6.))
+            .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
             .flex().flex_col().gap(px(10.));
         for view in views {
             trace = trace.child(chat_text(&view, cx).text_size(text_size).text_color(theme::text()));
@@ -845,9 +859,9 @@ impl Hangar {
                 let handle = self.capsule_scroll_handle(&format!("thought:{row}:{id}"), raw.len(), true);
                 div().relative().pl(px(4.))
                     .child(div().id(SharedString::from(format!("capsule-thought-scroll-{id}")))
-                        .pr(px(10.)).pt(px(2.)).pb(px(4.))
-                        .max_h(px(thought_max_height())).overflow_y_scroll().track_scroll(&handle)
-                        .child(chat_text(&view, cx).text_size(thought_text_size()).text_color(theme::text())))
+                        .pr(scroll_gutter()).pt(px(2.)).pb(px(4.))
+                        .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
+                        .child(chat_text(&view, cx).text_size(thought_text_size(12.8)).text_color(theme::text())))
                     .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Scrolling)))
             });
 

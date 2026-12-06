@@ -11,10 +11,13 @@ impl Hangar {
         };
         self.settings_ui.theme_save_open = false;
         let before = appearance::get();
-        let next = themes::applied(&theme, before);
+        // Escolher um tema na galeria é escolher o visual novo, também para quem estava no de antes dos temas: responde o
+        // aviso e encerra a experiência dele.
+        appearance::set_trial(None);
+        let next = Appearance { before_themes: false, new_look_asked: true, ..themes::applied(&theme, before) };
         self.apply_appearance(next, true, cx);
         // Reinstalar o tema já ativo (mesmo id) não muda `before.theme_id`, mas pode trocar cores, sintaxe ou fontes.
-        if before.theme_id == next.theme_id && before.palette == next.palette && before.theme == next.theme {
+        if before.theme_id == next.theme_id && before.palette == next.palette && before.theme == next.theme || before.before_themes != next.before_themes {
             self.restyle_conversation(cx);
         }
         theme::sync_kit(Some(window), cx);

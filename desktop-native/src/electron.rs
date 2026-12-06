@@ -210,6 +210,8 @@ fn map(local: &HashMap<String, String>, origin: &str, base: Appearance) -> Impor
         language: match get("PARAGLIDE_LOCALE") { Some("pt") => Language::Pt, Some("en") => Language::En, _ => Language::System },
         currency: if get("cp_moeda").or(get("cp_costs_currency")) == Some("BRL") { Currency::Brl } else { Currency::Usd },
         hands_free: on("cp_ditado_maos_livres", "1"),
+        // Quem vem do app de antes já usa o Hangar: fica no visual de antes dos temas até escolher o novo.
+        before_themes: true,
         ..base
     };
     Imported { appearance, image, server: server(get("cp_servers"), get("cp_active"), origin), servers: servers(get("cp_servers"), origin) }

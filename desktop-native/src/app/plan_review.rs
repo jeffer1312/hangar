@@ -169,12 +169,18 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, cx| this.read_review_file(cx)))))
                 .into_any_element()
         };
-        let head = div().p_3().flex_shrink_0().flex().items_center().gap_3().bg(theme::ask_card_header_bg())
-            .border_b_1().border_color(theme::ask_highlight().opacity(0.28))
+        // Antes dos temas: cabeçalho sem tinta nem ponto, título na cor do texto e divisória neutra.
+        let before = theme::before_themes();
+        let title = div().font_weight(FontWeight::SEMIBOLD).child(tr("plan_review_title"));
+        let head = div().p_3().flex_shrink_0().flex().items_center().gap_3()
+            .map(|el| if before { el.border_b_1().border_color(theme::border()) }
+                else { el.bg(theme::ask_card_header_bg()).border_b_1().border_color(theme::ask_highlight().opacity(0.28)) })
             .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                .child(div().flex().items_center().gap_2()
-                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text()).child(tr("plan_review_title"))))
+                .child(if before { title } else {
+                    div().flex().items_center().gap_2()
+                        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
+                        .child(title.text_color(theme::ask_highlight_text()))
+                })
                 .child(div().text_xs().text_color(theme::muted()).child(tr("plan_review_hint"))))
             .child(Button::new(if expanded { "plan-review-back" } else { "plan-review-expand" }).small().outline().disabled(detached)
                 .icon(if expanded { IconName::Minimize } else { IconName::Maximize }).label(tr(if expanded { "plan_review_back" } else { "plan_review_expand" }))
@@ -225,8 +231,11 @@ impl Hangar {
             .children(feedback_row);
         let space = self.question_space_height(true, window);
         Some(div().flex().flex_col().min_h_0().when(expanded, |el| el.size_full()).when(!expanded, |el| el.max_h(px(space)))
-            .rounded(px(14.)).border_1().border_color(theme::ask_card_border()).bg(theme::ask_card_bg()).overflow_hidden()
-            .child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight()))
+            .rounded(px(14.)).border_1()
+            .map(|el| if before { el.border_color(theme::ask_highlight().opacity(0.55)).bg(theme::boxed()) }
+                else { el.border_color(theme::ask_card_border()).bg(theme::ask_card_bg()) })
+            .overflow_hidden()
+            .when(!before, |el| el.child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight())))
             .child(head).child(body).child(footer).into_any_element())
     }
 

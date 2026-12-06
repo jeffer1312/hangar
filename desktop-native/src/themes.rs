@@ -199,14 +199,20 @@ fn applied_path() -> Option<PathBuf> { Some(dir()?.join("applied.json")) }
 
 /// Bloqueante. Lê o retrato gravado na última aplicação de tema.
 pub fn load_applied() {
-    let base = applied_path().and_then(|path| match std::fs::read(&path) {
+    let Some(path) = applied_path() else { return };
+    let base = match std::fs::read(&path) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(parsed) => Some(parsed),
             Err(e) => { crate::log_line(&format!("themes load_applied ({}): {e}", path.display())); None }
         },
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        // Primeira abertura com temas: o que a pessoa já usa é o tema como aplicado, nunca "Personalizado".
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            remember_applied(appearance::get());
+            if let Err(e) = save_applied() { crate::log_line(&format!("themes save_applied ({}): {e}", path.display())); }
+            return;
+        }
         Err(e) => { crate::log_line(&format!("themes load_applied ({}): {e}", path.display())); None }
-    });
+    };
     *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = base;
 }
 

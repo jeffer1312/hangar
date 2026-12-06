@@ -547,6 +547,8 @@ pub fn brain_badge(size_px: f32, icon_size: f32, live: Option<AnyElement>) -> Di
     match live {
         Some(slot) => base.child(slot),
         // Parado acompanha a superfície do tema (sem tingir de azul no Neutro); ao vivo o pulso ganha a cor de destaque.
+        None if theme::before_themes() => base.bg(theme::accent().alpha(0.16)).border_1().border_color(theme::accent().alpha(0.24))
+            .child(small_icon(IconName::Brain, icon_size, theme::accent_text())),
         None => base.bg(theme::raised()).border_1().border_color(theme::border_strong())
             .child(small_icon(IconName::Brain, icon_size, theme::muted())),
     }
@@ -1090,6 +1092,18 @@ pub(crate) fn paint_ring_on(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, 
     let ring = Bounds::centered_at(bounds.center(), size(px(diameter), px(diameter)));
     window.paint_quad(outline(ring, track, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
     let (center, radius) = (bounds.center(), (diameter - stroke) / 2.);
+    if theme::before_themes() {
+        for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {
+            // Um ponto a cada meio pixel de arco, do topo em sentido horário.
+            let steps = (std::f32::consts::TAU * radius * share / 0.5).ceil().max(1.) as usize;
+            for step in 0..=steps {
+                let angle = std::f32::consts::TAU * (start + share * step as f32 / steps as f32) - std::f32::consts::FRAC_PI_2;
+                let at = point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
+                window.paint_quad(fill(Bounds::centered_at(at, size(px(stroke), px(stroke))), color).corner_radii(px(stroke / 2.)));
+            }
+        }
+        return;
+    }
     if radius <= 0. { return; }
     let options = StrokeOptions::default().with_line_width(stroke).with_line_cap(LineCap::Round);
     for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {

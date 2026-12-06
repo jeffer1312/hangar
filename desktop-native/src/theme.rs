@@ -604,12 +604,15 @@ pub fn accent_dim() -> Hsla {
 }
 pub fn accent_press() -> Hsla { let a = accent(); hsla(a.h, a.s, (a.l - 0.06).max(0.), 1.) }
 /// Nos temas novos o anel chega a 3:1 sobre o fundo; Clássico e Neutro ficam como eram.
-pub fn accent_focus() -> Hsla { if look().legacy { accent().alpha(0.75) } else { accent() } }
+pub fn accent_focus() -> Hsla {
+    if before_themes() { accent().alpha(0.45) } else if look().legacy { accent().alpha(0.75) } else { accent() }
+}
 /// Fundo da caixa de texto do compositor; sem token próprio, usa `boxed` (`surface`).
 pub fn composer_bg() -> Hsla { look().composer_background.map_or_else(boxed, |c| rgba(c).into()) }
 /// Fundo e seta do botão Enviar com o campo vazio: um degrau nítido sobre o compositor em qualquer tema
 /// (escuro ou claro), mantendo o botão redondo claramente visível mesmo desabilitado.
 pub fn send_idle() -> (Hsla, Hsla) {
+    if before_themes() { return (raised(), faint()); }
     let base = look()
         .composer_background
         .map(|c| hangar_themes::color::over(c, colors().bg))
@@ -728,6 +731,8 @@ pub fn glass_border() -> Hsla { border_strong() }
 /// Contorno de campo (busca, entrada): nos temas novos é a borda forte, que chega a 3:1; Clássico e Neutro ficam como eram.
 /// Clássico ou Neutro: o desenho de antes, sem os ajustes dos temas novos.
 pub fn legacy() -> bool { look().legacy }
+/// Visual de antes dos temas: instalação existente no Clássico ou Neutro que ainda não escolheu o novo.
+pub fn before_themes() -> bool { appearance::get().before_themes && look().legacy }
 
 pub fn control_border() -> Hsla { if look().legacy { border() } else { border_strong() } }
 // Estados: no claro os tons descem para o texto ler sobre papel.
@@ -905,14 +910,14 @@ pub fn from_desktop(dark: bool, token: impl Fn(&str) -> Option<u32>) -> Option<C
 /// linguagem no código. Os dois últimos são campos da cópia do gpui-base que nenhuma outra tela liga.
 /// Guardado pelo que ele lê (idioma do rótulo e cores do tema): cada linha da conversa pede o estilo a cada quadro.
 pub fn conversation_markdown(cx: &App) -> gpui_kit::base::TextViewStyle {
-    type Key = (bool, bool, [Hsla; 8], Pixels, u16, u8);
+    type Key = (bool, bool, [Hsla; 8], Pixels, u16, u8, bool);
     thread_local! { static CACHED: std::cell::RefCell<Option<(Key, gpui_kit::base::TextViewStyle)>> = const { std::cell::RefCell::new(None) }; }
     let kit = Theme::global(cx);
     let radius = kit.semantic_tokens().radius.md;
     let a = appearance::get();
     let key: Key = (crate::i18n::english(), kit.is_dark(),
         [kit.foreground, kit.muted_foreground, kit.link, kit.selection, elevated(), border(), inline_code().0, inline_code().1], radius,
-        a.text_size, a.ui_text_offset);
+        a.text_size, a.ui_text_offset, before_themes());
     CACHED.with_borrow_mut(|cached| match cached {
         Some((hit, style)) if *hit == key => style.clone(),
         _ => {
@@ -930,7 +935,9 @@ fn build_conversation_markdown(kit: &Theme, radius: Pixels) -> gpui_kit::base::T
     // Rolagem liga o layout que mede o texto real: o padrão divide a largura por contagem de letras e parte palavra da coluna curta.
     let mut table = StyleRefinement::default().border_0().bg(transparent_black());
     table.overflow.x = Some(Overflow::Scroll);
-    gpui_kit::base::TextViewStyle::default()
+    let before = before_themes();
+    let (base, factors) = if before { (17., [1.4, 1.25, 1.1, 1.]) } else { (crate::app::CONVERSATION_BASE_PX, [1.45, 1.3, 1.18, 1.08]) };
+    let style = gpui_kit::base::TextViewStyle::default()
         .with_foreground(kit.foreground)
         .with_muted_foreground(kit.muted_foreground)
         .with_link(kit.link)
@@ -940,18 +947,19 @@ fn build_conversation_markdown(kit: &Theme, radius: Pixels) -> gpui_kit::base::T
         .with_border(border())
         .with_dark(kit.is_dark())
         .with_paragraph_gap(rems(0.75))
-        // Em relação ao texto da resposta, como os `em` do `.prose` do web; acompanha `text_size` em 13 px base.
-        .with_heading(|level| StyleRefinement::default().text_size(px(crate::app::CONVERSATION_BASE_PX * appearance::get().text_size as f32 / 100.
-            * match level { 1 => 1.45, 2 => 1.3, 3 => 1.18, _ => 1.08 })))
+        // Em relação ao texto da resposta, como os `em` do `.prose` do web; acompanha `text_size` (base 13 px, 17 antes dos temas).
+        .with_heading(move |level| StyleRefinement::default().text_size(px(base * appearance::get().text_size as f32 / 100.
+            * factors[match level { 1 => 0, 2 => 1, 3 => 2, _ => 3 }])))
         .with_inline_code({ let (color, back) = inline_code(); HighlightStyle { color: Some(color), background_color: Some(back), ..Default::default() } })
-        .with_inline_code_style(StyleRefinement::default().text_size(px(12.2 * appearance::get().text_size as f32 / 100.)))
         .with_code_block(code_block)
         .with_table(table)
         .with_table_head(StyleRefinement::default().bg(transparent_black()).font_weight(FontWeight::BOLD))
         .with_table_cell(StyleRefinement::default().border_r_0().px_3().py_1p5())
         .with_list_marker_width(Some(px(26.)))
         .with_list_style(StyleRefinement::default().w(px(26.)).pr(px(6.)).text_color(accent_text()))
-        .with_code_language_band(Some(crate::i18n::tr_web("comum_codigo", &Default::default()).unwrap_or_default().into()))
+        .with_code_language_band(Some(crate::i18n::tr_web("comum_codigo", &Default::default()).unwrap_or_default().into()));
+    // Antes dos temas o código na linha herdava o tamanho do parágrafo.
+    if before { style } else { style.with_inline_code_style(StyleRefinement::default().text_size(px(12.2 * appearance::get().text_size as f32 / 100.))) }
 }
 
 /// Tamanho base do leitor de documentos (o 100% do A−/A+), o do preview de Markdown do VS Code.
@@ -1007,7 +1015,11 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     let legacy = look().legacy;
     // Ao sair de um tema novo para Clássico/Neutro no mesmo modo, recarrega a paleta do kit para limpar os campos sobrescritos.
     let was_overridden = KIT_OVERRIDDEN.swap(!legacy, Ordering::Relaxed);
-    if Theme::global(cx).is_dark() != dark || (was_overridden && legacy) {
+    // Voltar ao visual de antes dos temas (Voltar ao anterior) também limpa o link e o contorno de campo gravados no kit.
+    static KIT_NEW_LOOK: AtomicBool = AtomicBool::new(false);
+    let old_look = before_themes();
+    let was_new_look = KIT_NEW_LOOK.swap(!old_look, Ordering::Relaxed);
+    if Theme::global(cx).is_dark() != dark || (was_overridden && legacy) || (was_new_look && old_look) {
         Theme::change(if dark { KitMode::Dark } else { KitMode::Light }, window, cx);
     }
     let theme = Theme::global_mut(cx);
@@ -1020,9 +1032,12 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
     theme.tokens.primary_hover = theme.primary_hover.into();
     theme.tokens.primary_active = theme.primary_active.into();
     theme.ring = accent_focus();
-    theme.link = link();
-    // Contorno de Radio, Checkbox e Input com contraste >= 3:1 em todos os temas (inclusive Clássico e Neutro).
-    theme.input = input_border();
+    // Antes dos temas link e contorno de campo ficavam com os do kit.
+    if !before_themes() {
+        theme.link = link();
+        // Contorno de Radio, Checkbox e Input com contraste >= 3:1 em todos os temas (inclusive Clássico e Neutro).
+        theme.input = input_border();
+    }
     // Texto e placeholder dos campos do kit vêm do tema; Clássico e Neutro ficam com os do kit.
     if !legacy {
         // O branco neutro do kit (#fafafa) destoa ao lado do texto do tema: todo texto comum do kit passa a ser o do tema.
@@ -1172,6 +1187,24 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn before_themes_keeps_the_old_focus_and_idle_send() {
+        use crate::appearance::{Appearance, with_test_appearance};
+        let new = Appearance::default();
+        with_test_appearance(new, || {
+            assert!(!super::before_themes());
+            assert_eq!(super::accent_focus(), super::accent().alpha(0.75));
+        });
+        with_test_appearance(Appearance { before_themes: true, ..new }, || {
+            assert!(super::before_themes());
+            assert_eq!(super::accent_focus(), super::accent().alpha(0.45));
+            assert_eq!(super::send_idle(), (super::raised(), super::faint()));
+        });
+        // Tema pronto: a marca só vale no Clássico e no Neutro.
+        let claude = crate::themes::applied(hangar_themes::builtin::get("claude").unwrap(), Appearance::default());
+        with_test_appearance(Appearance { before_themes: true, ..claude }, || assert!(!super::before_themes()));
     }
 
     #[test]

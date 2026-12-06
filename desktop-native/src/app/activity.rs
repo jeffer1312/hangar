@@ -1933,7 +1933,7 @@ pub(crate) fn side_tab_button(id: &'static str, label: String, selected: bool, e
         None => text.into_any_element(),
     };
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black())
-            .foreground(if selected { theme::text() } else { theme::faint() }).hover(theme::hover()).active(theme::hover()))
+            .foreground(if selected { theme::text() } else if theme::before_themes() { theme::muted() } else { theme::faint() }).hover(theme::hover()).active(theme::hover()))
         // O Button não encolhe sozinho (flex_shrink_0 interno): acompanha a aba, que encolhe, e o rótulo
         // corta com reticências. O tamanho do texto vai no rótulo porque o do Button é sobrescrito.
         .w_full().h(px(28.)).px(px(8.)).rounded(px(6.))
