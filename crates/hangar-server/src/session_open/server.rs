@@ -402,6 +402,17 @@ impl OpenHost for ServerHost {
     fn new_session_id(&self) -> String { super::open::uuid4(&crate::mods::state::random_hex(16)) }
     fn new_bridge_key(&self) -> String { crate::mods::state::random_hex(16) }
 
+    fn session_life<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<String>> {
+        let share = self.st.share.clone();
+        let name = name.to_owned();
+        Box::pin(async move {
+            match share {
+                Some(share) => share.lives.life(&name, true).await,
+                None => None,
+            }
+        })
+    }
+
     fn live_sessions(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, OpenError>> {
         Box::pin(async move {
             let produced = self.st.list.snapshot().await.map_err(|e| OpenError::new(503, "erro_lista_indisponivel",
@@ -771,16 +782,20 @@ pub(crate) fn parse_local_open_request(st: &AppState, raw: &[u8]) -> Result<Sess
     Ok(request)
 }
 
-/// Abre uma sessão **localmente** a partir de um pedido já validado por [`parse_local_open_request`].
-pub(crate) async fn open_parsed_local_for_owner(st: &Arc<AppState>, request: SessionOpenRequest) -> Result<String, Response> {
+/// Abre uma sessão **localmente** a partir de um pedido já validado por [`parse_local_open_request`],
+/// devolvendo `(nome, life)` capturado antes de liberar o `NameClaim`.
+pub(crate) async fn open_parsed_local_for_owner(st: &Arc<AppState>, request: SessionOpenRequest) -> Result<(String, Option<String>), Response> {
     let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
     match decide_detached(st, request, OpenCaller::Owner, None, None).await {
-        Decision::Opened(opened) => opened
-            .body
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| reply(&OpenError::new(500, "erro_criacao_sessao", "sessão aberta sem nome"))),
+        Decision::Opened(opened) => {
+            let name = opened
+                .body
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| reply(&OpenError::new(500, "erro_criacao_sessao", "sessão aberta sem nome")))?;
+            Ok((name, opened.life))
+        }
         Decision::Refused(error) => Err(reply(&error)),
         Decision::NotOurs => Err(reply(&OpenError::new(400, "erro_orq_headless_provider", "sem terminal só vale para claude ou codex"))),
     }
@@ -789,7 +804,7 @@ pub(crate) async fn open_parsed_local_for_owner(st: &Arc<AppState>, request: Ses
 #[cfg(test)]
 pub(crate) async fn open_local_for_owner(st: &Arc<AppState>, raw: &[u8]) -> Result<String, Response> {
     let request = parse_local_open_request(st, raw)?;
-    open_parsed_local_for_owner(st, request).await
+    open_parsed_local_for_owner(st, request).await.map(|(name, _)| name)
 }
 
 /// `GET /api/sessions/creation-progress?name=`: o passo da criação em curso, do dono e do convidado com
@@ -984,7 +999,7 @@ mod tests {
         let terminal = super::TerminalEnv { windows: false, program: home.path().join("sem-tmux").to_string_lossy().into_owned(),
             display: vec![], server_config_dir: None, default_config_dir: claude.clone(), birth: std::time::Duration::ZERO };
         let host = super::ServerHost { st: Arc::new(crate::routes::AppState::new(cfg)), env, terminal, mux: super::ProcessMux::default() };
-        let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into() };
+        let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into(), life: None };
         let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into() };
         let Err(error) = host.claim(opened, &guest).await else { panic!("o dono ilegível não pode virar registro") };
         assert_eq!((error.status, error.cause), (500, Some("owner_unregistered")), "{error:?}");

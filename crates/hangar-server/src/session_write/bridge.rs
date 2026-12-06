@@ -461,16 +461,25 @@ pub(crate) async fn close_opened_local(
         .await
         .map_err(|err| err.to_string())?;
     // Sob a reserva de fechamento, confirma que o nome ainda pertence à vida aberta pelo aceite.
-    let current_life = match &st.share {
-        Some(share) => share.lives.life(name, true).await,
-        None => {
-            drop(closing);
-            return Err("verificador de vida indisponível".into());
-        }
-    };
-    if current_life.as_deref() != Some(expected) {
+    let Some(share) = st.share.as_ref() else {
         drop(closing);
-        return Ok(());
+        return Err("verificador de vida indisponível".into());
+    };
+    match share.lives.life(name, true).await.as_deref() {
+        Some(life) if life == expected => {}
+        Some(_) => {
+            drop(closing);
+            return Ok(());
+        }
+        None => {
+            let absent = share.lives.confirmed_absent(name).await;
+            drop(closing);
+            return if absent {
+                Ok(())
+            } else {
+                Err("vida da sessão não confirmada para rollback".into())
+            };
+        }
     }
     let closed = match runtime.kill_codex_terminal(name).await {
         Some(res) => res,

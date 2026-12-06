@@ -22,7 +22,7 @@ interface InboxStore {
   clearPendingComplete(serverKey: string, id: string): void;
   markRevokedLocal(serverKey: string, id: string): void;
   clearRevokedLocal(serverKey: string, id: string): void;
-  clear(nextKey?: string, dropPendingForKey?: boolean): void;
+  clear(nextKey?: string): void;
 }
 
 export const useCompanyInvites = create<InboxStore>((set) => ({
@@ -94,15 +94,8 @@ export const useCompanyInvites = create<InboxStore>((set) => ({
       else delete revokedLocalByServer[serverKey];
       return { revokedLocalByServer };
     }),
-  clear: (nextKey = '', dropPendingForKey = false) =>
-    set((s) => {
-      if (dropPendingForKey && nextKey && s.pendingCompleteByServer[nextKey]) {
-        const pendingCompleteByServer = { ...s.pendingCompleteByServer };
-        delete pendingCompleteByServer[nextKey];
-        return { serverKey: nextKey, sourceServer: null, received: [], sent: [], pendingCompleteByServer };
-      }
-      return { serverKey: nextKey, sourceServer: null, received: [], sent: [] };
-    }),
+  clear: (nextKey = '') =>
+    set({ serverKey: nextKey, sourceServer: null, received: [], sent: [] }),
 }));
 
 /** Faixa compacta exibida na lista de sessões do celular quando há convites da empresa pendentes (recebidos ou enviados). */

@@ -886,7 +886,6 @@ impl Hangar {
                         if !this.company_inbox.incoming.is_empty() || !this.company_inbox.outgoing.is_empty() {
                             this.company_inbox.incoming.clear();
                             this.company_inbox.outgoing.clear();
-                            this.company_inbox.pending_complete.remove(&server_key);
                             cx.notify();
                         }
                     }

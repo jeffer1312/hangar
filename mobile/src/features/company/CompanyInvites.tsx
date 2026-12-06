@@ -62,7 +62,7 @@ async function pollServer(server: Server, expectedKey: string) {
   } catch (err) {
     if (seq !== pollSeq || currentPollKey !== expectedKey) return;
     if (isConnectUnlinkedError(err)) {
-      useCompanyInvites.getState().clear(expectedKey, true);
+      useCompanyInvites.getState().clear(expectedKey);
     }
     // Erro transitório fica silencioso (sem banner).
   }

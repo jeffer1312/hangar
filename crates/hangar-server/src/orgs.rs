@@ -38,7 +38,8 @@ type St = State<Arc<OrgState>>;
 #[derive(Default)]
 struct LocalShareState {
     entries: BTreeMap<String, String>,
-    revoked: HashSet<String>,
+    /// `org_invite_id -> unix_secs` da revogação local, podado após `ORG_INVITE_TTL_SECS`.
+    revoked: BTreeMap<String, u64>,
     unreadable: bool,
 }
 
@@ -47,7 +48,27 @@ struct LocalShareState {
 struct StoredLocalShares {
     entries: BTreeMap<String, String>,
     #[serde(default)]
+    revoked: BTreeMap<String, u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredLocalSharesV1 {
+    entries: BTreeMap<String, String>,
+    #[serde(default)]
     revoked: HashSet<String>,
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn prune_revoked(revoked: &mut BTreeMap<String, u64>, now: u64) {
+    let ttl = ORG_INVITE_TTL_SECS.max(1.0) as u64;
+    revoked.retain(|_, ts| now.saturating_sub(*ts) <= ttl);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,12 +142,17 @@ struct AcceptPairBody {
 
 impl LocalShareStore {
     pub fn open(path: PathBuf) -> Self {
+        let now = unix_now_secs();
         let state = match std::fs::read(&path) {
             Ok(raw) => {
-                if let Ok(stored) = serde_json::from_slice::<StoredLocalShares>(&raw) {
+                if let Ok(mut stored) = serde_json::from_slice::<StoredLocalShares>(&raw) {
+                    prune_revoked(&mut stored.revoked, now);
                     LocalShareState { entries: stored.entries, revoked: stored.revoked, unreadable: false }
+                } else if let Ok(v1) = serde_json::from_slice::<StoredLocalSharesV1>(&raw) {
+                    let revoked = v1.revoked.into_iter().map(|id| (id, now)).collect();
+                    LocalShareState { entries: v1.entries, revoked, unreadable: false }
                 } else if let Ok(legacy) = serde_json::from_slice::<BTreeMap<String, String>>(&raw) {
-                    LocalShareState { entries: legacy, revoked: HashSet::new(), unreadable: false }
+                    LocalShareState { entries: legacy, revoked: BTreeMap::new(), unreadable: false }
                 } else {
                     tracing::warn!(path = %path.display(), "arquivo de vínculos locais da empresa inválido; preservado sem sobrescrever");
                     LocalShareState { unreadable: true, ..Default::default() }
@@ -145,13 +171,21 @@ impl LocalShareStore {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).unreadable
     }
 
-    fn write_snapshot(&self, entries: &BTreeMap<String, String>, revoked: &HashSet<String>) -> std::io::Result<()> {
+    fn write_snapshot(&self, entries: &BTreeMap<String, String>, revoked: &BTreeMap<String, u64>) -> std::io::Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let stored = StoredLocalShares { entries: entries.clone(), revoked: revoked.clone() };
         let bytes = serde_json::to_vec(&stored).map_err(std::io::Error::other)?;
         crate::runtime::queue::atomic_write(&self.path, &bytes)
+    }
+
+    /// Retém vínculo apenas em memória quando tanto a gravação em disco quanto a revogação de compensação falham,
+    /// permitindo revogar durante o tempo de vida do processo sem tocar no arquivo em disco.
+    fn remember_in_memory(&self, org_invite_id: String, share_id: String) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.entries.insert(org_invite_id.clone(), share_id);
+        guard.revoked.remove(&org_invite_id);
     }
 
     fn remember(&self, org_invite_id: String, share_id: String, share_store: Option<&ShareStore>) -> std::io::Result<()> {
@@ -173,6 +207,7 @@ impl LocalShareStore {
         next_entries.insert(org_invite_id.clone(), share_id);
         let mut next_revoked = guard.revoked.clone();
         next_revoked.remove(&org_invite_id);
+        prune_revoked(&mut next_revoked, unix_now_secs());
         self.write_snapshot(&next_entries, &next_revoked)?;
         guard.entries = next_entries;
         guard.revoked = next_revoked;
@@ -186,7 +221,7 @@ impl LocalShareStore {
         }
         if let Some(share_id) = guard.entries.get(org_invite_id) {
             Ok(ShareLookup::Active(share_id.clone()))
-        } else if guard.revoked.contains(org_invite_id) {
+        } else if guard.revoked.contains_key(org_invite_id) {
             Ok(ShareLookup::AlreadyRevoked)
         } else {
             Ok(ShareLookup::Absent)
@@ -198,10 +233,12 @@ impl LocalShareStore {
         if guard.unreadable {
             return Err(std::io::Error::other("arquivo de vínculos locais da empresa ilegível"));
         }
+        let now = unix_now_secs();
         let mut next_entries = guard.entries.clone();
         next_entries.remove(org_invite_id);
         let mut next_revoked = guard.revoked.clone();
-        next_revoked.insert(org_invite_id.to_owned());
+        prune_revoked(&mut next_revoked, now);
+        next_revoked.insert(org_invite_id.to_owned(), now);
         self.write_snapshot(&next_entries, &next_revoked)?;
         guard.entries = next_entries;
         guard.revoked = next_revoked;
@@ -213,7 +250,7 @@ impl LocalShareStore {
         if guard.unreadable {
             return;
         }
-        if !guard.revoked.contains(org_invite_id) && !guard.entries.contains_key(org_invite_id) {
+        if !guard.revoked.contains_key(org_invite_id) && !guard.entries.contains_key(org_invite_id) {
             return;
         }
         let mut next_entries = guard.entries.clone();
@@ -493,9 +530,21 @@ async fn send_org_share(State(st): St, Path(session_name): Path<String>, bytes: 
     match client.create_org_session_invite(&session, &org, &req).await {
         Ok(created) => {
             if let Err(err) = st.local_shares.remember(created.id.clone(), share_id.clone(), Some(&pair.owner.share.store)) {
-                let _ = pair.owner.share.store.revoke(&share_id);
-                let _ = client.cancel_org_session_invite(&session, &created.id).await;
-                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao salvar vínculo local do convite: {err}"));
+                let revoke_err = pair.owner.share.store.revoke(&share_id).err();
+                let cancel_err = client.cancel_org_session_invite(&session, &created.id).await.err();
+                if let Some(r_err) = &revoke_err {
+                    st.local_shares.remember_in_memory(created.id.clone(), share_id.clone());
+                    tracing::error!(invite_id = %created.id, share_id = %share_id, error = %r_err, "falha ao revogar share local na compensação após erro ao persistir vínculo");
+                }
+                if let Some(c_err) = &cancel_err {
+                    tracing::warn!(invite_id = %created.id, error = %c_err, "falha ao cancelar convite no Connect na compensação após erro ao persistir vínculo");
+                }
+                let msg = if revoke_err.is_some() {
+                    format!("falha ao salvar vínculo local e revogar o share criado ({err}); revogue o compartilhamento manualmente")
+                } else {
+                    format!("falha ao salvar vínculo local do convite: {err}")
+                };
+                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &msg);
             }
             json_response(StatusCode::CREATED, serde_json::to_value(created).unwrap_or_default())
         }
@@ -557,9 +606,21 @@ async fn send_org_pair_impl(st: Arc<OrgState>, session_name: String, bytes: Byte
     match client.create_org_session_invite(&session, &org, &req).await {
         Ok(created) => {
             if let Err(err) = st.local_shares.remember(created.id.clone(), share_id.clone(), Some(&pair.owner.share.store)) {
-                let _ = pair.owner.share.store.revoke(&share_id);
-                let _ = client.cancel_org_session_invite(&session, &created.id).await;
-                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao salvar vínculo local do convite: {err}"));
+                let revoke_err = pair.owner.share.store.revoke(&share_id).err();
+                let cancel_err = client.cancel_org_session_invite(&session, &created.id).await.err();
+                if let Some(r_err) = &revoke_err {
+                    st.local_shares.remember_in_memory(created.id.clone(), share_id.clone());
+                    tracing::error!(invite_id = %created.id, share_id = %share_id, error = %r_err, "falha ao revogar share local na compensação após erro ao persistir vínculo");
+                }
+                if let Some(c_err) = &cancel_err {
+                    tracing::warn!(invite_id = %created.id, error = %c_err, "falha ao cancelar convite no Connect na compensação após erro ao persistir vínculo");
+                }
+                let msg = if revoke_err.is_some() {
+                    format!("falha ao salvar vínculo local e revogar o share criado ({err}); revogue o compartilhamento manualmente")
+                } else {
+                    format!("falha ao salvar vínculo local do convite: {err}")
+                };
+                return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &msg);
             }
             json_response(StatusCode::CREATED, serde_json::to_value(created).unwrap_or_default())
         }
@@ -710,10 +771,7 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
         TargetPlan::Existing(name) => (name, None),
         TargetPlan::OpenNew(req) => {
             match crate::session_open::server::open_parsed_local_for_owner(&st.app, req).await {
-                Ok(name) => {
-                    let life = pair.owner.share.lives.life(&name, true).await;
-                    (name, life)
-                }
+                Ok((name, life)) => (name, life),
                 Err(r) => return r,
             }
         }
