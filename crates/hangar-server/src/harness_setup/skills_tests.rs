@@ -74,6 +74,14 @@ fn names(bridge: &Path) -> Vec<String> {
         .collect()
 }
 
+/// A cópia do PPC no cliente: a marca e as skills que ela já traz.
+fn mark_ppc_copy(copy: &Path, skills: &[&str]) {
+    for name in skills {
+        skill(&copy.join("skills").join(name));
+    }
+    fs::write(copy.join(".pmedico-copia.json"), "{}").unwrap();
+}
+
 /// Uma casa com a skill pessoal, uma do plugin pmedico e uma de outro plugin, e as pastas das três pontes.
 fn ppc_home() -> (tempfile::TempDir, AccountEnvironment, PathBuf) {
     let home = tempfile::tempdir().unwrap();
@@ -85,6 +93,7 @@ fn ppc_home() -> (tempfile::TempDir, AccountEnvironment, PathBuf) {
     let pmedico = h.join(".claude/plugins/cache/pmedico-marketplace/pmedico/abc");
     let other = h.join(".claude/plugins/cache/m/outro/1.0.0");
     skill(&pmedico.join("skills/help"));
+    skill(&pmedico.join("skills/nova"));
     skill(&other.join("skills/glab-outro"));
     write_registry(h, &[("pmedico@pmedico-marketplace", &pmedico), ("outro@m", &other)]);
     fs::create_dir_all(agy_bridge(h)).unwrap();
@@ -101,15 +110,15 @@ fn the_ppc_copy_keeps_the_pmedico_skills_out_of_the_agy_and_kimi_bridges() {
     // Atalho de uma passada anterior, de quando a ponte ainda levava o pmedico.
     let old = h.join(".claude/plugins/cache/pmedico-marketplace/pmedico/abc/skills/help");
     dir_link(&old, &agy_bridge(h).join("help"));
+    // A cópia ainda não tem a skill `nova`, que o plugin acabou de ganhar.
     for copy in [".gemini/config/plugins/pmedico", ".kimi-code/plugins/managed/pmedico"] {
-        fs::create_dir_all(h.join(copy)).unwrap();
-        fs::write(h.join(copy).join(".pmedico-copia.json"), "{}").unwrap();
+        mark_ppc_copy(&h.join(copy), &["help"]);
     }
     let report = rebuild_report(&env, &repo, false);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "pessoal"]);
-    assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "pessoal"]);
-    assert_eq!(names(&h.join(".pi/agent/skills-bridge")), ["glab-outro", "help", "pessoal"]);
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "nova", "pessoal"]);
+    assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "nova", "pessoal"]);
+    assert_eq!(names(&h.join(".pi/agent/skills-bridge")), ["glab-outro", "help", "nova", "pessoal"]);
     assert!(old.join("SKILL.md").is_file(), "o destino do atalho fica");
 }
 
@@ -120,8 +129,8 @@ fn without_the_ppc_copy_the_pmedico_skills_stay_in_the_bridges() {
     let h = home.path();
     let report = rebuild_report(&env, &repo, false);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "help", "pessoal"]);
-    assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "help", "pessoal"]);
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "help", "nova", "pessoal"]);
+    assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "help", "nova", "pessoal"]);
 }
 
 /// O conserto que liga a ponte do Antigravity também respeita a cópia do PPC.
@@ -129,9 +138,19 @@ fn without_the_ppc_copy_the_pmedico_skills_stay_in_the_bridges() {
 fn the_agy_repair_respects_the_ppc_copy() {
     let (home, env, repo) = ppc_home();
     let h = home.path();
-    let copy = h.join(".gemini/config/plugins/pmedico");
-    fs::create_dir_all(&copy).unwrap();
-    fs::write(copy.join(".pmedico-copia.json"), "{}").unwrap();
+    mark_ppc_copy(&h.join(".gemini/config/plugins/pmedico"), &["help", "nova"]);
+    rebuild_agy(&env, &repo).unwrap();
+    assert_eq!(names(&agy_bridge(h)), ["glab-outro", "pessoal"]);
+}
+
+/// A skill que a cópia do PPC já tem sai da ponte qualquer que seja a fonte que ganhou o nome.
+#[test]
+fn a_skill_the_ppc_copy_has_leaves_the_bridge_whatever_source_won_the_name() {
+    let (home, env, repo) = ppc_home();
+    let h = home.path();
+    // Fonte pessoal com o mesmo nome de uma skill do pmedico: ela vence a do plugin na varredura.
+    skill(&h.join(".claude/skills/help"));
+    mark_ppc_copy(&h.join(".gemini/config/plugins/pmedico"), &["help", "nova"]);
     rebuild_agy(&env, &repo).unwrap();
     assert_eq!(names(&agy_bridge(h)), ["glab-outro", "pessoal"]);
 }
