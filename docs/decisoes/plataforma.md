@@ -6905,9 +6905,11 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) recusa o PR cuja
   descrição (`--body`, heredoc ou `--body-file`) não tem `## Revisão local`, e a recusa repete os passos. Só
   lembrar não bastava: o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
-- **Quem mescla não muda código.** A rodada do dono só confere, mescla a `origin/main` quando ela andou e mescla
-  o PR. Achado vira comentário no PR para o autor; mudança de regra listada em `## Regras alteradas` é a única
-  coisa que sobe ao dono.
+- **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
+  (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
+  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
+  subindo ao dono. Antes (04/12) quem mescla não mudava código e o achado virava comentário: PRs prontos ficavam
+  parados de madrugada esperando o autor responder a achado que o revisor podia corrigir.
 - **Por quê:** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o

@@ -62,7 +62,6 @@ sleeps, crons, or periodic updates).
 |---|---|
 | `change` | Process new items below in order, then end turn. |
 | `ready` | Go to §5. |
-| `coderabbit_review_due` | CodeRabbit's quota is back for this head: `gh pr comment <N> --body "@coderabbitai review"`, log it, end turn (emitted once per head). |
 | `taken_over` | Tell user `by` took over the PR, stop (the script already exited; do not re-arm). |
 | `closed` | Report merged/closed PR, stop. |
 | `query_failed` | Warn once (script retries). |
@@ -89,10 +88,8 @@ Order inside `change` (full snapshot):
    merge of `origin/main` (after `git fetch origin`,
    `git rev-list --no-merges <marked>..<head> ^origin/main` prints nothing) inherits the review: mark it
    without re-reviewing and treat it as no new work; a merge whose conflicts you resolved by writing code
-   (not just picking a side) gets that resolution reviewed (`git show --remerge-diff <merge>`). With `coderabbit_rate_limited: true` the mark alone
-   does not give `ready`: the watch waits for CodeRabbit's review of the head (`coderabbit_review_due`
-   asks for it once the quota is back) or for `CODERABBIT_WAIT_MAX` since that head was marked, then the
-   local review counts.
+   (not just picking a side) gets that resolution reviewed (`git show --remerge-diff <merge>`). The mark
+   gives `ready` right away; CodeRabbit comments that arrive later are handled as in this section.
 6. **`failed` checks**: `gh run view <run> --log-failed`. Caused by PR → fix. Known flaky/infra →
    `gh run rerun <run> --failed` once (fails again → report and stop). Unrelated non-flaky → report
    and stop (do not merge).
@@ -117,9 +114,9 @@ commit, reply); read after compaction so you never reply twice to the same item.
 
 ## 5. Ready → merge
 
-The script computes `ready` (open, non-draft, mergeable, CodeRabbit `SUCCESS` or a full CodeRabbit
-review on the head, or `NEUTRAL` marked for that head as in §3 step 5, zero unresolved threads, every
-check terminal with none failed, unchanged 90 s), except it does not track nitpicks.
+The script computes `ready` (open, non-draft, mergeable, CodeRabbit `SUCCESS` on the head or
+`NEUTRAL` marked for that head as in §3 step 5, zero unresolved threads, every check terminal with
+none failed, unchanged 90 s), except it does not track nitpicks.
 
 1. Confirm every nitpick in your log is handled, and verify
    `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`
