@@ -55,12 +55,18 @@ impl Watcher {
     /// Resolve só num fim de verdade: "não sei" (troca de modo, tmux mudo) mantém aberto. Confere antes
     /// da primeira espera: acesso revogado entre o porteiro e a abertura fecha na hora.
     pub async fn until_ended(&self) {
+        // A rota recusada precisa repetir na volta seguinte: uma leitura no meio de uma troca de nível não derruba o canal.
+        let mut refused = false;
         loop {
             let ended = match &self.source {
                 Source::Guest { share, token, session, method, path } => match share.store.lookup_token(token) {
                     None => true,
-                    Some(guest) => !allowed(method, path, SessionPath::parse(path).as_ref(), &GuestGrant::new(token, &guest))
-                        || verdict(&guest, session.as_deref(), &share.lives).await == Verdict::Ended,
+                    Some(guest) => {
+                        let now_refused = !allowed(method, path, SessionPath::parse(path).as_ref(), &GuestGrant::new(token, &guest));
+                        let twice = refused && now_refused;
+                        refused = now_refused;
+                        twice || verdict(&guest, session.as_deref(), &share.lives).await == Verdict::Ended
+                    }
                 },
                 Source::Device { store, id } => !store.is_active(id),
             };

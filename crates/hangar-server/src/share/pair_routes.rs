@@ -21,7 +21,7 @@ use super::pairs::{self, ExternalPair};
 use super::store::{Kind, PeekError, Share};
 use super::tunnel::GUEST_PORT;
 use super::ShareState;
-use super::access_requests::Request;
+use super::access_requests::Hold;
 use crate::session_write::{detail, json_response};
 use crate::groups::peers::PeerError;
 use crate::groups::local::{JoinRefusal, external_link_refusal, is_remote};
@@ -415,7 +415,7 @@ async fn pair_access_decline(State(st): St, Path(name): Path<String>, bytes: Byt
     let recs = match pairs_reaching(&st.app, &st.owner.share, &name, &v[0]).await { Ok(r) => r, Err(r) => return respond(r) };
     let declined = recs.iter().fold(false, |any, rec| st.owner.share.access_requests.decline(&rec.share_id, &name) || any);
     if !declined {
-        return detail(StatusCode::NOT_FOUND, "erro_pedido_acesso_inexistente", "não há pedido de acesso em aberto", json!({}));
+        return detail(StatusCode::NOT_FOUND, "pair_access_request_not_found", "não há pedido de acesso em aberto", json!({}));
     }
     json_response(StatusCode::OK, json!({"ok": true}))
 }
@@ -829,6 +829,7 @@ pub async fn session_died(app: Arc<AppState>, share: Arc<ShareState>, remote: Ar
     for rec in share.pairs.all() {
         if rec.local_session != name && file_stem(&rec.local_session) != name {
             guarded("revogar o acesso", share.store.ungrant(&rec.share_id, name));
+            share.access_requests.clear(&rec.share_id, name);
             continue;
         }
         drop_record(&share, &rec.share_id);
@@ -1131,7 +1132,10 @@ async fn pair_leave(State(st): St, caller: Option<Extension<Caller>>, RawQuery(q
     let pair = match pair_of(share, caller.as_deref(), session.as_deref()) { Ok(s) => s, Err(r) => return respond(r) };
     match share.pairs.by_share(&pair.id) {
         Some(rec) => if let Err(r) = teardown(&st.app, share, &rec, true).await { return respond(r) },
-        None => if let Err(e) = share.store.revoke(&pair.id) { return io_failed(e) },
+        None => {
+            share.access_requests.forget_root(&pair.id);
+            if let Err(e) = share.store.revoke(&pair.id) { return io_failed(e) }
+        }
     }
     json_response(StatusCode::OK, json!({"ok": true}))
 }
@@ -1148,17 +1152,28 @@ async fn access_request(State(st): St, caller: Option<Extension<Caller>>, bytes:
     let (v, _) = match fields(&bytes, &[("session", true, Some(64))], false) { Ok(v) => v, Err(r) => return r };
     let (root, kind) = match requested_root(&st.owner.share, caller.as_deref(), &v[0]) { Ok(r) => r, Err(r) => return respond(r) };
     if kind == Kind::Share {
-        return detail(StatusCode::CONFLICT, "erro_acesso_ja_completo", "você já tem acesso completo a esta sessão", json!({}));
+        return detail(StatusCode::CONFLICT, "pair_access_already_full", "você já tem acesso completo a esta sessão", json!({}));
     }
-    st.owner.share.access_requests.set(&root, &v[0], Request::Pending);
-    json_response(StatusCode::OK, json!({"ok": true, "access_request": "pending"}))
+    let requests = &st.owner.share.access_requests;
+    match requests.ask(&root, &v[0]) {
+        Ok(()) => {}
+        Err(Hold::Declined) => return detail(StatusCode::TOO_MANY_REQUESTS, "pair_access_recently_declined",
+            "o dono recusou há pouco; peça de novo daqui a alguns minutos", json!({})),
+        Err(Hold::TooSoon) => return detail(StatusCode::TOO_MANY_REQUESTS, "pair_access_request_too_soon",
+            "pedido feito agora há pouco; espere um minuto", json!({})),
+    }
+    // O dono pode ter liberado entre a leitura do nível e a gravação: o pedido não fica preso numa sessão já completa.
+    let full = caller.as_deref().and_then(Caller::grant).and_then(|g| st.owner.share.store.lookup_token(&g.token))
+        .is_some_and(|guest| guest.kind_of(&v[0]) == Some(Kind::Share));
+    if full { requests.clear(&root, &v[0]); }
+    json_response(StatusCode::OK, json!({"ok": true, "access_request": if full { Value::Null } else { json!("pending") }}))
 }
 
-/// O colega desiste do pedido (ou apaga a recusa que já viu).
+/// O colega desiste do pedido.
 async fn access_request_cancel(State(st): St, caller: Option<Extension<Caller>>, RawQuery(query): RawQuery) -> Response {
     let session = query_param(query, "session").unwrap_or_default();
     let (root, _) = match requested_root(&st.owner.share, caller.as_deref(), &session) { Ok(r) => r, Err(r) => return respond(r) };
-    st.owner.share.access_requests.clear(&root, &session);
+    st.owner.share.access_requests.cancel(&root, &session);
     json_response(StatusCode::OK, json!({"ok": true}))
 }
 

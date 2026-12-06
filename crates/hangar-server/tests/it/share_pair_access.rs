@@ -221,7 +221,7 @@ async fn guest_asks_for_full_access_and_the_owner_declines_or_grants() {
     s.join_s1().await;
     let ask = |session: &str| s.call(s.guest, "POST", "/api/pair/access-request", &token, Some(json!({"session": session})));
     let (status, body) = ask("s0").await;
-    assert_eq!((status, &body["detail"]["code"]), (409, &json!("erro_acesso_ja_completo")), "quem já escreve não pede");
+    assert_eq!((status, &body["detail"]["code"]), (409, &json!("pair_access_already_full")), "quem já escreve não pede");
     let (status, body) = ask("s1").await;
     assert_eq!((status, &body["access_request"]), (200, &json!("pending")), "{body}");
     assert_eq!(owner_view(&s, "s1"), ("view".into(), true), "o dono vê o pedido na linha da sessão");
@@ -229,17 +229,28 @@ async fn guest_asks_for_full_access_and_the_owner_declines_or_grants() {
 
     let (status, body) = s.owner("POST", "/api/sessions/s1/pair-access-decline", Some(json!({"alias": "ana"}))).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(s.share.access_requests.get(&root, "s1"), Some(Request::Declined), "o colega vê a recusa");
+    assert!(matches!(s.share.access_requests.get(&root, "s1"), Some(Request::Declined(_))), "o colega vê a recusa");
+    let (status, body) = ask("s1").await;
+    assert_eq!((status, &body["detail"]["code"]), (429, &json!("pair_access_recently_declined")), "recusa recente segura o pedido");
     assert_eq!(owner_view(&s, "s1"), ("view".into(), false));
     let (status, _) = s.owner("POST", "/api/sessions/s1/pair-access-decline", Some(json!({"alias": "ana"}))).await;
     assert_eq!(status, 404, "sem pedido em aberto não há o que recusar");
 
-    ask("s1").await;
-    let (status, _) = s.call(s.guest, "DELETE", "/api/pair/access-request?session=s1", &token, None).await;
-    assert_eq!(status, 200);
-    assert_eq!(s.share.access_requests.get(&root, "s1"), None, "o colega desistiu");
+    s.call(s.guest, "DELETE", "/api/pair/access-request?session=s1", &token, None).await;
+    assert!(matches!(s.share.access_requests.get(&root, "s1"), Some(Request::Declined(_))), "desistir não apaga a recusa");
 
-    ask("s1").await;
+    s.join_s2().await;
+    ask("s2").await;
+    let (status, _) = s.call(s.guest, "DELETE", "/api/pair/access-request?session=s2", &token, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(s.share.access_requests.get(&root, "s2"), None, "o colega desistiu");
+    let (status, body) = ask("s2").await;
+    assert_eq!((status, &body["detail"]["code"]), (429, &json!("pair_access_request_too_soon")), "pedir e cancelar em sequência não toca o dono de novo");
+    s.share.access_requests.forget_root(&root);
+    ask("s2").await;
+    s.owner("DELETE", "/api/sessions/s2/pair", None).await;
+    assert_eq!(s.share.access_requests.get(&root, "s2"), None, "sair do grupo leva o pedido junto");
+
     s.owner("POST", "/api/sessions/s1/pair-access", Some(json!({"alias": "ana", "level": "full"}))).await;
     assert_eq!(s.kind(&token, "s1"), Some(Kind::Share));
     assert_eq!(owner_view(&s, "s1"), ("full".into(), false), "permitir fecha o pedido");

@@ -10,7 +10,8 @@ pub(in crate::app) struct PairAccess {
     /// O par (alias) com a escolha de nível aberta no cabeçalho.
     open: Option<String>,
     /// Pedidos em aberto já avisados (máquina, sessão, alias); `None` antes da primeira lista, que não avisa.
-    requests_seen: Option<HashSet<(String, String, String)>>,
+    /// Por máquina já lida: (sessão, alias) com pedido em aberto. Máquina que chega pela primeira vez não avisa.
+    requests_seen: HashMap<String, HashSet<(String, String)>>,
     /// Nível e pedido de cada sessão de outra pessoa (máquina, sessão) na última volta, para avisar a troca.
     guest_seen: Option<HashMap<(String, String), (String, Option<String>)>>,
     /// Chegou lista nova desde a última comparação.
@@ -97,13 +98,15 @@ impl Hangar {
     pub(in crate::app) fn announce_pair_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Só depois de uma lista nova: o desenho não refaz a comparação.
         if !std::mem::take(&mut self.pair_access.dirty) { return }
-        // (máquina, sessão, alias) → quem pediu.
-        let mut requests = HashMap::new();
-        let own: Vec<String> = self.servers.iter().filter(|s| super::external::is_own(s)).map(|s| servers::norm(&s.address)).collect();
+        // máquina → (sessão, alias) → quem pediu; só as máquinas com lista lida.
+        let mut requests: HashMap<String, HashMap<(String, String), String>> = HashMap::new();
+        let own: Vec<String> = self.servers.iter().filter(|s| super::external::is_own(s)).map(|s| servers::norm(&s.address))
+            .filter(|key| self.is_active_key(key) || self.remote.get(key).is_some_and(|l| l.loaded)).collect();
         for key in own {
+            let found = requests.entry(key.clone()).or_default();
             for s in self.sessions_of(&key) {
                 for p in s.outside_pairs().iter().filter(|p| p.requested) {
-                    requests.insert((key.clone(), s.name.clone(), p.alias.clone()), p.owner.clone());
+                    found.insert((s.name.clone(), p.alias.clone()), p.owner.clone());
                 }
             }
         }
@@ -114,8 +117,9 @@ impl Hangar {
             }
         }
         let mut fresh = Vec::new();
-        if let Some(seen) = &self.pair_access.requests_seen {
-            fresh.extend(requests.iter().filter(|(id, _)| !seen.contains(*id)).map(|(id, owner)| (id.clone(), owner.clone())));
+        for (key, found) in &requests {
+            let Some(seen) = self.pair_access.requests_seen.get(key) else { continue };
+            fresh.extend(found.iter().filter(|(id, _)| !seen.contains(*id)).map(|((session, _), owner)| ((key.clone(), session.clone()), owner.clone())));
         }
         let mut changes = Vec::new();
         if let Some(seen) = &self.pair_access.guest_seen {
@@ -123,7 +127,7 @@ impl Hangar {
                 if let Some(change) = seen.get(id).and_then(|before| guest_change(before, now)) { changes.push((id.clone(), change)); }
             }
         }
-        self.pair_access.requests_seen = Some(requests.into_keys().collect());
+        self.pair_access.requests_seen = requests.into_iter().map(|(key, found)| (key, found.into_keys().collect())).collect();
         self.pair_access.guest_seen = Some(guests);
         if fresh.is_empty() && changes.is_empty() { return }
         let mut notices = Vec::new();
@@ -231,6 +235,12 @@ impl Hangar {
         if session.guest_kind.as_deref() == Some("pair") {
             let owner = self.outside_owner(&target.server, &session.name).unwrap_or_default();
             let pending = session.access_request.as_deref() == Some("pending");
+            // Recusado há pouco: o servidor segura um pedido novo por alguns minutos, então a faixa não oferece o botão.
+            if session.access_request.as_deref() == Some("declined") {
+                return Some(band(theme::border_strong()).child(chrome::small_icon(IconName::X, 16., theme::muted()))
+                    .child(band_text(tr_shared("pair_access_declined", &[("dono", &owner)]), tr_shared("pair_access_declined_body", &[])))
+                    .into_any_element());
+            }
             let (icon, title, body, label, ask) = if pending {
                 (IconName::Clock, tr_shared("pair_access_waiting_title", &[("dono", &owner)]), tr_shared("pair_access_waiting_body", &[("dono", &owner)]),
                     tr_shared("pair_access_cancel", &[]), false)

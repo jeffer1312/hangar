@@ -3,47 +3,83 @@
 //! e o colega pode pedir de novo. O par acabar apaga os pedidos dele.
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Depois de uma recusa, o colega só pede de novo passado este tempo: senão cada clique tocaria o aviso do dono.
+pub const DECLINE_HOLD: Duration = Duration::from_secs(600);
+/// Intervalo mínimo entre dois pedidos da mesma sessão: pedir e cancelar em sequência não vira alarme no dono.
+pub const ASK_HOLD: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Pending,
-    Declined,
+    Declined(Instant),
 }
 
 impl Request {
     pub fn wire(self) -> &'static str {
-        match self { Request::Pending => "pending", Request::Declined => "declined" }
+        match self { Request::Pending => "pending", Request::Declined(_) => "declined" }
     }
 }
 
-/// raiz do par → sessão → pedido.
+/// Por que um pedido novo é recusado agora.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold { Declined, TooSoon }
+
+type Key = (String, String);
+
 #[derive(Default)]
-pub struct AccessRequests(Mutex<HashMap<String, HashMap<String, Request>>>);
+struct State {
+    requests: HashMap<Key, Request>,
+    /// Quando cada sessão pediu pela última vez; sobrevive ao cancelamento.
+    asked: HashMap<Key, Instant>,
+}
+
+#[derive(Default)]
+pub struct AccessRequests(Mutex<State>);
+
+fn key(root: &str, session: &str) -> Key { (root.to_owned(), session.to_owned()) }
 
 impl AccessRequests {
-    fn map(&self) -> MutexGuard<'_, HashMap<String, HashMap<String, Request>>> { self.0.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn state(&self) -> MutexGuard<'_, State> { self.0.lock().unwrap_or_else(|e| e.into_inner()) }
 
-    pub fn get(&self, root: &str, session: &str) -> Option<Request> { self.map().get(root)?.get(session).copied() }
-
-    pub fn set(&self, root: &str, session: &str, request: Request) {
-        self.map().entry(root.to_owned()).or_default().insert(session.to_owned(), request);
+    /// A recusa vence depois de `DECLINE_HOLD`: o colega volta a poder pedir.
+    pub fn get(&self, root: &str, session: &str) -> Option<Request> {
+        self.state().requests.get(&key(root, session)).copied()
+            .filter(|r| !matches!(r, Request::Declined(at) if at.elapsed() >= DECLINE_HOLD))
     }
 
-    pub fn clear(&self, root: &str, session: &str) {
-        let mut map = self.map();
-        if let Some(sessions) = map.get_mut(root) {
-            sessions.remove(session);
-            if sessions.is_empty() { map.remove(root); }
-        }
+    /// O colega pede: recusado se o dono recusou há pouco ou se o último pedido foi agora há pouco.
+    pub fn ask(&self, root: &str, session: &str) -> Result<(), Hold> {
+        let id = key(root, session);
+        let mut state = self.state();
+        if matches!(state.requests.get(&id), Some(Request::Declined(at)) if at.elapsed() < DECLINE_HOLD) { return Err(Hold::Declined) }
+        if state.asked.get(&id).is_some_and(|at| at.elapsed() < ASK_HOLD) { return Err(Hold::TooSoon) }
+        state.asked.insert(id.clone(), Instant::now());
+        state.requests.insert(id, Request::Pending);
+        Ok(())
+    }
+
+    pub fn clear(&self, root: &str, session: &str) { self.state().requests.remove(&key(root, session)); }
+
+    /// O colega desiste: só o pedido em aberto sai; a recusa fica até vencer.
+    pub fn cancel(&self, root: &str, session: &str) {
+        let mut state = self.state();
+        let id = key(root, session);
+        if state.requests.get(&id) == Some(&Request::Pending) { state.requests.remove(&id); }
     }
 
     /// O dono recusou: só o pedido em aberto vira recusa; `false` = não havia pedido.
     pub fn decline(&self, root: &str, session: &str) -> bool {
-        match self.map().get_mut(root).and_then(|s| s.get_mut(session)) {
-            Some(r @ Request::Pending) => { *r = Request::Declined; true }
+        match self.state().requests.get_mut(&key(root, session)) {
+            Some(r @ Request::Pending) => { *r = Request::Declined(Instant::now()); true }
             _ => false,
         }
     }
 
-    pub fn forget_root(&self, root: &str) { self.map().remove(root); }
+    pub fn forget_root(&self, root: &str) {
+        let mut state = self.state();
+        state.requests.retain(|(r, _), _| r != root);
+        state.asked.retain(|(r, _), _| r != root);
+    }
 }

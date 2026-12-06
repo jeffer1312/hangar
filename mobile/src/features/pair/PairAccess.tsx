@@ -213,6 +213,8 @@ export function PairGuestCard({ serverId, name, fallback }: { serverId: string; 
   const owner = row?.outside?.owner ?? null;
   if (!owner) return <>{fallback}</>;
   const pending = row?.access_request === 'pending';
+  // Recusado há pouco: o servidor segura um pedido novo por alguns minutos, então o cartão não oferece o botão.
+  const declined = row?.access_request === 'declined';
   const busy = running !== null;
 
   const act = () => run(true, async () => {
@@ -225,17 +227,17 @@ export function PairGuestCard({ serverId, name, fallback }: { serverId: string; 
   return (
     <View style={[styles.card, { borderColor: theme.tokens.border.default, backgroundColor: superficie(theme, 0.8) }]}>
       <View style={styles.cardHead}>
-        <Icon name={pending ? 'Clock' : 'Eye'} size={18} color={theme.tokens.text.secondary} />
+        <Icon name={declined ? 'X' : pending ? 'Clock' : 'Eye'} size={18} color={theme.tokens.text.secondary} />
         <View style={styles.flex}>
           <Text style={[styles.cardTitle, { color: theme.tokens.text.primary }]}>
-            {pending ? m.pair_access_waiting_title({ dono: owner }) : m.pair_access_guest_title()}
+            {declined ? m.pair_access_declined({ dono: owner }) : pending ? m.pair_access_waiting_title({ dono: owner }) : m.pair_access_guest_title()}
           </Text>
           <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>
-            {pending ? m.pair_access_waiting_body({ dono: owner }) : m.pair_access_guest_body({ dono: owner })}
+            {declined ? m.pair_access_declined_body() : pending ? m.pair_access_waiting_body({ dono: owner }) : m.pair_access_guest_body({ dono: owner })}
           </Text>
         </View>
       </View>
-      <Button label={pending ? m.pair_access_cancel() : m.pair_access_ask()} onPress={() => void act()} disabled={busy} primary={!pending} busy={busy} />
+      {declined ? null : <Button label={pending ? m.pair_access_cancel() : m.pair_access_ask()} onPress={() => void act()} disabled={busy} primary={!pending} busy={busy} />}
     </View>
   );
 }

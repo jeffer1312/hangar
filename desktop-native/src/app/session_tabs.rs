@@ -241,17 +241,26 @@ pub(super) fn groups(entries: Vec<(Target, &SessionInfo)>, ids: &HashMap<String,
 /// que só tem o par de fora ficava com um membro e virava aba solta. `outside`: (sessão de fora, rótulo do grupo).
 pub(super) fn with_outside(mut out: Vec<TabGroup>, outside: &HashMap<Target, Vec<(Target, String)>>) -> Vec<TabGroup> {
     if outside.is_empty() { return out }
-    for group in &mut out {
+    let mut joined: HashMap<Target, usize> = HashMap::new();
+    for (index, group) in out.iter_mut().enumerate() {
         let extra: Vec<(Target, String)> = group.members.iter().flat_map(|t| outside.get(t).into_iter().flatten().cloned()).collect();
         let mut label = None;
         for (target, text) in extra {
-            if !group.members.contains(&target) { group.members.push(target); label.get_or_insert(text); }
+            if group.members.contains(&target) { continue }
+            joined.entry(target.clone()).or_insert(index);
+            group.members.push(target);
+            label.get_or_insert(text);
         }
         if let Some(label) = label.filter(|_| !group.mother) {
             group.mother = true;
             group.label = Some(label);
         }
     }
+    // A mesma sessão de fora já com aba própria (entrada de convite salva) fica só no grupo que a trouxe.
+    for (index, group) in out.iter_mut().enumerate() {
+        group.members.retain(|t| joined.get(t).is_none_or(|owner| *owner == index));
+    }
+    out.retain(|group| !group.members.is_empty());
     out.sort_by_key(|group| !group.mother);
     out
 }
@@ -1066,10 +1075,13 @@ mod tests {
         let theirs = Target::new("par", "checkout");
         let outside = HashMap::from([(Target::new("s", "api"), vec![(theirs.clone(), "par com Ana".to_owned())])]);
         let out = with_outside(groups(vec![(Target::new("s", "solo"), &solo), (Target::new("s", "api"), &mine)], &HashMap::new(), &HashMap::new()), &outside);
-        assert_eq!(out[0].members, vec![Target::new("s", "api"), theirs]);
+        assert_eq!(out[0].members, vec![Target::new("s", "api"), theirs.clone()]);
         assert!(out[0].mother);
         assert_eq!(out[0].label.as_deref(), Some("par com Ana"));
         assert_eq!(out[1].members, vec![Target::new("s", "solo")], "a aba sem par fica solta");
         assert!(!out[1].mother);
+        let loose = SessionInfo { name: "checkout".into(), ..Default::default() };
+        let twice = with_outside(groups(vec![(Target::new("s", "api"), &mine), (theirs.clone(), &loose)], &HashMap::new(), &HashMap::new()), &outside);
+        assert_eq!(twice.len(), 1, "a sessão de fora com aba própria não aparece duas vezes");
     }
 }
