@@ -3,6 +3,150 @@ use gpui_kit::component::input::AnyInputState;
 use crate::appearance::SideTab;
 use super::sidebar::Target;
 
+/// Pedaço de um texto de pergunta ou opção: texto comum ou cor detectada (`#RRGGBB`, `#RRGGBBAA` ou `rgb(r, g, b)`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ColorSpan<'a> {
+    Text(&'a str),
+    Swatch { raw: &'a str, rgba: u32 },
+}
+
+fn is_word_char(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
+
+/// Tenta ler `#RRGGBB` ou `#RRGGBBAA` a partir de `s` (começando em `#`), rejeitando códigos curtos como `#123`.
+fn parse_hex_at(s: &str) -> Option<(&str, u32)> {
+    let rest = s.strip_prefix('#')?;
+    let hex_len = rest.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
+    if hex_len != 6 && hex_len != 8 { return None; }
+    let end = 1 + hex_len;
+    if s[end..].chars().next().is_some_and(is_word_char) { return None; }
+    let digits = &rest[..hex_len];
+    let val = u32::from_str_radix(digits, 16).ok()?;
+    let rgba = if hex_len == 6 { (val << 8) | 0xff } else { val };
+    Some((&s[..end], rgba))
+}
+
+/// Tenta ler `rgb(r, g, b)` (0..=255) a partir de `s`, case-insensitive.
+fn parse_rgb_at(s: &str) -> Option<(&str, u32)> {
+    let prefix = s.get(..4)?;
+    if !prefix.eq_ignore_ascii_case("rgb(") { return None; }
+    let close = s[4..].find(')')?;
+    let end = 4 + close + 1;
+    let inner = &s[4..4 + close];
+    let mut parts = inner.split(',');
+    let r: u8 = parts.next()?.trim().parse().ok()?;
+    let g: u8 = parts.next()?.trim().parse().ok()?;
+    let b: u8 = parts.next()?.trim().parse().ok()?;
+    if parts.next().is_some() { return None; }
+    let rgba = (u32::from(r) << 24) | (u32::from(g) << 16) | (u32::from(b) << 8) | 0xff;
+    Some((&s[..end], rgba))
+}
+
+/// Divide `text` em trechos comuns e amostras de cor inline (`#RRGGBB`, `#RRGGBBAA` ou `rgb(r, g, b)`).
+pub(crate) fn parse_color_spans(text: &str) -> Vec<ColorSpan<'_>> {
+    let mut spans = Vec::new();
+    let mut plain_start = 0usize;
+    let mut i = 0usize;
+    let bytes = text.as_bytes();
+    while i < bytes.len() {
+        let prev_ok = i == 0 || !text[..i].chars().next_back().is_some_and(is_word_char);
+        let matched = if prev_ok && bytes[i] == b'#' {
+            parse_hex_at(&text[i..])
+        } else if prev_ok && matches!(bytes[i], b'r' | b'R') {
+            parse_rgb_at(&text[i..])
+        } else {
+            None
+        };
+        if let Some((raw, rgba)) = matched {
+            if i > plain_start {
+                spans.push(ColorSpan::Text(&text[plain_start..i]));
+            }
+            spans.push(ColorSpan::Swatch { raw, rgba });
+            i += raw.len();
+            plain_start = i;
+        } else {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    if plain_start < text.len() {
+        spans.push(ColorSpan::Text(&text[plain_start..]));
+    }
+    spans
+}
+
+fn swatch_seed(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Renderiza texto de pergunta ou opção substituindo códigos de cor inline (`#RRGGBB`, `#RRGGBBAA`, `rgb(...)`)
+/// por quadradinhos preenchidos com a cor real e borda sutil, mantendo o código original no tooltip.
+pub(crate) fn color_text(text: &str, scope: &str) -> AnyElement {
+    let spans = parse_color_spans(text);
+    if !spans.iter().any(|s| matches!(s, ColorSpan::Swatch { .. })) {
+        return div().child(text.to_owned()).into_any_element();
+    }
+    let seed = swatch_seed(text);
+    let mut row = div().flex().flex_wrap().items_center().gap_y(px(2.));
+    let mut swatch_idx = 0usize;
+    for span in spans {
+        match span {
+            ColorSpan::Text(chunk) => {
+                // Separa por espaços para que o `flex_wrap` quebre linha entre palavras sem estourar o cartão.
+                let mut start = 0usize;
+                let bytes = chunk.as_bytes();
+                while start < bytes.len() {
+                    let mut end = start;
+                    while end < bytes.len() && bytes[end] != b' ' {
+                        end += chunk[end..].chars().next().map_or(1, char::len_utf8);
+                    }
+                    while end < bytes.len() && bytes[end] == b' ' {
+                        end += 1;
+                    }
+                    let piece = &chunk[start..end];
+                    let trimmed = piece.trim_end_matches(' ');
+                    let trail = piece.len() - trimmed.len();
+                    if !trimmed.is_empty() {
+                        row = row.child(
+                            div()
+                                .whitespace_nowrap()
+                                .when(trail > 0, |el| el.mr(px(4. * trail as f32)))
+                                .child(trimmed.to_owned()),
+                        );
+                    } else if trail > 0 {
+                        row = row.child(div().w(px(4. * trail as f32)).flex_shrink_0());
+                    }
+                    start = end;
+                }
+            }
+            ColorSpan::Swatch { raw, rgba: color } => {
+                let id = SharedString::from(format!("ask-swatch-{scope}-{seed:x}-{swatch_idx}"));
+                swatch_idx += 1;
+                let tip = raw.to_owned();
+                row = row.child(
+                    div()
+                        .id(id)
+                        .flex_shrink_0()
+                        .w(px(13.))
+                        .h(px(13.))
+                        .mx(px(2.))
+                        .rounded(px(3.5))
+                        .bg(gpui_kit::rgba(color))
+                        .border_1()
+                        .border_color(theme::input_border())
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        }),
+                );
+            }
+        }
+    }
+    row.into_any_element()
+}
+
 pub(super) fn new_input(secret: bool, window: &mut Window, cx: &mut App) -> AnyInputState {
     if secret {
         cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("ask_placeholder"))).into()
@@ -775,5 +919,40 @@ mod tests {
         let snapshot = cx.update(|window, cx| { let _ = window.draw(cx); window.a11y_snapshot(None).unwrap() });
         assert!(!snapshot.contains("resposta-sigilosa-sintética"));
         assert_eq!(view.read_with(cx, |view, cx| view.0.value(cx)), "resposta-sigilosa-sintética");
+    }
+
+    #[test]
+    fn parse_color_spans_detects_hex_and_rgb_and_ignores_issue_numbers() {
+        use super::{ColorSpan::*, parse_color_spans};
+        assert_eq!(
+            parse_color_spans("colados no #000000/#060608, mais claro (#eef1f6)"),
+            vec![
+                Text("colados no "),
+                Swatch { raw: "#000000", rgba: 0x0000_00ff },
+                Text("/"),
+                Swatch { raw: "#060608", rgba: 0x0606_08ff },
+                Text(", mais claro ("),
+                Swatch { raw: "#eef1f6", rgba: 0xeef1_f6ff },
+                Text(")"),
+            ]
+        );
+        assert_eq!(
+            parse_color_spans("alfa #7cc6e626 e rgb(10, 20, 30)"),
+            vec![
+                Text("alfa "),
+                Swatch { raw: "#7cc6e626", rgba: 0x7cc6_e626 },
+                Text(" e "),
+                Swatch { raw: "rgb(10, 20, 30)", rgba: 0x0a14_1eff },
+            ]
+        );
+        // Números de PR/issue, hex com tamanho inválido, colado a palavra ou rgb fora de 0..=255 ficam como texto.
+        for plain in [
+            "Corrige PR #123 e #1234",
+            "Hex quebrado #12345 ou #1234567 ou #123456789",
+            "Colado foo#aabbcc ou #aabbcczz",
+            "RGB inválido rgb(256, 0, 0) ou rgb(1, 2)",
+        ] {
+            assert_eq!(parse_color_spans(plain), vec![Text(plain)], "{plain}");
+        }
     }
 }

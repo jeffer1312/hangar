@@ -16,7 +16,7 @@ pub use validate::{Report, validate};
 
 /// O que um agente precisa para escrever um tema sem adivinhar: o esquema, um exemplo completo e as regras.
 pub fn schema_doc() -> serde_json::Value {
-    let example = builtin::get("toki").map(|t| {
+    let example = builtin::get("tokyo-night").map(|t| {
         let mut t = t.clone();
         t.id = "meu-tema".into();
         t.name = "Meu tema".into();
@@ -34,7 +34,7 @@ pub fn schema_doc() -> serde_json::Value {
             "fonts.ui (interface), fonts.reading (texto das respostas; ausente = a da interface), fonts.mono (código). Embutidas: Geist, Geist Mono, Inter, JetBrains Mono, Instrument Sans, Source Serif 4, Plus Jakarta Sans, IBM Plex Mono, Manrope. Outra fonte vai em fonts.files como fonts/<arquivo>.ttf dentro do pacote .hangar-theme.",
             "radii.panel (0 a 40 px, painéis soltos), radii.control (0 a 24 px), radii.pill (abas e chips em pílula).",
             "settings liga ajustes de Aparência com os nomes do appearance.json; os aceitos estão no esquema.",
-            "id: a-z, 0-9 e hífen; ids dos temas embutidos (classic, neutral, toki, dark, claro, claude, fiorde, vidro) são reservados."
+            "id: a-z, 0-9 e hífen; ids dos temas embutidos (classic, neutral, tokyo-night, dark, claro, claude, fiorde, vidro) são reservados."
         ]
     })
 }

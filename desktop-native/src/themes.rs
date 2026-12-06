@@ -247,24 +247,24 @@ mod tests {
 
     #[test]
     fn without_a_snapshot_only_a_theme_setting_marks_the_theme_as_customized() {
-        let toki = applied(builtin::get("toki").unwrap(), Appearance::default());
-        assert_eq!(active_id(&toki), "toki");
-        assert!(!customized_since(&toki, None));
-        assert!(!customized_since(&Appearance { text_size: 130, ..toki }, None));
-        assert!(customized_since(&Appearance { panels: appearance::Panels::Floating, ..toki }, None));
-        let mut accent = toki;
+        let tokyo = applied(builtin::get("tokyo-night").unwrap(), Appearance::default());
+        assert_eq!(active_id(&tokyo), "tokyo-night");
+        assert!(!customized_since(&tokyo, None));
+        assert!(!customized_since(&Appearance { text_size: 130, ..tokyo }, None));
+        assert!(customized_since(&Appearance { panels: appearance::Panels::Floating, ..tokyo }, None));
+        let mut accent = tokyo;
         accent.dark.accent = Swatch::Preset(2);
         assert!(customized_since(&accent, None));
     }
 
     #[test]
     fn any_change_after_applying_marks_the_theme_as_customized() {
-        let toki = applied(builtin::get("toki").unwrap(), Appearance::default());
-        assert!(!customized_since(&toki, Some(&toki)));
-        assert!(customized_since(&Appearance { text_size: 130, ..toki }, Some(&toki)), "ajuste fora do tema também conta");
+        let tokyo = applied(builtin::get("tokyo-night").unwrap(), Appearance::default());
+        assert!(!customized_since(&tokyo, Some(&tokyo)));
+        assert!(customized_since(&Appearance { text_size: 130, ..tokyo }, Some(&tokyo)), "ajuste fora do tema também conta");
         // Retrato de outro tema (troca vinda de fora) não vale: volta a regra dos ajustes do tema.
         let claro = applied(builtin::get("claro").unwrap(), Appearance::default());
-        assert!(!customized_since(&Appearance { text_size: 130, ..toki }, Some(&claro)));
+        assert!(!customized_since(&Appearance { text_size: 130, ..tokyo }, Some(&claro)));
     }
 
     #[test]

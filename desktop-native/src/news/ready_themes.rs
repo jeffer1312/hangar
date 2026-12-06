@@ -5,7 +5,7 @@ use gpui_kit::{component::ActiveTheme, prelude::FluentBuilder, *};
 use crate::theme;
 
 /// Os seis temas novos, na ordem da galeria.
-const SHOWN: [&str; 6] = ["toki", "dark", "claro", "claude", "fiorde", "vidro"];
+const SHOWN: [&str; 6] = ["tokyo-night", "dark", "claro", "claude", "fiorde", "vidro"];
 /// Quanto cada tema fica escolhido.
 const STEP: f32 = 1.4;
 const CYCLE: f32 = STEP * SHOWN.len() as f32;

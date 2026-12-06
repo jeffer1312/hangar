@@ -1,4 +1,4 @@
-//! Temas que vêm no app: o Clássico e o Neutro de sempre e os seis temas prontos (Toki, Dark, Claro, Claude,
+//! Temas que vêm no app: o Clássico e o Neutro de sempre e os seis temas prontos (Tokyo Night, Dark, Claro, Claude,
 //! Fiorde e Vidro). As fontes deles são embutidas no app nativo, não no pacote.
 use crate::model::ThemeFile;
 use std::sync::LazyLock;
@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 const SOURCES: [(&str, &str); 8] = [
     ("classic", include_str!("../builtin/classic.json")),
     ("neutral", include_str!("../builtin/neutral.json")),
-    ("toki", include_str!("../builtin/toki.json")),
+    ("tokyo-night", include_str!("../builtin/tokyo-night.json")),
     ("dark", include_str!("../builtin/dark.json")),
     ("claro", include_str!("../builtin/claro.json")),
     ("claude", include_str!("../builtin/claude.json")),
@@ -29,8 +29,11 @@ static ALL: LazyLock<Vec<ThemeFile>> = LazyLock::new(|| {
 pub fn all() -> &'static [ThemeFile] { &ALL }
 
 pub fn get(id: &str) -> Option<&'static ThemeFile> {
-    // Alias silencioso para quem salvou o antigo id antes de ele virar Toki.
-    let resolved = if id == "noite" { "toki" } else { id };
+    // Aliases silenciosos para quem salvou ids anteriores antes da renomeação para Tokyo Night.
+    let resolved = match id {
+        "noite" | "toki" => "tokyo-night",
+        _ => id,
+    };
     ALL.iter().find(|t| t.id == resolved)
 }
 

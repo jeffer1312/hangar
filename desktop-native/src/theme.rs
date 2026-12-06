@@ -1058,9 +1058,9 @@ mod tests {
         assert_eq!(blue.accent_soft, Some(0x3d8bfd33));
         // Sem leitura do sistema, o destaque de reserva da paleta.
         assert_eq!(super::build_look(vidro, true, None, None, false).colors.accent, 0x3d8bfd);
-        // O Toki não acompanha o sistema.
-        let toki = hangar_themes::builtin::get("toki").unwrap();
-        assert_eq!(super::build_look(toki, true, None, Some(0xff0000), false).colors.accent, 0x8b8cf8);
+        // O Tokyo Night não acompanha o sistema.
+        let tokyo = hangar_themes::builtin::get("tokyo-night").unwrap();
+        assert_eq!(super::build_look(tokyo, true, None, Some(0xff0000), false).colors.accent, 0x8b8cf8);
     }
 
     #[test]
