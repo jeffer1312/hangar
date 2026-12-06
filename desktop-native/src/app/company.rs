@@ -725,7 +725,9 @@ impl Hangar {
                                 );
                             if let Some(err) = self.company.join_invites_error.clone() {
                                 inv_box = inv_box.child(div().text_xs().text_color(theme::danger()).child(err));
-                            } else if invites.is_empty() && !self.company.join_invites_loading {
+                            } else if invites.is_empty() && self.company.join_invites_loading {
+                                inv_box = inv_box.child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_loading", &[])));
+                            } else if invites.is_empty() {
                                 inv_box = inv_box.child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_invites_empty", &[])));
                             } else {
                                 inv_box = inv_box.children(invites.into_iter().enumerate().map(|(i, inv)| {

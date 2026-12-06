@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   acceptOrgPairInvite,
@@ -38,19 +39,28 @@ function serverIdentity(server: Server | null | undefined): string {
   return server && !server.invite ? `${server.id}@${server.baseUrl}#${server.token ?? ''}` : '';
 }
 
-async function pollServer(server: Server, expectedKey: string) {
+/** Identidade estável da máquina + conta sem o token: preserva marcadores de recuperação quando o token renova. */
+function recoveryIdentity(server: Server | null | undefined): string {
+  return server && !server.invite ? `${server.id}@${server.baseUrl}|${server.connectHost ?? ''}` : '';
+}
+
+async function pollServer(server: Server, expectedKey: string, recoveryKey: string) {
+  if (!expectedKey || currentPollKey !== expectedKey) return;
   const seq = ++pollSeq;
+  useCompanyInvites.getState().setLoading(expectedKey, recoveryKey);
   try {
     const res = await listOrgSessionInvites(server);
     if (seq !== pollSeq || currentPollKey !== expectedKey) return;
     let received = res.received;
-    const pendingIds = useCompanyInvites.getState().pendingCompleteByServer[expectedKey] ?? [];
+    const pendingIds = useCompanyInvites.getState().pendingCompleteByServer[recoveryKey] ?? [];
     if (pendingIds.length > 0) {
       const stillPending = pendingIds.filter((id) => received.some((inv) => inv.id === id));
       for (const id of stillPending) {
         try {
           await completeOrgSessionInvite(server, id);
-          useCompanyInvites.getState().clearPendingComplete(expectedKey, id);
+          if (currentPollKey !== expectedKey) return;
+          // Marca a conclusão no `pollSeq` atual: listagens iniciadas antes não republicam o convite.
+          useCompanyInvites.getState().markCompleted(recoveryKey, id, pollSeq);
           received = received.filter((inv) => inv.id !== id);
         } catch {
           // Mantém pendente para o botão "Finalizar no Connect" ou próximo ciclo.
@@ -58,32 +68,34 @@ async function pollServer(server: Server, expectedKey: string) {
       }
       if (seq !== pollSeq || currentPollKey !== expectedKey) return;
     }
-    useCompanyInvites.getState().setData(expectedKey, server, received, res.sent);
+    useCompanyInvites.getState().setData(expectedKey, recoveryKey, server, received, res.sent, seq);
   } catch (err) {
     if (seq !== pollSeq || currentPollKey !== expectedKey) return;
     if (isConnectUnlinkedError(err)) {
-      useCompanyInvites.getState().clear(expectedKey);
+      useCompanyInvites.getState().clear(expectedKey, recoveryKey);
+    } else {
+      useCompanyInvites.getState().setError(expectedKey, recoveryKey, orgErrorText(err));
     }
-    // Erro transitório fica silencioso (sem banner).
   }
 }
 
 export function useCompanyInvitesPolling() {
   const server = useServers((s) => s.active());
   const activeKey = serverIdentity(server);
+  const recKey = recoveryIdentity(server);
 
   useEffect(() => {
     currentPollKey = activeKey;
     pollSeq += 1;
     if (!server || server.invite || !activeKey) {
-      useCompanyInvites.getState().clear('');
+      useCompanyInvites.getState().clear('', '');
       return;
     }
-    useCompanyInvites.getState().clear(activeKey);
-    void pollServer(server, activeKey);
-    const id = setInterval(() => void pollServer(server, activeKey), POLL_MS);
+    useCompanyInvites.getState().clear(activeKey, recKey);
+    void pollServer(server, activeKey, recKey);
+    const id = setInterval(() => void pollServer(server, activeKey, recKey), POLL_MS);
     return () => clearInterval(id);
-  }, [activeKey]);
+  }, [activeKey, recKey]);
 }
 
 function createdSessionFromError(err: unknown): string | null {
@@ -102,14 +114,18 @@ function createdSessionFromError(err: unknown): string | null {
 /** Folha global de convites da empresa, montada em `DeferredOverlays`. */
 export function CompanyInvitesSheet() {
   useCompanyInvitesPolling();
+  const router = useRouter();
   const { theme } = useUnistyles();
   const open = useCompanyInvites((s) => s.open);
   const setOpen = useCompanyInvites((s) => s.setOpen);
+  const status = useCompanyInvites((s) => s.status);
+  const loadError = useCompanyInvites((s) => s.loadError);
   const received = useCompanyInvites((s) => s.received);
   const sent = useCompanyInvites((s) => s.sent);
-  const pendingComplete = useCompanyInvites((s) => s.pendingCompleteByServer[s.serverKey] ?? EMPTY_IDS);
+  const pendingComplete = useCompanyInvites((s) => s.pendingCompleteByServer[s.recoveryKey] ?? EMPTY_IDS);
   const sourceServer = useCompanyInvites((s) => s.sourceServer);
   const sourceKey = useCompanyInvites((s) => s.serverKey);
+  const sourceRecoveryKey = useCompanyInvites((s) => s.recoveryKey);
   const activeServer = useServers((s) => s.active());
   const servers = useServers((s) => s.servers);
   const rows = useSessions((s) => s.rows);
@@ -118,10 +134,12 @@ export function CompanyInvitesSheet() {
   const [mode, setMode] = useState<'existing' | 'new'>('existing');
   const [chosenKey, setChosenKey] = useState<string | null>(null);
   const [createdFallback, setCreatedFallback] = useState<{ serverId: string; name: string } | null>(null);
+  const [pendingShareNav, setPendingShareNav] = useState<Record<string, { serverId: string; session: string }>>({});
   const [level, setLevel] = useState<OrgPairLevel>('view');
   const [newName, setNewName] = useState('');
   const [newCwd, setNewCwd] = useState('');
   const [busy, setBusy] = useState(false);
+  const lastPairInviteIdRef = useRef<string | null>(null);
 
   // Limpa qualquer resposta em andamento quando o servidor de origem dos convites mudar.
   useEffect(() => {
@@ -131,6 +149,7 @@ export function CompanyInvitesSheet() {
 
   const originServer = sourceServer ?? (activeServer && !activeServer.invite ? activeServer : null);
   const originKey = sourceKey || serverIdentity(originServer);
+  const originRecoveryKey = sourceRecoveryKey || recoveryIdentity(originServer);
 
   const baseOwnRows = rows.filter((r) => r.state !== 'dead' && !r.outside && servers.some((s) => s.id === r.serverId && !s.invite));
   const ownRows = createdFallback && !baseOwnRows.some((r) => r.serverId === createdFallback.serverId && r.name === createdFallback.name)
@@ -140,19 +159,39 @@ export function CompanyInvitesSheet() {
           serverId: createdFallback.serverId,
           serverLabel: servers.find((s) => s.id === createdFallback.serverId)?.label ?? createdFallback.serverId,
           name: createdFallback.name,
+          pair_peers: [] as string[],
         },
       ]
     : baseOwnRows;
+
+  const pickedRow = mode === 'existing' ? ownRows.find((r) => `${r.serverId}::${r.name}` === chosenKey) : null;
+  const pairOpens = mode === 'new'
+    ? (newName.trim() ? [newName.trim()] : [])
+    : pickedRow
+      ? [pickedRow.name, ...(pickedRow.pair_peers ?? []).filter((p) => !p.includes('::'))]
+      : [];
 
   const retryComplete = async (id: string) => {
     if (!originServer || busy) return;
     setBusy(true);
     try {
       await completeOrgSessionInvite(originServer, id);
-      useCompanyInvites.getState().clearPendingComplete(originKey, id);
-      await pollServer(originServer, originKey);
+      useCompanyInvites.getState().markCompleted(originRecoveryKey, id, pollSeq);
+      await pollServer(originServer, originKey, originRecoveryKey);
+      const nav = Object.hasOwn(pendingShareNav, id) ? pendingShareNav[id] : undefined;
+      if (nav) {
+        setPendingShareNav((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
       haptic.success();
-      toast.ok(m.company_inbox_accepted_pair());
+      toast.ok(nav ? m.company_inbox_accepted_share() : m.company_inbox_accepted_pair());
+      if (nav) {
+        setOpen(false);
+        router.push(`/s/${encodeURIComponent(nav.serverId)}/${encodeURIComponent(nav.session)}` as never);
+      }
     } catch (err) {
       toast.erro(orgErrorText(err));
     } finally {
@@ -171,17 +210,20 @@ export function CompanyInvitesSheet() {
       if (ownMatch) throw new Error(m.native_invite_own_server());
       const existing = servers.find((s) => s.invite && !s.ephemeral && s.baseUrl === parsed.address)?.token;
       const redeemed = await redeemInvite(fetched.link.trim(), Platform.OS, undefined, existing);
-      useServers.getState().addInvite(redeemed, true);
+      // Cadastra o acesso sem trocar a máquina ativa antes de `/complete` confirmar: se falhar, a caixa continua na origem.
+      const saved = useServers.getState().addInvite(redeemed, false);
       try {
         await completeOrgSessionInvite(originServer, invite.id);
-        useCompanyInvites.getState().clearPendingComplete(originKey, invite.id);
-        await pollServer(originServer, originKey);
+        useCompanyInvites.getState().markCompleted(originRecoveryKey, invite.id, pollSeq);
+        await pollServer(originServer, originKey, originRecoveryKey);
         haptic.success();
         toast.ok(m.company_inbox_accepted_share());
         setOpen(false);
+        router.push(`/s/${encodeURIComponent(saved.id)}/${encodeURIComponent(redeemed.session)}` as never);
       } catch {
-        useCompanyInvites.getState().markPendingComplete(originKey, invite.id);
-        toast.erro(m.company_inbox_complete_pending());
+        // Falha de `/complete` não exibe toast: mantém apenas a ação "Finalizar no Connect".
+        useCompanyInvites.getState().markPendingComplete(originRecoveryKey, invite.id);
+        setPendingShareNav((prev) => ({ ...prev, [invite.id]: { serverId: saved.id, session: redeemed.session } }));
       }
     } catch (err) {
       toast.erro(orgErrorText(err));
@@ -221,13 +263,13 @@ export function CompanyInvitesSheet() {
         }
       }
       if (completePending) {
-        useCompanyInvites.getState().markPendingComplete(originKey, responding.id);
+        // Falha de `/complete` não exibe toast: mantém apenas a ação "Finalizar no Connect".
+        useCompanyInvites.getState().markPendingComplete(originRecoveryKey, responding.id);
         setResponding(null);
         setCreatedFallback(null);
-        toast.erro(m.company_inbox_complete_pending());
       } else {
-        useCompanyInvites.getState().clearPendingComplete(originKey, responding.id);
-        await pollServer(originServer, originKey);
+        useCompanyInvites.getState().markCompleted(originRecoveryKey, responding.id, pollSeq);
+        await pollServer(originServer, originKey, originRecoveryKey);
         haptic.success();
         toast.ok(m.company_inbox_accepted_pair());
         setResponding(null);
@@ -254,8 +296,8 @@ export function CompanyInvitesSheet() {
     setBusy(true);
     try {
       await declineOrgSessionInvite(originServer, id);
-      useCompanyInvites.getState().clearPendingComplete(originKey, id);
-      await pollServer(originServer, originKey);
+      useCompanyInvites.getState().markCompleted(originRecoveryKey, id, pollSeq);
+      await pollServer(originServer, originKey, originRecoveryKey);
       toast.ok(m.company_inbox_declined());
     } catch (err) {
       toast.erro(orgErrorText(err));
@@ -268,13 +310,14 @@ export function CompanyInvitesSheet() {
     if (!originServer || busy) return;
     setBusy(true);
     try {
-      const alreadyRevoked = (useCompanyInvites.getState().revokedLocalByServer[originKey] ?? []).includes(id);
+      const alreadyRevoked = (useCompanyInvites.getState().revokedLocalByServer[originRecoveryKey] ?? []).includes(id);
       if (!alreadyRevoked) {
         const localRes = await revokeLocalOrgSessionInvite(originServer, id);
         let revokedAnywhere = localRes.found;
-        let unreachableOther = false;
+        let firstHttpErr: unknown = null;
         if (!revokedAnywhere) {
           for (const srv of servers.filter((s) => !s.invite && s.id !== originServer.id)) {
+            if (srv.disabled) continue;
             try {
               const res = await revokeLocalOrgSessionInvite(srv, id);
               if (res.found) {
@@ -283,23 +326,20 @@ export function CompanyInvitesSheet() {
               }
             } catch (err) {
               const status = (err as { status?: number } | null)?.status;
-              if (typeof status === 'number' && status >= 400) {
-                throw err;
+              if (typeof status === 'number' && status >= 400 && firstHttpErr === null) {
+                firstHttpErr = err;
               }
-              unreachableOther = true;
             }
           }
         }
-        if (!revokedAnywhere && unreachableOther) {
-          throw new Error(m.company_inbox_cancel_origin_unreachable());
+        if (!revokedAnywhere) {
+          throw firstHttpErr ?? new Error(m.company_inbox_cancel_origin_unreachable());
         }
-        if (revokedAnywhere) {
-          useCompanyInvites.getState().markRevokedLocal(originKey, id);
-        }
+        useCompanyInvites.getState().markRevokedLocal(originRecoveryKey, id);
       }
       await cancelOrgSessionInvite(originServer, id);
-      useCompanyInvites.getState().clearRevokedLocal(originKey, id);
-      await pollServer(originServer, originKey);
+      useCompanyInvites.getState().clearRevokedLocal(originRecoveryKey, id);
+      await pollServer(originServer, originKey, originRecoveryKey);
     } catch (err) {
       toast.erro(orgErrorText(err));
     } finally {
@@ -399,7 +439,7 @@ export function CompanyInvitesSheet() {
               </>
             )}
 
-            <LevelChoice level={level} onChange={setLevel} opens={[]} />
+            <LevelChoice level={level} onChange={setLevel} opens={pairOpens} />
 
             <View style={styles.rowBtns}>
               <Pressable accessibilityRole="button" disabled={busy} onPress={() => setResponding(null)} style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}>
@@ -414,7 +454,28 @@ export function CompanyInvitesSheet() {
           </>
         ) : (
           <>
-            {received.length === 0 ? (
+            {status === 'loading' || status === 'idle' ? (
+              <View style={styles.loadingRow}>
+                <ActivityIndicator color={theme.tokens.accent.base} accessibilityLabel={m.company_loading()} />
+                <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.company_loading()}</Text>
+              </View>
+            ) : status === 'error' ? (
+              <View style={styles.card}>
+                <Text style={[styles.hint, { color: theme.tokens.status.error }]}>
+                  {loadError ?? m.company_load_failed({ error: '' })}
+                </Text>
+                {originServer ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={() => void pollServer(originServer, originKey, originRecoveryKey)}
+                    style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}
+                  >
+                    <Text style={[styles.modeBtnText, { color: theme.tokens.text.primary }]}>{m.company_retry()}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : received.length === 0 ? (
               <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.company_inbox_empty()}</Text>
             ) : (
               received.map((inv) => {
@@ -433,9 +494,6 @@ export function CompanyInvitesSheet() {
                     </Text>
                     {inv.session_name ? <Text style={[styles.mono, { color: theme.tokens.text.primary }]}>{inv.session_name}</Text> : null}
                     {inv.note ? <Text style={[styles.body, { color: theme.tokens.text.primary }]}>{inv.note}</Text> : null}
-                    {isPendingComplete ? (
-                      <Text style={[styles.hint, { color: theme.tokens.status.warning }]}>{m.company_inbox_complete_pending()}</Text>
-                    ) : null}
                     <View style={styles.rowBtns}>
                       {isPendingComplete ? (
                         <Pressable
@@ -455,6 +513,11 @@ export function CompanyInvitesSheet() {
                             disabled={busy}
                             onPress={() => {
                               if (isPair) {
+                                if (lastPairInviteIdRef.current !== inv.id) {
+                                  setNewName('');
+                                  setNewCwd('');
+                                  lastPairInviteIdRef.current = inv.id;
+                                }
                                 setResponding(inv);
                                 setMode(ownRows.length > 0 ? 'existing' : 'new');
                                 setChosenKey(ownRows[0] ? `${ownRows[0].serverId}::${ownRows[0].name}` : null);
@@ -525,5 +588,6 @@ const styles = StyleSheet.create((theme) => ({
   input: { minHeight: 44, borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], fontSize: theme.base.text.sm },
   sentRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[1.5], borderBottomWidth: StyleSheet.hairlineWidth },
   flex1: { flex: 1 },
-  cancelTap: { minHeight: 36, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
+  loadingRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
+  cancelTap: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
 }));

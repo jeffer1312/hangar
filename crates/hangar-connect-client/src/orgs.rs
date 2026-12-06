@@ -117,10 +117,6 @@ pub struct NewOrgSessionInvite<'a> {
     pub note: Option<&'a str>,
 }
 
-fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
-    serde_json::from_value(value).map_err(|_| fail(Code::ConnectResponseInvalid))
-}
-
 impl<T: Transport> ConnectClient<T> {
     pub async fn get_profile(&self, session: &AccountSession) -> Result<OrgProfile, Error> {
         let value = self.call(&session.service_url, "/v1/profile", Method::Get, None, auth(session)).await?;
@@ -234,6 +230,10 @@ impl<T: Transport> ConnectClient<T> {
         self.call(&session.service_url, &path, Method::Delete, None, auth(session)).await?;
         Ok(())
     }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Error> {
+    serde_json::from_value(value).map_err(|_| fail(Code::ConnectResponseInvalid))
 }
 
 #[cfg(test)]

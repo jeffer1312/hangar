@@ -727,19 +727,26 @@ impl RuntimeRegistry {
                 Err(error) => return Some(Err(error)),
             },
         };
-        let created = life.binding().created;
-        let birth_life = (created > 0)
-            .then_some(created)
-            .and_then(|secs| crate::list::links::session_life(None, Some(secs)));
-        let key_life = crate::list::links::session_life(Some(life.key()), None);
-        if birth_life.as_deref() != Some(expected_life) && key_life.as_deref() != Some(expected_life) {
+        if !expected_life.starts_with("k:") {
+            // Sem chave (`t:<segundos>`), duas sessões criadas no mesmo segundo colidem; não encerrar no rollback.
             return Some(Ok(json!({"closed": false, "replaced": true})));
         }
-        Some(self.close_other_life(life).await)
+        let key_life = crate::list::links::session_life(Some(life.key()), None);
+        if key_life.as_deref() != Some(expected_life) {
+            return Some(Ok(json!({"closed": false, "replaced": true})));
+        }
+        Some(self.close_other_life_checked(life, Some(expected_life)).await)
     }
     pub(super) async fn close_other_life(
         &self,
         life: OtherDiscoveryState,
+    ) -> Result<Value, RuntimeError> {
+        self.close_other_life_checked(life, None).await
+    }
+    async fn close_other_life_checked(
+        &self,
+        life: OtherDiscoveryState,
+        expected_life: Option<&str>,
     ) -> Result<Value, RuntimeError> {
         let _claim = crate::session_open::open::NameClaim::take(&life.dirs().home, life.name())
             .map_err(|_| failure("other_terminal_adoption_busy"))?;
@@ -748,6 +755,20 @@ impl RuntimeRegistry {
                 .await?;
         let barrier = self.barrier(life.key()).await;
         let _guard = barrier.lock().await;
+        if let Some(expected) = expected_life {
+            if crate::list::links::session_life(Some(life.key()), None).as_deref() != Some(expected) {
+                return Ok(json!({"closed": false, "replaced": true}));
+            }
+            if mux_present(life.binding()).await? {
+                let Some(found) = (self.other.get().unwrap().discovery.find)(life.name().into()).await else {
+                    return Ok(json!({"closed": false, "replaced": true}));
+                };
+                let found = found?;
+                if crate::list::links::session_life(Some(found.key()), None).as_deref() != Some(expected) {
+                    return Ok(json!({"closed": false, "replaced": true}));
+                }
+            }
+        }
         self.close_locked(life.key(), life.generation(), false)
             .await?;
         let result = async {

@@ -149,12 +149,12 @@ pub(super) async fn ensure_unshared(
 
 /// Variante para rotas HTTP fora do MCP (ex.: `/api/sessions/{name}/org-pair-request` chamada via
 /// `hangar-send`): executa as mesmas checagens fail-closed de grupo, convites 8766, pares externos e
-/// convidados com login.
+/// convidados com login, revalidando a vida de `me` e dos membros locais antes de retornar a vida verificada.
 pub(crate) async fn ensure_unshared_http(
     st: &AppState,
     me: &str,
     messages: GuardMessages,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let link = async {
         match &st.groups {
             Some(groups) => groups.link_strict(me).await.map_err(|_| messages.failed("grupo da sessão ilegível")),
@@ -172,12 +172,19 @@ pub(crate) async fn ensure_unshared_http(
     }
     let others: Vec<String> = local_members(me, link.as_ref()).into_iter().skip(1).map(str::to_owned).collect();
     let other_lives = futures_util::future::join_all(others.iter().map(|m| session_life(st, m))).await;
-    let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life))
-        .chain(others.into_iter().zip(other_lives))
+    let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life.clone()))
+        .chain(others.iter().cloned().zip(other_lives.iter().cloned()))
         .collect();
     share_unshared(st, me, link.as_ref(), messages)?;
     guest_unseen(st, members, messages).await?;
     share_unshared(st, me, link.as_ref(), messages)?;
+    let (current_life, current_other_lives) = tokio::join!(
+        session_life(st, me),
+        futures_util::future::join_all(others.iter().map(|m| session_life(st, m))),
+    );
+    if current_life != life || current_other_lives != other_lives {
+        return Err(messages.failed("vida da sessão alterada durante verificação"));
+    }
     if let Some(groups) = &st.groups {
         let current_link = groups
             .link_strict(me)
@@ -187,7 +194,7 @@ pub(crate) async fn ensure_unshared_http(
             return Err(messages.failed("estado do grupo alterado durante verificação"));
         }
     }
-    Ok(())
+    Ok(life)
 }
 
 /// Nenhum convidado com login vê a sessão nem um membro do grupo dela nesta máquina (nome e vida de cada um).

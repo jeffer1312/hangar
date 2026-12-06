@@ -424,11 +424,25 @@ async fn pair_invite(State(st): St, Path(name): Path<String>, bytes: Bytes) -> R
 }
 
 /// Convite de par forçando a entrada `--guest` do Connect (para a caixa da empresa).
-pub(crate) async fn create_connect_pair_invite(st: &PairState, name: &str, level: Kind, ttl: f64) -> Result<(String, String, f64), Response> {
+pub(crate) async fn create_connect_pair_invite(
+    st: &PairState,
+    name: &str,
+    level: Kind,
+    ttl: f64,
+    expected_life: Option<&str>,
+) -> Result<(String, String, f64), Response> {
     let share = &st.owner.share;
     let Some(life) = share.lives.life(name, true).await else {
         return Err(detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({})));
     };
+    if expected_life.is_some_and(|exp| exp != life) {
+        return Err(detail(
+            StatusCode::FORBIDDEN,
+            "erro_org_sessao_compartilhada",
+            "a sessão mudou durante a verificação de segurança",
+            json!({}),
+        ));
+    }
     if let Err(r) = link_refusal(&st.app, name).await {
         return Err(respond(r));
     }
@@ -437,6 +451,16 @@ pub(crate) async fn create_connect_pair_invite(st: &PairState, name: &str, level
         return Err(detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", &msg, json!({"port": GUEST_PORT})));
     }
     let base = share.open_connect_guest_url().await.map_err(prereq_error)?;
+    if let Some(exp) = expected_life
+        && share.lives.life(name, true).await.as_deref() != Some(exp)
+    {
+        return Err(detail(
+            StatusCode::FORBIDDEN,
+            "erro_org_sessao_compartilhada",
+            "a sessão mudou antes da emissão do convite",
+            json!({}),
+        ));
+    }
     let (s, code) = share.store.create_pair_invite_with_ttl(name, Some(life), level, ttl).map_err(io_failed)?;
     if let Some(refusal) = reach_or_revoke(&st.owner, &base, format!("/par/{code}"), &s.id).await {
         return Err(refusal);
@@ -446,23 +470,27 @@ pub(crate) async fn create_connect_pair_invite(st: &PairState, name: &str, level
 
 /// Valida o formato do link de par e sonda a disponibilidade do código sem consumi-lo (`GET /par/{code}`),
 /// evitando abrir uma nova sessão local quando o convite já foi revogado, usado ou expirou.
-pub(crate) async fn probe_pair_link(st: &PairState, link: &str) -> Result<(), Response> {
+pub(crate) async fn probe_pair_link(_st: &PairState, link: &str) -> Result<(), Response> {
     let parsed = pairs::parse_pair_link(link)
         .filter(|(_, code)| (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric()));
     let Some((address, code)) = parsed else {
         return Err(detail(StatusCode::BAD_REQUEST, "erro_par_link_invalido", "link de par inválido", json!({})));
     };
     let url = format!("{}/par/{code}", address.trim_end_matches('/'));
+    probe_pair_url(&url).await
+}
+
+async fn probe_pair_url(url: &str) -> Result<(), Response> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| detail(StatusCode::BAD_GATEWAY, "erro_par_fora_do_ar", "cliente HTTP indisponível", json!({})))?;
     let resp = client
-        .get(&url)
+        .get(url)
         .send()
         .await
-        .map_err(|e| respond(offline(&e.to_string(), false)))?;
+        .map_err(|e| respond(offline(&e.without_url().to_string(), false)))?;
     let status = resp.status();
     let header_code = resp
         .headers()
@@ -470,7 +498,6 @@ pub(crate) async fn probe_pair_link(st: &PairState, link: &str) -> Result<(), Re
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     if !status.is_success() {
-        let _ = st;
         return Err(respond(offline(&format!("HTTP {}", status.as_u16()), true)));
     }
     if let Some(code_str) = header_code
@@ -485,8 +512,7 @@ pub(crate) async fn probe_pair_link(st: &PairState, link: &str) -> Result<(), Re
     Ok(())
 }
 
-/// Valida pré-requisitos locais do aceite de par antes de ler/consumir o convite no Connect.
-/// Valida porta e entrada pública do Hangar Connect para aceite de par da empresa (uma única chamada).
+/// Valida porta e entrada pública do Hangar Connect para aceite de par da empresa antes de ler o convite.
 pub(crate) async fn check_connect_pair_prereqs(st: &PairState) -> Result<String, Response> {
     if st.owner.owner_port == GUEST_PORT {
         return Err(detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", "porta do convite", json!({"port": GUEST_PORT})));
@@ -494,16 +520,16 @@ pub(crate) async fn check_connect_pair_prereqs(st: &PairState) -> Result<String,
     st.owner.share.open_connect_guest_url().await.map_err(prereq_error)
 }
 
-/// Valida que a sessão local existe e pode entrar num par externo.
-pub(crate) async fn check_pair_session_eligible(st: &PairState, name: &str) -> Result<(), Response> {
+/// Garante antes de resgatar o convite que a sessão local existe e aceita par externo, devolvendo a vida capturada.
+pub(crate) async fn check_pair_session_eligible(st: &PairState, name: &str) -> Result<String, Response> {
     let (app, share) = (&*st.app, &*st.owner.share);
-    if share.lives.life(name, true).await.is_none() {
+    let Some(life) = share.lives.life(name, true).await else {
         return Err(detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({})));
-    }
+    };
     if let Err(r) = link_refusal(app, name).await {
         return Err(respond(r));
     }
-    Ok(())
+    Ok(life)
 }
 
 /// Desfaz o lado de lá com o token que ele entregou; `false` = o outro lado pode seguir pareado.
@@ -520,7 +546,7 @@ async fn undo_remote(remote: &dyn Remote, address: &str, token: &str, session: &
 async fn pair_accept(State(st): St, Path(name): Path<String>, bytes: Bytes) -> Response {
     let (vals, body) = match fields(&bytes, &[("link", true, None)], false) { Ok(v) => v, Err(r) => return r };
     let level = match level_in(&body) { Ok(l) => l, Err(r) => return r };
-    execute_pair_accept_with_base(&st, name, &vals[0], level, None).await
+    execute_pair_accept_with_base(&st, name, &vals[0], level, None, None).await
 }
 
 pub(crate) async fn execute_pair_accept_with_base(
@@ -529,6 +555,7 @@ pub(crate) async fn execute_pair_accept_with_base(
     link: &str,
     level: Kind,
     prechecked_base: Option<String>,
+    expected_life: Option<&str>,
 ) -> Response {
     let parsed = pairs::parse_pair_link(link)
         .filter(|(_, code)| (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric()));
@@ -539,6 +566,9 @@ pub(crate) async fn execute_pair_accept_with_base(
     let Some(life) = share.lives.life(&name, true).await else {
         return detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({}));
     };
+    if expected_life.is_some_and(|exp| exp != life) {
+        return detail(StatusCode::CONFLICT, "erro_sessao_substituida", "a sessão de destino mudou antes do pareamento", json!({}));
+    }
     // Antes de chamar o outro lado: recusar depois queimaria o código dele à toa.
     if let Err(r) = link_refusal(app, &name).await { return respond(r) }
     if st.owner.owner_port == GUEST_PORT {
@@ -548,8 +578,11 @@ pub(crate) async fn execute_pair_accept_with_base(
         Some(base) => base,
         None => match share.open_guest_url().await { Ok(b) => b, Err(e) => return prereq_error(e) },
     };
+    if share.lives.life(&name, true).await.as_deref() != Some(life.as_str()) {
+        return detail(StatusCode::CONFLICT, "erro_sessao_substituida", "a sessão de destino mudou antes do pareamento", json!({}));
+    }
     // Vale antes do resgate: recado do outro lado pode chegar antes de este lado terminar.
-    let (mine, my_token) = match share.store.create_redeemed(&name, Some(life), Kind::Pair) { Ok(v) => v, Err(e) => return io_failed(e) };
+    let (mine, my_token) = match share.store.create_redeemed(&name, Some(life.clone()), Kind::Pair) { Ok(v) => v, Err(e) => return io_failed(e) };
     let ask = json!({"code": code, "session": name, "address": my_base, "token": my_token, "owner": my_owner(app),
         "level": level_name(level)});
     let resp = match remote.call(&address, None, reqwest::Method::POST, "/api/pair/redeem", Some(&ask)).await {
@@ -590,11 +623,17 @@ pub(crate) async fn execute_pair_accept_with_base(
     let peer = format!("{alias}::{session}");
     let mut linked = false;
     let done: Result<(), String> = async {
+        if share.lives.life(&name, true).await.as_deref() != Some(life.as_str()) {
+            return Err("a sessão de destino mudou durante o pareamento".into());
+        }
         share.pairs.add(ExternalPair { share_id: mine.id.clone(), local_session: name.clone(), alias: alias.clone(),
             peer_owner: owner.into(), peer_session: session.into(), peer_address: address.clone(), peer_token: token.into(),
             created_at: share.store.now() }).map_err(|e| e.to_string())?;
         join_external(app, &name, &peer).await.map_err(|(_, d)| d["msg"].as_str().unwrap_or_default().to_owned())?;
         linked = true;
+        if share.lives.life(&name, true).await.as_deref() != Some(life.as_str()) {
+            return Err("a sessão de destino mudou durante o pareamento".into());
+        }
         grant_group(app, share, &mine.id, &name, given).await?;
         notify_paired(app, &name, &peer, owner).await
     }.await;
@@ -1068,5 +1107,19 @@ mod tests {
             drop(new);
             assert!(seen_notices().get(&k).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn probe_pair_url_redacts_invite_code_on_transport_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let resp = probe_pair_url(&format!("http://127.0.0.1:{port}/par/SECRETCODE99"))
+            .await
+            .expect_err("porta fechada deve falhar");
+        let bytes = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("/par/"), "resposta não deve expor /par/: {text}");
+        assert!(!text.contains("SECRETCODE99"), "resposta não deve expor código do convite: {text}");
     }
 }

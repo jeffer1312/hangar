@@ -8,94 +8,179 @@ import * as m from '../../paraglide/messages';
 
 interface InboxStore {
   serverKey: string;
+  recoveryKey: string;
   sourceServer: Server | null;
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  loadError: string | null;
   received: OrgSessionInvite[];
   sent: OrgSessionInvite[];
-  /** Convites já aceitos localmente cujo `/complete` ainda aguarda confirmação no Connect, por servidor. */
+  /** Convites já aceitos localmente cujo `/complete` ainda aguarda confirmação no Connect, por identidade de máquina/conta (sem token). */
   pendingCompleteByServer: Record<string, string[]>;
-  /** Convites enviados cuja revogação local na 8766 já terminou, preservada entre tentativas por servidor. */
+  /** Convites concluídos localmente (id -> seq do poll no momento da conclusão) para que listagens iniciadas antes não os reexibam. */
+  completedAtSeqByServer: Record<string, Record<string, number>>;
+  /** Convites enviados cuja revogação local na 8766 já terminou, preservada entre tentativas por identidade de máquina/conta. */
   revokedLocalByServer: Record<string, string[]>;
   open: boolean;
   setOpen(open: boolean): void;
-  setData(serverKey: string, sourceServer: Server, received: OrgSessionInvite[], sent: OrgSessionInvite[]): void;
-  markPendingComplete(serverKey: string, id: string): void;
-  clearPendingComplete(serverKey: string, id: string): void;
-  markRevokedLocal(serverKey: string, id: string): void;
-  clearRevokedLocal(serverKey: string, id: string): void;
-  clear(nextKey?: string): void;
+  setLoading(serverKey: string, recoveryKey: string): void;
+  setError(serverKey: string, recoveryKey: string, error: string): void;
+  setData(
+    serverKey: string,
+    recoveryKey: string,
+    sourceServer: Server,
+    received: OrgSessionInvite[],
+    sent: OrgSessionInvite[],
+    requestStartedSeq: number,
+  ): void;
+  markPendingComplete(recoveryKey: string, id: string): void;
+  clearPendingComplete(recoveryKey: string, id: string): void;
+  markCompleted(recoveryKey: string, id: string, completedSeq: number): void;
+  markRevokedLocal(recoveryKey: string, id: string): void;
+  clearRevokedLocal(recoveryKey: string, id: string): void;
+  clear(nextKey?: string, nextRecoveryKey?: string): void;
 }
 
 export const useCompanyInvites = create<InboxStore>((set) => ({
   serverKey: '',
+  recoveryKey: '',
   sourceServer: null,
+  status: 'idle',
+  loadError: null,
   received: [],
   sent: [],
   pendingCompleteByServer: {},
+  completedAtSeqByServer: {},
   revokedLocalByServer: {},
   open: false,
   setOpen: (open) => set({ open }),
-  setData: (serverKey, sourceServer, received, sent) =>
+  setLoading: (serverKey, recoveryKey) =>
+    set((s) => ({
+      serverKey,
+      recoveryKey,
+      status: s.status === 'ready' && s.serverKey === serverKey ? 'ready' : 'loading',
+      loadError: null,
+    })),
+  setError: (serverKey, recoveryKey, error) =>
+    set((s) => ({
+      serverKey,
+      recoveryKey,
+      status: s.status === 'ready' && s.serverKey === serverKey ? 'ready' : 'error',
+      loadError: s.status === 'ready' && s.serverKey === serverKey ? null : error,
+    })),
+  setData: (serverKey, recoveryKey, sourceServer, received, sent, requestStartedSeq) =>
     set((s) => {
-      const existingPending = s.pendingCompleteByServer[serverKey];
+      const completedMap = s.completedAtSeqByServer[recoveryKey];
+      const filteredReceived = completedMap
+        ? received.filter((inv) => {
+            const doneAt = Object.hasOwn(completedMap, inv.id) ? completedMap[inv.id] : undefined;
+            return doneAt === undefined || requestStartedSeq > doneAt;
+          })
+        : received;
+
+      let completedAtSeqByServer = s.completedAtSeqByServer;
+      if (completedMap) {
+        const nextCompleted: Record<string, number> = {};
+        for (const [id, doneAt] of Object.entries(completedMap)) {
+          // Mantém a marca até chegar uma listagem iniciada depois da conclusão sem o item.
+          if (requestStartedSeq <= doneAt || received.some((inv) => inv.id === id)) {
+            nextCompleted[id] = doneAt;
+          }
+        }
+        completedAtSeqByServer = { ...s.completedAtSeqByServer };
+        if (Object.keys(nextCompleted).length > 0) completedAtSeqByServer[recoveryKey] = nextCompleted;
+        else delete completedAtSeqByServer[recoveryKey];
+      }
+
+      const existingPending = s.pendingCompleteByServer[recoveryKey];
       const nextPending = existingPending
-        ? existingPending.filter((id) => received.some((inv) => inv.id === id))
+        ? existingPending.filter((id) => filteredReceived.some((inv) => inv.id === id))
         : [];
       const pendingCompleteByServer = { ...s.pendingCompleteByServer };
       if (nextPending.length > 0) {
-        pendingCompleteByServer[serverKey] = nextPending;
+        pendingCompleteByServer[recoveryKey] = nextPending;
       } else {
-        delete pendingCompleteByServer[serverKey];
+        delete pendingCompleteByServer[recoveryKey];
       }
       return {
         serverKey,
+        recoveryKey,
         sourceServer,
-        received,
+        status: 'ready',
+        loadError: null,
+        received: filteredReceived,
         sent,
         pendingCompleteByServer,
+        completedAtSeqByServer,
       };
     }),
-  markPendingComplete: (serverKey, id) =>
+  markPendingComplete: (recoveryKey, id) =>
     set((s) => {
-      if (!serverKey) return s;
-      const prev = s.pendingCompleteByServer[serverKey] ?? [];
+      if (!recoveryKey) return s;
+      const prev = s.pendingCompleteByServer[recoveryKey] ?? [];
       if (prev.includes(id)) return s;
       return {
-        pendingCompleteByServer: { ...s.pendingCompleteByServer, [serverKey]: [...prev, id] },
+        pendingCompleteByServer: { ...s.pendingCompleteByServer, [recoveryKey]: [...prev, id] },
       };
     }),
-  clearPendingComplete: (serverKey, id) =>
+  clearPendingComplete: (recoveryKey, id) =>
     set((s) => {
-      if (!serverKey) return s;
-      const prev = s.pendingCompleteByServer[serverKey];
+      if (!recoveryKey) return s;
+      const prev = s.pendingCompleteByServer[recoveryKey];
       if (!prev) return s;
       const next = prev.filter((item) => item !== id);
       const pendingCompleteByServer = { ...s.pendingCompleteByServer };
-      if (next.length > 0) pendingCompleteByServer[serverKey] = next;
-      else delete pendingCompleteByServer[serverKey];
+      if (next.length > 0) pendingCompleteByServer[recoveryKey] = next;
+      else delete pendingCompleteByServer[recoveryKey];
       return { pendingCompleteByServer };
     }),
-  markRevokedLocal: (serverKey, id) =>
+  markCompleted: (recoveryKey, id, completedSeq) =>
     set((s) => {
-      if (!serverKey) return s;
-      const prev = s.revokedLocalByServer[serverKey] ?? [];
-      if (prev.includes(id)) return s;
+      if (!recoveryKey) return s;
+      const prev = s.completedAtSeqByServer[recoveryKey] ?? {};
+      const nextForKey = { ...prev, [id]: Math.max(prev[id] ?? 0, completedSeq) };
+      const pendingPrev = s.pendingCompleteByServer[recoveryKey];
+      const pendingCompleteByServer = { ...s.pendingCompleteByServer };
+      if (pendingPrev) {
+        const filtered = pendingPrev.filter((item) => item !== id);
+        if (filtered.length > 0) pendingCompleteByServer[recoveryKey] = filtered;
+        else delete pendingCompleteByServer[recoveryKey];
+      }
       return {
-        revokedLocalByServer: { ...s.revokedLocalByServer, [serverKey]: [...prev, id] },
+        received: s.received.filter((inv) => inv.id !== id),
+        pendingCompleteByServer,
+        completedAtSeqByServer: { ...s.completedAtSeqByServer, [recoveryKey]: nextForKey },
       };
     }),
-  clearRevokedLocal: (serverKey, id) =>
+  markRevokedLocal: (recoveryKey, id) =>
     set((s) => {
-      if (!serverKey) return s;
-      const prev = s.revokedLocalByServer[serverKey];
+      if (!recoveryKey) return s;
+      const prev = s.revokedLocalByServer[recoveryKey] ?? [];
+      if (prev.includes(id)) return s;
+      return {
+        revokedLocalByServer: { ...s.revokedLocalByServer, [recoveryKey]: [...prev, id] },
+      };
+    }),
+  clearRevokedLocal: (recoveryKey, id) =>
+    set((s) => {
+      if (!recoveryKey) return s;
+      const prev = s.revokedLocalByServer[recoveryKey];
       if (!prev) return s;
       const next = prev.filter((item) => item !== id);
       const revokedLocalByServer = { ...s.revokedLocalByServer };
-      if (next.length > 0) revokedLocalByServer[serverKey] = next;
-      else delete revokedLocalByServer[serverKey];
+      if (next.length > 0) revokedLocalByServer[recoveryKey] = next;
+      else delete revokedLocalByServer[recoveryKey];
       return { revokedLocalByServer };
     }),
-  clear: (nextKey = '') =>
-    set({ serverKey: nextKey, sourceServer: null, received: [], sent: [] }),
+  clear: (nextKey = '', nextRecoveryKey = '') =>
+    set({
+      serverKey: nextKey,
+      recoveryKey: nextRecoveryKey,
+      sourceServer: null,
+      status: 'idle',
+      loadError: null,
+      received: [],
+      sent: [],
+    }),
 }));
 
 /** Faixa compacta exibida na lista de sessões do celular quando há convites da empresa pendentes (recebidos ou enviados). */
@@ -170,7 +255,7 @@ const styles = StyleSheet.create((theme) => ({
   banner: {
     marginHorizontal: theme.base.space[2],
     marginBottom: theme.base.space[2],
-    minHeight: 40,
+    minHeight: 44,
     borderWidth: 1,
     borderRadius: theme.base.radius.md,
     paddingHorizontal: theme.base.space[3],
@@ -180,8 +265,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   bannerText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, flex: 1 },
   tabletBtn: {
-    minHeight: 36,
-    minWidth: 40,
+    minHeight: 44,
+    minWidth: 44,
     borderRadius: theme.base.radius.md,
     paddingHorizontal: theme.base.space[2],
     flexDirection: 'row',

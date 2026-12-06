@@ -498,7 +498,6 @@ pub(crate) async fn close_opened_local(
         let _ = close_shortcuts(st, name).await;
         forget_session_indexes(st, name);
     }
-    drop(closing);
     match closed {
         Ok(_) => {
             crate::auto_continue::forget(st, name);

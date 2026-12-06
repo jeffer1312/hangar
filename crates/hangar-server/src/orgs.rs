@@ -59,18 +59,6 @@ struct StoredLocalSharesV1 {
     revoked: HashSet<String>,
 }
 
-fn unix_now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-fn prune_revoked(revoked: &mut BTreeMap<String, u64>, now: u64) {
-    let ttl = ORG_INVITE_TTL_SECS.max(1.0) as u64;
-    revoked.retain(|_, ts| now.saturating_sub(*ts) <= ttl);
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum ShareLookup {
     Active(String),
@@ -195,13 +183,7 @@ impl LocalShareStore {
         }
         let mut next_entries = guard.entries.clone();
         if let Some(store) = share_store {
-            let now = store.now();
-            let live_ids: HashSet<String> = store
-                .all()
-                .into_iter()
-                .filter(|s| s.revoked_at.is_none() && (s.redeemed_at.is_some() || s.code_expires_at > now))
-                .map(|s| s.id)
-                .collect();
+            let live_ids = store.live_ids();
             next_entries.retain(|_, sid| live_ids.contains(sid));
         }
         next_entries.insert(org_invite_id.clone(), share_id);
@@ -273,6 +255,18 @@ impl OrgState {
     }
 }
 
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn prune_revoked(revoked: &mut BTreeMap<String, u64>, now: u64) {
+    let ttl = ORG_INVITE_TTL_SECS.max(1.0) as u64;
+    revoked.retain(|_, ts| now.saturating_sub(*ts) <= ttl);
+}
+
 pub fn router(state: Arc<OrgState>) -> Router {
     Router::new()
         .route("/api/orgs/profile", get(profile_get).put(profile_put))
@@ -306,6 +300,7 @@ async fn guard_caller_session(st: &AppState, headers: &HeaderMap) -> Result<(), 
     };
     shared_guard::ensure_unshared_http(st, me, shared_guard::ORGS)
         .await
+        .map(|_| ())
         .map_err(|msg| detail(StatusCode::FORBIDDEN, "erro_org_sessao_compartilhada", &msg))
 }
 
@@ -556,18 +551,25 @@ async fn send_org_share(State(st): St, Path(session_name): Path<String>, bytes: 
 }
 
 async fn send_org_pair(State(st): St, Path(session_name): Path<String>, bytes: Bytes) -> Response {
-    send_org_pair_impl(st, session_name, bytes, false).await
+    send_org_pair_impl(st, session_name, bytes, false, None).await
 }
 
 /// Rota dedicada para agentes (MCP / `hangar-send`): força nível `view` e trava fail-closed de sessão compartilhada na borda HTTP.
 async fn send_org_pair_agent(State(st): St, Path(session_name): Path<String>, bytes: Bytes) -> Response {
-    if let Err(msg) = shared_guard::ensure_unshared_http(&st.app, &session_name, shared_guard::ORGS).await {
-        return detail(StatusCode::FORBIDDEN, "erro_org_sessao_compartilhada", &msg);
-    }
-    send_org_pair_impl(st, session_name, bytes, true).await
+    let verified_life = match shared_guard::ensure_unshared_http(&st.app, &session_name, shared_guard::ORGS).await {
+        Ok(life) => life,
+        Err(msg) => return detail(StatusCode::FORBIDDEN, "erro_org_sessao_compartilhada", &msg),
+    };
+    send_org_pair_impl(st, session_name, bytes, true, Some(verified_life)).await
 }
 
-async fn send_org_pair_impl(st: Arc<OrgState>, session_name: String, bytes: Bytes, agent_only_view: bool) -> Response {
+async fn send_org_pair_impl(
+    st: Arc<OrgState>,
+    session_name: String,
+    bytes: Bytes,
+    agent_only_view: bool,
+    verified_life: Option<Option<String>>,
+) -> Response {
     let body: OrgPairBody = match parse_body(&bytes) { Ok(b) => b, Err(r) => return r };
     let org = match normalize_slug(&body.org) { Ok(v) => v, Err(e) => return validation_err(e) };
     let to_account = match normalize_slug(body.to_account.trim().trim_start_matches('@')) { Ok(v) => v, Err(e) => return validation_err(e) };
@@ -590,8 +592,24 @@ async fn send_org_pair_impl(st: Arc<OrgState>, session_name: String, bytes: Byte
     }
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
 
+    let expected_life = if let Some(initial_life) = verified_life {
+        match shared_guard::ensure_unshared_http(&st.app, &session_name, shared_guard::ORGS).await {
+            Ok(current_life) if current_life == initial_life => current_life,
+            Ok(_) => {
+                return detail(
+                    StatusCode::FORBIDDEN,
+                    "erro_org_sessao_compartilhada",
+                    "a sessão mudou durante a verificação de segurança",
+                );
+            }
+            Err(msg) => return detail(StatusCode::FORBIDDEN, "erro_org_sessao_compartilhada", &msg),
+        }
+    } else {
+        None
+    };
+
     let kind_level = match level { InviteLevel::Full => Kind::Share, InviteLevel::View => Kind::Pair };
-    let (share_id, link, _) = match create_connect_pair_invite(pair, &session_name, kind_level, ORG_INVITE_TTL_SECS).await {
+    let (share_id, link, _) = match create_connect_pair_invite(pair, &session_name, kind_level, ORG_INVITE_TTL_SECS, expected_life.as_deref()).await {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -725,16 +743,17 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
     let (client, session_conn) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
 
     enum TargetPlan {
-        Existing(String),
+        Existing { name: String, life: String },
         OpenNew(crate::session_open::SessionOpenRequest),
     }
 
     let plan = match (body.session.as_deref().map(str::trim).filter(|s| !s.is_empty()), body.new_session) {
         (Some(name), None) => {
-            if let Err(r) = check_pair_session_eligible(pair, name).await {
-                return r;
-            }
-            TargetPlan::Existing(name.to_owned())
+            let life = match check_pair_session_eligible(pair, name).await {
+                Ok(life) => life,
+                Err(r) => return r,
+            };
+            TargetPlan::Existing { name: name.to_owned(), life }
         }
         (None, Some(new_spec)) => {
             let Ok(raw) = serde_json::to_vec(&new_spec) else {
@@ -768,7 +787,7 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
     }
 
     let (target_session, opened_life) = match plan {
-        TargetPlan::Existing(name) => (name, None),
+        TargetPlan::Existing { name, life } => (name, Some(life)),
         TargetPlan::OpenNew(req) => {
             match crate::session_open::server::open_parsed_local_for_owner(&st.app, req).await {
                 Ok((name, life)) => (name, life),
@@ -777,7 +796,15 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
         }
     };
 
-    let resp = execute_pair_accept_with_base(pair, target_session.clone(), &fetched.link, level, Some(my_base)).await;
+    let resp = execute_pair_accept_with_base(
+        pair,
+        target_session.clone(),
+        &fetched.link,
+        level,
+        Some(my_base),
+        opened_life.as_deref(),
+    )
+    .await;
     let status = resp.status();
     let raw = resp.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
     let mut payload: Value = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
@@ -818,6 +845,11 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
     }
     if let Some(err) = complete_err {
         tracing::warn!(code = "org_invite_complete_failed", error = %err, "falha ao finalizar convite de empresa no Connect");
+        crate::diag::record(
+            crate::diag::diary_dir(),
+            vec![json!({"event": "org_invite_complete_failed", "invite_id": id})],
+            "empresa",
+        );
         if let Some(map) = payload.as_object_mut() {
             map.insert("complete_pending".into(), json!(true));
             map.insert("complete_error".into(), json!(err.to_string()));

@@ -146,6 +146,8 @@ pub(super) struct ShareDialog {
     group: Vec<String>,
     /// Empresas e colegas disponíveis para envio direto pelo Hangar Connect.
     orgs: Vec<OrgSummary>,
+    orgs_loading: bool,
+    orgs_load_error: Option<String>,
     org_tab_pair: bool,
     org_selected_slug: Option<String>,
     org_selected_member: Option<String>,
@@ -168,17 +170,36 @@ impl ShareDialog {
     }
 
     fn load_orgs(&mut self, cx: &mut Context<Self>) {
+        self.orgs_loading = true;
+        self.orgs_load_error = None;
+        cx.notify();
         let api = self.api.clone();
         let (done, result) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move { let _ = done.send(api.list_organizations().await); });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(overview)) = result.await else { return };
+            let outcome = result.await;
             let _ = this.update(cx, |d, cx| {
-                d.orgs = overview.orgs;
-                if d.org_selected_slug.is_none()
-                    || !d.orgs.iter().any(|o| Some(o.slug.as_str()) == d.org_selected_slug.as_deref())
-                {
-                    d.org_selected_slug = d.orgs.first().map(|o| o.slug.clone());
+                d.orgs_loading = false;
+                match outcome {
+                    Ok(Ok(overview)) => {
+                        d.orgs_load_error = None;
+                        d.orgs = overview.orgs;
+                        if d.org_selected_slug.is_none()
+                            || !d.orgs.iter().any(|o| Some(o.slug.as_str()) == d.org_selected_slug.as_deref())
+                        {
+                            d.org_selected_slug = d.orgs.first().map(|o| o.slug.clone());
+                        }
+                    }
+                    Ok(Err(err)) if matches!(err.code.as_deref(), Some("connect_not_linked" | "connect_not_running" | "connect_unlinked")) => {
+                        d.orgs_load_error = None;
+                        d.orgs.clear();
+                    }
+                    Ok(Err(err)) => {
+                        d.orgs_load_error = Some(org_failure_text(&err));
+                    }
+                    Err(_) => {
+                        d.orgs_load_error = Some(tr("network_error"));
+                    }
                 }
                 cx.notify();
             });
@@ -237,7 +258,42 @@ impl ShareDialog {
     }
 
     fn render_org_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.orgs.is_empty() { return None; }
+        if self.orgs.is_empty() {
+            if self.orgs_loading {
+                return Some(
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme::border())
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("company_share_colleagues", &[])))
+                        .child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_loading", &[])))
+                        .into_any_element(),
+                );
+            }
+            if let Some(err) = self.orgs_load_error.as_ref() {
+                return Some(
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme::border())
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("company_share_colleagues", &[])))
+                        .child(div().text_xs().text_color(theme::danger()).whitespace_normal().child(err.clone()))
+                        .child(div().child(Button::new("org-share-load-retry").outline().xsmall()
+                            .label(tr_shared("company_retry", &[]))
+                            .on_click(cx.listener(|d, _, _, cx| d.load_orgs(cx)))))
+                        .into_any_element(),
+                );
+            }
+            return None;
+        }
         let org = self.org_selected_slug.as_deref()
             .and_then(|s| self.orgs.iter().find(|o| o.slug == s))
             .or_else(|| self.orgs.first())?;
@@ -549,7 +605,7 @@ impl Hangar {
         let org_note = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("company_share_note_placeholder", &[])));
         let dialog = cx.new(|_| ShareDialog { api, runtime, name: name.clone(), list: Remote::default(), created: None,
             revoke_error: None, copied: false, busy: false, watch: None, watching: false, authorizing: false, authorize_error: None,
-            choosing_level: false, group, orgs: Vec::new(), org_tab_pair: true, org_selected_slug: None, org_selected_member: None,
+            choosing_level: false, group, orgs: Vec::new(), orgs_loading: false, orgs_load_error: None, org_tab_pair: true, org_selected_slug: None, org_selected_member: None,
             org_pair_level: PairLevel::View, org_note, org_sending: false, org_sent: None, org_error: None });
         dialog.update(cx, |d, cx| { d.reload(cx); d.load_orgs(cx); });
         let title = tr_shared("compartilhar_titulo", &[("nome", &name)]);

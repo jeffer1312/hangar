@@ -68,35 +68,38 @@ export default function CompanyScreen() {
   const invitesSeq = useRef(0);
   const selectedSlugRef = useRef<string | null>(null);
   selectedSlugRef.current = selectedSlug;
+  const serverKeyRef = useRef(serverKey);
+  serverKeyRef.current = serverKey;
 
   const loadJoinInvites = useCallback(async (slug: string, expectedServerKey: string) => {
-    if (!server) return;
+    if (!server || serverKeyRef.current !== expectedServerKey) return;
     const reqId = ++invitesSeq.current;
     setJoinInvitesState({ serverKey: expectedServerKey, slug, status: 'loading', items: [], error: null });
     try {
       const res = await listOrgJoinInvites(server, slug);
-      if (reqId !== invitesSeq.current || selectedSlugRef.current !== slug) return;
+      if (reqId !== invitesSeq.current || selectedSlugRef.current !== slug || serverKeyRef.current !== expectedServerKey) return;
       setJoinInvitesState({ serverKey: expectedServerKey, slug, status: 'ready', items: res.invites, error: null });
     } catch (err) {
-      if (reqId !== invitesSeq.current || selectedSlugRef.current !== slug) return;
+      if (reqId !== invitesSeq.current || selectedSlugRef.current !== slug || serverKeyRef.current !== expectedServerKey) return;
       setJoinInvitesState({ serverKey: expectedServerKey, slug, status: 'error', items: [], error: orgErrorText(err) });
     }
   }, [server]);
 
   const load = useCallback(async (preferredSlug?: string) => {
+    const currentKey = serverKey;
     if (!server) {
       setState({ kind: 'no_server' });
       setJoinInvitesState(null);
       return;
     }
+    if (serverKeyRef.current !== currentKey) return;
     const n = ++seq.current;
-    const currentKey = serverKey;
     setState({ kind: 'loading' });
     setJoinInvitesState(null);
     invitesSeq.current += 1;
     try {
       const [profile, { orgs }] = await Promise.all([getOrgProfile(server), listOrgs(server)]);
-      const memberErrors: Record<string, string> = {};
+      const memberErrors: Record<string, string> = Object.create(null);
       const entries = await Promise.all(
         orgs.map(async (org) => {
           try {
@@ -108,8 +111,8 @@ export default function CompanyScreen() {
           }
         }),
       );
-      if (n !== seq.current) return;
-      const members = Object.fromEntries(entries);
+      if (n !== seq.current || serverKeyRef.current !== currentKey) return;
+      const members: Record<string, OrgMember[]> = Object.assign(Object.create(null), Object.fromEntries(entries));
       setDisplayName(profile.display_name ?? '');
       setState({ kind: 'ready', profile, orgs, members, memberErrors });
       const want = preferredSlug ?? selectedSlugRef.current;
@@ -122,7 +125,7 @@ export default function CompanyScreen() {
         setJoinInvitesState(null);
       }
     } catch (err) {
-      if (n !== seq.current) return;
+      if (n !== seq.current || serverKeyRef.current !== currentKey) return;
       if (isConnectUnlinkedError(err)) {
         setState({ kind: 'connect_off' });
       } else {
@@ -143,13 +146,15 @@ export default function CompanyScreen() {
     void load();
   }, [ready, serverKey]);
 
-  const runAction = async (fn: () => Promise<void>) => {
+  const runAction = async (fn: (isCurrent: () => boolean) => Promise<void>) => {
     if (busy) return;
+    const originKey = serverKey;
+    const isCurrent = () => serverKeyRef.current === originKey;
     setBusy(true);
     try {
-      await fn();
+      await fn(isCurrent);
     } catch (err) {
-      toast.erro(orgErrorText(err));
+      if (isCurrent()) toast.erro(orgErrorText(err));
     } finally {
       setBusy(false);
     }
@@ -157,9 +162,10 @@ export default function CompanyScreen() {
 
   const handleSaveProfile = () => {
     if (!server) return;
-    void runAction(async () => {
+    void runAction(async (isCurrent) => {
       const clean = displayName.trim();
       await updateOrgProfile(server, clean || null);
+      if (!isCurrent()) return;
       haptic.success();
       toast.ok(m.company_profile_saved());
       await load();
@@ -174,8 +180,9 @@ export default function CompanyScreen() {
       toast.erro(m.company_slug_hint());
       return;
     }
-    void runAction(async () => {
+    void runAction(async (isCurrent) => {
       const created = await createOrg(server, slug, name);
+      if (!isCurrent()) return;
       setNewName('');
       setNewSlug('');
       selectedSlugRef.current = created.slug;
@@ -187,8 +194,9 @@ export default function CompanyScreen() {
 
   const handleJoin = () => {
     if (!server || !joinCode.trim()) return;
-    void runAction(async () => {
+    void runAction(async (isCurrent) => {
       const joined = await joinOrg(server, joinCode);
+      if (!isCurrent()) return;
       setJoinCode('');
       selectedSlugRef.current = joined.slug;
       setSelectedSlug(joined.slug);
@@ -200,9 +208,11 @@ export default function CompanyScreen() {
   const currentOrg = state.kind === 'ready'
     ? (state.orgs.find((o) => o.slug === selectedSlug) ?? state.orgs[0] ?? null)
     : null;
-  const currentMembers = state.kind === 'ready' && currentOrg ? (state.members[currentOrg.slug] ?? []) : [];
-  const currentMembersError = state.kind === 'ready' && currentOrg
-    ? (state.memberErrors[currentOrg.slug] ?? null)
+  const currentMembers = state.kind === 'ready' && currentOrg && Object.hasOwn(state.members, currentOrg.slug)
+    ? state.members[currentOrg.slug]
+    : [];
+  const currentMembersError = state.kind === 'ready' && currentOrg && Object.hasOwn(state.memberErrors, currentOrg.slug)
+    ? state.memberErrors[currentOrg.slug]
     : null;
   const activeJoinInvites = currentOrg && joinInvitesState && joinInvitesState.serverKey === serverKey && joinInvitesState.slug === currentOrg.slug
     ? joinInvitesState
@@ -359,9 +369,9 @@ export default function CompanyScreen() {
                               <Pressable
                                 accessibilityRole="button"
                                 disabled={busy}
-                                onPress={() => void runAction(async () => {
+                                onPress={() => void runAction(async (isCurrent) => {
                                   await updateOrgMemberRole(server, currentOrg.slug, member.account, member.role === 'admin' ? 'member' : 'admin');
-                                  await load();
+                                  if (isCurrent()) await load();
                                 })}
                                 style={styles.smallAction}
                               >
@@ -372,9 +382,9 @@ export default function CompanyScreen() {
                               <Pressable
                                 accessibilityRole="button"
                                 disabled={busy}
-                                onPress={() => void runAction(async () => {
+                                onPress={() => void runAction(async (isCurrent) => {
                                   await removeOrgMember(server, currentOrg.slug, member.account);
-                                  await load();
+                                  if (isCurrent()) await load();
                                 })}
                                 style={styles.smallAction}
                               >
@@ -391,9 +401,9 @@ export default function CompanyScreen() {
                       <Pressable
                         accessibilityRole="button"
                         disabled={busy}
-                        onPress={() => void runAction(async () => {
+                        onPress={() => void runAction(async (isCurrent) => {
                           await removeOrgMember(server, currentOrg.slug, state.profile.account);
-                          await load();
+                          if (isCurrent()) await load();
                         })}
                         style={[styles.outlineBtn, { borderColor: c.border }]}
                       >
@@ -411,10 +421,11 @@ export default function CompanyScreen() {
                     <Pressable
                       accessibilityRole="button"
                       disabled={busy}
-                      onPress={() => void runAction(async () => {
+                      onPress={() => void runAction(async (isCurrent) => {
                         const slug = currentOrg.slug;
                         const key = serverKey;
                         await createOrgJoinInvite(server, slug, { max_uses: 20, ttl_days: 7 });
+                        if (!isCurrent()) return;
                         if (selectedSlugRef.current === slug) await loadJoinInvites(slug, key);
                         haptic.success();
                       })}
@@ -463,11 +474,11 @@ export default function CompanyScreen() {
                             <Pressable
                               accessibilityRole="button"
                               disabled={busy}
-                              onPress={() => void runAction(async () => {
+                              onPress={() => void runAction(async (isCurrent) => {
                                 const slug = currentOrg.slug;
                                 const key = serverKey;
                                 await revokeOrgJoinInvite(server, slug, inv.id);
-                                if (selectedSlugRef.current === slug) await loadJoinInvites(slug, key);
+                                if (isCurrent() && selectedSlugRef.current === slug) await loadJoinInvites(slug, key);
                               })}
                               style={[styles.outlineBtn, styles.flexBtn, { borderColor: c.border }]}
                             >
@@ -580,7 +591,7 @@ const styles = StyleSheet.create((theme) => ({
   outlineBtnText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2], marginBottom: theme.base.space[3] },
   chip: {
-    minHeight: 36,
+    minHeight: 44,
     borderWidth: 1,
     borderRadius: theme.base.radius.full,
     paddingHorizontal: theme.base.space[3],
@@ -592,7 +603,7 @@ const styles = StyleSheet.create((theme) => ({
   memberInfo: { flex: 1, minWidth: 0 },
   memberName: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   memberActions: { flexDirection: 'row', gap: theme.base.space[2] },
-  smallAction: { minHeight: 36, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
+  smallAction: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   smallActionText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   inviteRow: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[2] },
   rowBtns: { flexDirection: 'row', gap: theme.base.space[2] },

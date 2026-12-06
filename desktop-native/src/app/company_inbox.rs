@@ -66,14 +66,118 @@ struct CompanyInboxDialog {
     incoming: Vec<OrgSessionInvite>,
     outgoing: Vec<OrgSessionInvite>,
     pending_complete: HashSet<String>,
+    /// Convites Pair cuja resposta de rede se perdeu antes dos cabeçalhos (`uncertain`): aguardam reconciliação em `external_pairs` antes de liberar novo aceite.
+    uncertain_pairs: HashMap<String, (Api, String, String)>,
     sessions: Vec<OpenSessionChoice>,
     multi_machine: bool,
     responding: Option<PairRespondState>,
+    loading: bool,
+    load_error: Option<String>,
     busy: bool,
     error: Option<String>,
 }
 
 impl CompanyInboxDialog {
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.load_error = None;
+        let api = self.inbox_api.clone();
+        let task = self.runtime.spawn(async move { api.org_session_invites().await });
+        cx.spawn(async move |this, cx| {
+            let res = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                match res {
+                    Ok(OrgInvitesInbox { received: incoming, sent: outgoing }) => {
+                        this.load_error = None;
+                        this.incoming = incoming.clone();
+                        this.outgoing = outgoing.clone();
+                        let key = this.active_key.clone();
+                        let _ = this.hangar.update(cx, |h, cx| {
+                            let changed = h.company_inbox.incoming != incoming || h.company_inbox.outgoing != outgoing;
+                            h.company_inbox.incoming = incoming;
+                            h.company_inbox.outgoing = outgoing;
+                            if let Some(set) = h.company_inbox.pending_complete.get_mut(&key) {
+                                set.retain(|id| h.company_inbox.incoming.iter().any(|i| i.id == *id));
+                                if set.is_empty() {
+                                    h.company_inbox.pending_complete.remove(&key);
+                                }
+                            }
+                            if changed {
+                                cx.notify();
+                                h.redraw(panes::Area::Nav, cx);
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        this.load_error = Some(org_failure_text(&err));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reconcile_uncertain(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some((target_api, local_session, remote_session)) = self.uncertain_pairs.get(&id).cloned() else {
+            return;
+        };
+        self.busy = true;
+        self.error = None;
+        let complete_api = self.inbox_api.clone();
+        let invite_id = id.clone();
+        let task = self.runtime.spawn(async move {
+            let pairs = target_api.external_pairs().await.map_err(|e| org_failure_text(&e))?;
+            let found = pairs.iter().any(|p| p.local_session == local_session && p.session == remote_session);
+            if !found {
+                return Ok::<_, String>(None);
+            }
+            let complete_ok = complete_api.org_invite_complete(&invite_id).await.is_ok();
+            Ok(Some(complete_ok))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let res = task.await.unwrap_or_else(|_| Err(tr("network_error")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(Some(true)) => {
+                        this.uncertain_pairs.remove(&id);
+                        this.clear_pending_complete(&id, cx);
+                        this.incoming.retain(|i| i.id != id);
+                        let id_rm = id.clone();
+                        let _ = this.hangar.update(cx, |h, cx| {
+                            h.company_inbox.incoming.retain(|i| i.id != id_rm);
+                            h.company_inbox.poll_seq += 1;
+                            h.redraw(panes::Area::Nav, cx);
+                            h.refresh_company_inbox(cx);
+                        });
+                        window.close_all_dialogs(cx);
+                        window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair", &[])), cx);
+                    }
+                    Ok(Some(false)) => {
+                        this.uncertain_pairs.remove(&id);
+                        this.mark_pending_complete(&id, cx);
+                        cx.notify();
+                    }
+                    Ok(None) => {
+                        this.uncertain_pairs.remove(&id);
+                        cx.notify();
+                    }
+                    Err(msg) => {
+                        this.error = Some(msg);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     fn sync_from_hangar(&mut self, cx: &mut Context<Self>) {
         let _ = self.hangar.update(cx, |h, cx| {
             h.company_inbox.poll_seq += 1;
@@ -125,6 +229,7 @@ impl CompanyInboxDialog {
                         let _ = this.hangar.update(cx, |h, cx| {
                             h.company_inbox.incoming.retain(|i| i.id != id_rm);
                             h.company_inbox.poll_seq += 1;
+                            h.redraw(panes::Area::Nav, cx);
                             h.refresh_company_inbox(cx);
                         });
                         window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair", &[])), cx);
@@ -224,10 +329,9 @@ impl CompanyInboxDialog {
                     window.close_all_dialogs(cx);
                     window.push_notification(Notification::info(tr_shared("company_inbox_accepted_share", &[])), cx);
                 } else {
+                    // Falha de `/complete` não abre aviso nem erro transitório na tela: mantém apenas a ação "Finalizar no Connect".
                     this.mark_pending_complete(&invite_id_done, cx);
                     this.sync_from_hangar(cx);
-                    this.error = Some(tr_shared("company_inbox_complete_pending", &[]));
-                    window.push_notification(Notification::warning(tr_shared("company_inbox_complete_pending", &[])), cx);
                     cx.notify();
                 }
             });
@@ -280,18 +384,28 @@ impl CompanyInboxDialog {
         self.error = None;
         let api = self.inbox_api.clone();
         let active_key = self.active_key.clone();
-        let other_apis: Vec<Api> = self
+        let (other_apis, skipped_other): (Vec<Api>, bool) = self
             .hangar
             .read_with(cx, |h, _| {
-                h.servers
-                    .iter()
-                    .filter(|s| !s.disabled && !s.invite)
-                    .map(|s| servers::norm(&s.address))
-                    .filter(|k| k != &active_key)
-                    .filter_map(|k| h.machine_api(&k))
-                    .collect()
+                let mut apis = Vec::new();
+                let mut skipped = false;
+                for s in h.servers.iter().filter(|s| !s.invite) {
+                    let k = servers::norm(&s.address);
+                    if k == active_key {
+                        continue;
+                    }
+                    if s.disabled {
+                        skipped = true;
+                        continue;
+                    }
+                    match h.machine_api(&k) {
+                        Some(other) => apis.push(other),
+                        None => skipped = true,
+                    }
+                }
+                (apis, skipped)
             })
-            .unwrap_or_default();
+            .unwrap_or((Vec::new(), true));
         let already_revoked = self
             .hangar
             .read_with(cx, |h, _| h.company_inbox.revoked_local.contains(&id))
@@ -305,7 +419,7 @@ impl CompanyInboxDialog {
                     Ok(found) => found,
                     Err(e) => return (false, Err(org_failure_text(&e))),
                 };
-                let mut unreachable_other = false;
+                let mut first_http_err: Option<String> = None;
                 if !revoked_anywhere {
                     for other in other_apis {
                         match other.org_invite_revoke_local(&target_id).await {
@@ -314,15 +428,21 @@ impl CompanyInboxDialog {
                                 break;
                             }
                             Ok(false) => {}
-                            Err(e) if e.status.is_some() => return (false, Err(org_failure_text(&e))),
-                            Err(_) => {
-                                unreachable_other = true;
+                            Err(e) if e.status.is_some() => {
+                                if first_http_err.is_none() {
+                                    first_http_err = Some(org_failure_text(&e));
+                                }
                             }
+                            Err(_) => {}
                         }
                     }
                 }
-                if !revoked_anywhere && unreachable_other {
-                    return (false, Err(tr_shared("company_inbox_cancel_origin_unreachable", &[])));
+                if !revoked_anywhere {
+                    let _ = skipped_other;
+                    return (
+                        false,
+                        Err(first_http_err.unwrap_or_else(|| tr_shared("company_inbox_cancel_origin_unreachable", &[]))),
+                    );
                 }
             }
             match api.org_invite_cancel(&target_id).await {
@@ -338,10 +458,11 @@ impl CompanyInboxDialog {
                     Ok(()) => {
                         this.outgoing.retain(|i| i.id != id);
                         let id_rm = id.clone();
-                        let _ = this.hangar.update(cx, |h, _| {
+                        let _ = this.hangar.update(cx, |h, cx| {
                             h.company_inbox.outgoing.retain(|i| i.id != id_rm);
                             h.company_inbox.revoked_local.remove(&id_rm);
                             h.company_inbox.poll_seq += 1;
+                            h.redraw(panes::Area::Nav, cx);
                         });
                         this.sync_from_hangar(cx);
                     }
@@ -435,26 +556,47 @@ impl CompanyInboxDialog {
         self.error = None;
         enum PairRunResult {
             Done { complete_pending: bool },
+            Uncertain { msg: String, target_api: Api, local_session: String, remote_session: String },
             Failed { msg: String, created_session: Option<String> },
         }
 
         let req_invite_id = invite_id.clone();
+        let remote_session = state.invite.session_name.clone();
         let task = self.runtime.spawn(async move {
+            let reconcile = |api: Api, complete_api: Api, req_id: String, local_s: String, rem_s: String, msg: String| async move {
+                if let Ok(pairs) = api.external_pairs().await
+                    && pairs.iter().any(|p| p.local_session == local_s && p.session == rem_s)
+                {
+                    let complete_pending = complete_api.org_invite_complete(&req_id).await.is_err();
+                    return PairRunResult::Done { complete_pending };
+                }
+                PairRunResult::Uncertain { msg, target_api: api, local_session: local_s, remote_session: rem_s }
+            };
             match plan {
                 Plan::ActiveExisting(session) => match inbox_api.org_accept_pair(&req_invite_id, Some(&session), None, level).await {
                     AcceptPairOutcome::Done { complete_pending } => PairRunResult::Done { complete_pending },
+                    AcceptPairOutcome::Failed { error, created_session: _ } if error.uncertain => {
+                        reconcile(inbox_api.clone(), inbox_api, req_invite_id, session, remote_session, org_failure_text(&error)).await
+                    }
                     AcceptPairOutcome::Failed { error, created_session } => PairRunResult::Failed {
                         msg: org_failure_text(&error),
                         created_session,
                     },
                 },
-                Plan::ActiveNew(new_session) => match inbox_api.org_accept_pair(&req_invite_id, None, Some(new_session), level).await {
-                    AcceptPairOutcome::Done { complete_pending } => PairRunResult::Done { complete_pending },
-                    AcceptPairOutcome::Failed { error, created_session } => PairRunResult::Failed {
-                        msg: org_failure_text(&error),
-                        created_session,
-                    },
-                },
+                Plan::ActiveNew(new_session) => {
+                    let expected_name = new_session.name.clone();
+                    match inbox_api.org_accept_pair(&req_invite_id, None, Some(new_session), level).await {
+                        AcceptPairOutcome::Done { complete_pending } => PairRunResult::Done { complete_pending },
+                        AcceptPairOutcome::Failed { error, created_session } if error.uncertain => {
+                            let local = created_session.unwrap_or(expected_name);
+                            reconcile(inbox_api.clone(), inbox_api, req_invite_id, local, remote_session, org_failure_text(&error)).await
+                        }
+                        AcceptPairOutcome::Failed { error, created_session } => PairRunResult::Failed {
+                            msg: org_failure_text(&error),
+                            created_session,
+                        },
+                    }
+                }
                 Plan::RemoteExisting(target_api, session) => {
                     // Máquina destino diferente: busca o link na máquina com Connect, aceita na destino e finaliza.
                     let link_resp = match inbox_api.org_invite_link(&req_invite_id).await {
@@ -462,6 +604,11 @@ impl CompanyInboxDialog {
                         Err(e) => return PairRunResult::Failed { msg: org_failure_text(&e), created_session: None },
                     };
                     if let Err(e) = target_api.accept_pair(&session, &link_resp.link, level).await {
+                        if let crate::api::ShareFailure::Other(ref f) = e
+                            && f.uncertain
+                        {
+                            return reconcile(target_api, inbox_api, req_invite_id, session, remote_session, org_failure_text(f)).await;
+                        }
                         let msg = match e {
                             crate::api::ShareFailure::Other(f) => org_failure_text(&f),
                             crate::api::ShareFailure::NeedsRust => tr_shared("share_create_needs_rust", &[]),
@@ -482,23 +629,31 @@ impl CompanyInboxDialog {
                 this.busy = false;
                 match res {
                     PairRunResult::Done { complete_pending: false } => {
+                        this.uncertain_pairs.remove(&invite_id);
                         this.clear_pending_complete(&invite_id, cx);
                         this.incoming.retain(|i| i.id != invite_id);
                         this.responding = None;
                         let id_rm = invite_id.clone();
-                        let _ = this.hangar.update(cx, |h, _| {
+                        let _ = this.hangar.update(cx, |h, cx| {
                             h.company_inbox.incoming.retain(|i| i.id != id_rm);
                             h.company_inbox.poll_seq += 1;
+                            h.redraw(panes::Area::Nav, cx);
                         });
                         this.sync_from_hangar(cx);
                         window.close_all_dialogs(cx);
                         window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair", &[])), cx);
                     }
                     PairRunResult::Done { complete_pending: true } => {
+                        // Falha de `/complete` não abre aviso nem erro na tela: mantém apenas a ação "Finalizar no Connect".
+                        this.uncertain_pairs.remove(&invite_id);
                         this.mark_pending_complete(&invite_id, cx);
                         this.responding = None;
-                        this.error = Some(tr_shared("company_inbox_complete_pending", &[]));
-                        window.push_notification(Notification::warning(tr_shared("company_inbox_complete_pending", &[])), cx);
+                        cx.notify();
+                    }
+                    PairRunResult::Uncertain { msg, target_api, local_session, remote_session } => {
+                        this.uncertain_pairs.insert(invite_id.clone(), (target_api, local_session, remote_session));
+                        this.responding = None;
+                        this.error = Some(msg);
                         cx.notify();
                     }
                     PairRunResult::Failed { msg, created_session } => {
@@ -689,7 +844,25 @@ impl Render for CompanyInboxDialog {
             return root.child(panel);
         }
 
-        if self.incoming.is_empty() {
+        if self.loading && self.incoming.is_empty() && self.outgoing.is_empty() {
+            root = root.child(div().text_sm().text_color(theme::muted()).child(tr_shared("company_loading", &[])));
+        } else if let Some(err) = self.load_error.clone()
+            && self.incoming.is_empty()
+            && self.outgoing.is_empty()
+        {
+            root = root
+                .child(div().text_sm().text_color(theme::danger()).whitespace_normal().child(err))
+                .child(
+                    div().child(
+                        Button::new("company-inbox-retry-load")
+                            .outline()
+                            .small()
+                            .label(tr_shared("company_retry", &[]))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|d, _, _, cx| d.reload(cx))),
+                    ),
+                );
+        } else if self.incoming.is_empty() {
             root = root.child(div().text_sm().text_color(theme::muted()).child(tr_shared("company_inbox_empty", &[])));
         } else {
             root = root.children(self.incoming.iter().enumerate().map(|(i, inv)| {
@@ -703,7 +876,9 @@ impl Render for CompanyInboxDialog {
                     level_label(pl)
                 });
                 let is_pending_complete = self.pending_complete.contains(&inv.id);
+                let is_uncertain = self.uncertain_pairs.contains_key(&inv.id);
                 let id_complete = inv.id.clone();
+                let id_reconcile = inv.id.clone();
                 div()
                     .p_3()
                     .rounded_md()
@@ -733,9 +908,6 @@ impl Render for CompanyInboxDialog {
                     .when_some(inv.note.clone().filter(|s| !s.trim().is_empty()), |el, n| {
                         el.child(div().text_xs().whitespace_normal().child(n))
                     })
-                    .when(is_pending_complete, |el| {
-                        el.child(div().text_xs().text_color(theme::warning()).whitespace_normal().child(tr_shared("company_inbox_complete_pending", &[])))
-                    })
                     .child(
                         div()
                             .flex()
@@ -751,7 +923,17 @@ impl Render for CompanyInboxDialog {
                                         .on_click(cx.listener(move |d, _, window, cx| d.retry_complete(id_complete.clone(), window, cx))),
                                 )
                             })
-                            .when(!is_pending_complete, |el| {
+                            .when(!is_pending_complete && is_uncertain, |el| {
+                                el.child(
+                                    Button::new(("company-inbox-reconcile", i))
+                                        .primary()
+                                        .small()
+                                        .label(tr_shared("company_retry", &[]))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |d, _, window, cx| d.reconcile_uncertain(id_reconcile.clone(), window, cx))),
+                                )
+                            })
+                            .when(!is_pending_complete && !is_uncertain, |el| {
                                 el.child(
                                     Button::new(("company-inbox-accept", i))
                                         .primary()
@@ -825,6 +1007,7 @@ impl Hangar {
             self.company_inbox.outgoing.clear();
             self.company_inbox.poll_seq += 1;
             cx.notify();
+            self.redraw(panes::Area::Nav, cx);
         }
         if self.api.is_none() || self.active_invite() {
             self.company_inbox.incoming.clear();
@@ -880,6 +1063,7 @@ impl Hangar {
                         this.company_inbox.outgoing = outgoing;
                         if changed {
                             cx.notify();
+                            this.redraw(panes::Area::Nav, cx);
                         }
                     }
                     Some(Err(err)) if matches!(err.code.as_deref(), Some("connect_not_linked" | "connect_not_running" | "connect_unlinked")) => {
@@ -887,6 +1071,7 @@ impl Hangar {
                             this.company_inbox.incoming.clear();
                             this.company_inbox.outgoing.clear();
                             cx.notify();
+                            this.redraw(panes::Area::Nav, cx);
                         }
                     }
                     // Erro transitório não abre banner nem derruba o app.
@@ -985,12 +1170,16 @@ impl Hangar {
             incoming,
             outgoing,
             pending_complete,
+            uncertain_pairs: HashMap::new(),
             sessions,
             multi_machine: machine_count > 1,
             responding: None,
+            loading: true,
+            load_error: None,
             busy: false,
             error: None,
         });
+        dialog.update(cx, |d, cx| d.reload(cx));
         let title = tr_shared("company_inbox_title", &[]);
         window.open_dialog(cx, move |d, _, cx| {
             let busy = dialog.read(cx).busy;

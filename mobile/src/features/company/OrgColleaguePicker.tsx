@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   cancelOrgSessionInvite,
@@ -68,7 +69,7 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
           setLoadState({ kind: 'hidden' });
           return;
         }
-        const memberErrorsByOrg: Record<string, string> = {};
+        const memberErrorsByOrg: Record<string, string> = Object.create(null);
         const pairs = await Promise.all(
           list.map(async (org) => {
             try {
@@ -81,10 +82,11 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
           }),
         );
         if (!alive) return;
+        const membersByOrg: Record<string, OrgMember[]> = Object.assign(Object.create(null), Object.fromEntries(pairs));
         setLoadState({
           kind: 'ready',
           orgs: list,
-          membersByOrg: Object.fromEntries(pairs),
+          membersByOrg,
           memberErrorsByOrg,
           myAccount: profile.account,
         });
@@ -135,8 +137,9 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
 
   const { orgs, membersByOrg, memberErrorsByOrg, myAccount } = loadState;
   const activeOrg = orgs.find((o) => o.slug === selectedSlug) ?? orgs[0];
-  const activeMembersError = memberErrorsByOrg[activeOrg.slug] ?? null;
-  const colleagues = (membersByOrg[activeOrg.slug] ?? []).filter((member) => member.account !== myAccount);
+  const activeMembersError = Object.hasOwn(memberErrorsByOrg, activeOrg.slug) ? memberErrorsByOrg[activeOrg.slug] : null;
+  const activeMembers = Object.hasOwn(membersByOrg, activeOrg.slug) ? membersByOrg[activeOrg.slug] : [];
+  const colleagues = activeMembers.filter((member) => member.account !== myAccount);
 
   const send = async () => {
     if (sending || !selectedMember) return;
@@ -171,7 +174,8 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
   };
 
   return (
-    <View style={[styles.box, { borderColor: theme.tokens.border.default }]}>
+    <KeyboardAvoidingView behavior="padding" automaticOffset>
+      <View style={[styles.box, { borderColor: theme.tokens.border.default }]}>
       <Text style={[styles.title, { color: theme.tokens.text.primary }]}>{m.company_share_colleagues()}</Text>
       {orgs.length > 1 ? (
         <View style={styles.rowWrap}>
@@ -266,7 +270,8 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
           </Pressable>
         </>
       )}
-    </View>
+      </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -276,7 +281,7 @@ const styles = StyleSheet.create((theme) => ({
   hint: { fontSize: theme.base.text.xs },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   retryBtn: {
-    minHeight: 38,
+    minHeight: 44,
     alignSelf: 'flex-start',
     borderWidth: 1,
     borderRadius: theme.base.radius.md,
@@ -286,7 +291,7 @@ const styles = StyleSheet.create((theme) => ({
   retryText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
   rowWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   chip: {
-    minHeight: 38,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     gap: theme.base.space[1.5],
@@ -307,6 +312,6 @@ const styles = StyleSheet.create((theme) => ({
   sendBtnText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   sentBox: { gap: theme.base.space[1.5] },
   sentText: { fontSize: theme.base.text.sm },
-  cancelBtn: { minHeight: 38, justifyContent: 'center', alignSelf: 'flex-start' },
+  cancelBtn: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
   cancelText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
 }));
