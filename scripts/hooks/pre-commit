@@ -91,20 +91,20 @@ PADRAO_TAILNET='100\.(6[5-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{
 # exclusão, o commit que traz o hook é recusado pelo hook — ele nunca chega a existir no repo.
 # ponytail: exclui os dois arquivos inteiros, não só as linhas de padrão; se um dia um segredo de
 # verdade for parar dentro deles, esta trava não vê. Revisar hook à mão é o preço.
-EXCLUIDOS=(':(exclude)scripts/hooks' ':(exclude)scripts/install-hooks.sh')
-adicionado="$(git diff --cached --unified=0 --no-color -- . "${EXCLUIDOS[@]}" | grep '^+' | grep -v '^+++' || true)"
+linhas_novas() {   # $1 = commit de comparação (padrão: HEAD); saída >= 2 = falha
+    local diff
+    diff="$(git diff --cached --unified=0 --no-color "$@" -- . \
+        ':(exclude)scripts/hooks' ':(exclude)scripts/install-hooks.sh')" || return 2
+    printf '%s\n' "$diff" | grep '^+' | grep -v '^+++'
+}
+adicionado="$(linhas_novas || true)"
 
 # No commit de merge o diff contra HEAD traz tudo o que veio do outro lado, já publicado. Só conta a
 # linha que também é nova contra o MERGE_HEAD: a que nasceu na resolução.
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
-    contra_merge="$(git diff --cached --unified=0 --no-color MERGE_HEAD -- . "${EXCLUIDOS[@]}")" || {
-        echo "pre-commit: não consegui ler o diff contra o MERGE_HEAD — commit recusado." >&2
-        exit 1
-    }
-    novas="$(printf '%s\n' "$contra_merge" | grep '^+' | grep -v '^+++')"
-    (( $? >= 2 )) && { echo "pre-commit: a varredura do merge falhou." >&2; exit 1; }
-    adicionado="$(printf '%s\n' "$adicionado" | grep -Fx -f <(printf '%s\n' "$novas"))"
-    (( $? >= 2 )) && { echo "pre-commit: a varredura do merge falhou." >&2; exit 1; }
+    novas="$(linhas_novas MERGE_HEAD)"; rc=$?
+    (( rc < 2 )) && { adicionado="$(printf '%s\n' "$adicionado" | grep -Fx -f <(printf '%s\n' "$novas"))"; rc=$?; }
+    (( rc >= 2 )) && { echo "pre-commit: a varredura do merge falhou — commit recusado." >&2; exit 1; }
 fi
 [[ -z "$adicionado" ]] && exit 0
 
