@@ -12,7 +12,7 @@ import {
   listOrgSessionInvites,
   parseInviteLink,
   redeemInvite,
-  registrar,
+  registrarDiag,
   revokeLocalOrgSessionInvite,
   type OrgPairLevel,
   type OrgSessionInvite,
@@ -79,13 +79,16 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
   } catch (err) {
     if (isStale()) return;
     if (isConnectUnlinkedError(err)) {
+      if (userInitiated) manualSeq += 1;
       useCompanyInvites.getState().setUnlinked(expectedKey, recoveryKey);
     } else if (userInitiated) {
+      // Invalida pollings de fundo iniciados antes ou durante esta consulta manual.
+      manualSeq += 1;
       useCompanyInvites.getState().setError(expectedKey, recoveryKey, orgErrorText(err), true);
     } else {
       // Erro transitório em polling de fundo não abre aviso na tela: vai apenas ao diário e ao log.
       const detail = orgErrorText(err);
-      registrar({ evento: 'company_inbox_poll_failed', nivel: 'aviso', local_only: true, codigo: 'company_inbox_poll_failed', detalhe: detail });
+      registrarDiag({ evento: 'company_inbox_poll_failed', nivel: 'aviso', local_only: true, codigo: 'company_inbox_poll_failed', detalhe: detail });
       console.warn('company_inbox_poll_failed', detail);
     }
   }
