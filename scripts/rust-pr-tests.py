@@ -34,20 +34,24 @@ def rest(packages: list[str]) -> int:
 
 def prepare(archive: Path) -> int:
     prefix = ["mold", "-run"] if shutil.which("mold") else []
-    subprocess.run(
-        [*prefix, "cargo", "build", "--locked", "-p", "hangar-cano", "-p", "hangar-integrations",
-         "--bin", "hangar-cano", "--bin", "hangar-fixture-mcp"],
-        cwd=CRATES, check=True,
-    )
-    # Sem `--bins` nem `--examples`: os binários normais (`hangar-server` e fixtures) já saem como
-    # dependência de `CARGO_BIN_EXE_*` nos `compiler-artifact`, evitando compilar/empacotar dezenas de
-    # harnesses vazios sem `#[test]`.
+    server_manifest = CRATES / SERVER / "Cargo.toml"
+    manifest = tomllib.loads(server_manifest.read_text(encoding="utf-8"))
+    server_tests = [target["name"] for target in manifest.get("test", [])]
+    expected = {f"test:{name}" for name in server_tests}
+
+    # Uma única invocação de `cargo test` unifica as features com o cache `server-v3` (`--workspace`)
+    # e evita compilar `tokio`, `reqwest`, `rmcp`, `hangar-core` e `hangar-integrations` duas vezes.
+    # `cano_v2` e `catalog_live` só forçam a geração dos binários auxiliares no mesmo grafo de features.
     command = [
-        *prefix, "cargo", "test", "--locked", "-p", SERVER,
-        "--test", "*", "--no-run", "--message-format=json",
+        *prefix, "cargo", "test", "--locked",
+        "-p", SERVER, "-p", "hangar-cano", "-p", "hangar-integrations",
+        *(arg for name in (*server_tests, "cano_v2", "catalog_live") for arg in ("--test", name)),
+        "--no-run", "--message-format=json",
     ]
     tests: dict[str, str] = {}
-    files = {Path("target/debug") / name for name in ("hangar-cano", "hangar-fixture-mcp")}
+    helper_bins = {"hangar-cano", "hangar-fixture-mcp"}
+    files: set[Path] = set()
+    server_manifest_resolved = str(server_manifest.resolve())
     with subprocess.Popen(command, cwd=CRATES, stdout=subprocess.PIPE, text=True) as build:
         for line in build.stdout:
             message = json.loads(line)
@@ -55,19 +59,25 @@ def prepare(archive: Path) -> int:
                 print(message["message"].get("rendered") or "", end="", file=sys.stderr)
             if message["reason"] != "compiler-artifact" or not message["executable"]:
                 continue
+            target = message["target"]
+            is_server = str(Path(message["manifest_path"]).resolve()) == server_manifest_resolved
+            is_helper_bin = not message["profile"]["test"] and target["name"] in helper_bins
+            if not (is_server or is_helper_bin):
+                continue
             executable = Path(message["executable"]).relative_to(CRATES)
             files.add(executable)
-            if message["profile"]["test"]:
-                target = message["target"]
+            if is_server and message["profile"]["test"]:
                 tests[f"{target['kind'][0]}:{target['name']}"] = str(executable)
         if build.wait():
             return 1
 
-    manifest = tomllib.loads((CRATES / SERVER / "Cargo.toml").read_text())
-    expected = {f"test:{target['name']}" for target in manifest.get("test", [])}
     missing = expected - tests.keys()
     if missing:
         print(f"::error::executáveis de teste ausentes: {', '.join(sorted(missing))}")
+        return 1
+    missing_helpers = helper_bins - {f.name for f in files}
+    if missing_helpers:
+        print(f"::error::binários auxiliares ausentes: {', '.join(sorted(missing_helpers))}")
         return 1
 
     # No CI (onde target/debug não é salvo de volta ao cache), remove tabelas DWARF dos executáveis

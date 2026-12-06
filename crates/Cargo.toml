@@ -17,7 +17,8 @@ hangar-workspace = { path = "hangar-workspace" }
 tar = { version = "=0.4.46", default-features = false }
 hangar-harness-hooks = { path = "hangar-harness-hooks" }
 hangar-codex-instructions = { path = "hangar-codex-instructions" }
-toml = { version = "=1.1.7", default-features = false, features = ["parse", "std", "serde", "preserve_order"] }
+# `display` junto no workspace para não divergir as features do `toml` entre `-p hangar-server` e `--workspace`.
+toml = { version = "=1.1.7", default-features = false, features = ["parse", "display", "std", "serde", "preserve_order"] }
 hangar-guest-schema = { path = "hangar-guest-schema" }
 hangar-archive-resume = { path = "hangar-archive-resume" }
 hangar-terminal-monitor = { path = "hangar-terminal-monitor" }
