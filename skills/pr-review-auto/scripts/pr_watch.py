@@ -39,7 +39,7 @@ WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 WAIT_PART = re.compile(r"(\d+)\s*(" + "|".join(WAIT_UNITS) + ")")
 SUMMARY_QUERY = """
 query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
-  comments(first:20){nodes{author{login} body}}}}}
+  comments(first:100){nodes{author{login} body}}}}}
 """
 TAKEOVER = re.compile(r"^pr-review-auto: assumido por \S+", re.M)
 
@@ -81,14 +81,14 @@ def graphql(query, owner, repo, number):
 
 
 def summary_wait(owner, repo, number):
-    """The wait CodeRabbit edits into its summary comment (its first one) and later edits out."""
+    """The wait CodeRabbit edits into its summary comment and later edits out."""
     out = graphql(SUMMARY_QUERY, owner, repo, number)
     data = json.loads(out.stdout or "{}", strict=False)
     if out.returncode != 0 or data.get("errors"):
         raise RuntimeError((out.stderr.strip() or str(data.get("errors")))[:300])
     nodes = data["data"]["repository"]["pullRequest"]["comments"]["nodes"]
-    summary = next((c for c in nodes if (c["author"] or {}).get("login") == BOT), None)
-    return rate_limit_wait(summary["body"]) if summary else None
+    waits = [rate_limit_wait(c["body"]) for c in nodes if (c["author"] or {}).get("login") == BOT]
+    return next((w for w in reversed(waits) if w), None)
 
 
 def fetch(owner, repo, number):
@@ -236,7 +236,7 @@ def load_state(path):
 
 
 def save_state(path, st):
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(st))
     os.replace(tmp, path)
 
@@ -289,8 +289,8 @@ def watch(a, owner, repo):
                 wait, read = summary_wait(owner, repo, a.pr), True
             except Exception:  # retried on the next poll; the rest of the watch goes on
                 wait, read = None, False
-            # The wait is edited into the summary just after the check ends: keep asking for a while.
-            if wait or (read and now - s["_rate_limited_at"] > 600):
+            # The wait can be edited into the summary late: keep reading while the local wait is open.
+            if wait or (read and now - s["_rate_limited_at"] > CODERABBIT_WAIT_MAX):
                 st["review_due"] = {"head": s["head"], "at": s["_rate_limited_at"] + wait if wait else None}
                 save_state(state_file, st)
         due = st.get("review_due") or {}

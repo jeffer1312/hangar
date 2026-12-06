@@ -29,8 +29,9 @@ in PR tree; `<main tree>` = line 1 of `git worktree list`.
    - Someone else (another login) watched this PR before you and you will fix, push or reply in it
      (e.g. the admin finishing an author's PR) → post once, before your first commit or reply, the takeover
      line `gh pr comment <N> --body "pr-review-auto: assumido por <your login>"` (skip if the newest such
-     line is already yours). Their watch sees it, reports and stops, so two sessions never publish on the
-     same branch.
+     line is already yours). Their watch sees it at its next poll and stops. Before each push or reply
+     (§4), re-read the newest takeover line (`--once`, `taken_over_by`) and stop if it names another
+     login; this narrows the window for two sessions publishing on the same branch, it does not close it.
 4. Check `git status`: exclude foreign dirty files from all commits.
 5. Read the full PR description, comments and reviews (`gh pr view <N> --json title,body,comments,reviews`
    and `gh api --paginate repos/<repo>/pulls/<N>/comments`) before analyzing or fixing anything: what the
