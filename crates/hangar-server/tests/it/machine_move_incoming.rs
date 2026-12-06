@@ -305,3 +305,18 @@ async fn machine_move_recovery_undoes_an_open_in_flight_and_drops_expired_offers
     assert_eq!((state["error"]["stage"].as_str(), state["error"]["code"].as_str()), (Some("recovery"), Some("machine_move_interrupted")), "{state}");
     assert!(!b.record_path("t6move2").exists(), "a oferta vencida sai na subida");
 }
+
+/// A oferta repetida pelo mesmo id (A renova antes de parar) recomeça o prazo da reserva.
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_move_a_repeated_offer_renews_the_reservation() {
+    let b = B::start().await;
+    let (a, _) = b.repos();
+    let (status, first) = b.call(reqwest::Method::POST, "", Some(b.offer_body(ID, &a))).await;
+    assert_eq!(status, 200, "{first}");
+    // Perto de vencer, ainda reservada.
+    let almost = first["phase_at"].as_f64().unwrap() - 3500.0;
+    b.edit_record(ID, |r| r["record"]["phase_at"] = json!(almost));
+    let (status, body) = b.call(reqwest::Method::POST, "", Some(b.offer_body(ID, &a))).await;
+    assert_eq!((status, body["phase"].as_str()), (200, Some("offered")), "{body}");
+    assert!(body["phase_at"].as_f64().unwrap() > almost + 3000.0, "o prazo conta do último contato: {body}");
+}

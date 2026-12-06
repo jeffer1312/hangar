@@ -2000,3 +2000,56 @@ async fn transfer_on_asleep_is_refused() {
 
 #[path = "conversation_transfer.rs"]
 mod conversation_transfer;
+
+/// Mudança de máquina parada (#788): nem a subida nem uma mensagem sobem o Claude sem terminal aqui; o texto
+/// entra na fila dele, que vai no pacote ou no repasse do fechamento, e o resto recusa com 409.
+#[tokio::test]
+async fn a_session_moving_to_another_machine_is_never_raised_here() {
+    use hangar_machine_move::manifest::{Provider as P, Surface as Sf};
+    use hangar_server::machine_move::outgoing::{Origin, Outgoing, save};
+    let fx = fixture();
+    let key = "e7".repeat(16);
+    fx.transcript();
+    fx.put_sidecar(json!({"name":"s1","provider":"claude","headless":true,"key":key,"cwd":fx.cwd,"session_id":SID,"permission_mode":"acceptEdits","cano":null}));
+    let registry = fx.registry().await;
+    registry.queue_asleep("s1",&key,"antes").await.map_err(|e|e.code).unwrap();
+    let origin = Origin { provider:P::Claude,surface:Sf::Headless,key:key.clone(),cwd:fx.cwd.to_string_lossy().into_owned(),
+        git_cwd:fx.cwd.to_string_lossy().into_owned(),repo:None,managed_worktree:false };
+    let mut parked = Outgoing::new("m1","s1","casa",origin,"/b",1.0);
+    parked.record.phase = hangar_machine_move::record::OutgoingPhase::Parked;
+    save(&fx.home,&parked).unwrap();
+    registry.clone().register_claude_headless().await;
+    assert!(registry.handle(&key,1).await.is_err(),"a subida não sobe a sessão com fila");
+    assert_eq!(registry.open_claude_headless("s1",true).await.map(|r|r.map_err(|e|e.code)),Some(Err(hangar_server::machine_move::guard::BUSY.to_owned())));
+    let (_, server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let (status, body) = post(server,"input",json!({"text":"depois"})).await;
+    assert_eq!(status,200,"o texto fica na fila: {body}");
+    assert_eq!(post(server,"interrupt",json!({})).await.0,409);
+    assert!(registry.handle(&key,1).await.is_err(),"a mensagem não sobe a sessão");
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
+    let texts:Vec<&str> = state["rows"].as_array().unwrap().iter().filter_map(|r|r["text"].as_str()).collect();
+    assert_eq!(texts,vec!["antes","depois"],"{state}");
+    fx.finish();
+}
+
+/// Depois de a sessão ir para outra máquina (#788), escrever aqui no nome dela não cria fila nova que ninguém
+/// leva: a recusa diz para onde ela foi, enquanto o registro existir.
+#[tokio::test]
+async fn writing_to_a_session_that_moved_says_where_it_went() {
+    use hangar_machine_move::manifest::{Provider as P, Surface as Sf};
+    use hangar_server::machine_move::outgoing::{Origin, Outgoing, save};
+    let fx = fixture();
+    let origin = Origin { provider:P::Claude,surface:Sf::Terminal,key:"f1".repeat(16),cwd:fx.cwd.to_string_lossy().into_owned(),
+        git_cwd:fx.cwd.to_string_lossy().into_owned(),repo:None,managed_worktree:false };
+    let mut moved = Outgoing::new("m1","s1","casa",origin,"/b",1.0);
+    moved.record.phase = hangar_machine_move::record::OutgoingPhase::Complete;
+    moved.record.phase_at = 4_000_000_000.0;
+    save(&fx.home,&moved).unwrap();
+    let registry = fx.registry().await;
+    let (_, server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let (status, body) = post(server,"input",json!({"text":"tarde"})).await;
+    assert_eq!((status, body["detail"]["code"].as_str()), (409, Some("session_moved")), "{body}");
+    assert_eq!(body["detail"]["params"]["target"], "casa::s1");
+    assert!(!fx.queue.join("runtime").exists(), "nenhuma fila nova");
+    fx.finish();
+}

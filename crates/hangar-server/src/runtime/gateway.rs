@@ -687,6 +687,8 @@ impl RuntimeRegistry {
     /// `ensure_running` do Python antes de toda operação) e, com a vigia ligada, o Codex é adotado agora.
     /// `None` = não é sessão sem ator do Rust.
     pub async fn adopt_now(&self,name:&str) -> Option<Result<(),RuntimeError>> {
+        // Parada para ir a outra máquina: abrir ou adotar aqui deixaria duas vivas.
+        if self.moving_away(name) { return Some(Err(Self::moving_refusal())); }
         if let Some(opened)=self.adopt_other(name).await {return Some(opened);}
         if let Err(error) = self.retire_other_life(name).await { return Some(Err(error)); }
         // Antes da porta: o acordar a fecha, e quem chega no meio dele espera o mesmo acordar.
@@ -748,11 +750,16 @@ impl RuntimeRegistry {
         Some(key)
     }
     /// A sessão pode estar viva na outra máquina (#788): nada a revive aqui.
-    pub(crate) fn moving_away(&self,name:&str) -> bool {
-        let moving = crate::machine_move::guard::blocks(&self.policy.codex_environment().home,name);
-        if moving { tracing::warn!(session=%name,code=crate::machine_move::guard::BUSY,"a sessão está mudando de máquina; não revive aqui"); }
+    pub(crate) fn moving_away(&self,name:&str) -> bool { self.moving_away_key(name).is_some() }
+    /// O mesmo, com a chave da fila da sessão quando o registro a diz.
+    pub(crate) fn moving_away_key(&self,name:&str) -> Option<Option<String>> {
+        let moving = crate::machine_move::guard::blocking(&self.policy.codex_environment().home,name);
+        if moving.is_some() { tracing::warn!(session=%name,code=crate::machine_move::guard::BUSY,"a sessão está mudando de máquina; não revive aqui"); }
         moving
     }
+    /// Para onde a sessão foi, se ela saiu daqui para outra máquina (#788).
+    pub(crate) fn moved_to(&self,name:&str) -> Option<String> { crate::machine_move::guard::moved(&self.policy.codex_environment().home,name) }
+    fn moving_refusal() -> RuntimeError { RuntimeError::new(crate::machine_move::guard::BUSY,"a sessão está mudando de máquina") }
     /// Acorda a sessão adormecida numa tarefa própria e volta na hora: quem escreveu pode desistir sem
     /// interromper. Um acordar por sessão; o segundo pedido no meio dele não faz nada.
     pub fn wake(&self,name:&str,key:&str) {
@@ -1126,7 +1133,8 @@ impl RuntimeRegistry {
             },
             Err(_)=>return,
         };
-        let opens = listed.into_iter().filter(|(_,alive,pending)|*alive || *pending).map(|(name,_,pending)| {
+        // A que muda de máquina fica parada: a fila dela vai no pacote ou no repasse do fechamento.
+        let opens = listed.into_iter().filter(|(name,alive,pending)|(*alive || *pending) && !self.moving_away(name)).map(|(name,_,pending)| {
             let registry = self.clone();
             async move {
                 // A adormecida com fila esperando acorda com terminal, à parte: não é falha da subida.
@@ -1319,6 +1327,7 @@ impl RuntimeRegistry {
     /// Claude sem terminal sem ator aqui: o Rust o abre pelo sidecar dele, adotando o cano vivo da chave
     /// ou, com `launch`, subindo um pelo spec. `None`: não há sessão Claude sem terminal com esse nome.
     pub async fn open_claude_headless(&self,name:&str,launch:bool) -> Option<Result<(),RuntimeError>> {
+        if self.moving_away(name) { return Some(Err(Self::moving_refusal())); }
         let (dir,queue_dir) = self.claude_dirs();
         let path = super::codex_sidecar::path(&dir,name);
         let meta = match tokio::task::spawn_blocking(move||super::codex_sidecar::read(&path)).await {

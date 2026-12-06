@@ -21,16 +21,17 @@ fn record(id: &str, phase: OutgoingPhase) -> Outgoing {
         git_cwd: "/a/repo".into(), repo: None, managed_worktree: false };
     let mut out = Outgoing::new(id, NAME, "casa", origin, "/b/repo", 1.0);
     out.record.phase = phase;
+    out.offer = Some(json!({"id": id, "session": NAME}));
     out
 }
 
 /// Como B termina a abertura.
 #[derive(Clone, Copy, PartialEq)]
-enum Opens { Opened, Undone, Mute }
+enum Opens { Opened, Undone, Mute, Uncertain, Received }
 
 /// Como B responde ao `abort`.
 #[derive(Clone, Copy, PartialEq)]
-enum Aborts { Undone, AlreadyOpened, Mute }
+enum Aborts { Undone, AlreadyOpened, Opening, Mute }
 
 struct FakeB { upload_fails: bool, opens: Opens, aborts: Aborts, calls: Mutex<Vec<String>> }
 
@@ -44,12 +45,14 @@ fn mute() -> Remote { Remote::Unreachable("casa inacessível".into()) }
 
 impl Target for FakeB {
     fn call<'a>(&'a self, _machine: &'a str, method: &'a str, path: String, _body: Option<Value>) -> BoxFuture<'a, Result<Value, Remote>> {
-        self.calls.lock().unwrap().push(format!("{method} {path}"));
+        let text = _body.as_ref().and_then(|b| b["text"].as_str()).map(|t| format!(" {t}")).unwrap_or_default();
+        self.calls.lock().unwrap().push(format!("{method} {path}{text}"));
         Box::pin(async move {
             if path.ends_with("/abort") {
                 return match self.aborts {
                     Aborts::Undone => Ok(json!({"phase": "undone"})),
                     Aborts::AlreadyOpened => Err(Remote::Refused { status: 409, code: Some("machine_move_already_opened".into()), detail: "já abriu".into() }),
+                    Aborts::Opening => Err(Remote::Refused { status: 409, code: Some("machine_move_opening".into()), detail: "abrindo".into() }),
                     Aborts::Mute => Err(mute()),
                 };
             }
@@ -58,8 +61,11 @@ impl Target for FakeB {
                     Opens::Opened => Ok(json!({"phase": "opened", "target": {"session": NAME}})),
                     Opens::Undone => Ok(json!({"phase": "undone", "error": {"stage": "git", "code": "machine_move_git_branch_diverged", "not_undone": []}})),
                     Opens::Mute => Err(mute()),
+                    Opens::Uncertain => Ok(json!({"phase": "opening", "uncertain": true})),
+                    Opens::Received => Ok(json!({"phase": "received"})),
                 };
             }
+            if path == "/api/machine-moves/incoming" { return Ok(json!({"phase": "offered", "cwd": "/b/renovada"})); }
             Ok(json!({"phase": "committed"}))
         })
     }
@@ -70,11 +76,11 @@ impl Target for FakeB {
     }
 }
 
-struct FakeA { home: PathBuf, park: Option<Stopped>, waits: Result<bool, String>, calls: Mutex<Vec<String>>, blocked_while_closing: Mutex<Option<bool>> }
+struct FakeA { home: PathBuf, park: Option<Stopped>, waits: Result<bool, String>, begins: bool, calls: Mutex<Vec<String>>, blocked_while_closing: Mutex<Option<bool>> }
 
 impl FakeA {
     fn new(home: &Path) -> Self {
-        Self { home: home.to_owned(), park: None, waits: Ok(true), calls: Mutex::default(), blocked_while_closing: Mutex::default() }
+        Self { home: home.to_owned(), park: None, waits: Ok(true), begins: true, calls: Mutex::default(), blocked_while_closing: Mutex::default() }
     }
     fn count(&self, what: &str) -> usize { self.calls.lock().unwrap().iter().filter(|c| *c == what).count() }
 }
@@ -84,6 +90,7 @@ impl Source for FakeA {
         self.calls.lock().unwrap().push("wait".into());
         Box::pin(async move { self.waits.clone() })
     }
+    fn begin(&self, _rec: &Outgoing) -> bool { self.begins }
     fn park<'a>(&'a self, _rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>> {
         self.calls.lock().unwrap().push("park".into());
         Box::pin(async move {
@@ -265,4 +272,76 @@ fn an_unreadable_record_blocks_every_revival() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("m1.json"), b"{torto").unwrap();
     assert!(guard::blocks(home.path(), NAME), "na dúvida, a sessão não revive");
+}
+
+#[tokio::test]
+async fn the_offer_is_renewed_right_before_parking_and_the_planned_folder_follows_it() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert!(b.called("POST /api/machine-moves/incoming"), "{:?}", b.calls());
+    assert_eq!(done.cwd_there, "/b/renovada");
+}
+
+#[tokio::test]
+async fn a_cancel_that_lands_after_the_turn_ended_still_wins_over_parking() {
+    let home = home();
+    let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
+    a.begins = false;
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert_eq!(done.record.phase, OutgoingPhase::RolledBack);
+    assert_eq!(a.count("park"), 0);
+}
+
+#[tokio::test]
+async fn an_uncertain_open_there_is_as_unknown_as_a_mute_b() {
+    let home = home();
+    let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+    b.opens = Opens::Uncertain;
+    let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
+    assert_eq!((done.record.phase, done.uncertain), (OutgoingPhase::Opening, true));
+    assert_eq!(a.count("reopen"), 0);
+    b.aborts = Aborts::Opening;
+    assert!(back(home.path(), "m1", false, &a, &b).await.is_err(), "sem força, nunca volta");
+    assert!(back(home.path(), "m1", true, &a, &b).await.is_ok(), "com força, volta e avisa");
+    assert_eq!(a.count("reopen"), 1);
+}
+
+#[tokio::test]
+async fn an_open_that_did_not_start_there_reopens_here_only_with_the_abort_confirmed() {
+    for (aborts, reopens) in [(Aborts::Undone, 1), (Aborts::Opening, 0), (Aborts::AlreadyOpened, 0), (Aborts::Mute, 0)] {
+        let home = home();
+        let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
+        (b.opens, b.aborts) = (Opens::Received, aborts);
+        save(home.path(), &record("m1", OutgoingPhase::Opening)).unwrap();
+        recover(home.path(), &a, &b, &timing()).await;
+        assert_eq!(a.count("reopen"), reopens);
+        let phase = load(home.path(), "m1").unwrap().unwrap().record.phase;
+        assert_eq!(phase == OutgoingPhase::Opening, reopens == 0, "sem o desfazer de B a sessão fica parada aqui");
+    }
+}
+
+#[tokio::test]
+async fn late_lines_saved_before_the_close_are_sent_again_after_a_restart() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    let mut closing = record("m1", OutgoingPhase::ClosingSource);
+    (closing.late, closing.forwarded) = (Some(vec!["já foi".into(), "guardada".into()]), 1);
+    save(home.path(), &closing).unwrap();
+    recover(home.path(), &a, &b, &timing()).await;
+    let inputs: Vec<String> = b.calls().into_iter().filter(|c| c.contains("/input")).collect();
+    assert_eq!(inputs, vec![format!("POST /api/sessions/{NAME}/input guardada")], "a do registro, sem repetir a enviada");
+    assert_eq!(load(home.path(), "m1").unwrap().unwrap().record.phase, OutgoingPhase::Complete);
+}
+
+#[tokio::test]
+async fn the_startup_reopens_here_before_talking_to_b() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    save(home.path(), &record("m1", OutgoingPhase::Packed)).unwrap();
+    let later = recover_here(home.path(), &a).await;
+    assert_eq!(a.count("reopen"), 1);
+    assert!(b.calls().is_empty(), "o abort a B fica para depois");
+    recover_there(home.path(), &a, &b, later).await;
+    assert!(b.called("/abort"));
 }

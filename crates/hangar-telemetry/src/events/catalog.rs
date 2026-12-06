@@ -193,7 +193,7 @@ pub const SERVER_CODES: &[&str] = &[
     "machine_move_invalid_origin", "machine_move_list_unavailable", "machine_move_manifest_invalid",
     "machine_move_manifest_mismatch", "machine_move_manifest_version", "machine_move_name_taken",
     "machine_move_no_account", "machine_move_no_git", "machine_move_not_back", "machine_move_not_closed",
-    "machine_move_not_opened", "machine_move_not_parked", "machine_move_not_waiting", "machine_move_offer_expired",
+    "machine_move_not_opened", "machine_move_not_parked", "machine_move_not_waiting", "machine_move_offer_expired", "machine_move_offer_lost",
     "machine_move_opening", "machine_move_orq", "machine_move_package_hash_mismatch",
     "machine_move_package_hash_missing", "machine_move_package_io", "machine_move_package_late",
     "machine_move_package_missing", "machine_move_package_too_big", "machine_move_peer_outdated",
@@ -205,7 +205,7 @@ pub const SERVER_CODES: &[&str] = &[
     "machine_move_session_unreadable", "machine_move_share_closes", "machine_move_spec_left",
     "machine_move_spec_missing", "machine_move_summary_failed", "machine_move_task_failed", "machine_move_undone",
     "machine_move_unknown", "machine_move_unknown_machine", "machine_move_worktree_location",
-    "session_machine_move_busy",
+    "session_machine_move_busy", "session_moved",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.

@@ -83,6 +83,9 @@ pub struct Incoming {
     /// A mensagem da falha, junto da etapa e do código.
     #[serde(default)]
     pub detail: Option<String>,
+    /// A abertura falhou sem saber se a sessão nasceu: fica em `opening`, nunca vira desfeita sozinha.
+    #[serde(default)]
+    pub uncertain: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,7 +164,7 @@ fn view(record: &Incoming) -> Value {
         "id": record.record.id, "session": record.record.session, "source": record.record.source,
         "phase": record.record.phase, "phase_at": record.record.phase_at, "expires_at": expires,
         "cwd": record.plan.cwd, "repo": repo_view(&record.plan),
-        "error": record.record.error, "detail": record.detail, "target": record.target,
+        "error": record.record.error, "detail": record.detail, "target": record.target, "uncertain": record.uncertain,
     })
 }
 
@@ -339,11 +342,16 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
     sweep(&home);
     if !body.dry_run && let Some(existing) = load(&home, &body.id)? {
         if existing.record.session != body.session { return Err(refuse(409, "machine_move_id_conflict", "este id já é de outra mudança")); }
-        return Ok((StatusCode::OK, view(&existing)));
+        // A repetida renova a reserva: o prazo conta do último contato de A, que pode esperar o turno por horas.
+        let renewed = change(&home, &body.id, |record| {
+            if matches!(record.record.phase, IncomingPhase::Offered | IncomingPhase::Received) { record.record.phase_at = now(); }
+            Ok(view(record))
+        })?;
+        return Ok((StatusCode::OK, renewed.unwrap_or_else(|| view(&existing))));
     }
     let plan = plan_offer(st, &body)?;
     let record = Incoming { record: IncomingRecord::new(&body.id, &body.session, &body.source, now()), plan, package: None,
-        undo: Undo::default(), target: None, detail: None };
+        undo: Undo::default(), target: None, detail: None, uncertain: false };
     if body.dry_run {
         let mut out = view(&record);
         out["phase"] = Value::Null;
@@ -514,16 +522,11 @@ async fn run_open(st: Arc<AppState>, id: String) {
         })).await,
         Err(Failed { stage, error }) => {
             let uncertain = error.code == Some(crate::session_open::open::UNCERTAIN);
-            let not_undone = undo_all(&st, &home, &id, uncertain).await;
+            let not_undone = undo_all(&st, &home, &id, uncertain, false).await;
             let code = error.code.unwrap_or("machine_move_failed");
             let session = load(&home, &id).ok().flatten().map(|r| r.record.session).unwrap_or_default();
             st.diag.report("rust.machine_move_incoming_failed", &session, code, "mudança que chega desfeita");
-            blocking(move || note(&h, &i, |record| {
-                if advance(record, IncomingPhase::Undone).is_ok() {
-                    record.record.error = Some(Failure { stage: stage.into(), code: code.into(), not_undone });
-                    record.detail = Some(error.msg);
-                }
-            })).await
+            blocking(move || note(&h, &i, |record| failed(record, Failure { stage: stage.into(), code: code.into(), not_undone }, error.msg, uncertain))).await
         }
     };
     if let Err(error) = finished { tracing::error!(kind = error.code.unwrap_or("-"), "o fim da mudança que chega não foi gravado"); }
@@ -696,7 +699,24 @@ fn how_to_resume(placed: &portable::Placed, new_id: impl FnOnce() -> String) -> 
 }
 
 /// Desfaz na ordem inversa e devolve o que não voltou. Com a abertura incerta, nada sai debaixo da sessão.
-async fn undo_all(st: &Arc<AppState>, home: &Path, id: &str, uncertain: bool) -> Vec<String> {
+/// Fecha pelo nome só quem esta mudança comprovadamente subiu: com a vida gravada, ou lançada. Na subida, a
+/// abertura que caiu no meio pode ter lançado sem gravar.
+fn closes_by_name(session: &Launch, phase: IncomingPhase, recovering: bool) -> bool {
+    session.launched || (recovering && phase == IncomingPhase::Opening)
+}
+
+/// O fim da abertura que falhou. Incerta (a sessão pode ter nascido), fica em `opening`: A nunca a lê como desfeita.
+fn failed(record: &mut Incoming, failure: Failure, detail: String, uncertain: bool) {
+    if uncertain {
+        record.uncertain = true;
+    } else if advance(record, IncomingPhase::Undone).is_err() {
+        return;
+    }
+    record.record.error = Some(failure);
+    record.detail = Some(detail);
+}
+
+async fn undo_all(st: &Arc<AppState>, home: &Path, id: &str, uncertain: bool, recovering: bool) -> Vec<String> {
     let Ok(Some(record)) = load(home, id) else { return vec![format!("registro {id} ilegível: nada foi desfeito")] };
     let name = record.record.session.clone();
     let mut left = Vec::new();
@@ -707,7 +727,7 @@ async fn undo_all(st: &Arc<AppState>, home: &Path, id: &str, uncertain: bool) ->
         // Na subida a vida gravada pode faltar: vale a de agora, se houver sessão com o nome.
         let life = match (&session.life, &st.share) {
             (Some(life), _) => Some(life.clone()),
-            (None, Some(share)) if session.launched || record.record.phase == IncomingPhase::Opening => share.lives.life(&name, true).await,
+            (None, Some(share)) if closes_by_name(session, record.record.phase, recovering) => share.lives.life(&name, true).await,
             _ => None,
         };
         if let Some(life) = life
@@ -746,10 +766,10 @@ pub async fn recover(st: &Arc<AppState>) {
     let opening = blocking(move || {
         let _guard = lock();
         Ok(store(&records).list::<Incoming>().map_err(record_error)?.into_iter().flatten()
-            .filter(|r| r.record.phase == IncomingPhase::Opening).map(|r| r.record.id).collect::<Vec<_>>())
+            .filter(|r| r.record.phase == IncomingPhase::Opening && !r.uncertain).map(|r| r.record.id).collect::<Vec<_>>())
     }).await.unwrap_or_default();
     for id in opening {
-        let not_undone = undo_all(st, &home, &id, false).await;
+        let not_undone = undo_all(st, &home, &id, false, true).await;
         let (h, i) = (home.clone(), id.clone());
         let written = blocking(move || note(&h, &i, |record| {
             if advance(record, IncomingPhase::Undone).is_ok() {
@@ -769,7 +789,7 @@ mod tests {
         let mut record = IncomingRecord::new(id, name, "casa", at);
         record.phase = phase;
         Incoming { record, plan: Plan { provider: Provider::Claude, surface: Surface::Terminal, engine: None, origin: "o".into(), branch: None,
-            repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None }
+            repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None, uncertain: false }
     }
 
     /// A abertura comum consulta os registros que chegam: a reserva viva ocupa o nome, menos para a própria mudança.
@@ -801,6 +821,28 @@ mod tests {
             undo: portable::Undo::default() };
         assert_eq!(how_to_resume(&placed(true), || "new".into()), (None, Some(("/s/--a--/t_old.jsonl".into(), "new".into()))));
         assert_eq!(how_to_resume(&placed(false), || unreachable!()), (Some("old".into()), None));
+    }
+
+    /// Abertura incerta nunca vira desfeita: A leria "undone" e reabriria a sessão que pode ter nascido aqui.
+    #[test]
+    fn an_uncertain_open_stays_opening_and_says_so() {
+        let failure = || Failure { stage: "open".into(), code: crate::session_open::open::UNCERTAIN.into(), not_undone: Vec::new() };
+        let mut uncertain = record("m1", "s", IncomingPhase::Opening, 1.0);
+        failed(&mut uncertain, failure(), "talvez".into(), true);
+        assert_eq!((uncertain.record.phase, uncertain.uncertain), (IncomingPhase::Opening, true));
+        assert_eq!(view(&uncertain)["uncertain"], true);
+        let mut sure = record("m1", "s", IncomingPhase::Opening, 1.0);
+        failed(&mut sure, failure(), "não".into(), false);
+        assert_eq!(sure.record.phase, IncomingPhase::Undone);
+    }
+
+    /// Fora da subida, só a sessão que esta mudança lançou é fechada pelo nome.
+    #[test]
+    fn only_a_launched_session_is_closed_by_name_outside_the_startup() {
+        let unlaunched = Launch { key: "k".into(), launched: false, life: None };
+        assert!(!closes_by_name(&unlaunched, IncomingPhase::Opening, false), "outra sessão pode ter o nome");
+        assert!(closes_by_name(&unlaunched, IncomingPhase::Opening, true));
+        assert!(closes_by_name(&Launch { launched: true, ..unlaunched }, IncomingPhase::Opening, false));
     }
 
     #[test]

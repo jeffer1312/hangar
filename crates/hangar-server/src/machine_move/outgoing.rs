@@ -76,12 +76,21 @@ pub struct Outgoing {
     /// O que não fechou no `closing_source`.
     #[serde(default)]
     pub left: Vec<String>,
+    /// O corpo da oferta a B: repetido antes de parar, renova a reserva do nome lá.
+    #[serde(default)]
+    pub offer: Option<Value>,
+    /// O texto que chegou à fila depois do pacote, gravado antes do fechamento para sobreviver à subida.
+    #[serde(default)]
+    pub late: Option<Vec<String>>,
+    /// Quantas linhas de `late` B já recebeu.
+    #[serde(default)]
+    pub forwarded: usize,
 }
 
 impl Outgoing {
     pub fn new(id: &str, session: &str, target: &str, origin: Origin, cwd_there: &str, now: f64) -> Self {
         Self { record: OutgoingRecord::new(id, session, target, now), origin, cwd_there: cwd_there.into(), parked: None,
-            package: None, target: None, detail: None, uncertain: false, left: Vec::new() }
+            package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, late: None, forwarded: 0 }
     }
 }
 
@@ -112,6 +121,8 @@ pub struct StepFailed { pub code: String, pub msg: String }
 pub trait Source: Send + Sync {
     /// `Ok(false)`: cancelada enquanto esperava.
     fn wait_turn<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<bool, String>>;
+    /// Passa a mudança de "esperando" a "em curso": dali o cancelamento não vale. `false`: cancelada antes.
+    fn begin(&self, rec: &Outgoing) -> bool;
     fn park<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>>;
     fn pack<'a>(&'a self, rec: &'a Outgoing, dir: &'a Path) -> BoxFuture<'a, Result<Package, StepFailed>>;
     fn reopen<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<(), StepFailed>>;
@@ -129,7 +140,7 @@ pub struct Timing { pub poll: Duration, pub open_deadline: Duration }
 pub const TIMING: Timing = Timing { poll: Duration::from_secs(2), open_deadline: Duration::from_secs(660 + 150) };
 
 /// Registro concluído ou desfeito fica este tempo para a tela e o diário.
-const KEEP_SECS: f64 = 7.0 * 24.0 * 3600.0;
+pub(crate) const KEEP_SECS: f64 = 7.0 * 24.0 * 3600.0;
 
 pub fn store(home: &Path) -> Store { Store::outgoing(&super::records_dir(home)) }
 
@@ -208,6 +219,29 @@ async fn abort(dst: &dyn Target, machine: &str, id: &str) -> Result<(), Remote> 
     }
 }
 
+/// O que o `abort` disse: desfeito (ou B nunca soube), abrindo ou aberto lá, ou nada se sabe.
+#[derive(PartialEq)]
+enum Aborted { Undone, Busy, Unknown }
+
+async fn abort_checked(dst: &dyn Target, rec: &Outgoing) -> Aborted {
+    match abort(dst, &rec.record.target, &rec.record.id).await {
+        Ok(()) => Aborted::Undone,
+        Err(Remote::Refused { code: Some(code), .. }) if code == "machine_move_opening" || code == "machine_move_already_opened" => Aborted::Busy,
+        Err(_) => Aborted::Unknown,
+    }
+}
+
+/// A oferta vence em 1 h e a espera do turno vai a 2 h: repetida antes de parar, ela renova a reserva do nome.
+async fn renew(dst: &dyn Target, rec: &mut Outgoing) -> Result<(), Remote> {
+    let Some(offer) = rec.offer.clone() else { return Ok(()) };
+    let view = dst.call(&rec.record.target, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await?;
+    if !matches!(view["phase"].as_str(), None | Some("offered" | "received")) {
+        return Err(Remote::Refused { status: 409, code: Some("machine_move_offer_lost".into()), detail: "a outra máquina já não guarda a oferta".into() });
+    }
+    if let Some(cwd) = view["cwd"].as_str() { rec.cwd_there = cwd.to_owned(); }
+    Ok(())
+}
+
 /// Antes de `opening` B não abre nada sem o `open` de A: a reserva do nome lá vence sozinha se o `abort` não chegar.
 async fn abort_quietly(dst: &dyn Target, rec: &Outgoing) {
     let id = rec.record.id.as_str();
@@ -252,6 +286,8 @@ async fn ask(dst: &dyn Target, rec: &Outgoing) -> Seen {
             Some("opened" | "committed") => Seen::Opened(view),
             Some("undone") => Seen::Undone(view),
             Some("offered" | "received") => Seen::NotOpening,
+            // A abertura lá pode ter subido a sessão: tão desconhecido quanto B mudo.
+            Some("opening") if view["uncertain"] == true => Seen::Unknown,
             Some("opening") => Seen::Opening,
             _ => Seen::Unknown,
         },
@@ -274,8 +310,9 @@ async fn settle(home: &Path, rec: &mut Outgoing, src: &dyn Source, dst: &dyn Tar
         }
         // O `open` não pegou lá: nada abre sem ele, e o `abort` tira a reserva.
         Seen::NotOpening => {
+            // Só volta aqui com o desfazer confirmado lá; abrindo, aberto ou mudo, a próxima consulta decide.
+            if abort_checked(dst, rec).await != Aborted::Undone { return false; }
             if rec.record.error.is_none() { fail(rec, "opening", "machine_move_not_opened", "a outra máquina não começou a abrir a sessão"); }
-            abort_quietly(dst, rec).await;
             restore(home, rec, src).await;
         }
         Seen::Opening | Seen::Unknown => return false,
@@ -304,14 +341,21 @@ async fn opening(home: &Path, rec: &mut Outgoing, src: &dyn Source, dst: &dyn Ta
 async fn closing(home: &Path, rec: &mut Outgoing, src: &dyn Source, dst: &dyn Target) {
     if rec.record.phase != OutgoingPhase::ClosingSource && !step(home, rec, OutgoingPhase::ClosingSource) { return src.show(rec); }
     src.show(rec);
-    // Lidas antes do fechamento, que apaga a fila daqui.
-    let late = src.late_lines(rec).await;
+    // Lidas e gravadas antes do fechamento, que apaga a fila daqui: a subida no meio as reenvia do registro.
+    if rec.late.is_none() {
+        rec.late = Some(src.late_lines(rec).await);
+        persist(home, rec);
+    }
     let mut left = src.close(rec).await;
     let input = format!("/api/sessions/{}/input", rec.record.session);
-    for text in late {
+    let late = rec.late.clone().unwrap_or_default();
+    for text in late.iter().skip(rec.forwarded) {
         if let Err(error) = dst.call(&rec.record.target, "POST", input.clone(), Some(json!({"text": text}))).await {
-            left.push(format!("uma mensagem que chegou depois não foi repassada ({}): {}", remote_code(&error), remote_text(&error)));
+            left.push(format!("{} mensagem(ns) que chegaram depois não foram repassadas ({}): {}", late.len() - rec.forwarded, remote_code(&error), remote_text(&error)));
+            break;
         }
+        rec.forwarded += 1;
+        persist(home, rec);
     }
     if let Err(error) = dst.call(&rec.record.target, "POST", incoming(&rec.record.id, "commit"), None).await {
         left.push(format!("a outra máquina não confirmou o fim ({}); a sessão segue valendo lá", remote_code(&error)));
@@ -332,11 +376,21 @@ pub async fn drive(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, ti
     };
     use OutgoingPhase::*;
     if rec.record.phase == WaitingIdle {
-        let waited = src.wait_turn(&rec).await;
+        let waited = match src.wait_turn(&rec).await {
+            // O cancelamento que chegou depois do fim do turno ainda vale; depois de `begin`, não.
+            Ok(true) if !src.begin(&rec) => Ok(false),
+            other => other,
+        };
         if !matches!(waited, Ok(true)) {
             let (next, code) = match waited { Ok(_) => (RolledBack, "machine_move_cancelled".to_owned()), Err(code) => (Failed, code) };
             fail(&mut rec, "waiting_idle", &code, "a mudança não saiu da espera do turno");
             step(home, &mut rec, next);
+            abort_quietly(dst, &rec).await;
+            return finish(home, &rec, src);
+        }
+        if let Err(error) = renew(dst, &mut rec).await {
+            fail(&mut rec, "waiting_idle", &remote_code(&error), remote_text(&error));
+            step(home, &mut rec, Failed);
             abort_quietly(dst, &rec).await;
             return finish(home, &rec, src);
         }
@@ -392,14 +446,18 @@ pub async fn drive(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, ti
     }
 }
 
-/// Subida do servidor, antes do restore: cada registro no meio segue a tabela da spec. Devolve as mudanças
-/// que B ainda abre, para quem chama seguir consultando sem segurar a subida.
-pub async fn recover(home: &Path, src: &dyn Source, dst: &dyn Target, _timing: &Timing) -> Vec<String> {
+/// O que a recuperação deixa para depois: falar com B não segura a subida.
+pub enum Later { Abort(Outgoing), Ask(String), Close(String) }
+
+/// Subida do servidor, antes do restore: a parte daqui da tabela da spec. A sessão que nunca chegou a B
+/// (o `open` só sai com `opening` gravado) reabre já, e o `abort` a B vai para depois; `opening` e
+/// `closing_source` seguem presas pela trava até B responder.
+pub async fn recover_here(home: &Path, src: &dyn Source) -> Vec<Later> {
     let records = match store(home).list::<Outgoing>() {
         Ok(records) => records,
         Err(error) => { tracing::error!(kind = error.code(), "registros das mudanças de máquina ilegíveis"); return Vec::new(); }
     };
-    let mut still = Vec::new();
+    let mut later = Vec::new();
     for rec in records {
         let mut rec = match rec {
             Ok(rec) => rec,
@@ -418,27 +476,58 @@ pub async fn recover(home: &Path, src: &dyn Source, dst: &dyn Target, _timing: &
             Recovery::Cancel => {
                 let end = if rec.record.phase == OutgoingPhase::Checking { OutgoingPhase::Failed } else { OutgoingPhase::RolledBack };
                 step(home, &mut rec, end);
-                abort_quietly(dst, &rec).await;
                 finish(home, &rec, src);
+                later.push(Later::Abort(rec));
             }
             Recovery::ReopenHere | Recovery::AbortThenReopen => {
-                abort_quietly(dst, &rec).await;
                 restore(home, &mut rec, src).await;
+                later.push(Later::Abort(rec));
             }
-            Recovery::AskTarget => {
+            Recovery::AskTarget => later.push(Later::Ask(id)),
+            Recovery::FinishClosing => later.push(Later::Close(id)),
+        }
+    }
+    later
+}
+
+/// A parte com B. Devolve as mudanças que B ainda abre, para seguir consultando.
+pub async fn recover_there(home: &Path, src: &dyn Source, dst: &dyn Target, later: Vec<Later>) -> Vec<String> {
+    let mut still = Vec::new();
+    for item in later {
+        let id = match &item { Later::Abort(rec) => rec.record.id.clone(), Later::Ask(id) | Later::Close(id) => id.clone() };
+        let Some(_running) = Running::claim(home, &id) else { continue };
+        let mut rec = match item {
+            Later::Abort(rec) => {
+                // Sem `open` enviado, B não abre: só a reserva do nome lá fica até vencer.
+                if abort_checked(dst, &rec).await == Aborted::Busy {
+                    tracing::error!(id, "a outra máquina diz abrir uma mudança que nunca recebeu o open");
+                }
+                continue;
+            }
+            Later::Ask(id) | Later::Close(id) => match load(home, &id) { Ok(Some(rec)) => rec, _ => continue },
+        };
+        match rec.record.phase {
+            OutgoingPhase::Opening => {
                 let seen = ask(dst, &rec).await;
                 let mute = matches!(seen, Seen::Unknown);
-                if !settle(home, &mut rec, src, dst, seen).await {
+                if !settle(home, &mut rec, src, dst, seen).await && rec.record.phase == OutgoingPhase::Opening {
                     rec.uncertain = mute;
                     persist(home, &rec);
                     src.show(&rec);
                     if !mute { still.push(id); }
                 }
             }
-            Recovery::FinishClosing => closing(home, &mut rec, src, dst).await,
+            OutgoingPhase::ClosingSource => closing(home, &mut rec, src, dst).await,
+            _ => {}
         }
     }
     still
+}
+
+/// As duas partes em seguida (os testes; a subida separa as duas).
+pub async fn recover(home: &Path, src: &dyn Source, dst: &dyn Target, _timing: &Timing) -> Vec<String> {
+    let later = recover_here(home, src).await;
+    recover_there(home, src, dst, later).await
 }
 
 /// "Voltar aqui" com B fora do ar no `opening`: só com o `abort` de B, ou com `force` (podem ficar duas cópias).
@@ -461,6 +550,11 @@ pub async fn back(home: &Path, id: &str, force: bool, src: &dyn Source, dst: &dy
         Err(Remote::Unreachable(detail)) => {
             return Err(OpenError::new(409, "machine_move_peer_unreachable", detail)
                 .with_params(json!({"force": true})));
+        }
+        // Abertura incerta lá: só com a escolha explícita, como B mudo.
+        Err(Remote::Refused { code: Some(code), .. }) if force && code == "machine_move_opening" => {
+            failure.code = "machine_move_back_forced".into();
+            failure.not_undone.push("a outra máquina ainda não sabe se abriu a sessão: pode ter ficado uma cópia lá".into());
         }
         Err(error @ Remote::Refused { .. }) => {
             let code = remote_code(&error);
@@ -706,6 +800,21 @@ impl ServerSource {
     }
 }
 
+impl ServerSource {
+    /// Parada aqui e não reaberta: a linha caída com Reabrir, como a que o systemd derruba. Sem terminal, o
+    /// sidecar ficou e o próximo envio a sobe.
+    fn fallen(&self, rec: &Outgoing) {
+        let (Some(parked), Some(spec)) = (rec.parked.as_ref(), parked_spec(rec)) else { return };
+        if spec.surface != crate::session_open::Surface::Terminal { return; }
+        let fallen = crate::session_open::fallen::Fallen { key: spec.key.clone(), provider: spec.provider, conversation: parked.conversation.clone(),
+            permission_mode: spec.permission_mode.map(|m| m.name().to_owned()), cwd: Some(spec.cwd.clone()), died_at: now(),
+            cause: "machine_move".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: parked.transcript.clone(), guest: None };
+        if !crate::session_open::fallen::remember_provider_switch(&self.home(), &rec.record.session, fallen) {
+            tracing::warn!(session = %rec.record.session, "a sessão que não voltou depois da mudança não virou linha caída");
+        }
+    }
+}
+
 impl Source for ServerSource {
     fn wait_turn<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
@@ -713,6 +822,11 @@ impl Source for ServerSource {
             let mut wait = crate::session_write::handoff::TurnWait::new(&self.runtime, &rec.record.session).await;
             wait.ready(&self.runtime, &rec.record.session, generation, true).await
         })
+    }
+
+    fn begin(&self, rec: &Outgoing) -> bool {
+        let Some(generation) = holds().get(&rec.record.id).copied() else { return false };
+        self.runtime.handoff_mark(&rec.record.session, generation, hangar_api::session::HandoffState::Running, None)
     }
 
     fn park<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>> {
@@ -762,6 +876,7 @@ impl Source for ServerSource {
     fn close<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Vec<String>> { Box::pin(self.close_here(rec)) }
 
     fn show(&self, rec: &Outgoing) {
+        crate::telemetry_hooks::machine_move_ended(self.st.counting(), rec);
         use OutgoingPhase::*;
         let (id, name) = (rec.record.id.clone(), rec.record.session.clone());
         let view = handoff_view(rec);
@@ -777,6 +892,7 @@ impl Source for ServerSource {
             None => return,
         };
         self.runtime.handoff_update(&name, generation, view);
+        if rec.record.phase == Failed { self.fallen(rec); }
         if done {
             holds().remove(&id);
             let code = rec.record.error.as_ref().map(|e| e.code.clone());
@@ -841,7 +957,9 @@ pub async fn start_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     let Some(body) = parsed else {
         return json_response(StatusCode::UNPROCESSABLE_ENTITY, detail_body("erro_corpo_invalido", "pedido de mudança inválido", json!({})));
     };
-    reply(start(&st, &name, &body.machine).await)
+    let result = start(&st, &name, &body.machine).await;
+    crate::telemetry_hooks::machine_move_started(st.counting(), &result);
+    reply(result)
 }
 
 async fn start(st: &Arc<AppState>, name: &str, machine: &str) -> Result<(StatusCode, Value), OpenError> {
@@ -850,9 +968,10 @@ async fn start(st: &Arc<AppState>, name: &str, machine: &str) -> Result<(StatusC
     let home = st.accounts.env.home.clone();
     let id = crate::mods::state::random_hex(16);
     let mut rec = Outgoing::new(&id, name, machine, checked.origin.clone(), "", now());
+    let offer = checked.offer(&id, name, &st.current_server_id(), false, 0);
+    rec.offer = Some(offer.clone());
     save(&home, &rec).map_err(record_error)?;
     let dst = PeerTarget(st.clone());
-    let offer = checked.offer(&id, name, &st.current_server_id(), false, 0);
     let answer = match dst.call(machine, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await {
         Ok(answer) => answer,
         Err(error) => {
@@ -935,7 +1054,10 @@ pub async fn recover_at_start(st: &Arc<AppState>) {
     if store(&home).list::<Outgoing>().is_ok_and(|records| records.is_empty()) { return; }
     let Ok(runtime) = runtime_of(st) else { return tracing::error!("a recuperação das mudanças de máquina ficou sem o registro das sessões") };
     let src = ServerSource { st: st.clone(), runtime: runtime.clone() };
-    for id in recover(&home, &src, &PeerTarget(st.clone()), &TIMING).await {
-        spawn_drive(st, &runtime, id);
-    }
+    let later = recover_here(&home, &src).await;
+    if later.is_empty() { return; }
+    let st = st.clone();
+    tokio::spawn(async move {
+        for id in recover_there(&home, &src, &PeerTarget(st.clone()), later).await { spawn_drive(&st, &runtime, id); }
+    });
 }
