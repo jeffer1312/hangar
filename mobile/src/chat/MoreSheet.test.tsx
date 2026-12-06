@@ -12,6 +12,7 @@ import * as m from '../paraglide/messages';
 const boundary = vi.hoisted(() => ({ push: vi.fn(), finishDismiss: null as (() => void) | null }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: boundary.push }) }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {} }) }));
 vi.mock('expo-blur', async () => ({ BlurView: (await import('react-native')).View }));
 vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));

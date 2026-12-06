@@ -39,9 +39,17 @@ pub fn parse_ip_rule(raw: &str) -> Option<IpRule> {
     let text = raw.trim();
     if let Some((ip_part, prefix_part)) = text.split_once('/') {
         let prefix: u8 = prefix_part.parse().ok()?;
-        match normalize_ip(ip_part.parse::<IpAddr>().ok()?) {
+        match ip_part.parse::<IpAddr>().ok()? {
             IpAddr::V4(v4) if prefix <= 32 => Some(IpRule::V4 { network: u32::from(v4), prefix }),
-            IpAddr::V6(v6) if prefix <= 128 => Some(IpRule::V6 { network: u128::from(v6), prefix }),
+            IpAddr::V6(v6) if prefix <= 128 => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    if prefix >= 96 {
+                        return Some(IpRule::V4 { network: u32::from(v4), prefix: prefix - 96 });
+                    }
+                    return None;
+                }
+                Some(IpRule::V6 { network: u128::from(v6), prefix })
+            }
             _ => None,
         }
     } else {

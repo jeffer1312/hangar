@@ -30,6 +30,8 @@ const CADDY_HTTP_PORT: u16 = 18080;
 const CADDY_HTTPS_PORT: u16 = 18443;
 const BROADCAST_CAPACITY: usize = 64;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
+/// Teto do corpo cru guardado em memória para reenvio fiel (igual ao limite padrão da ponte: 1 MiB).
+const REPLAY_RAW_LIMIT: usize = DEFAULT_MAX_BODY_BYTES;
 
 #[derive(Serialize, Deserialize)]
 struct PersistedFile {
@@ -39,8 +41,8 @@ struct PersistedFile {
 
 struct StoredRequest {
     view: CapturedRequest,
-    /// Corpo cru (até `CAPTURE_BODY_LIMIT`) guardado para reenvio fiel de assinatura/payload.
-    raw_body: Vec<u8>,
+    /// Corpo cru completo guardado para reenvio fiel; `None` quando o original excedeu `REPLAY_RAW_LIMIT`.
+    raw_body: Option<Vec<u8>>,
 }
 
 struct BridgeRuntime {
@@ -92,7 +94,7 @@ impl BridgeRuntime {
         }
     }
 
-    fn push_request(&mut self, mut captured: CapturedRequest, raw_body: Vec<u8>) -> CapturedRequest {
+    fn push_request(&mut self, mut captured: CapturedRequest, raw_body: Option<Vec<u8>>) -> CapturedRequest {
         let seq = self.next_seq;
         self.next_seq += 1;
         captured.id = format!("req_{seq:04}");
@@ -130,6 +132,11 @@ struct Inner {
     order: Vec<String>,
     bridges: HashMap<String, BridgeRuntime>,
     hook_host: Option<String>,
+    /// Quando o arquivo `webhooks.json` existia mas falhou ao ler na abertura, bloqueia gravações
+    /// para não sobrescrever pontes existentes com um estado vazio.
+    store_unreadable: Option<String>,
+    /// Geração monotônica incrementada a cada fechamento de sessão para coordenar criação assíncrona.
+    session_close_gen: HashMap<String, u64>,
 }
 
 /// Gerenciador de pontes de webhook (estado persistido + ring buffer em memória + listener `8770`).
@@ -201,24 +208,24 @@ fn write_persisted(path: &Path, records: &[WebhookRecord]) -> io::Result<()> {
     Ok(())
 }
 
-fn read_persisted(path: &Path) -> Vec<WebhookRecord> {
+fn read_persisted(path: &Path) -> Result<Vec<WebhookRecord>, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => {
             tracing::warn!(code = "webhooks_store_unreadable", kind = ?err.kind(), "não consegui ler webhooks.json");
-            return Vec::new();
+            return Err(format!("não consegui ler webhooks.json: {err}"));
         }
     };
     match serde_json::from_slice::<PersistedFile>(&bytes) {
-        Ok(parsed) => parsed
+        Ok(parsed) => Ok(parsed
             .webhooks
             .into_iter()
             .filter(|rec| rec.scope == WebhookScope::Machine && !rec.id.is_empty() && !rec.token.is_empty())
-            .collect(),
-        Err(_) => {
+            .collect()),
+        Err(err) => {
             tracing::warn!(code = "webhooks_store_unreadable", "conteúdo inválido em webhooks.json");
-            Vec::new()
+            Err(format!("conteúdo inválido em webhooks.json: {err}"))
         }
     }
 }
@@ -229,13 +236,22 @@ impl Webhooks {
         Self {
             file: None,
             reserved: Mutex::new(default_reserved_ports()),
-            inner: Mutex::new(Inner { order: Vec::new(), bridges: HashMap::new(), hook_host: None }),
+            inner: Mutex::new(Inner {
+                order: Vec::new(),
+                bridges: HashMap::new(),
+                hook_host: None,
+                store_unreadable: None,
+                session_close_gen: HashMap::new(),
+            }),
         }
     }
 
     /// Carrega pontes fixas da máquina a partir de `file` (ex.: `~/.hangar/webhooks.json`).
     pub fn open(file: PathBuf) -> Self {
-        let records = read_persisted(&file);
+        let (records, store_unreadable) = match read_persisted(&file) {
+            Ok(records) => (records, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
         let mut order = Vec::with_capacity(records.len());
         let mut bridges = HashMap::with_capacity(records.len());
         for record in records {
@@ -245,7 +261,13 @@ impl Webhooks {
         Self {
             file: Some(file),
             reserved: Mutex::new(default_reserved_ports()),
-            inner: Mutex::new(Inner { order, bridges, hook_host: None }),
+            inner: Mutex::new(Inner {
+                order,
+                bridges,
+                hook_host: None,
+                store_unreadable,
+                session_close_gen: HashMap::new(),
+            }),
         }
     }
 
@@ -271,6 +293,13 @@ impl Webhooks {
         let Some(path) = &self.file else {
             return Ok(());
         };
+        if let Some(reason) = &inner.store_unreadable {
+            return Err(WebhookError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "erro_webhook_armazenamento",
+                format!("o arquivo de webhooks não pôde ser lido na inicialização e foi protegido contra sobrescrita ({reason})"),
+            ));
+        }
         let machine_records: Vec<WebhookRecord> = inner
             .order
             .iter()
@@ -330,7 +359,17 @@ impl Webhooks {
         Ok(())
     }
 
+    /// Geração atual de fechamento da sessão; permite detectar se a sessão encerrou durante uma operação assíncrona.
+    pub fn session_close_generation(&self, session_name: &str) -> u64 {
+        lock(&self.inner).session_close_gen.get(session_name).copied().unwrap_or(0)
+    }
+
     pub fn create(&self, input: CreateWebhook) -> Result<WebhookView, WebhookError> {
+        self.create_checked(input, None)
+    }
+
+    /// Cria uma ponte conferindo atomicamente se a sessão (em `scope="session"`) não fechou desde `expected_session_gen`.
+    pub fn create_checked(&self, input: CreateWebhook, expected_session_gen: Option<u64>) -> Result<WebhookView, WebhookError> {
         if self.refused_port(input.port) {
             return Err(WebhookError::invalid(
                 "erro_webhook_porta_reservada",
@@ -362,6 +401,16 @@ impl Webhooks {
             updated_at: now,
         };
         let mut inner = lock(&self.inner);
+        if record.scope == WebhookScope::Session
+            && let (Some(expected), Some(sess)) = (expected_session_gen, record.session_name.as_deref())
+            && inner.session_close_gen.get(sess).copied().unwrap_or(0) != expected
+        {
+            return Err(WebhookError::new(
+                StatusCode::CONFLICT,
+                "erro_webhook_sessao_encerrada",
+                "a sessão foi encerrada antes de a ponte de webhook ser criada",
+            ));
+        }
         if inner.bridges.len() >= MAX_BRIDGES {
             return Err(WebhookError::new(
                 StatusCode::CONFLICT,
@@ -484,9 +533,11 @@ impl Webhooks {
         Ok(())
     }
 
-    /// Remove todas as pontes ligadas a uma sessão que acabou de fechar.
+    /// Remove todas as pontes ligadas a uma sessão que acabou de fechar e avança a geração de fechamento.
     pub fn remove_for_session(&self, session_name: &str) -> usize {
         let mut inner = lock(&self.inner);
+        let entry = inner.session_close_gen.entry(session_name.to_owned()).or_insert(0);
+        *entry = entry.wrapping_add(1);
         let to_remove: Vec<String> = inner
             .bridges
             .values()
@@ -539,7 +590,14 @@ impl Webhooks {
             let Some(entry) = rt.requests.iter().find(|r| r.view.id == request_id) else {
                 return Err(WebhookError::not_found("erro_webhook_requisicao_nao_encontrada", "requisição não encontrada no inspetor"));
             };
-            (rt.record.port, rt.record.target_path.clone(), entry.view.clone(), entry.raw_body.clone())
+            let Some(raw) = entry.raw_body.clone() else {
+                return Err(WebhookError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "erro_webhook_corpo_truncado",
+                    "o corpo original excedeu o limite guardado em memória e não pode ser reenviado sem alterar a assinatura",
+                ));
+            };
+            (rt.record.port, rt.record.target_path.clone(), entry.view.clone(), raw)
         };
 
         if self.refused_port(port) {
@@ -629,11 +687,7 @@ impl Webhooks {
         raw_body: Vec<u8>,
     ) -> CapturedRequest {
         let mut inner = lock(&self.inner);
-        let stored_raw = if raw_body.len() > CAPTURE_BODY_LIMIT {
-            raw_body[..CAPTURE_BODY_LIMIT].to_vec()
-        } else {
-            raw_body
-        };
+        let stored_raw = if raw_body.len() > REPLAY_RAW_LIMIT { None } else { Some(raw_body) };
         if let Some(rt) = inner.bridges.get_mut(webhook_id) {
             rt.push_request(captured, stored_raw)
         } else {
@@ -741,5 +795,142 @@ pub(crate) fn build_captured(
         response_body_is_binary,
         response_body_truncated,
         response_size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ip::parse_ip_rule;
+    use std::net::IpAddr;
+
+    #[test]
+    fn ipv4_mapped_cidr_converts_prefix() {
+        let rule = parse_ip_rule("::ffff:192.0.2.1/128").expect("deve aceitar IPv4 mapeado /128");
+        assert!(rule.matches("192.0.2.1".parse::<IpAddr>().unwrap()));
+        assert!(!rule.matches("192.0.2.2".parse::<IpAddr>().unwrap()));
+        let net = parse_ip_rule("::ffff:192.0.2.0/120").expect("deve aceitar /120 como /24");
+        assert!(net.matches("192.0.2.99".parse::<IpAddr>().unwrap()));
+        assert!(parse_ip_rule("::ffff:192.0.2.1/64").is_none());
+    }
+
+    #[test]
+    fn update_rate_limit_distinguishes_absent_null_and_value() {
+        let store = Webhooks::in_memory();
+        let created = store
+            .create(CreateWebhook {
+                name: "Limite".to_owned(),
+                port: 3456,
+                target_path: String::new(),
+                scope: WebhookScope::Machine,
+                session_name: None,
+                allowed_methods: Vec::new(),
+                rate_limit_per_min: Some(10),
+                max_body_bytes: None,
+                allowed_ips: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(created.rate_limit_per_min, Some(10));
+
+        // Campo ausente mantém o limite
+        let absent: UpdateWebhook = serde_json::from_str(r#"{"name":"Limite 2"}"#).unwrap();
+        let kept = store.update(&created.id, absent).unwrap();
+        assert_eq!(kept.rate_limit_per_min, Some(10));
+
+        // Campo null remove o limite
+        let clear: UpdateWebhook = serde_json::from_str(r#"{"rate_limit_per_min":null}"#).unwrap();
+        let cleared = store.update(&created.id, clear).unwrap();
+        assert_eq!(cleared.rate_limit_per_min, None);
+
+        // Valor numérico define o novo limite
+        let set: UpdateWebhook = serde_json::from_str(r#"{"rate_limit_per_min":25}"#).unwrap();
+        let updated = store.update(&created.id, set).unwrap();
+        assert_eq!(updated.rate_limit_per_min, Some(25));
+    }
+
+    #[test]
+    fn unreadable_store_blocks_writes_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("webhooks.json");
+        std::fs::write(&path, b"{corrompido").unwrap();
+        let store = Webhooks::open(path.clone());
+        let err = store
+            .create(CreateWebhook {
+                name: "Nova".to_owned(),
+                port: 3457,
+                target_path: String::new(),
+                scope: WebhookScope::Machine,
+                session_name: None,
+                allowed_methods: Vec::new(),
+                rate_limit_per_min: None,
+                max_body_bytes: None,
+                allowed_ips: Vec::new(),
+            })
+            .unwrap_err();
+        assert_eq!(err.code, "erro_webhook_armazenamento");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{corrompido");
+    }
+
+    #[test]
+    fn session_create_refuses_when_session_closed_mid_flight() {
+        let store = Webhooks::in_memory();
+        let close_gen = store.session_close_generation("sess-a");
+        store.remove_for_session("sess-a");
+        let err = store
+            .create_checked(
+                CreateWebhook {
+                    name: "Sessão".to_owned(),
+                    port: 3458,
+                    target_path: String::new(),
+                    scope: WebhookScope::Session,
+                    session_name: Some("sess-a".to_owned()),
+                    allowed_methods: Vec::new(),
+                    rate_limit_per_min: None,
+                    max_body_bytes: None,
+                    allowed_ips: Vec::new(),
+                },
+                Some(close_gen),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "erro_webhook_sessao_encerrada");
+    }
+
+    #[tokio::test]
+    async fn replay_refuses_truncated_raw_body() {
+        let store = Webhooks::in_memory();
+        let created = store
+            .create(CreateWebhook {
+                name: "Grande".to_owned(),
+                port: 3459,
+                target_path: String::new(),
+                scope: WebhookScope::Machine,
+                session_name: None,
+                allowed_methods: Vec::new(),
+                rate_limit_per_min: None,
+                max_body_bytes: Some(2 * 1024 * 1024),
+                allowed_ips: Vec::new(),
+            })
+            .unwrap();
+        let oversized = vec![b'x'; REPLAY_RAW_LIMIT + 1];
+        let captured = build_captured(
+            &created.id,
+            1_700_000_000_000,
+            "POST",
+            "/big",
+            None,
+            "http://127.0.0.1:3459/big".to_owned(),
+            None,
+            5,
+            false,
+            None,
+            Vec::new(),
+            &oversized,
+            false,
+            oversized.len(),
+            ForwardOutcome::BadGateway("fechada".to_owned()),
+        );
+        let saved = store.record_capture(&created.id, captured, oversized);
+        let err = store.replay(&created.id, &saved.id).await.unwrap_err();
+        assert_eq!(err.code, "erro_webhook_corpo_truncado");
     }
 }

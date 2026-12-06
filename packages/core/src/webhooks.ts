@@ -179,7 +179,7 @@ export function replayWebhookRequest(
 /** Monta um comando cURL reproduzível a partir de uma requisição capturada no inspetor. */
 export function buildWebhookCurl(req: CapturedWebhookRequest): string {
   const esc = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-  const parts = [`curl -X ${req.method}`, esc(req.target_url)];
+  const parts = [`curl -X ${esc(req.method)}`, esc(req.target_url)];
   for (const [k, v] of req.request_headers) {
     if (k.toLowerCase() === 'content-length' || k.toLowerCase() === 'host') continue;
     parts.push(`-H ${esc(`${k}: ${v}`)}`);

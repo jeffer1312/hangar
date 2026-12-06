@@ -68,9 +68,28 @@ fn cookie_name(chunk: &str) -> &str {
     chunk.split_once('=').map_or(chunk, |(name, _)| name).trim()
 }
 
+fn strip_hop_headers(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|val| val.to_str().ok())
+        .flat_map(|raw| raw.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| HeaderName::from_bytes(name.as_bytes()).ok())
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
+    for name in HOP_HEADERS {
+        headers.remove(name);
+    }
+}
+
 pub(crate) fn strip_hangar_headers(headers: &mut HeaderMap) {
-    for name in HOP_HEADERS.iter().chain(&STRIPPED_HEADERS) {
-        headers.remove(*name);
+    strip_hop_headers(headers);
+    for name in STRIPPED_HEADERS {
+        headers.remove(name);
     }
     let kept: Vec<String> = headers
         .get_all(header::COOKIE)
@@ -278,9 +297,7 @@ pub(crate) async fn forward_to_local(
             .map_err(|_| ForwardOutcome::BadGateway("conexão encerrada pelo servidor local".to_owned()))?;
         let status = response.status();
         let mut resp_headers = response.headers().clone();
-        for hop in HOP_HEADERS {
-            resp_headers.remove(hop);
-        }
+        strip_hop_headers(&mut resp_headers);
         resp_headers.remove("clear-site-data");
         resp_headers.remove(header::CONTENT_LENGTH);
         let headers_vec = collect_headers(&resp_headers);
@@ -291,7 +308,9 @@ pub(crate) async fn forward_to_local(
             let frame = frame.map_err(|_| ForwardOutcome::BadGateway("falha ao ler resposta local".to_owned()))?;
             if let Some(chunk) = frame.data_ref() {
                 if body_bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BODY_BYTES {
-                    break;
+                    return Err(ForwardOutcome::BadGateway(
+                        "resposta da porta local excedeu o limite máximo permitido".to_owned(),
+                    ));
                 }
                 body_bytes.extend_from_slice(chunk);
             }

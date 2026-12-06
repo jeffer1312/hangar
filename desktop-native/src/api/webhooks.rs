@@ -146,7 +146,7 @@ fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
 
 pub fn build_curl(req: &CapturedWebhookRequest) -> String {
     let esc = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let mut parts = vec![format!("curl -X {}", req.method), esc(&req.target_url)];
+    let mut parts = vec![format!("curl -X {}", esc(&req.method)), esc(&req.target_url)];
     for (k, v) in &req.request_headers {
         if k.eq_ignore_ascii_case("content-length") || k.eq_ignore_ascii_case("host") {
             continue;

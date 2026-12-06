@@ -22,6 +22,7 @@ struct Listed {
 /// Formulário compacto de criação rápida de webhook para uma porta da aba Contexto › Portas.
 pub(super) struct QuickWebhookPop {
     pub port: u16,
+    pub api: Api,
     pub name: Entity<InputState>,
     pub target_path: Entity<InputState>,
     pub session_scope: bool,
@@ -329,15 +330,33 @@ impl Hangar {
 
     /// A aba Portas: as linhas, ou o estado da lista, e o campo da porta que a sessão não listou.
     pub(super) fn render_ports_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.load_webhooks_for_ports(cx);
         let Some(Listed { remote, server, loaded, list_error, own, ports, forwards, opening }) = self.listed_ports() else {
             return port_note(tr("ports_guest"), theme::muted()).into_any_element();
         };
-        let active_hooks: Vec<crate::api::webhooks::WebhookBridge> = self.webhooks.bridges().to_vec();
+        let session_api = self.session_api();
+        let active_hooks: Vec<crate::api::webhooks::WebhookBridge> = match session_api.as_ref() {
+            Some(api) => {
+                self.load_webhooks_for_session_api(api, cx);
+                self.webhooks_for_session_api(api)
+            }
+            None => Vec::new(),
+        };
+        let session_identity = session_api.as_ref().map(|a| a.identity().to_owned());
+        let same_as_main = session_api.as_ref().is_some_and(|s| self.api.as_ref().is_some_and(|m| m.identity() == s.identity()));
         let active_session = self.selected.as_ref().map(|s| s.name.clone());
         let webhook_busy = self.webhooks.busy;
-        let pop_port = self.ports.webhook_pop.as_ref().map(|p| p.port);
-        let pop_inputs = self.ports.webhook_pop.as_ref().map(|p| (p.name.clone(), p.target_path.clone(), p.session_scope));
+        let pop_port = self
+            .ports
+            .webhook_pop
+            .as_ref()
+            .filter(|p| session_identity.as_deref() == Some(p.api.identity().as_str()))
+            .map(|p| p.port);
+        let pop_inputs = self
+            .ports
+            .webhook_pop
+            .as_ref()
+            .filter(|p| session_identity.as_deref() == Some(p.api.identity().as_str()))
+            .map(|p| (p.name.clone(), p.target_path.clone(), p.session_scope));
         // O erro da lista vai acima das linhas: as que estão à vista podem ser de antes dele.
         let error = list_error.map(|error| port_note(tr("ports_error").replace("{error}", &error), theme::warning()));
         let note = match (loaded, ports.is_empty()) {
@@ -380,13 +399,14 @@ impl Hangar {
                             .on_click(cx.listener(move |this, _, _, cx| this.request_port_link(port, cx))))
                         .child(buttons.webhook
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.ports.webhook_pop.as_ref().is_some_and(|p| p.port == port) {
+                                let Some(api) = this.session_api() else { return };
+                                if this.ports.webhook_pop.as_ref().is_some_and(|p| p.port == port && p.api.identity() == api.identity()) {
                                     this.ports.webhook_pop = None;
                                 } else {
                                     let default_name = if process.is_empty() { format!("Porta {port}") } else { process.clone() };
                                     let name = cx.new(|cx| InputState::new(window, cx).default_value(default_name));
                                     let target_path = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("webhooks_field_path_ph", &[])));
-                                    this.ports.webhook_pop = Some(QuickWebhookPop { port, name, target_path, session_scope: true });
+                                    this.ports.webhook_pop = Some(QuickWebhookPop { port, api, name, target_path, session_scope: true });
                                 }
                                 cx.notify();
                             })))
@@ -463,10 +483,11 @@ impl Hangar {
                                                 .label(tr_shared("webhooks_create", &[]))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let Some(pop) = this.ports.webhook_pop.as_ref() else { return };
+                                                    let api = pop.api.clone();
                                                     let name = pop.name.read(cx).value().trim().to_owned();
                                                     let target_path = pop.target_path.read(cx).value().trim().to_owned();
                                                     let session_name = if pop.session_scope { sess.clone() } else { None };
-                                                    this.create_webhook_quick(name, port, target_path, session_name, cx);
+                                                    this.create_webhook_quick(api, name, port, target_path, session_name, cx);
                                                 })),
                                         ),
                                 ),
@@ -512,24 +533,28 @@ impl Hangar {
                                             .label(tr_shared("webhooks_copy_url", &[]))
                                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url_copy.clone()))),
                                     )
-                                    .child(
-                                        Button::new((SharedString::from(format!("port-wh-insp-{port}")), hi))
-                                            .primary()
-                                            .xsmall()
-                                            .label(tr_shared("webhooks_inspect", &[]))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_webhook_inspector(id_insp.clone(), window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new((SharedString::from(format!("port-wh-pause-{port}")), hi))
-                                            .ghost()
-                                            .xsmall()
-                                            .label(if paused { tr_shared("webhooks_resume", &[]) } else { tr_shared("webhooks_pause", &[]) })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.toggle_webhook_pause(id_pause.clone(), paused, cx);
-                                            })),
-                                    ),
+                                    .when(same_as_main, |el| {
+                                        el.child(
+                                            Button::new((SharedString::from(format!("port-wh-insp-{port}")), hi))
+                                                .primary()
+                                                .xsmall()
+                                                .label(tr_shared("webhooks_inspect", &[]))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.open_webhook_inspector(id_insp.clone(), window, cx);
+                                                })),
+                                        )
+                                    })
+                                    .when_some(session_api.clone(), |el, api_pause| {
+                                        el.child(
+                                            Button::new((SharedString::from(format!("port-wh-pause-{port}")), hi))
+                                                .ghost()
+                                                .xsmall()
+                                                .label(if paused { tr_shared("webhooks_resume", &[]) } else { tr_shared("webhooks_pause", &[]) })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_webhook_pause_on(api_pause.clone(), id_pause.clone(), paused, cx);
+                                                })),
+                                        )
+                                    }),
                             )
                     }))
                     .when(shared, |el| el.child(port_note(tr("ports_shared"), theme::muted())))

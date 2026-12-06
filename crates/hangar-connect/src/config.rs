@@ -49,6 +49,7 @@ type = "https"
 localIP = "127.0.0.1"
 localPort = {CADDY_HTTPS_PORT}
 customDomains = ["{host}"]
+transport.proxyProtocolVersion = "v2"
 "#)
 }
 
@@ -119,6 +120,13 @@ pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectEr
 \tauto_https disable_redirects
 \tstorage file_system \"{storage}\"
 \tservers {{
+\t\tlistener_wrappers {{
+\t\t\tproxy_protocol {{
+\t\t\t\tallow 127.0.0.1/32
+\t\t\t\tfallback_policy ignore
+\t\t\t}}
+\t\t\ttls
+\t\t}}
 \t\ttimeouts {{
 \t\t\tread_header 10s
 \t\t\tread_body 1h

@@ -297,6 +297,7 @@ type = "https"
 localIP = "127.0.0.1"
 localPort = 18443
 customDomains = ["pc1.acme.hangar.dev.br"]
+transport.proxyProtocolVersion = "v2"
 "#));
     supervisor.stop().await;
 }
@@ -332,6 +333,13 @@ fn caddyfile_binds_loopback_and_disables_http_challenge() {
 \tauto_https disable_redirects
 \tstorage file_system \"/casa/.hangar/connect/caddy\"
 \tservers {
+\t\tlistener_wrappers {
+\t\t\tproxy_protocol {
+\t\t\t\tallow 127.0.0.1/32
+\t\t\t\tfallback_policy ignore
+\t\t\t}
+\t\t\ttls
+\t\t}
 \t\ttimeouts {
 \t\t\tread_header 10s
 \t\t\tread_body 1h

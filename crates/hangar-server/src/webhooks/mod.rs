@@ -151,6 +151,11 @@ async fn create(State(st): State<Arc<AppState>>, req: Request) -> Response {
     if let Err(err) = st.webhooks.validate_create(&input) {
         return from_webhook_error(err);
     }
+    let session_gen = if input.scope == hangar_webhooks::WebhookScope::Session {
+        input.session_name.as_deref().map(str::trim).map(|s| st.webhooks.session_close_generation(s))
+    } else {
+        None
+    };
 
     let supervisor = st.connect_supervisor.clone();
     let (host, unconfirmed) = match tokio::spawn(async move { supervisor.publish_hook().await }).await {
@@ -180,7 +185,7 @@ async fn create(State(st): State<Arc<AppState>>, req: Request) -> Response {
         st.connect_supervisor.hook_answered();
     }
 
-    match st.webhooks.create(input) {
+    match st.webhooks.create_checked(input, session_gen) {
         Ok(webhook) => {
             let status = current_status(&st).await;
             json_response(StatusCode::CREATED, json!({ "webhook": webhook, "status": status }))

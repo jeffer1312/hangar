@@ -167,6 +167,7 @@ fn forget_session_indexes(st: &AppState, name: &str) {
     st.side.hubs.forget_pages(name);
     crate::visual::forget(st, name);
     crate::dictation::rename_suggestion::forget_pane_key(name);
+    st.webhooks.remove_for_session(name);
 }
 
 /// As descendentes ligadas que o fechamento para: só no fechamento do dono, porque o convidado alcança a
@@ -300,7 +301,6 @@ async fn after_close(st: &Arc<AppState>, name: &str) -> Vec<Value> {
     }
     st.list.forget(name);
     st.browser_host.forget(name);
-    st.webhooks.remove_for_session(name);
     st.list.invalidate();
     warnings
 }

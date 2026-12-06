@@ -64,13 +64,19 @@ pub(in crate::app) struct WebhooksSettings {
     requests: Vec<CapturedWebhookRequest>,
     requests_capacity: usize,
     requests_loading: bool,
+    requests_error: Option<String>,
     selected_req_id: Option<String>,
     status_filter: StatusFilter,
     detail_tab: DetailTab,
     replaying_id: Option<String>,
     sse_live: bool,
     sse_generation: u64,
+    sse_abort: Option<tokio::task::AbortHandle>,
     _sse_task: Option<Task<()>>,
+    // Cache separado para a aba Portas quando a sessão aberta pertence a outra máquina.
+    remote_ports_cache: Option<(String, Vec<WebhookBridge>)>,
+    remote_ports_loading: Option<String>,
+    remote_ports_gen: u64,
 }
 
 impl WebhooksSettings {
@@ -107,8 +113,12 @@ impl WebhooksSettings {
         self.inspecting_id = None;
         self.selected_req_id = None;
         self.requests.clear();
+        self.requests_error = None;
         self.sse_live = false;
         self.sse_generation += 1;
+        if let Some(abort) = self.sse_abort.take() {
+            abort.abort();
+        }
         self._sse_task = None;
     }
 }
@@ -297,10 +307,51 @@ impl Hangar {
         self.webhooks.close_inspector();
     }
 
-    pub(in crate::app) fn load_webhooks_for_ports(&mut self, cx: &mut Context<Self>) {
-        if !self.webhooks.opened || self.webhooks.connection != self.connection {
-            self.load_webhooks_inner(true, cx);
+    pub(in crate::app) fn load_webhooks_for_session_api(&mut self, api: &Api, cx: &mut Context<Self>) {
+        if self.api.as_ref().is_some_and(|main| main.identity() == api.identity()) {
+            if !self.webhooks.opened || self.webhooks.connection != self.connection {
+                self.load_webhooks_inner(true, cx);
+            }
+            return;
         }
+        let identity = api.identity().to_owned();
+        if self.webhooks.remote_ports_cache.as_ref().is_some_and(|(id, _)| id == &identity)
+            || self.webhooks.remote_ports_loading.as_deref() == Some(identity.as_str())
+        {
+            return;
+        }
+        self.webhooks.remote_ports_gen += 1;
+        let load_gen = self.webhooks.remote_ports_gen;
+        self.webhooks.remote_ports_loading = Some(identity.clone());
+        let api_clone = api.clone();
+        let task = self.runtime.spawn(async move { api_clone.list_webhooks().await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|_| Err(Failure::local("task_cancelled")));
+            let _ = this.update(cx, |this, cx| {
+                if this.webhooks.remote_ports_gen != load_gen {
+                    return;
+                }
+                this.webhooks.remote_ports_loading = None;
+                if let Ok(list) = result {
+                    this.webhooks.remote_ports_cache = Some((identity, list.webhooks));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(in crate::app) fn webhooks_for_session_api(&self, api: &Api) -> Vec<WebhookBridge> {
+        if self.api.as_ref().is_some_and(|main| main.identity() == api.identity()) {
+            return self.webhooks.bridges().to_vec();
+        }
+        let identity = api.identity();
+        self.webhooks
+            .remote_ports_cache
+            .as_ref()
+            .filter(|(id, _)| *id == identity)
+            .map(|(_, hooks)| hooks.clone())
+            .unwrap_or_default()
     }
 
     fn load_webhooks_inner(&mut self, keep_snapshot: bool, cx: &mut Context<Self>) {
@@ -342,14 +393,12 @@ impl Hangar {
     }
 
     fn start_webhook_inspector(&mut self, id: String, cx: &mut Context<Self>) {
+        self.webhooks.close_inspector();
         self.webhooks.inspecting_id = Some(id.clone());
-        self.webhooks.selected_req_id = None;
-        self.webhooks.requests.clear();
         self.webhooks.requests_loading = true;
+        self.webhooks.requests_error = None;
         self.webhooks.status_filter = StatusFilter::All;
         self.webhooks.detail_tab = DetailTab::Request;
-        self.webhooks.sse_live = false;
-        self.webhooks.sse_generation += 1;
         let sse_gen = self.webhooks.sse_generation;
 
         let Some(api) = self.api.clone() else { return };
@@ -363,11 +412,26 @@ impl Hangar {
                     return;
                 }
                 this.webhooks.requests_loading = false;
-                if let Ok(resp) = res {
-                    this.webhooks.requests_capacity = resp.capacity;
-                    this.webhooks.requests = resp.requests;
-                    if this.webhooks.selected_req_id.is_none() {
-                        this.webhooks.selected_req_id = this.webhooks.requests.first().map(|r| r.id.clone());
+                match res {
+                    Ok(resp) => {
+                        this.webhooks.requests_error = None;
+                        this.webhooks.requests_capacity = resp.capacity;
+                        // Mescla o histórico inicial com capturas já recebidas via SSE sem perdê-las.
+                        let mut merged = std::mem::take(&mut this.webhooks.requests);
+                        for item in resp.requests {
+                            if !merged.iter().any(|existing| existing.id == item.id) {
+                                merged.push(item);
+                            }
+                        }
+                        merged.sort_by(|a, b| b.received_at_ms.cmp(&a.received_at_ms).then_with(|| b.id.cmp(&a.id)));
+                        merged.truncate(50);
+                        this.webhooks.requests = merged;
+                        if this.webhooks.selected_req_id.is_none() {
+                            this.webhooks.selected_req_id = this.webhooks.requests.first().map(|r| r.id.clone());
+                        }
+                    }
+                    Err(err) => {
+                        this.webhooks.requests_error = Some(failure_text(&err));
                     }
                 }
                 cx.notify();
@@ -394,6 +458,7 @@ impl Hangar {
             }
             let _ = live_tx.send(false).await;
         });
+        let sse_abort = sse_handle.abort_handle();
 
         let task = cx.spawn(async move |this, cx| {
             loop {
@@ -439,11 +504,13 @@ impl Hangar {
             }
             sse_handle.abort();
         });
+        self.webhooks.sse_abort = Some(sse_abort);
         self.webhooks._sse_task = Some(task);
     }
 
     pub(in crate::app) fn create_webhook_quick(
         &mut self,
+        target_api: Api,
         name: String,
         port: u16,
         target_path: String,
@@ -461,7 +528,7 @@ impl Hangar {
             max_body_bytes: None,
             allowed_ips: Vec::new(),
         };
-        self.submit_create_webhook(body, cx);
+        self.submit_create_webhook(target_api, body, cx);
     }
 
     fn submit_create_from_form(&mut self, cx: &mut Context<Self>) {
@@ -532,11 +599,14 @@ impl Hangar {
             max_body_bytes,
             allowed_ips,
         };
-        self.submit_create_webhook(body, cx);
+        let Some(api) = self.api.clone() else { return };
+        self.submit_create_webhook(api, body, cx);
     }
 
-    fn submit_create_webhook(&mut self, body: CreateWebhookBody, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+    fn submit_create_webhook(&mut self, api: Api, body: CreateWebhookBody, cx: &mut Context<Self>) {
+        let conn = self.connection;
+        let target_identity = api.identity().to_owned();
+        let is_main = self.api.as_ref().is_some_and(|main| main.identity() == target_identity);
         self.webhooks.busy = true;
         self.webhooks.action_error = None;
         self.webhooks.action_ok = None;
@@ -545,20 +615,31 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             let res = task.await.unwrap_or_else(|_| Err(Failure::local("task_cancelled")));
             let _ = this.update(cx, |this, cx| {
+                if this.connection != conn {
+                    return;
+                }
                 this.webhooks.busy = false;
                 match res {
                     Ok((webhook, status)) => {
                         this.webhooks.show_create = false;
                         this.ports.webhook_pop = None;
                         this.webhooks.action_ok = Some(format!("Webhook \"{}\" pronto.", webhook.name));
-                        match &mut this.webhooks.read {
-                            WebhooksRead::Ready(list) => {
-                                list.status = status;
-                                list.webhooks.push(webhook);
+                        if is_main {
+                            match &mut this.webhooks.read {
+                                WebhooksRead::Ready(list) => {
+                                    list.status = status;
+                                    list.webhooks.push(webhook);
+                                }
+                                _ => {
+                                    this.webhooks.read = WebhooksRead::Ready(WebhooksList { status, webhooks: vec![webhook] });
+                                }
                             }
-                            _ => {
-                                this.webhooks.read = WebhooksRead::Ready(WebhooksList { status, webhooks: vec![webhook] });
-                            }
+                        } else if let Some((id, hooks)) = &mut this.webhooks.remote_ports_cache
+                            && id == &target_identity
+                        {
+                            hooks.push(webhook);
+                        } else {
+                            this.webhooks.remote_ports_cache = Some((target_identity, vec![webhook]));
                         }
                     }
                     Err(err) => {
@@ -571,8 +652,10 @@ impl Hangar {
         .detach();
     }
 
-    pub(in crate::app) fn toggle_webhook_pause(&mut self, id: String, paused: bool, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
+    pub(in crate::app) fn toggle_webhook_pause_on(&mut self, api: Api, id: String, paused: bool, cx: &mut Context<Self>) {
+        let conn = self.connection;
+        let target_identity = api.identity().to_owned();
+        let is_main = self.api.as_ref().is_some_and(|main| main.identity() == target_identity);
         self.webhooks.busy = true;
         self.webhooks.action_error = None;
         cx.notify();
@@ -582,11 +665,21 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             let res = task.await.unwrap_or_else(|_| Err(Failure::local("task_cancelled")));
             let _ = this.update(cx, |this, cx| {
+                if this.connection != conn {
+                    return;
+                }
                 this.webhooks.busy = false;
                 match res {
                     Ok(updated) => {
-                        if let WebhooksRead::Ready(list) = &mut this.webhooks.read
-                            && let Some(slot) = list.webhooks.iter_mut().find(|w| w.id == updated.id)
+                        if is_main {
+                            if let WebhooksRead::Ready(list) = &mut this.webhooks.read
+                                && let Some(slot) = list.webhooks.iter_mut().find(|w| w.id == updated.id)
+                            {
+                                *slot = updated;
+                            }
+                        } else if let Some((id, hooks)) = &mut this.webhooks.remote_ports_cache
+                            && id == &target_identity
+                            && let Some(slot) = hooks.iter_mut().find(|w| w.id == updated.id)
                         {
                             *slot = updated;
                         }
@@ -599,8 +692,14 @@ impl Hangar {
         .detach();
     }
 
+    pub(in crate::app) fn toggle_webhook_pause(&mut self, id: String, paused: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        self.toggle_webhook_pause_on(api, id, paused, cx);
+    }
+
     fn rotate_webhook(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
+        let conn = self.connection;
         self.webhooks.busy = true;
         self.webhooks.action_error = None;
         self.webhooks.action_ok = None;
@@ -609,6 +708,9 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             let res = task.await.unwrap_or_else(|_| Err(Failure::local("task_cancelled")));
             let _ = this.update(cx, |this, cx| {
+                if this.connection != conn {
+                    return;
+                }
                 this.webhooks.busy = false;
                 match res {
                     Ok(updated) => {
@@ -640,6 +742,7 @@ impl Hangar {
 
     fn delete_webhook(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
+        let conn = self.connection;
         self.webhooks.busy = true;
         self.webhooks.action_error = None;
         cx.notify();
@@ -648,6 +751,9 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             let res = task.await.unwrap_or_else(|_| Err(Failure::local("task_cancelled")));
             let _ = this.update(cx, |this, cx| {
+                if this.connection != conn {
+                    return;
+                }
                 this.webhooks.busy = false;
                 match res {
                     Ok(()) => {
@@ -668,10 +774,17 @@ impl Hangar {
 
     fn clear_webhook_requests(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
+        let sse_gen = self.webhooks.sse_generation;
+        let expected_id = id.clone();
         let task = self.runtime.spawn(async move { api.clear_webhook_requests(&id).await });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(())) = task.await {
                 let _ = this.update(cx, |this, cx| {
+                    if this.webhooks.sse_generation != sse_gen
+                        || this.webhooks.inspecting_id.as_deref() != Some(expected_id.as_str())
+                    {
+                        return;
+                    }
                     this.webhooks.requests.clear();
                     this.webhooks.selected_req_id = None;
                     cx.notify();
@@ -683,6 +796,8 @@ impl Hangar {
 
     fn replay_webhook_request(&mut self, webhook_id: String, req_id: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
+        let sse_gen = self.webhooks.sse_generation;
+        let expected_id = webhook_id.clone();
         self.webhooks.replaying_id = Some(req_id.clone());
         self.webhooks.action_error = None;
         cx.notify();
@@ -690,6 +805,11 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             let res = task.await.unwrap_or_else(|_| Err(Failure::local("task_cancelled")));
             let _ = this.update(cx, |this, cx| {
+                if this.webhooks.sse_generation != sse_gen
+                    || this.webhooks.inspecting_id.as_deref() != Some(expected_id.as_str())
+                {
+                    return;
+                }
                 this.webhooks.replaying_id = None;
                 match res {
                     Ok(replayed) => {
@@ -1214,7 +1334,24 @@ impl Hangar {
                 tr_shared("webhooks_inspector_memory_cap", &[("n", &self.webhooks.requests.len().to_string()), ("cap", &cap.to_string())]),
             ));
 
-        let left_list = if filtered.is_empty() {
+        let left_list = if let Some(err) = self.webhooks.requests_error.clone().filter(|_| filtered.is_empty()) {
+            let retry_id = id.clone();
+            div()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_xs().text_color(theme::danger()).whitespace_normal().child(err))
+                .child(
+                    div().flex().child(
+                        Button::new("wh-insp-retry")
+                            .outline()
+                            .xsmall()
+                            .label(tr_shared("webhooks_refresh", &[]))
+                            .on_click(cx.listener(move |this, _, _, cx| this.start_webhook_inspector(retry_id.clone(), cx))),
+                    ),
+                )
+        } else if filtered.is_empty() {
             div()
                 .p_4()
                 .text_xs()

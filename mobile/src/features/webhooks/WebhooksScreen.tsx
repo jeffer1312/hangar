@@ -134,6 +134,7 @@ export default function WebhooksScreen() {
     try {
       const { webhook } = bridge.paused ? await resumeWebhook(server, bridge.id) : await pauseWebhook(server, bridge.id);
       setWebhooks((prev) => prev.map((w) => (w.id === webhook.id ? webhook : w)));
+      setMode((prev) => (prev.kind !== 'list' && prev.bridge.id === webhook.id ? { ...prev, bridge: webhook } : prev));
       haptic.selection();
     } catch (e) {
       toast.erro(errText(e));
@@ -284,6 +285,15 @@ export default function WebhooksScreen() {
             >
               <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_inspector_clear()}</Text>
             </Pressable>
+            <Pressable
+              onPress={() => void handleTogglePause(bridge)}
+              style={[styles.outlineBtn, { borderColor: c.border }]}
+            >
+              <Text style={[styles.outlineBtnText, { color: c.text }]}>{bridge.paused ? m.webhooks_resume() : m.webhooks_pause()}</Text>
+            </Pressable>
+            <Pressable onPress={() => handleDelete(bridge)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+              <Text style={[styles.outlineBtnText, { color: theme.tokens.status.error }]}>{m.webhooks_delete()}</Text>
+            </Pressable>
           </View>
         </View>
 
@@ -430,18 +440,30 @@ export default function WebhooksScreen() {
               <Text style={[styles.bodyMuted, { color: c.muted }]}>{m.webhooks_empty_session()}</Text>
             ) : (
               sessionHooks.map((w) => (
-                <WebhookCard
-                  key={w.id}
-                  name={w.name}
-                  target={`127.0.0.1:${w.port}${w.target_path}`}
-                  url={w.url ?? `/${w.token}`}
-                  paused={w.paused}
-                  requestCount={w.request_count}
-                  lastStatus={w.last_status}
-                  sessionName={w.session_name}
-                  onCopy={() => void copyUrl(w.url ?? `/${w.token}`)}
-                  onInspect={() => void openInspector(w)}
-                />
+                <View key={w.id} style={styles.bridgeWrap}>
+                  <WebhookCard
+                    name={w.name}
+                    target={`127.0.0.1:${w.port}${w.target_path}`}
+                    url={w.url ?? `/${w.token}`}
+                    paused={w.paused}
+                    requestCount={w.request_count}
+                    lastStatus={w.last_status}
+                    sessionName={w.session_name}
+                    onCopy={() => void copyUrl(w.url ?? `/${w.token}`)}
+                    onInspect={() => void openInspector(w)}
+                  />
+                  <View style={styles.rowGap}>
+                    <Pressable onPress={() => void handleTogglePause(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                      <Text style={[styles.outlineBtnText, { color: c.text }]}>{w.paused ? m.webhooks_resume() : m.webhooks_pause()}</Text>
+                    </Pressable>
+                    <Pressable onPress={() => void handleRotate(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                      <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_rotate()}</Text>
+                    </Pressable>
+                    <Pressable onPress={() => handleDelete(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                      <Text style={[styles.outlineBtnText, { color: theme.tokens.status.error }]}>{m.webhooks_delete()}</Text>
+                    </Pressable>
+                  </View>
+                </View>
               ))
             )}
           </SectionCard>

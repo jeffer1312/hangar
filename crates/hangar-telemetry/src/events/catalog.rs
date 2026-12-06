@@ -176,11 +176,12 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_org_display_name_invalido", "erro_org_ja_existe", "erro_org_ja_membro", "erro_org_nao_encontrado",
     "erro_org_nome_invalido", "erro_org_nota_invalida", "erro_org_papel_invalido", "erro_org_sem_empresa",
     "erro_org_sem_permissao", "erro_org_sessao_compartilhada", "erro_org_slug_invalido", "erro_org_tipo_convite", "erro_org_ultimo_admin",
-    "erro_webhook_caminho_invalido", "erro_webhook_corpo_invalido", "erro_webhook_ip_invalido",
+    "erro_webhook_armazenamento", "erro_webhook_caminho_invalido", "erro_webhook_corpo_invalido",
+    "erro_webhook_corpo_truncado", "erro_webhook_ip_invalido",
     "erro_webhook_limite_invalido", "erro_webhook_limite_pontes", "erro_webhook_metodo_invalido",
     "erro_webhook_nao_encontrado", "erro_webhook_nome_invalido", "erro_webhook_porta_reservada",
     "erro_webhook_requisicao_nao_encontrada", "erro_webhook_salvar", "erro_webhook_sessao_compartilhada",
-    "erro_webhook_sessao_obrigatoria",
+    "erro_webhook_sessao_encerrada", "erro_webhook_sessao_obrigatoria",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.

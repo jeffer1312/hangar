@@ -31,10 +31,13 @@ describe('buildWebhookCurl', () => {
     };
 
     const cmd = buildWebhookCurl(req);
-    expect(cmd).toContain("curl -X POST \\\n  'http://127.0.0.1:3000/api/webhooks/stripe/events'");
+    expect(cmd).toContain("curl -X 'POST' \\\n  'http://127.0.0.1:3000/api/webhooks/stripe/events'");
     expect(cmd).not.toContain('host:');
     expect(cmd).not.toContain('content-length:');
     expect(cmd).toContain("stripe-signature: t=1,v1='\\''abc'\\''");
     expect(cmd).toContain(`--data-raw '{"type":"invoice.paid"}'`);
+
+    const injected = buildWebhookCurl({ ...req, method: 'GET&whoami&' });
+    expect(injected).toContain("curl -X 'GET&whoami&'");
   });
 });

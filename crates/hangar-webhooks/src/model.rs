@@ -113,6 +113,14 @@ fn default_scope() -> WebhookScope {
     WebhookScope::Machine
 }
 
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 /// Pedido de atualização parcial de uma ponte existente.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,7 +135,7 @@ pub struct UpdateWebhook {
     pub paused: Option<bool>,
     #[serde(default)]
     pub allowed_methods: Option<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub rate_limit_per_min: Option<Option<u32>>,
     #[serde(default)]
     pub max_body_bytes: Option<usize>,
