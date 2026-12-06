@@ -150,6 +150,8 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      # Sem DWARF nos crates do workspace no Portão (dependências já usam debug=false no Cargo.toml, preservando o cache).
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -191,6 +193,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -227,6 +230,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -482,7 +486,7 @@ jobs:
           confere descricao "$IS_PR" "$DESCRIPTION"
           confere servidor "$SERVER_TESTS_ON" "$SERVER"
           confere crates-do-servidor "$SERVER_ON" "$SERVER_CRATES"
-          confere build-e-doctests-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
+          confere build-de-testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
           confere testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_TESTS"
           confere desktop "$NATIVE_ON" "$NATIVE"
           confere check-expo "$MOBILE_ON" "$MOBILE_CHECK"

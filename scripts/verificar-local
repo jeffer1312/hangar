@@ -110,7 +110,7 @@ classificar() {
             crates/*|backend/tests/fixtures/*|plugins/hangar/hooks/*|skills/orquestrar/*) rust=1 ;;
         esac
         case "$f" in
-            plugins/hangar/*|scripts/omp/*|scripts/pi/*|scripts/test-omp-extensions.mjs|.node-version|package.json|package-lock.json) omp=1 ;;
+            plugins/hangar/*|scripts/omp/*|scripts/pi/*|scripts/tests/*|scripts/test-omp-extensions.mjs|.node-version|package.json|package-lock.json) omp=1 ;;
         esac
         case "$f" in
             packages/*|frontend/*|messages/*|project.inlang/*|package.json|package-lock.json) front=1 ;;
@@ -170,7 +170,7 @@ classificar_rapido() {
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
         case "$f" in crates/*|skills/orquestrar/*) rust=1 ;; esac
-        case "$f" in plugins/hangar/*|scripts/omp/*|scripts/pi/*|scripts/test-omp-extensions.mjs) omp=1 ;; esac
+        case "$f" in plugins/hangar/*|scripts/omp/*|scripts/pi/*|scripts/tests/*|scripts/test-omp-extensions.mjs) omp=1 ;; esac
         case "$f" in packages/*|frontend/*|messages/*|project.inlang/*|package.json|package-lock.json) front=1 ;; esac
         case "$f" in mobile/*) mobile=1 ;; esac
         case "$f" in desktop-native/*|crates/hangar-api/*|crates/hangar-workspace/*|crates/Cargo.toml|messages/*) nativo=1 ;; esac
@@ -254,6 +254,9 @@ passo_preparo() {
         # servidor inteiro recompilar antes de qualquer teste rodar.
         (cd crates && cargo test --locked --workspace --lib --no-run && \
             cargo build --locked --workspace --all-targets) || falhou=1
+    fi
+    if [[ "$plano" == *" shell "* && "$plano" != *" rust "* ]]; then
+        (cd crates && cargo build --locked -p hangar-server --bin hangar-server) || falhou=1
     fi
     # cargo test também pode regravar o servidor: publicar só depois do último build.
     if [[ "$plano" == *" rust "* ]]; then
@@ -348,11 +351,11 @@ mudados() { grep -E "$1" <<< "$ARQUIVOS" || true; }
 
 passo_rust_rapido() {
     local pacotes=() p args=()
-    [[ -n "$(mudados '^crates/')" ]] || { echo "nenhum crate mudou"; return 0; }
     # Os crates mudados e os que dependem deles, a mesma conta do portão do PR.
     local lista
     lista="$(python3 -I scripts/gate-areas.py --rust-packages <<< "$ARQUIVOS")" || return 1
     mapfile -t pacotes < <(grep . <<< "$lista")
+    (( ${#pacotes[@]} )) || { echo "nenhum crate afetado"; return 0; }
     wait_for_memory "$MEM_CHECK_GB" || return 1
     # Tipos, testes e exemplos do workspace inteiro: crate de base muda quem depende dele. O
     # hangar-server é conferido duas vezes (normal e de teste), cada rustc com alguns GB: primeiro as
@@ -463,9 +466,9 @@ passo_mobile_rapido() {
 # Ambiente parecido com o do runner: HOME vazio (nada lê ~/.claude, ~/.hangar nem o tmux real) e
 # só o PATH das ferramentas. Caches de cargo/uv/npm continuam os da máquina.
 ambiente_limpo() {
-    local casa="$1" node_dir uv_dir codex_dir=""
+    local casa="$1" node_dir uv_dir="" codex_dir=""
     node_dir="${NODE_DIR:-$(dirname "$(realpath "$(command -v node)")")}"
-    uv_dir="$(dirname "$(command -v uv)")"
+    command -v uv >/dev/null && uv_dir="$(dirname "$(command -v uv)"):"
     # O CI instala o codex no PATH; os contratos de contas precisam dele.
     # A pasta do link, não a do alvo: instalado pelo npm, o alvo é `codex.js` e lá não existe `codex`.
     command -v codex >/dev/null && codex_dir="$(dirname "$(command -v codex)"):"
@@ -473,7 +476,7 @@ ambiente_limpo() {
     chmod 700 "$casa/run"
     LIMPO=(env -i
         HOME="$casa" USER="${USER:-$(id -un)}" LANG=C.UTF-8 TERM=dumb CI=1
-        PATH="$node_dir:$uv_dir:$codex_dir${CARGO_HOME:-$HOME/.cargo}/bin:/usr/local/bin:/usr/bin:/bin"
+        PATH="$node_dir:$uv_dir$codex_dir${CARGO_HOME:-$HOME/.cargo}/bin:/usr/local/bin:/usr/bin:/bin"
         CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
         UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}"
         UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$HOME/.local/share/uv/python}"

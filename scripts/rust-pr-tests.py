@@ -27,7 +27,7 @@ def rest(packages: list[str]) -> int:
         print("nenhum crate mudado além do hangar-server")
         return 0
     prefix = ["mold", "-run"] if shutil.which("mold") else []
-    command = [*prefix, "cargo", "test", "--locked", "--no-fail-fast", "--lib", "--tests", *(a for p in selected for a in ("-p", p))]
+    command = [*prefix, "cargo", "test", "--locked", "--no-fail-fast", "--tests", *(a for p in selected for a in ("-p", p))]
     print("+", " ".join(command), flush=True)
     return subprocess.run(command, cwd=CRATES).returncode
 

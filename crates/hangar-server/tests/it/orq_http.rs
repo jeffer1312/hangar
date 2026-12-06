@@ -76,11 +76,18 @@ impl OrqHttp {
         }
         let account_programs = root.join("account-programs");
         std::fs::create_dir_all(&account_programs).unwrap();
-        let mux = root.join("no-tmux");
         #[cfg(unix)]
-        crate::write_executable(&mux, "#!/bin/sh\necho 'no server running' >&2\nexit 1\n");
+        let mux = {
+            let p = root.join("no-tmux");
+            crate::write_executable(&p, "#!/bin/sh\necho 'no server running' >&2\nexit 1\n");
+            p
+        };
         #[cfg(windows)]
-        std::fs::write(&mux, "@echo no server running 1>&2\r\n@exit /b 1\r\n").unwrap();
+        let mux = {
+            let p = root.join("no-tmux.cmd");
+            std::fs::write(&p, "@echo no server running 1>&2\r\n@exit /b 1\r\n").unwrap();
+            p
+        };
 
         let mut env = BTreeMap::new();
         env.insert("HOME".into(), home.display().to_string());

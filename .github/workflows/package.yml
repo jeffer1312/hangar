@@ -69,7 +69,8 @@ jobs:
           while read -r id status; do
             [ -n "$id" ] || continue
             if [ "$status" != completed ]; then ci_pendente=true; continue; fi
-            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.name == "omp") | .conclusion' </dev/null)
+            # Aceita também `backend` durante a transição de commits antigos na beta.
+            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.name == "omp" or .name == "backend") | .conclusion' </dev/null)
             if [ "$c" = success ]; then ci_ok=true; fi
           done <<<"$ci"
           if ! $ci_ok; then

@@ -377,12 +377,14 @@ impl VigiaRun {
     }
 
     fn age_trail(&self) {
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_577_836_800);
         for f in ["registro.md", "eventos.jsonl"] {
-            let status = Command::new("touch")
-                .args(["-d", "2020-01-01 00:00:00 UTC", &self.d.join(f).display().to_string()])
-                .status()
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(self.d.join(f))
+                .unwrap()
+                .set_modified(old)
                 .unwrap();
-            assert!(status.success());
         }
     }
 
@@ -418,6 +420,8 @@ impl VigiaRun {
     }
 }
 
+// `skills/orquestrar/scripts/vigia.sh` usa `stat -c` (GNU/Linux).
+#[cfg(target_os = "linux")]
 #[test]
 fn vigia_alarms_arbiter_swap_and_espera_coverage() {
     // 1. Watchdog keeps watching after 20 nobody alarms.

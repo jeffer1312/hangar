@@ -5,7 +5,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    #[cfg(windows)]
+    {
+        let text = root.to_str().unwrap();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        return PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text));
+    }
+    #[cfg(not(windows))]
+    root
 }
 
 fn has_program(name: &str) -> bool {
@@ -16,7 +26,7 @@ fn has_program(name: &str) -> bool {
     })
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn write_codex_bins(root: &Path, launcher: Option<&str>) {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -26,7 +36,7 @@ fn write_codex_bins(root: &Path, launcher: Option<&str>) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn run_interactive_codex(root: &Path, command: &str) {
     let path_env = format!("{}:/usr/bin:/bin", root.join("bin").display());
     let _ = Command::new("script")
@@ -41,7 +51,7 @@ fn run_interactive_codex(root: &Path, command: &str) {
         .status();
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn codex_posix_falls_back_to_official_when_hangar_does_not_open() {
     if !has_program("script") || !has_program("bash") {
@@ -61,7 +71,7 @@ fn codex_posix_falls_back_to_official_when_hangar_does_not_open() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn codex_fish_falls_back_to_official_when_hangar_does_not_open() {
     if !has_program("script") || !has_program("fish") {
@@ -81,23 +91,16 @@ fn codex_fish_falls_back_to_official_when_hangar_does_not_open() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
 #[test]
 fn codex_powershell_falls_back_to_official_when_hangar_exits_3() {
-    if !has_program("pwsh") {
+    if !has_program("script") || !has_program("pwsh") {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("codex.cmd"), format!("@echo cru %* > \"{}\\cru\"\r\n", dir.path().display())).unwrap();
-    std::fs::write(bin.join("hangar-codex.cmd"), "@exit /b 3\r\n").unwrap();
+    write_codex_bins(dir.path(), Some("#!/bin/sh\nexit 3\n"));
     let shell_script = repo_root().join("scripts/shell/codex.ps1");
-    let path_env = format!("{};{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    let _ = Command::new("pwsh")
-        .args(["-NoProfile", "-Command", &format!(". '{}'; codex oi", shell_script.display())])
-        .env("PATH", path_env)
-        .status();
+    run_interactive_codex(dir.path(), &format!("pwsh -NoProfile -Command \". '{}'; codex oi\"", shell_script.display()));
     let actual = std::fs::read_to_string(dir.path().join("cru")).unwrap();
     assert_eq!(actual.trim(), "cru oi");
 }

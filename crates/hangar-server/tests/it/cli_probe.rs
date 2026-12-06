@@ -259,9 +259,13 @@ async fn plugin_files_are_published_like_python() {
 
 /// `probe_hangs`: as duas sondas estouram o prazo, cada uma com um aviso, e o `plugin-dir` sai. A sonda e o
 /// filho que ela esperava morrem no prazo: nenhum órfão fica rodando.
+/// Roda isolado porque `tracing::subscriber::set_default` compartilha o interest cache global do processo.
 #[tokio::test]
 #[cfg(unix)]
 async fn plugin_dir_is_removed_when_the_claude_probe_hangs() {
+    if crate::run_in_isolated_process(module_path!(), "plugin_dir_is_removed_when_the_claude_probe_hangs", "HANGAR_ISO_CLI_PROBE_HANGS") {
+        return;
+    }
     use hangar_server::cli_probe::Probe;
     use hangar_server::config_sync::plugin_publish::publish_in_turn;
     let case = PublishCase::new(Some(Claude { version: "2.1.287 (Claude Code)", help_flag: true, exit: 0, sleep: 30 }), true);
@@ -277,10 +281,11 @@ async fn plugin_dir_is_removed_when_the_claude_probe_hangs() {
     assert_eq!(String::from_utf8_lossy(&log.0.lock().unwrap()).matches("WARN").count(), 2);
     let pids = case.pids();
     assert_eq!(pids.len(), 4, "duas sondas, cada uma com o filho: {pids:?}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !pids.iter().all(|pid| gone(*pid)) && std::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !pids.iter().all(|pid| gone(*pid)) {
+            tokio::task::yield_now().await;
+        }
+    }).await;
     assert!(pids.iter().all(|pid| gone(*pid)), "órfão da sonda ainda rodando: {pids:?}");
 }
 

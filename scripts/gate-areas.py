@@ -28,7 +28,9 @@ CRATES = ROOT / "crates"
 # mudança aqui vale para os crates cujo código cita o caminho, e para todos quando nenhum o cita.
 RUST_READS = ("backend/tests/fixtures/", "resources/", "messages/", "packages/core/src/installCode.fixtures.json",
               "docs/atualizacoes/", "scripts/shell/", "scripts/omp/", "scripts/hangar-codex", "scripts/tests/",
-              "scripts/test-wrappers.sh", "scripts/hangar-send", "scripts/hangar-preview", "scripts/install-skills.sh",
+              "scripts/test-wrappers.sh", "scripts/hangar-send", "scripts/hangar-preview",
+              "scripts/install-skills-bridge.sh", "scripts/install-claude-wrapper.sh", "scripts/test-statusline.sh",
+              "scripts/statusline.js", "scripts/test-install-hangar-send.sh", "scripts/hangar-engine",
               "skills/orquestrar/", "examples/connectors/", "scripts/install-hangar-send.sh", "mobile/src/",
               "mobile/app/", "packages/core/src/", "desktop-native/src/")
 SERVER = ("crates/",) + RUST_READS
@@ -40,7 +42,7 @@ MOBILE_SHARED = ("packages/core/", "scripts/verificar-app.mjs") + NODE + INLANG
 MOBILE_CONFIG = ("mobile/package.json", "mobile/package-lock.json", "mobile/babel.config.js", "mobile/metro.config.js",
                  "mobile/app.json", "mobile/eas.json", "mobile/plugins/")
 CI_ALL = (".github/workflows/ci.yml", "scripts/gate-areas.py", "scripts/test_ci_areas.py")
-CI_OMP = ("plugins/hangar/", "scripts/omp/", "scripts/pi/", "scripts/test-omp-extensions.mjs") + NODE
+CI_OMP = ("plugins/hangar/", "scripts/omp/", "scripts/pi/", "scripts/tests/", "scripts/test-omp-extensions.mjs") + NODE
 CI_FRONTEND = ("frontend/", "packages/", "assets/", "VERSION", "tsconfig.json",
                "crates/hangar-api/tests/fixtures/status.json",
                "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts") + NODE + INLANG

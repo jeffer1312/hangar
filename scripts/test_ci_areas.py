@@ -27,6 +27,7 @@ class WorkflowAreas(unittest.TestCase):
             (("desktop-native/src/main.rs",), "false", "false", "false"),
             (("frontend/src/app.css",), "false", "true", "false"),
             (("scripts/omp/claude-bridge.ts",), "true", "false", "false"),
+            (("scripts/tests/claude-bridge-driver.ts",), "true", "false", "false"),
             (("plugins/hangar/hooks/contextRefs.ts",), "true", "true", "false"),
             (("crates/hangar-api/tests/fixtures/status.json",), "false", "true", "false"),
             (("scripts/configure-statusline.cjs",), "false", "false", "true"),

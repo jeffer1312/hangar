@@ -33,7 +33,7 @@ roda_omp=1; roda_front=1; roda_skill=1
 if (( $# == 2 )); then
     # --no-renames: um arquivo movido pra fora de frontend/ ou omp tem que contar como mudança lá.
     mudados="$(git diff --name-only --no-renames "$1" "$2" -- . 2>/dev/null)" || { echo "ci-gates: intervalo $1..$2 ilegível" >&2; exit 1; }
-    grep -qE '^(plugins/hangar/|scripts/omp/|scripts/pi/|scripts/test-omp-extensions\.mjs)' <<< "$mudados" || roda_omp=0
+    grep -qE '^(plugins/hangar/|scripts/omp/|scripts/pi/|scripts/tests/|scripts/test-omp-extensions\.mjs)' <<< "$mudados" || roda_omp=0
     grep -q '^frontend/' <<< "$mudados" || roda_front=0
     grep -qE '^skills/orquestrar(-auto)?/|^scripts/checar-orquestrar\.sh' <<< "$mudados" || roda_skill=0
     grep -q '^\.github/workflows/' <<< "$mudados" && { roda_omp=1; roda_front=1; }
