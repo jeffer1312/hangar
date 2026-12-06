@@ -292,7 +292,9 @@ def watch(a, owner, repo):
             except Exception:  # retried on the next poll; the rest of the watch goes on
                 wait, read = None, False
             # The wait can be edited into the summary late: keep reading while the local wait is open.
-            if wait or (read and now - s["_rate_limited_at"] > CODERABBIT_WAIT_MAX):
+            mark = local_review(owner, repo, a.pr) or {}
+            opened = max(s["_rate_limited_at"], mark.get("since", 0) if mark.get("head") == s["head"] else 0)
+            if wait or (read and now - opened > CODERABBIT_WAIT_MAX):
                 st["review_due"] = {"head": s["head"], "at": s["_rate_limited_at"] + wait if wait else None}
                 save_state(state_file, st)
         due = st.get("review_due") or {}
