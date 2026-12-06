@@ -136,8 +136,8 @@ prova fica em `desktop-native/tools/plugin_ui_fixture.py`; ele não abre agentes
 
 ## Paraglide compila um módulo por idioma (11/10/2026)
 
-Regra: toda compilação do Paraglide (`i18n:compile` do core, do front e o `i18n:compile:core` do
-mobile, e o plugin do `vite.config.ts`) usa `locale-modules`. As duas formas escrevem na mesma pasta;
+Regra: toda compilação do Paraglide (`i18n:compile` do core, do front e do mobile, que escreve na
+pasta do core, e o plugin do `vite.config.ts`) usa `locale-modules`. As duas formas escrevem na mesma pasta;
 misturar faz uma desfazer a outra.
 
 Medido na árvore do `verificar-local`, `vitest --maxWorkers=4`, Node 22:

@@ -55,7 +55,7 @@ A instalação de desenvolvimento (`npm install` em `mobile/`, que os testes usa
 põe duas cópias do React no bundle, e a OTA quebra ao abrir. O aparelho marca essa atualização
 como falha, fica na anterior sem aviso e não a tenta de novo; o `metro.config.js` recusa esse
 arranjo (`scripts/single-react.cjs`).
-Compile as traduções em `mobile/`: `npm run i18n:compile:core && npm run i18n:compile`.
+Compile as traduções em `mobile/`: `npm run i18n:compile`.
 Publique em `mobile/`: `eas update --channel preview --message "Descrição da correção" --environment preview` (troque ambos para `production` no outro canal).
 Uma OTA que o aparelho baixa a cada abertura (`Update available` no logcat de `dev.expo.updates`) e
 nunca aplica falhou ao abrir: publique de novo, depois de corrigir, que ela ganha outro ID.
