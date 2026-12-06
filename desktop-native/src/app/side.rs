@@ -115,8 +115,8 @@ fn repo_of_session(session: &SessionInfo) -> Option<RepoRow> {
     let root = session.git_cwd.clone().filter(|d| !d.is_empty()).or_else(|| session.cwd.clone())?;
     let name = std::path::Path::new(&root).file_name()?.to_string_lossy().into_owned();
     let n = |v: Option<i64>| u64::try_from(v.unwrap_or(0)).unwrap_or(0);
-    Some(RepoRow { name, branch: session.branch.clone(), added: n(session.git_added.map(i64::from)), removed: n(session.git_removed.map(i64::from)),
-        files: n(session.git_dirty.map(i64::from)), ahead: n(session.git_ahead.map(i64::from)), primary: true, root, ..Default::default() })
+    Some(RepoRow { name, branch: session.branch.clone(), added: n(session.git_added), removed: n(session.git_removed),
+        files: n(session.git_dirty), ahead: n(session.git_ahead), primary: true, root, ..Default::default() })
 }
 
 fn parse_repos(value: &Value, here: bool) -> Vec<RepoRow> {
@@ -493,9 +493,9 @@ impl Hangar {
 
     /// As filhas ligadas da sessão, na mesma máquina, por nome.
     fn linked_children(&self, key: &SessionKey) -> Vec<&SessionInfo> {
-        let mut kids: Vec<&SessionInfo> = self.sessions_of(&key.server).iter().filter(|s| s.linked_by.as_deref() == Some(key.name.as_str())).collect();
-        kids.sort_by(|a, b| a.name.cmp(&b.name));
-        kids
+        let sessions = self.sessions_of(&key.server);
+        super::sidebar::close_children_of(&[(key.server.as_str(), sessions)], &super::sidebar::Target::new(&key.server, &key.name))
+            .into_iter().filter_map(|kid| sessions.iter().find(|s| s.name == kid.name)).collect()
     }
 
     /// O clique numa linha de repositório: o da janela de Git da sessão (`panel`) abre ela; outro, a de pasta, quando ele

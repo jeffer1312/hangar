@@ -5593,7 +5593,6 @@
   "native_audio_pause": "Pause",
   "native_audio_failed": "Couldn't play the audio: {error}",
   "native_file_image_unreadable": "Could not show this image.",
-  "native_side_file_open": "Open file",
   "native_empty_sessions": "No sessions open on this server.",
   "native_machines_tray_title": "Machines and guests",
   "native_machines_tray_open": "Open sessions from all machines and guests",

@@ -124,16 +124,14 @@ fn read(root: &Path) -> Result<Repo> {
 /// Os commits que a base não tem: a gravada na criação da branch (a local, senão a do remoto, como na criação), depois
 /// as principais do remoto e as locais (a própria branch não é base dela).
 fn ahead_of_base(root: &Path, branch: Option<&str>) -> u64 {
+    let count = |base: &str| {
+        let out = run(root, &["rev-list", "--count", &format!("{base}..HEAD")], TIMEOUT).ok()?;
+        (out.code == 0).then(|| out.stdout.trim().parse().ok()).flatten()
+    };
     let recorded = branch.and_then(|b| run(root, &["config", "--get", &format!("branch.{b}.hangar-base")], TIMEOUT).ok())
         .filter(|out| out.code == 0).map(|out| out.stdout.trim().to_owned()).filter(|base| !base.is_empty());
-    let recorded = recorded.into_iter()
-        .flat_map(move |base| std::iter::once(base.clone()).chain(std::iter::once_with(move || git::remote_ref(root, &base).ok()).flatten()));
-    recorded.chain(git::MAINLINES.iter().chain(LOCAL_BASES).map(|base| (*base).to_owned()))
-        .filter(|base| branch.is_none_or(|b| b != base))
-        .find_map(|base| {
-            let out = run(root, &["rev-list", "--count", &format!("{base}..HEAD")], TIMEOUT).ok()?;
-            (out.code == 0).then(|| out.stdout.trim().parse().ok()).flatten()
-        })
+    let from_recorded = recorded.and_then(|base| count(&base).or_else(|| count(&git::remote_ref(root, &base).ok()?)));
+    from_recorded.or_else(|| git::MAINLINES.iter().chain(LOCAL_BASES).copied().filter(|base| branch != Some(*base)).find_map(&count))
         .unwrap_or(0)
 }
 

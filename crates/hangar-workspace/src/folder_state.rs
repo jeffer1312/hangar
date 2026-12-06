@@ -49,7 +49,7 @@ fn normalize(text: &str, windows: bool) -> String {
 /// O estado de `root`, uma raiz de [`git_root`]. Falha do git é erro, nunca "limpo".
 pub fn read(root: &Path) -> Result<GitFolder> {
     let parsed = status(root, false)?;
-    let dirty = parsed.untracked > 0 || parsed.changed_beyond_eol(root)? > 0;
+    let dirty = parsed.untracked > 0 || (parsed.changed > 0 && (parsed.initial || differs_beyond_eol(root)?));
     let pending = if dirty {
         Some(Pending::Dirty)
     } else if parsed.branch.is_none() || !parsed.tracked {
@@ -75,8 +75,17 @@ pub(crate) fn status(root: &Path, each_untracked: bool) -> Result<Status> {
     Ok(Status::parse(&out.stdout))
 }
 
-/// Os arquivos que mudam além do fim de linha: `core.autocrlf` no Windows marca arquivo como mudado só pelo `\r`, e isso
-/// não é trabalho a perder.
+/// `core.autocrlf` no Windows marca arquivo como mudado só pelo `\r`; isso não é trabalho a perder.
+fn differs_beyond_eol(root: &Path) -> Result<bool> {
+    let out = run(root, &["diff", "HEAD", "--ignore-cr-at-eol", "--quiet"], TIMEOUT)?;
+    match out.code {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(unavailable(out.reason("git diff falhou"))),
+    }
+}
+
+/// Quantos arquivos mudam além do fim de linha; a resposta de sim ou não fica com o `--quiet`, que para no primeiro.
 fn changed_beyond_eol(root: &Path) -> Result<u64> {
     let out = run(root, &["diff", "HEAD", "--ignore-cr-at-eol", "--numstat"], TIMEOUT)?;
     if out.code != 0 {
