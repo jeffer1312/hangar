@@ -2825,12 +2825,14 @@ if (Test-Path -LiteralPath (Join-Path $HOME '.claude\skills\orquestrar')) {
     $orqPython = Get-Command python3, python -CommandType Application -All -ErrorAction SilentlyContinue |
         Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1
     $orqPythonVersion = ''
+    $pythonTravou = $false
     if ($orqPython) {
         $rPython = Nativo-ComPrazo 30 $orqPython.Source '--version'
-        if ($null -eq $rPython.Rc) { Falta "o $($orqPython.Source) nao respondeu ao --version em 30s; parei o comando" }
+        $pythonTravou = ($null -eq $rPython.Rc)
+        if ($pythonTravou) { Falta "o $($orqPython.Source) nao respondeu ao --version em 30s; parei o comando" }
         $orqPythonVersion = $rPython.Saida | Out-String
     }
-    if (-not ($orqPythonVersion -match 'Python 3\.(\d+)' -and [int]$Matches[1] -ge 10)) {
+    if (-not $pythonTravou -and -not ($orqPythonVersion -match 'Python 3\.(\d+)' -and [int]$Matches[1] -ge 10)) {
         Falta 'a orquestracao (skill orquestrar) precisa de um python3 3.10 ou mais novo ate o PR dela; sem ele ela nao roda. O resto do Hangar nao usa Python.'
     }
 }
@@ -2843,7 +2845,7 @@ $antigas = (Tmux-ComPrazo list-sessions -F '#{session_name}').Saida | Where-Obje
 foreach ($velha in $antigas) { Tmux-ComPrazo kill-session -t "=$velha" | Out-Null }
 
 $sessao = "cp-fumaca-$PID"
-if (-not $script:tmuxTravou) { $rcSessao = (Tmux-ComPrazo new-session -d -s $sessao -c $env:TEMP 'cmd').Rc }
+$rcSessao = (Tmux-ComPrazo new-session -d -s $sessao -c $env:TEMP 'cmd').Rc
 if ($script:tmuxTravou) {
     Mark-Item 'multiplexador' 'pendente' 'sessoes abrem e fecham'
 } else {
@@ -2881,12 +2883,10 @@ if ($script:tmuxTravou) {
     }
     if ($morreu) {
         Ok 'o multiplexador mata sessao'
-    } elseif ($script:tmuxTravou) {
-        Nota "limpar na mao:  tmux kill-session -t '=$sessao'"
     } else {
         # NAO aborta: tudo o que o app precisa pra FUNCIONAR ja passou. Mas tem que aparecer, porque
         # o sintoma no uso e sessao apagada que reaparece na lista.
-        Falta "a sessao de teste '$sessao' nao morreu em 15s - apagar sessao pelo app pode deixar zumbi"
+        if (-not $script:tmuxTravou) { Falta "a sessao de teste '$sessao' nao morreu em 15s - apagar sessao pelo app pode deixar zumbi" }
         Nota "limpar na mao:  tmux kill-session -t '=$sessao'"
     }
 }
