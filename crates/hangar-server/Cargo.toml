@@ -38,6 +38,7 @@ name = "other_terminal_lifecycle"
 path = "tests/other_terminal_lifecycle.rs"
 
 [dependencies]
+hangar-connect-client.workspace = true
 hangar-peer-store.workspace = true
 hangar-account-catalog.workspace = true
 hangar-search-hits.workspace = true
@@ -64,6 +65,7 @@ hangar-dream.workspace = true
 hangar-placement.workspace = true
 hangar-limit-switch.workspace = true
 hangar-ext-channel.workspace = true
+hangar-org.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true
 hangar-conversation-transfer.workspace = true

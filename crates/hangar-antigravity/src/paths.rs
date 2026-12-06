@@ -60,6 +60,9 @@ impl Account {
     /// A última cota que a statusline do `agy` passou ao Hangar.
     pub fn quota_path(&self, home: &Path) -> PathBuf { self.data_dir(home).join(crate::quota::FILE) }
 
+    /// Os plugins instalados no `agy`, um por pasta.
+    pub fn plugins_dir(&self, home: &Path) -> PathBuf { self.gemini_dir(home).join("config").join("plugins") }
+
     /// Os servidores MCP do usuário (`agy mcp add` grava aqui).
     pub fn mcp_config_path(&self, home: &Path) -> PathBuf { self.gemini_dir(home).join("config").join("mcp_config.json") }
 }

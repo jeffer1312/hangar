@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({ createShare: vi.fn(), listShares: vi.fn(), revok
 const platform = vi.hoisted(() => ({ copy: vi.fn(), share: vi.fn(), open: vi.fn() }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), ...api }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: platform.copy }));
+vi.mock('../company/OrgColleaguePicker', () => ({ OrgColleaguePicker: () => null }));
 vi.mock('react-native', async (original) => ({
   ...await original<typeof import('react-native')>(), Share: { share: platform.share }, Linking: { openURL: platform.open },
 }));

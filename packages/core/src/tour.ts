@@ -97,6 +97,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'agy-account', anchor: 'create-agy-account', need: 'none', screen: 'home' },
   // Os anéis parecem enfeite da marca: a dica diz o que medem e que tocar abre o resumo.
   { id: 'health-icon', anchor: 'health-icon', need: 'none', screen: 'home' },
+  // A Empresa fica em Configurações › Empresa para convidar colegas sem copiar links.
+  { id: 'company', anchor: 'settings-company', need: 'none', screen: 'settings' },
   // O cartão de antes e depois parece só um resumo: a dica diz que tocar abre a comparação.
   { id: 'visual-card', anchor: 'visual-card', need: 'none', screen: 'chat' },
 ];

@@ -79,6 +79,8 @@ pub struct ShareStore {
     state: Mutex<State>,
     /// Número da última fotografia tirada, contado sob `state`.
     taken: AtomicU64,
+    /// Número da última fotografia gravada com sucesso em disco (atualizado sob `written`).
+    persisted: AtomicU64,
     /// Número da fotografia que está no disco; a gravação acontece sob este lock, fora do `state`.
     written: Mutex<u64>,
     /// O arquivo de convites estava ilegível na abertura e foi posto de lado; até gravar de novo, não prova ausência.
@@ -93,6 +95,7 @@ impl ShareStore {
             clock,
             state: Mutex::new(state),
             taken: AtomicU64::new(0),
+            persisted: AtomicU64::new(0),
             written: Mutex::new(0),
             unreadable: AtomicBool::new(unreadable),
         }
@@ -128,6 +131,7 @@ impl ShareStore {
         }
         crate::runtime::queue::atomic_write(&self.path, &bytes)?;
         *written = seq;
+        self.persisted.store(seq, Ordering::Release);
         self.unreadable.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -139,20 +143,67 @@ impl ShareStore {
     }
 
     pub fn create(&self, session: &str, life: Option<String>, kind: Kind, local: bool) -> io::Result<(Share, String)> {
-        self.create_with(session, life, kind, local, None)
+        self.create_with(session, life, kind, local, None, CODE_TTL)
+    }
+
+    /// Como `create`, mas com prazo próprio.
+    pub fn create_with_ttl(&self, session: &str, life: Option<String>, kind: Kind, local: bool, ttl: f64) -> io::Result<(Share, String)> {
+        self.create_with(session, life, kind, local, None, ttl)
     }
 
     /// Convite de par com o nível que o resgate dará.
     pub fn create_pair_invite(&self, session: &str, life: Option<String>, level: Kind) -> io::Result<(Share, String)> {
-        self.create_with(session, life, Kind::Pair, false, Some(level))
+        self.create_with(session, life, Kind::Pair, false, Some(level), CODE_TTL)
     }
 
-    fn create_with(&self, session: &str, life: Option<String>, kind: Kind, local: bool, level: Option<Kind>) -> io::Result<(Share, String)> {
+    /// Como `create_pair_invite`, mas com prazo próprio.
+    pub fn create_pair_invite_with_ttl(&self, session: &str, life: Option<String>, level: Kind, ttl: f64) -> io::Result<(Share, String)> {
+        self.create_with(session, life, Kind::Pair, false, Some(level), ttl)
+    }
+
+    /// Verifica sob o mesmo lock do estado que nenhuma das sessões do grupo tem compartilhamento/par ativo
+    /// antes de inserir o convite de par do agente, impedindo criação concorrente durante a guarda.
+    pub fn create_pair_invite_if_unshared(
+        &self,
+        session: &str,
+        life: Option<String>,
+        level: Kind,
+        ttl: f64,
+        check_sessions: &[String],
+    ) -> io::Result<Option<(Share, String)>> {
+        let mut state = self.lock();
+        let now = self.now();
+        if state.values().any(|x| check_sessions.iter().any(|s| s == &x.session) && x.active(now)) {
+            return Ok(None);
+        }
+        let code = new_code();
+        let share = Share {
+            id: new_id(),
+            session: session.into(),
+            life,
+            created_at: now,
+            code_expires_at: now + ttl,
+            code_hash: hash(&code),
+            token_hash: None,
+            device: None,
+            redeemed_at: None,
+            revoked_at: None,
+            local: false,
+            kind: Kind::Pair,
+            parent_id: None,
+            level: Some(level),
+        };
+        state.insert(share.id.clone(), share.clone());
+        self.persist(state)?;
+        Ok(Some((share, code)))
+    }
+
+    fn create_with(&self, session: &str, life: Option<String>, kind: Kind, local: bool, level: Option<Kind>, ttl: f64) -> io::Result<(Share, String)> {
         let now = self.now();
         let code = new_code();
         let share = Share {
             id: new_id(), session: session.into(), life, created_at: now,
-            code_expires_at: now + CODE_TTL, code_hash: hash(&code), token_hash: None, device: None,
+            code_expires_at: now + ttl, code_hash: hash(&code), token_hash: None, device: None,
             redeemed_at: None, revoked_at: None, local, kind, parent_id: None, level,
         };
         self.insert(share.clone())?;
@@ -166,8 +217,9 @@ impl ShareStore {
     }
 
     pub fn redeem(&self, code: &str, device: &str, token: Option<&str>, kind: Kind) -> Result<(Share, String), PeekError> {
-        let now = self.now();
+        // Lock antes do relógio: mantém a mesma ordem de `live_ids` para não resgatar código já podado.
         let mut state = self.lock();
+        let now = self.now();
         let id = peek_in(&state, code, kind, now)?.id.clone();
         // Token que já vale aqui leva a sessão nova junto: o nativo guarda um token por máquina.
         let token = match token.filter(|t| !t.is_empty()) {
@@ -338,6 +390,21 @@ impl ShareStore {
         self.lock().values().cloned().collect()
     }
 
+    /// IDs ainda utilizáveis ou com revogação pendente de gravação em disco, lendo relógio sob lock.
+    pub fn live_ids(&self) -> HashSet<String> {
+        let state = self.lock();
+        let now = self.now();
+        let unpersisted = self.persisted.load(Ordering::Acquire) < self.taken.load(Ordering::Acquire);
+        state
+            .values()
+            .filter(|s| {
+                (s.revoked_at.is_none() && (s.redeemed_at.is_some() || s.code_expires_at >= now))
+                    || (unpersisted && s.revoked_at.is_some())
+            })
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
     /// Algum registro vivo da sessão, de qualquer tipo, sem copiar os registros.
     pub fn session_has_active(&self, session: &str) -> bool {
         let now = self.now();
@@ -345,10 +412,18 @@ impl ShareStore {
     }
 
     pub fn revoke(&self, id: &str) -> io::Result<bool> {
-        let now = self.now();
         let mut state = self.lock();
-        if state.get(id).is_none_or(|s| s.revoked_at.is_some()) {
-            return Ok(false);
+        let now = self.now();
+        match state.get(id) {
+            None => return Ok(false),
+            Some(s) if s.revoked_at.is_some() => {
+                // Se uma gravação anterior falhou em disco, garante persistência antes de confirmar idempotência.
+                if self.persisted.load(Ordering::Acquire) < self.taken.load(Ordering::Acquire) {
+                    self.persist(state)?;
+                }
+                return Ok(false);
+            }
+            Some(_) => {}
         }
         for x in state.values_mut() {
             if (x.id == id || x.parent_id.as_deref() == Some(id)) && x.revoked_at.is_none() {

@@ -28,6 +28,12 @@ pub enum Code {
     ConnectEmailUnavailable,
     /// Código do e-mail errado ou vencido.
     ConnectCodeMismatch,
+    ConnectOrgTaken,
+    /// Recusa quando a remoção ou rebaixamento deixaria a empresa sem administrador.
+    ConnectLastAdmin,
+    ConnectAlreadyMember,
+    /// Recusa após o prazo ou ao atingir o limite de usos do convite.
+    ConnectInviteExpired,
     SyncInsecure,
     SyncUnavailable,
     SyncRequestFailed,
@@ -64,6 +70,10 @@ impl Code {
             Self::ConnectEmailInvalid => "connect_email_invalid",
             Self::ConnectEmailUnavailable => "connect_email_unavailable",
             Self::ConnectCodeMismatch => "connect_code_mismatch",
+            Self::ConnectOrgTaken => "connect_org_taken",
+            Self::ConnectLastAdmin => "connect_last_admin",
+            Self::ConnectAlreadyMember => "connect_already_member",
+            Self::ConnectInviteExpired => "connect_invite_expired",
             Self::SyncInsecure => "sync_insecure",
             Self::SyncUnavailable => "sync_unavailable",
             Self::SyncRequestFailed => "sync_request_failed",

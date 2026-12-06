@@ -3,7 +3,8 @@
 # (o hangar-server em fatias paralelas), o desktop inteiro e os testes do Expo ligados aos arquivos mudados. As suítes
 # inteiras rodam no push da main e do canal (server.yml, server-windows.yml, native.yml e o mobile-suite daqui).
 # As regras que saem do diff estão em scripts/check-*; as que são teste, em scripts/rule-tests.py. Parte que o PR não
-# toca (scripts/gate-areas.py) é pulada; parte acionada precisa terminar verde.
+# toca (scripts/gate-areas.py) é pulada; parte acionada precisa terminar verde. No PR, a descrição precisa trazer
+# "## Revisão local" (job description; editar a descrição o reexecuta pelo pr-description.yml).
 name: Portão
 
 on:
@@ -13,7 +14,8 @@ on:
 
 # Push novo no PR substitui o run anterior; na main e no canal cada push tem o próprio.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('gate-pr-{0}', github.event.pull_request.number) || format('gate-run-{0}', github.run_id) }}
+  # A reexecução (pr-description.yml) fica num grupo próprio: no do PR, cancelaria o run de um commit mais novo.
+  group: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('gate-pr-{0}', github.event.pull_request.number) || format('gate-run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -79,6 +81,7 @@ jobs:
       - run: python3 -I scripts/test_check_rules.py
       - run: python3 -I scripts/test_ci_areas.py
       - run: python3 -I scripts/test_rust_pr_tests.py
+      - run: python3 -I scripts/rule-tests.py local_review
       - name: Regras do diff
         if: always() && steps.base.outputs.sha != ''
         run: python3 -I scripts/check-rules.py "${{ steps.base.outputs.sha }}" "$HEAD_SHA"
@@ -108,6 +111,30 @@ jobs:
       - name: Texto da interface e blocos <hangar-ref>
         if: always()
         run: python3 -I scripts/rule-tests.py frontend
+
+  # O PR nasce pronto para mesclar: a descrição traz "## Revisão local". O corpo vem da API, não do evento: o
+  # pr-description.yml reexecuta este job quando a descrição muda, e a reexecução repete o evento antigo.
+  description:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-local-review.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          body="$(gh api "repos/$REPO/pulls/$PR" --jq '.body // ""')"
+          PR_BODY="$body" python3 -I scripts/check-local-review.py
 
   server:
     needs: areas
@@ -355,7 +382,7 @@ jobs:
       - run: npm run test:app -- --shard=${{ matrix.shard }}/2
 
   merge-gate:
-    needs: [areas, regras, server, server-prepare, server-tests, native, mobile, mobile-suite]
+    needs: [areas, regras, description, server, server-prepare, server-tests, native, mobile, mobile-suite]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -364,6 +391,8 @@ jobs:
           PR_CHECKS: ${{ needs.areas.outputs.pr_checks }}
           AREAS: ${{ needs.areas.result }}
           REGRAS: ${{ needs.regras.result }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          DESCRIPTION: ${{ needs.description.result }}
           SERVER_ON: ${{ needs.areas.outputs.server }}
           NATIVE_ON: ${{ needs.areas.outputs.native }}
           MOBILE_ON: ${{ needs.areas.outputs.mobile }}
@@ -392,6 +421,7 @@ jobs:
             fi
           }
           confere regras true "$REGRAS"
+          confere descricao "$IS_PR" "$DESCRIPTION"
           confere servidor "$SERVER_ON" "$SERVER"
           confere build-e-doctests-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
           confere testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_TESTS"
