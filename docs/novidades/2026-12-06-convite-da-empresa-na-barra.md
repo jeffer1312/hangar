@@ -3,7 +3,7 @@ titulo: Convite da empresa à vista
 tipo: novo
 onde: todos
 experimente: Peça a um colega da empresa para te mandar uma sessão e veja o número aparecer no ícone de pessoas, no alto da tela.
-animacao: convite-empresa-barra
+animacao: company-invites-bar
 ancora: topbar-company-invites
 ---
 

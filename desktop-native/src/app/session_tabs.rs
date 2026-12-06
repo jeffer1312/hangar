@@ -277,12 +277,15 @@ impl Hangar {
     }
 
     /// A sessão de outra pessoa na janela do grupo: "dono · sessão" e o acesso que eu tenho a ela.
-    fn render_outside_tab(&self, target: &Target, session: &SessionInfo, owner: &str, cx: &mut Context<Self>) -> AnyElement {
-        let pick = target.clone();
+    fn render_outside_tab(&self, target: &Target, session: &SessionInfo, owner: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (pick, key) = (target.clone(), target.clone());
+        let id = SharedString::from(format!("tab-outside-{}", target.id()));
+        let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+        let key_focus = focus.clone();
         let level = super::pair_access::level_text(session.guest_kind.as_deref() == Some("share"));
         let label = format!("{owner} · {}", session.name);
         let below = tr_shared("pair_tab_outside_level", &[("dono", owner), ("nivel", &level)]);
-        div().id(SharedString::from(format!("tab-outside-{}", target.id()))).flex_shrink_0().w(px(260.)).h(px(tab_height())).px(px(8.))
+        div().id(id).track_focus(&focus).when(focus.is_focused(window), |el| el.focus_ring_style(window, cx)).flex_shrink_0().w(px(260.)).h(px(tab_height())).px(px(8.))
             .flex().items_center().gap(px(8.)).rounded(px(theme::tab_radius(6., tab_height()))).border_1().border_color(theme::accent())
             .bg(theme::tab_inactive_bg(theme::raised())).cursor_pointer().hover(|el| el.bg(theme::hover()))
             .role(Role::Tab).aria_label(format!("{label} · {below}"))
@@ -291,6 +294,12 @@ impl Hangar {
                 .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::text()).child(label))
                 .child(div().min_w_0().truncate().text_size(px(10.)).text_color(theme::muted()).child(below)))
             .on_click(cx.listener(move |this, _, window, cx| { this.tab_group_open = None; this.open_target(&pick, window, cx) }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if !matches!(event.keystroke.key.as_str(), "enter" | "space") || !key_focus.is_focused(window) { return }
+                this.tab_group_open = None;
+                this.open_target(&key, window, cx);
+                cx.stop_propagation();
+            }))
             .into_any_element()
     }
 
@@ -766,7 +775,7 @@ impl Hangar {
         }, cx);
         let window_tabs = was_open.then(|| {
             let tabs = kids.iter().enumerate().filter_map(|(i, (t, s, _))| match self.outside_owner(&t.server, &t.name) {
-                Some(owner) => Some(self.render_outside_tab(t, s, &owner, cx)),
+                Some(owner) => Some(self.render_outside_tab(t, s, &owner, window, cx)),
                 None => self.render_session_tab(t, None, None, true, tab_index + 1 + i, machines, window, cx),
             }).collect::<Vec<_>>();
             // O nome do grupo numa linha própria, inteiro, e as filhas embaixo: ao lado delas ele saía cortado.

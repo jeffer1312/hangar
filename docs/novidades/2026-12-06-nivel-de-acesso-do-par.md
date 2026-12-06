@@ -3,7 +3,7 @@ titulo: Mude o acesso de quem está pareado
 tipo: novo
 onde: todos
 experimente: Numa sessão pareada com um colega, clique no selo com o nome dele no alto da conversa e escolha o acesso.
-animacao: nivel-acesso-par
+animacao: pair-access-level
 ancora: pair-access
 ---
 

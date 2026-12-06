@@ -11,11 +11,21 @@ use crate::api::orgs::{AcceptPairNewSession, AcceptPairOutcome, OrgInvitesInbox,
 
 const POLL_EVERY: Duration = Duration::from_secs(20);
 
-/// Recebidos que a leitura anterior não tinha; a primeira leitura da conexão não anuncia nada.
-fn new_invites(seen: Option<&HashSet<String>>, incoming: &[OrgSessionInvite]) -> Vec<OrgSessionInvite> {
-    let Some(seen) = seen else { return Vec::new() };
-    incoming.iter().filter(|i| !seen.contains(&i.id)).cloned().collect()
+/// Recebidos que a leitura anterior não tinha. Na primeira leitura da conexão, só os criados depois que ela começou
+/// (`since`, segundos): os que já esperavam antes não tocam.
+fn new_invites(seen: Option<&HashSet<String>>, incoming: &[OrgSessionInvite], since: f64) -> Vec<OrgSessionInvite> {
+    match seen {
+        Some(seen) => incoming.iter().filter(|i| !seen.contains(&i.id)).cloned().collect(),
+        None => incoming.iter().filter(|i| i.created_at >= since).cloned().collect(),
+    }
 }
+
+fn invite_text(invite: &OrgSessionInvite) -> (String, String) {
+    let key = if invite.kind == "pair" { "company_invite_toast_pair" } else { "company_invite_toast_share" };
+    (tr_shared("company_invite_toast_title", &[]), tr_shared(key, &[("who", &invite.from_label()), ("sessao", &invite.session_name)]))
+}
+
+fn unix_now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or_default() }
 
 /// O ícone de convites da barra de cima e o número em vermelho dos recebidos, sem ação: a novidade desenha o mesmo.
 pub(crate) fn company_invites_icon(incoming: usize, outgoing: usize, cx: &App) -> (Button, Option<Div>) {
@@ -59,8 +69,10 @@ pub(in crate::app) struct CompanyInbox {
     pub(super) revoked_local: HashSet<String>,
     /// Recebidos da última leitura da conexão; `None` antes da primeira, que não anuncia nada.
     seen: Option<HashSet<String>>,
-    /// Convites novos que o próximo desenho anuncia (pop-up e toque).
-    announce: Vec<OrgSessionInvite>,
+    /// Convites novos que o próximo desenho anuncia; `true` = a notificação do sistema e o toque já saíram.
+    announce: Vec<(OrgSessionInvite, bool)>,
+    /// Quando a conexão atual começou (segundos): limite dos convites que a primeira leitura anuncia.
+    since: f64,
     poll: Option<Task<()>>,
     poll_connection: u64,
     poll_seq: u64,
@@ -114,6 +126,8 @@ struct CompanyInboxDialog {
     multi_machine: bool,
     responding: Option<PairRespondState>,
     reload_seq: u64,
+    /// Conexão do app quando a janela abriu: leitura de outra conexão não mexe no estado dela.
+    connection: u64,
     loading: bool,
     load_error: Option<String>,
     busy: bool,
@@ -142,7 +156,11 @@ impl CompanyInboxDialog {
                         this.incoming = incoming.clone();
                         this.outgoing = outgoing.clone();
                         let key = this.active_key.clone();
+                        let connection = this.connection;
                         let _ = this.hangar.update(cx, |h, cx| {
+                            if h.connection != connection { return }
+                            // Uma leitura do polling já em voo traria a lista de antes e desmarcaria o que esta viu.
+                            h.company_inbox.poll_seq += 1;
                             let changed = h.company_inbox.incoming != incoming || h.company_inbox.outgoing != outgoing;
                             // Visto na janela de convites: a leitura seguinte não o anuncia.
                             if let Some(seen) = h.company_inbox.seen.as_mut() { seen.extend(incoming.iter().map(|i| i.id.clone())); }
@@ -1108,6 +1126,7 @@ impl Hangar {
             self.company_inbox.outgoing.clear();
             self.company_inbox.seen = None;
             self.company_inbox.announce.clear();
+            self.company_inbox.since = unix_now();
             self.company_inbox.poll_seq += 1;
             cx.notify();
             self.redraw(panes::Area::Nav, cx);
@@ -1162,9 +1181,16 @@ impl Hangar {
                                 this.company_inbox.pending_complete.remove(&server_key);
                             }
                         }
-                        let fresh = new_invites(this.company_inbox.seen.as_ref(), &incoming);
+                        let fresh = new_invites(this.company_inbox.seen.as_ref(), &incoming, this.company_inbox.since);
                         this.company_inbox.seen = Some(incoming.iter().map(|i| i.id.clone()).collect());
-                        this.company_inbox.announce.extend(fresh);
+                        // Janela minimizada pode não desenhar: a notificação do sistema e o toque saem já na leitura.
+                        let away = !chrome::window_active();
+                        if away && !fresh.is_empty() {
+                            let texts: Vec<(String, String)> = fresh.iter().map(invite_text).collect();
+                            this.runtime.spawn_blocking(move || for (title, body) in texts { super::show_system_notification(&title, &body) });
+                            super::chime::ring();
+                        }
+                        this.company_inbox.announce.extend(fresh.into_iter().map(|i| (i, away)));
                         this.company_inbox.incoming = incoming;
                         this.company_inbox.outgoing = outgoing;
                         if changed {
@@ -1197,15 +1223,17 @@ impl Hangar {
         Some(div().relative().child(button).children(badge).into_any_element())
     }
 
-    /// Pop-up de cada convite novo (com a notificação do sistema quando a janela está em segundo plano) e um toque.
+    /// Pop-up de cada convite novo (com a notificação do sistema quando a janela está em segundo plano) e um toque. O
+    /// clique abre a caixa só se a conexão ainda for a de onde o convite veio.
     pub(in crate::app) fn announce_company_invites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let notices = std::mem::take(&mut self.company_inbox.announce).into_iter().map(|invite| {
-            let key = if invite.kind == "pair" { "company_invite_toast_pair" } else { "company_invite_toast_share" };
-            let body = tr_shared(key, &[("who", &invite.from_label()), ("sessao", &invite.session_name)]);
-            let owner = cx.entity().downgrade();
-            Notification::new().message(body).title(tr_shared("company_invite_toast_title", &[])).icon(IconName::Users)
-                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| this.open_company_inbox_dialog(window, cx)); })
-        }).collect();
+        let mut notices = Vec::new();
+        for (invite, sent) in std::mem::take(&mut self.company_inbox.announce) {
+            let (title, body) = invite_text(&invite);
+            let (owner, connection) = (cx.entity().downgrade(), self.connection);
+            let notice = Notification::new().message(body).title(title).icon(IconName::Users)
+                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| if this.connection == connection { this.open_company_inbox_dialog(window, cx) }); });
+            if sent { window.push_notification(notice, cx) } else { notices.push(notice) }
+        }
         super::chime::alert(notices, window, cx);
     }
 
@@ -1272,6 +1300,7 @@ impl Hangar {
             multi_machine: machine_count > 1,
             responding: None,
             reload_seq: 0,
+            connection: self.connection,
             loading: true,
             load_error: None,
             busy: false,

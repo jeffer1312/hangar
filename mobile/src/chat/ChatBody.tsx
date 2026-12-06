@@ -312,7 +312,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   );
   const orq = isOrq({ provider });
   // Par em "ver e mandar recado": a conversa é de outra pessoa e só se acompanha.
-  const soLeitura = currentSession?.guest_kind === 'pair';
+  // O nível segue a linha da lista quando ela existe: a leitura avulsa fica velha quando o dono libera ou baixa o acesso.
+  const soLeitura = (listSession ? listSession.guest_kind : currentSession?.guest_kind) === 'pair';
   const wasPreThread = useRef(false);
   useEffect(() => {
     if (wasPreThread.current && currentSession?.tracked) chat.retry();

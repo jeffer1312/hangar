@@ -1,4 +1,4 @@
-//! `convite-empresa-barra`: o convite de um colega chega, o número vermelho acende no ícone de pessoas da barra de cima e o
+//! `company-invites-bar`: o convite de um colega chega, o número vermelho acende no ícone de pessoas da barra de cima e o
 //! aviso desliza no canto; o aviso some e o número fica até a pessoa responder.
 
 use std::{collections::HashMap, time::Instant};

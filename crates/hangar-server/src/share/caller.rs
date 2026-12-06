@@ -23,9 +23,10 @@ const BLOCKED: &[&str] = &["pair", "group", "pair-remote", "unpair-remote", "gro
 // Leituras do chat do nativo: quem só vê a sessão pareada não alcança arquivo, terminal nem git.
 const PAIR_READ: &[&str] = &["", "events", "history", "commands", "plan-preview", "subagents", "uploads",
     "transcript-image"];
-const PAIR_ROUTES: &[(&str, &str)] = &[("POST", "/api/pair/message"), ("DELETE", "/api/pair"),
-    ("POST", "/api/pair/access-request"), ("DELETE", "/api/pair/access-request")];
-const ANY_GUEST_ROUTES: &[(&str, &str)] = &[("POST", "/api/guest/attach")];
+const PAIR_ROUTES: &[(&str, &str)] = &[("POST", "/api/pair/message"), ("DELETE", "/api/pair")];
+// O pedido de acesso vale também para o token que só tem cópia de par (`attach`): quem confere a raiz é a rota.
+const ANY_GUEST_ROUTES: &[(&str, &str)] = &[("POST", "/api/guest/attach"), ("POST", "/api/pair/access-request"),
+    ("DELETE", "/api/pair/access-request")];
 
 fn has(list: &[(&str, &str)], method: &str, path: &str) -> bool {
     list.iter().any(|(m, p)| *m == method && *p == path)

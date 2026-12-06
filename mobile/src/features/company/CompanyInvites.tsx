@@ -44,14 +44,15 @@ let currentPollKey = '';
 // Recebidos da última leitura boa do servidor ativo: só o que entra depois dela avisa.
 let lastReceived: { key: string; ids: string[] } | null = null;
 
-function announceInvite(inv: OrgSessionInvite): void {
+function announceInvite(inv: OrgSessionInvite, serverKey: string): void {
   const who = formatMemberLabel(inv.from_account, inv.from_display_name);
   const body = inv.kind === 'pair'
     ? m.company_invite_toast_pair({ who, sessao: inv.session_name })
     : m.company_invite_toast_share({ who, sessao: inv.session_name });
   notify(m.company_invite_toast_title(), body, {
     label: m.company_invite_toast_open(),
-    onPress: () => useCompanyInvites.getState().setOpen(true),
+    // A folha mostra a caixa do servidor ativo: trocado depois do aviso, o botão abriria convites de outra máquina.
+    onPress: () => { if (currentPollKey === serverKey) useCompanyInvites.getState().setOpen(true); },
   });
 }
 
@@ -107,7 +108,7 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
     const fresh = new Set(newReceivedInviteIds(lastReceived?.key === expectedKey ? lastReceived.ids : null, ids));
     lastReceived = { key: expectedKey, ids };
     useCompanyInvites.getState().setData(expectedKey, recoveryKey, server, received, res.sent, seq);
-    for (const inv of received) if (fresh.has(inv.id)) announceInvite(inv);
+    for (const inv of received) if (fresh.has(inv.id)) announceInvite(inv, expectedKey);
   } catch (err) {
     if (isStale()) return;
     if (isConnectUnlinkedError(err)) {

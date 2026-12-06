@@ -205,7 +205,8 @@ export function CompanyInvitesButton({ style }: { style?: StyleProp<ViewStyle> }
   const receivedCount = useCompanyInvites((s) => s.received.length);
   const sentCount = useCompanyInvites((s) => s.sent.length);
   const setOpen = useCompanyInvites((s) => s.setOpen);
-  const anchor = useTourAnchor('company-invites');
+  // A dica fala dos convites recebidos: só com eles o número aparece.
+  const anchor = useTourAnchor(receivedCount > 0 ? 'company-invites' : null);
   if (receivedCount === 0 && sentCount === 0) return null;
 
   const label = receivedCount > 0

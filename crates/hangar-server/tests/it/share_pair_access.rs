@@ -251,6 +251,9 @@ async fn guest_asks_for_full_access_and_the_owner_declines_or_grants() {
     s.owner("DELETE", "/api/sessions/s2/pair", None).await;
     assert_eq!(s.share.access_requests.get(&root, "s2"), None, "sair do grupo leva o pedido junto");
 
+    let (status, _) = ask("s1").await;
+    assert_eq!(status, 200);
+    assert_eq!(s.share.access_requests.get(&root, "s1"), Some(Request::Pending), "há pedido em aberto antes de permitir");
     s.owner("POST", "/api/sessions/s1/pair-access", Some(json!({"alias": "ana", "level": "full"}))).await;
     assert_eq!(s.kind(&token, "s1"), Some(Kind::Share));
     assert_eq!(owner_view(&s, "s1"), ("full".into(), false), "permitir fecha o pedido");

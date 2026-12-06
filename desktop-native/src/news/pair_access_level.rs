@@ -1,4 +1,4 @@
-//! `nivel-acesso-par`: o dono abre o selo do colega no alto da conversa, escolhe "Acesso completo" e o selo muda; depois o
+//! `pair-access-level`: o dono abre o selo do colega no alto da conversa, escolhe "Acesso completo" e o selo muda; depois o
 //! pedido de acesso completo do colega chega numa faixa com Recusar e Permitir.
 
 use std::time::Instant;

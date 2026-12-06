@@ -3,7 +3,7 @@ import { VaultRequestSheet } from '../vault/VaultRequests';
 import { IntegrationRequestSheet } from '../integrations/IntegrationRequests';
 import { OutboxRequestSheet } from '../whatsapp/OutboxRequests';
 import { CompanyInvitesSheet } from '../company/CompanyInvites';
-import { PairAccessNotices } from '../pair/PairAccess';
+import { PairAccessNotices } from '../pair/PairAccessNotices';
 import { TelemetryNoticeHost } from '../machines/TelemetryNotice';
 import { TourHost } from '../tour/TourHost';
 

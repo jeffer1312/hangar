@@ -11241,6 +11241,8 @@
   "pair_access_failed": "Não deu para mudar o acesso: {erro}",
   "pair_tab_with": "par com {dono}",
   "pair_tab_outside_level": "máquina de {dono} · você tem: {nivel}",
+  "news_demo_colleague": "Ana Souza",
+  "news_demo_session": "checkout-web",
   "mobile_tour_tip_company_invites_body": "O número vermelho conta os convites que esperam sua resposta. Toque para aceitar ou recusar.",
   "mobile_tour_tip_pair_access_body": "Toque no selo para trocar o que a outra pessoa pode fazer nesta sessão, a qualquer hora e sem novo convite.",
   "pair_from_owner": "de {dono}",

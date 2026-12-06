@@ -94,7 +94,7 @@ export function CompanyInvitesBarAnimation({ width }: { width: number }) {
             <View style={styles.toastText}>
               <Text style={[styles.toastTitle, { color: theme.tokens.text.primary }]} numberOfLines={1}>{m.company_invite_toast_title()}</Text>
               <Text style={[styles.toastBody, { color: theme.tokens.text.secondary }]} numberOfLines={2}>
-                {m.company_invite_toast_pair({ who: 'Ana', sessao: 'api' })}
+                {m.company_invite_toast_pair({ who: m.news_demo_colleague(), sessao: m.news_demo_session() })}
               </Text>
             </View>
             <View style={[styles.action, { backgroundColor: theme.tokens.text.primary }]}>

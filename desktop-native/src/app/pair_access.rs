@@ -16,6 +16,10 @@ pub(in crate::app) struct PairAccess {
     guest_seen: Option<HashMap<(String, String), (String, Option<String>)>>,
     /// Chegou lista nova desde a última comparação.
     pub(super) dirty: bool,
+    /// Conexão cuja lista própria (a da máquina ativa) já chegou: antes dela, a lista vazia não vale de referência.
+    pub(super) active_read: Option<u64>,
+    /// Foco das duas opções da escolha (ver, completo): Enter e Espaço escolhem pelo teclado.
+    focus: Option<[FocusHandle; 2]>,
 }
 
 pub(super) fn level_text(full: bool) -> String { tr_shared(if full { "pair_level_full" } else { "pair_level_view" }, &[]) }
@@ -88,6 +92,11 @@ fn guest_change(before: &(String, Option<String>), now: &(String, Option<String>
     }
 }
 
+impl PairAccess {
+    /// Fecha a escolha de nível; diz se estava aberta (o Esc que a fecha não vai adiante).
+    pub(super) fn close(&mut self) -> bool { self.open.take().is_some() }
+}
+
 impl Hangar {
     /// Quem deu a sessão de fora `name` da máquina `key`.
     pub(super) fn outside_owner(&self, key: &str, name: &str) -> Option<String> {
@@ -101,7 +110,8 @@ impl Hangar {
         // máquina → (sessão, alias) → quem pediu; só as máquinas com lista lida.
         let mut requests: HashMap<String, HashMap<(String, String), String>> = HashMap::new();
         let own: Vec<String> = self.servers.iter().filter(|s| super::external::is_own(s)).map(|s| servers::norm(&s.address))
-            .filter(|key| self.is_active_key(key) || self.remote.get(key).is_some_and(|l| l.loaded)).collect();
+            .filter(|key| if self.is_active_key(key) { self.pair_access.active_read == Some(self.connection) } else { self.remote.get(key).is_some_and(|l| l.loaded) })
+            .collect();
         for key in own {
             let found = requests.entry(key.clone()).or_default();
             for s in self.sessions_of(&key) {
@@ -110,9 +120,11 @@ impl Hangar {
                 }
             }
         }
+        // A máquina de outra pessoa pode ser a ativa (entrada de convite escolhida): a lista dela entra com a mesma chave.
+        let active = (self.active_key(), self.sessions.as_slice());
         let mut guests = HashMap::new();
-        for (key, list) in &self.remote {
-            for s in list.sessions.iter().filter(|s| s.guest_kind.is_some()) {
+        for (key, sessions) in self.remote.iter().map(|(k, l)| (k.clone(), l.sessions.as_slice())).chain(std::iter::once(active)) {
+            for s in sessions.iter().filter(|s| s.guest_kind.is_some()) {
                 guests.insert((key.clone(), s.name.clone()), (s.guest_kind.clone().unwrap_or_default(), s.access_request.clone()));
             }
         }
@@ -159,34 +171,50 @@ impl Hangar {
                     .child(level_text(full)).into_any_element()))
                 .collect();
         }
+        let focus = self.pair_access.focus.get_or_insert_with(|| [cx.focus_handle(), cx.focus_handle()]).clone();
         let pairs = session.outside_pairs().into_owned();
         pairs.into_iter().enumerate().map(|(i, p)| {
+            let start = focus[usize::from(p.level == "full")].clone();
             let full = p.level == "full";
             let open = self.pair_access.open.as_deref() == Some(p.alias.as_str());
             let alias = p.alias.clone();
             let chip = level_chip(&p.alias, &p.owner, full, open)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.pair_access.open = (this.pair_access.open.as_deref() != Some(alias.as_str())).then(|| alias.clone());
+                    // Aberta pelo teclado ou pelo mouse, a escolha começa no nível atual.
+                    if this.pair_access.open.is_some() { window.focus(&start, cx); }
                     cx.notify();
                 }));
-            let popover = open.then(|| self.render_pair_access_popover(&target, &p, cx));
+            let popover = open.then(|| self.render_pair_access_popover(&target, &p, &focus, cx));
             let el = div().relative().flex_shrink_0().child(chip).children(popover);
             if i == 0 { popup::anchor(el, crate::tour::anchors::PAIR_ACCESS).into_any_element() } else { el.into_any_element() }
         }).collect()
     }
 
-    fn render_pair_access_popover(&self, target: &super::sidebar::Target, p: &api::dto::PairExternalEntry, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pair_access_popover(&self, target: &super::sidebar::Target, p: &api::dto::PairExternalEntry, focus: &[FocusHandle; 2],
+        cx: &mut Context<Self>) -> AnyElement {
         let full = p.level == "full";
         let mark = api::dto::OutsideMark { own: target.server.clone(), alias: p.alias.clone(), owner: p.owner.clone() };
         let peer = p.session.clone();
         let body = level_popover(&p.owner, &p.session, full,
             |level, on, el| {
                 let (target, alias) = (target.clone(), p.alias.clone());
-                el.on_click(cx.listener(move |this, _, window, cx| {
-                    this.pair_access.open = None;
-                    if !on { this.set_pair_level(target.clone(), alias.clone(), level, window, cx); }
-                    cx.notify();
-                }))
+                let (key_target, key_alias) = (target.clone(), alias.clone());
+                let handle = focus[usize::from(level == PairLevel::Full)].clone();
+                let key_focus = handle.clone();
+                el.track_focus(&handle)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pair_access.open = None;
+                        if !on { this.set_pair_level(target.clone(), alias.clone(), level, window, cx); }
+                        cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if !matches!(event.keystroke.key.as_str(), "enter" | "space") || !key_focus.is_focused(window) { return }
+                        this.pair_access.open = None;
+                        if !on { this.set_pair_level(key_target.clone(), key_alias.clone(), level, window, cx); }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
             },
             |undo| undo.on_click(cx.listener(move |this, _, window, cx| {
                 this.pair_access.open = None;
@@ -237,7 +265,7 @@ impl Hangar {
             let pending = session.access_request.as_deref() == Some("pending");
             // Recusado há pouco: o servidor segura um pedido novo por alguns minutos, então a faixa não oferece o botão.
             if session.access_request.as_deref() == Some("declined") {
-                return Some(band(theme::border_strong()).child(chrome::small_icon(IconName::X, 16., theme::muted()))
+                return Some(band(theme::border_strong()).child(chrome::small_icon(IconName::CircleX, 16., theme::muted()))
                     .child(band_text(tr_shared("pair_access_declined", &[("dono", &owner)]), tr_shared("pair_access_declined_body", &[])))
                     .into_any_element());
             }

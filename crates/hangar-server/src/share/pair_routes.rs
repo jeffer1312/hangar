@@ -1140,11 +1140,20 @@ async fn pair_leave(State(st): St, caller: Option<Extension<Caller>>, RawQuery(q
     json_response(StatusCode::OK, json!({"ok": true}))
 }
 
-/// A raiz do par pela qual o token vê `session`, e o nível que ele tem nela.
+/// A raiz do par que dá `session` a este token (o registro da própria sessão, cópia de `attach` incluída) e o
+/// nível dele; raiz que não é de um par vivo não aceita pedido.
 fn requested_root(share: &ShareState, caller: Option<&Caller>, session: &str) -> Result<(String, Kind), Refusal> {
-    let pair = pair_of(share, caller, Some(session))?;
-    let kind = caller.and_then(Caller::grant).and_then(|g| g.sessions.get(session).copied()).ok_or_else(no_pair)?;
-    Ok((pair.id, kind))
+    let grant = caller.and_then(Caller::grant).ok_or_else(no_pair)?;
+    let guest = share.store.lookup_token(&grant.token).ok_or_else(no_pair)?;
+    let rec = guest.share_for(session).filter(|r| r.revoked_at.is_none()).ok_or_else(no_pair)?;
+    let root = rec.root_id().to_owned();
+    if share.pairs.by_share(&root).is_none() { return Err(no_pair()) }
+    Ok((root, rec.kind))
+}
+
+/// O pedido gravado ainda vale: o dono pode ter liberado (ou a sessão saído do par) entre a leitura e a gravação.
+fn still_asking(share: &ShareState, caller: Option<&Caller>, session: &str, root: &str) -> bool {
+    matches!(requested_root(share, caller, session), Ok((r, Kind::Pair)) if r == root)
 }
 
 /// O colega pede acesso completo à sessão que vê pelo par; quem decide é o dono, na lista dele.
@@ -1162,11 +1171,9 @@ async fn access_request(State(st): St, caller: Option<Extension<Caller>>, bytes:
         Err(Hold::TooSoon) => return detail(StatusCode::TOO_MANY_REQUESTS, "pair_access_request_too_soon",
             "pedido feito agora há pouco; espere um minuto", json!({})),
     }
-    // O dono pode ter liberado entre a leitura do nível e a gravação: o pedido não fica preso numa sessão já completa.
-    let full = caller.as_deref().and_then(Caller::grant).and_then(|g| st.owner.share.store.lookup_token(&g.token))
-        .is_some_and(|guest| guest.kind_of(&v[0]) == Some(Kind::Share));
-    if full { requests.clear(&root, &v[0]); }
-    json_response(StatusCode::OK, json!({"ok": true, "access_request": if full { Value::Null } else { json!("pending") }}))
+    let valid = still_asking(&st.owner.share, caller.as_deref(), &v[0], &root);
+    if !valid { requests.clear(&root, &v[0]); }
+    json_response(StatusCode::OK, json!({"ok": true, "access_request": if valid { json!("pending") } else { Value::Null }}))
 }
 
 /// O colega desiste do pedido.

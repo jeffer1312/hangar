@@ -330,7 +330,7 @@ fn two_outside_pairs(srv: &Server) -> (Arc<hangar_server::share::ShareState>, St
 
 fn outside(alias: &str, session: &str, level: &str, pending: bool) -> Value {
     json!({"alias": alias, "owner": alias.to_uppercase(), "session": session,
-        "address": format!("https://{alias}.ts.net:8443"), "level": level, "pending": pending})
+        "address": format!("https://{alias}.ts.net:8443"), "level": level, "pending": pending, "requested": false})
 }
 
 /// Todo membro local leva todos os pares de fora do grupo, cada um com o nível dele; o membro posto

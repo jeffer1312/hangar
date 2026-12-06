@@ -2765,6 +2765,7 @@ impl Hangar {
                                     self.window_tray.closed_sessions.extend(gone);
                                     self.sessions = sessions;
         self.pair_access.dirty = true;
+        self.pair_access.active_read = Some(self.connection);
                                     self.migrate_opening_sessions();
                                     self.window_tray.list_dirty = true;
                                 }
@@ -3341,6 +3342,7 @@ impl Hangar {
         let closed = !gone.is_empty();
         self.sessions = sessions;
         self.pair_access.dirty = true;
+        self.pair_access.active_read = Some(self.connection);
         self.migrate_opening_sessions();
         self.recents_sessions_changed(closed, cx);
         self.resolve_local_dirs(cx);
@@ -9328,8 +9330,11 @@ pub(crate) fn badge(text: String, color: Hsla) -> Div {
 /// Selos do par externo na linha: "de <dono>" na sessão de fora e o acesso completo que espera o "Liberar".
 fn pair_badges(session: &SessionInfo) -> impl Iterator<Item = Div> {
     let outside = session.outside.as_ref().map(|o| badge(tr_shared("pair_from_owner", &[("dono", &o.owner)]), theme::accent()));
+    // O acesso que eu tenho na sessão de outra pessoa, como no selo do celular.
+    let level = session.outside.as_ref().and(session.guest_kind.as_deref())
+        .map(|kind| badge(tr_shared(if kind == "share" { "pair_level_full_short" } else { "pair_level_view_short" }, &[]), theme::muted()));
     let pending = session.outside_pairs().iter().any(|p| p.pending).then(|| badge(tr_shared("pair_full_pending", &[]), theme::warning()));
-    outside.into_iter().chain(pending)
+    outside.into_iter().chain(level).chain(pending)
 }
 
 fn agent_name(provider: &str) -> &'static str {
@@ -10997,14 +11002,15 @@ impl Render for Hangar {
         }
         // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
         // vence: pedido de login por baixo dela não teria onde aparecer.
+        // Antes da cortina da revisão: convite e pedido de acesso avisam mesmo com ela aberta.
+        self.announce_company_invites(window, cx);
+        self.announce_pair_access(window, cx);
         if !self.connection_dialog && let Some(curtain) = self.work_review.full_curtain() {
             return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(curtain).into_any_element();
         }
         self.sync_plan_review(window, cx);
         self.ensure_company_inbox_poll(cx);
-        self.announce_company_invites(window, cx);
-        self.announce_pair_access(window, cx);
         self.rail_frame(window);
         let selected_name = self.selected.as_ref().map(|s| s.name.clone());
         let floating = theme::is_floating();

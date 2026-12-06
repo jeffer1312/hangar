@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
-import { PairLevelChip, PairRequestCard } from '../pair/PairAccess';
+import { PairLevelChip, PairRequestCard } from '../pair/PairCards';
 import { useScriptStep } from './scriptStep';
 import * as m from '../../paraglide/messages';
 
@@ -17,8 +17,6 @@ const FULL = 4.6;
 const STEPS = [ASKING, ALLOWING, FULL] as const;
 // Quadro parado: o selo em "Ver e mandar recado" e o pedido de acesso completo à espera.
 const STILL = 2.5;
-const OWNER = 'ana';
-const SESSION = 'api';
 
 type Step = 'view' | 'asking' | 'allowing' | 'full';
 
@@ -61,6 +59,8 @@ export function PairAccessLevelAnimation({ width }: { width: number }) {
   const enter = still ? undefined : FadeIn.duration(220);
   const exit = still ? undefined : FadeOut.duration(160);
   const level = step === 'full' ? 'full' : 'view';
+  const owner = m.news_demo_colleague();
+  const session = m.news_demo_session();
 
   return (
     <View
@@ -75,21 +75,21 @@ export function PairAccessLevelAnimation({ width }: { width: number }) {
       ]}
     >
       <View style={[styles.header, { borderColor: theme.tokens.border.subtle }]}>
-        <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>{SESSION}</Text>
+        <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>{session}</Text>
         <Animated.View key={level} entering={enter} style={styles.chipRow}>
-          <PairLevelChip owner={OWNER} level={level} />
+          <PairLevelChip owner={owner} level={level} />
         </Animated.View>
       </View>
 
       <View style={styles.outcome}>
         {step === 'asking' || step === 'allowing' ? (
           <Animated.View key="card" entering={enter} exiting={exit}>
-            <PairRequestCard owner={OWNER} name={SESSION} disabled={step === 'allowing'} busy={step === 'allowing'} onDecline={noop} onAllow={noop} />
+            <PairRequestCard owner={owner} name={session} disabled={step === 'allowing'} busy={step === 'allowing'} onDecline={noop} onAllow={noop} />
           </Animated.View>
         ) : step === 'full' ? (
           <Animated.View key="done" entering={enter} exiting={exit} style={styles.done}>
             <Icon name="Check" size={14} color={theme.tokens.status.success} />
-            <Text style={[styles.doneText, { color: theme.tokens.text.secondary }]}>{m.pair_access_applies_now({ dono: OWNER })}</Text>
+            <Text style={[styles.doneText, { color: theme.tokens.text.secondary }]}>{m.pair_access_applies_now({ dono: owner })}</Text>
           </Animated.View>
         ) : null}
       </View>

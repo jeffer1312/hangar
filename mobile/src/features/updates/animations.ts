@@ -124,8 +124,8 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'ordem-manual': SessionOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
   'antes-e-depois-da-tela': VisualScreensAnimation,
-  'convite-empresa-barra': CompanyInvitesBarAnimation,
-  'nivel-acesso-par': PairAccessLevelAnimation,
+  'company-invites-bar': CompanyInvitesBarAnimation,
+  'pair-access-level': PairAccessLevelAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

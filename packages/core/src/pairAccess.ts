@@ -14,7 +14,7 @@ export type PairAccessRow = Pick<AggSession, 'serverId' | 'name' | 'guest_kind' 
 
 /** Retrato de uma leitura: pedido de cada par nas sessões próprias e o acesso de cada sessão de fora. */
 export interface PairAccessSnapshot {
-  /** `serverId::sessão::alias` → a outra pessoa pediu acesso completo. */
+  /** `serverId::sessão::alias::sessão do par` → a outra pessoa pediu acesso completo. */
   requested: Map<string, boolean>;
   /** `serverId::sessão` da linha de fora. */
   guest: Map<string, { kind: AggSession['guest_kind']; request: AggSession['access_request'] }>;
@@ -41,7 +41,7 @@ export function pairAccessNotices(prev: PairAccessSnapshot | null, rows: readonl
       continue;
     }
     for (const pair of pairExternals(row)) {
-      const key = `${row.serverId}::${row.name}::${pair.alias}`;
+      const key = `${row.serverId}::${row.name}::${pair.alias}::${pair.session}`;
       const requested = pair.requested === true;
       snapshot.requested.set(key, requested);
       if (requested && prev?.requested.get(key) === false) {
