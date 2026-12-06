@@ -1,5 +1,7 @@
 //! Decisão pura da próxima conta ou harness após atingir limite de uso.
 
+use hangar_quota_priority::Priority;
+
 use crate::config::{Harness, LimitSwitchConfig};
 
 /// Conta candidata avaliada pela decisão de troca por limite.
@@ -11,6 +13,8 @@ pub struct Candidate {
     pub logged_in: bool,
     pub spent: bool,
     pub max_pct: Option<f64>,
+    /// `None`: a ordem sai só do `max_pct`.
+    pub priority: Option<Priority>,
 }
 
 /// Resultado da decisão de troca automática ao bater o limite.
@@ -92,7 +96,7 @@ fn best_in_harness(
     candidates: &[Candidate],
     full_pct: f64,
 ) -> Option<Candidate> {
-    let mut best_measured: Option<(&Candidate, f64)> = None;
+    let mut best_measured: Option<(&Candidate, Priority)> = None;
     let mut first_unread: Option<&Candidate> = None;
 
     for candidate in candidates {
@@ -104,9 +108,9 @@ fn best_in_harness(
 
         match candidate.max_pct {
             Some(pct) => {
-                let is_better = best_measured.is_none_or(|(_, best_pct)| pct < best_pct);
-                if is_better {
-                    best_measured = Some((candidate, pct));
+                let priority = candidate.priority.unwrap_or_else(|| Priority::from_usage(pct));
+                if best_measured.is_none_or(|(_, best)| priority > best) {
+                    best_measured = Some((candidate, priority));
                 }
             }
             // Conta Claude sem cota lida fica fora, como na abertura (`quotas::suggestion`): ela pode estar cheia.
@@ -163,6 +167,7 @@ mod tests {
             logged_in,
             spent,
             max_pct,
+            priority: None,
         }
     }
 
@@ -291,6 +296,26 @@ mod tests {
             candidate("claude:low", Harness::Claude, true, false, Some(20.0)),
             candidate("claude:mid", Harness::Claude, true, false, Some(50.0)),
         ];
+
+        assert_eq!(
+            decide(&config, Harness::Claude, "claude:a", &candidates, FULL_PCT),
+            Decision::Switch {
+                target: candidates[1].clone(),
+                cross_harness: false,
+            }
+        );
+    }
+
+    #[test]
+    fn decide_prefers_the_claude_week_that_resets_first() {
+        let config = LimitSwitchConfig::default();
+        let week = |pct: f64, hours: f64| hangar_quota_priority::claude_priority(
+            &[serde_json::json!({"rotulo": "7d", "pct": pct, "reset_ts": hours * 3600.0})], 0.0);
+        let mut later = candidate("claude:later", Harness::Claude, true, false, Some(40.0));
+        later.priority = week(40.0, 72.0);
+        let mut soon = candidate("claude:soon", Harness::Claude, true, false, Some(70.0));
+        soon.priority = week(70.0, 9.0);
+        let candidates = vec![later, soon];
 
         assert_eq!(
             decide(&config, Harness::Claude, "claude:a", &candidates, FULL_PCT),

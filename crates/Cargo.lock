@@ -2216,6 +2216,7 @@ name = "hangar-limit-switch"
 version = "0.1.0"
 dependencies = [
  "hangar-core",
+ "hangar-quota-priority",
  "serde",
  "serde_json",
  "tempfile",
@@ -2555,6 +2556,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-quota-priority"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "hangar-registration"
 version = "0.1.0"
 dependencies = [
@@ -2754,6 +2762,7 @@ dependencies = [
  "hangar-projects",
  "hangar-psmux",
  "hangar-quota-history",
+ "hangar-quota-priority",
  "hangar-registration",
  "hangar-resource-catalog",
  "hangar-restart-intent",
@@ -2848,6 +2857,7 @@ version = "0.1.0"
 dependencies = [
  "hangar-antigravity",
  "hangar-core",
+ "hangar-quota-priority",
  "indexmap",
  "regex",
  "serde",

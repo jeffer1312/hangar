@@ -57,10 +57,39 @@ export function janelaEsgotada(c: CotaContaResumo | undefined): string | null {
   return c.janelas.find((j) => !j.por_modelo && typeof j.pct === 'number' && j.pct >= 100)?.rotulo ?? null;
 }
 
-/** Uso a partir do qual a conta cede a vez: o `QUOTA_LIMIT` do servidor (session_open/resolve.rs). */
+/** Uso a partir do qual a conta cede a vez: o `QUOTA_LIMIT` do servidor (`hangar_quota_priority`). */
 export const COTA_LIMITE = 95;
 
-type CotaUso = { id: string; estado: string; janelas: { pct: number; reset_ts?: number | null }[] };
+type CotaUso = {
+  id: string; estado: string; janelas: { rotulo?: string; pct: number; reset_ts?: number | null; por_modelo?: boolean }[];
+  /** Desligada da troca automática: nunca é destino de troca. */
+  limit_switch_off?: boolean;
+};
+type Priority = [belowLimit: boolean, value: number];
+const WEEK_H = 168;
+
+/** A ordem do servidor (`hangar_quota_priority`): abaixo de COTA_LIMITE vale a folga dos 7 dias por hora até
+ *  o reset, porque a folga que vira logo se perde sem uso; a partir dele, depois de todas, só a folga. null sem
+ *  janela geral. */
+function generalWindows(c: CotaUso, agora: number) {
+  return c.janelas.filter((j) => !j.por_modelo && typeof j.pct === 'number' && isFinite(j.pct))
+    .map((j) => ({ j, pct: typeof j.reset_ts === 'number' && j.reset_ts <= agora ? 0 : j.pct }));
+}
+
+function accountPriority(c: CotaUso, agora: number): Priority | null {
+  const gerais = generalWindows(c, agora);
+  if (!gerais.length) return null;
+  const uso = Math.max(...gerais.map((g) => g.pct));
+  if (uso >= COTA_LIMITE) return [false, 100 - uso];
+  const semana = gerais.find((g) => g.j.rotulo === '7d');
+  const reset = semana?.j.reset_ts;
+  const horas = typeof reset === 'number' && reset > agora ? Math.min(Math.max((reset - agora) / 3600, 1), WEEK_H) : WEEK_H;
+  return [true, (100 - (semana ? semana.pct : uso)) / horas];
+}
+
+function ranksBefore(a: Priority, b: Priority): boolean {
+  return a[0] !== b[0] ? a[0] : a[1] > b[1];
+}
 
 /** Maior janela, de qualquer tipo, como no servidor: a última leitura guardada de conta `expirada` conta;
  *  janela que já virou (reset no passado) recomeçou do zero. null sem leitura. */
@@ -71,8 +100,8 @@ function usoDaConta(c: CotaUso | undefined, agora: number): number | null {
 }
 
 /** A regra do servidor ao abrir (`quota_verdict`), para a tela mostrar a conta em que a sessão vai nascer:
- *  a Claude `atual` a COTA_LIMITE% ou mais sai para a lida de menor uso, se ela tiver mais folga que a
- *  atual; empate fica com a ativa. null = fica onde está (abaixo do limite, sem leitura ou nenhuma melhor). */
+ *  a Claude `atual` a COTA_LIMITE% ou mais sai para a lida de maior prioridade entre as de menos uso que
+ *  ela; empate fica com a ativa. null = fica onde está (abaixo do limite, sem leitura ou nenhuma melhor). */
 export function contaComFolga(
   atual: string | null | undefined,
   contas: { path: string; active?: boolean }[],
@@ -81,14 +110,19 @@ export function contaComFolga(
 ): string | null {
   const usoAtual = atual ? usoDaConta(cotaDaConta(cotas, atual), agora) : null;
   if (usoAtual === null || usoAtual < COTA_LIMITE) return null;
-  let best: { uso: number; ativa: boolean; path: string } | null = null;
+  let best: { priority: Priority; ativa: boolean; path: string } | null = null;
   for (const conta of contas) {
     // Destino só com leitura atual, como no servidor: a guardada de conta expirada vale só para a atual.
     const cota = conta.path === atual ? undefined : cotaDaConta(cotas, conta.path);
-    const uso = cota?.estado === 'lida' ? usoDaConta(cota, agora) : null;
-    if (uso === null || uso >= usoAtual) continue;
+    if (!cota || cota.estado !== 'lida' || cota.limit_switch_off) continue;
+    // Destino pelas janelas gerais, como no servidor; sem elas não há prioridade e a conta não é destino.
+    const gerais = generalWindows(cota, agora);
+    const priority = gerais.length && Math.max(...gerais.map((g) => g.pct)) < usoAtual ? accountPriority(cota, agora) : null;
+    if (!priority) continue;
     const ativa = !!conta.active;
-    if (!best || uso < best.uso || (uso === best.uso && ativa && !best.ativa)) best = { uso, ativa, path: conta.path };
+    if (!best || ranksBefore(priority, best.priority) || (!ranksBefore(best.priority, priority) && ativa && !best.ativa)) {
+      best = { priority, ativa, path: conta.path };
+    }
   }
   return best?.path ?? null;
 }
