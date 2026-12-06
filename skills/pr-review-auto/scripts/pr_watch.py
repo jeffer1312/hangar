@@ -31,7 +31,9 @@ BOT = "coderabbitai"
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 RATE_LIMITED_TITLE = "Review rate limited"
-RATE_LIMITED_MARK = "rate limited by coderabbit.ai"
+RATE_LIMITED_BLOCK = re.compile(
+    r"<!-- This is an auto-generated comment: rate limited by coderabbit\.ai -->(.*?)"
+    r"<!-- end of auto-generated comment: rate limited by coderabbit\.ai -->", re.S)
 # Covers the quota's own wait, the review run and one more window lost to another PR; past it, the
 # local review alone counts.
 CODERABBIT_WAIT_MAX = 3 * 3600
@@ -89,9 +91,10 @@ def summary_wait(owner, repo, number, since):
         raise RuntimeError((out.stderr.strip() or str(data.get("errors")))[:300])
     nodes = data["data"]["repository"]["pullRequest"]["comments"]["nodes"]
     # A wait written before this head's rate-limited check ended belongs to an older head.
-    waits = [rate_limit_wait(c["body"]) for c in nodes
-             if (c["author"] or {}).get("login") == BOT and RATE_LIMITED_MARK in (c["body"] or "")
-             and epoch(c["updatedAt"]) >= since - 60]
+    # Only the notice block: the summary may also quote the phrase (a PR about this watcher does).
+    waits = [rate_limit_wait(m.group(1)) for c in nodes
+             if (c["author"] or {}).get("login") == BOT and epoch(c["updatedAt"]) >= since - 60
+             for m in RATE_LIMITED_BLOCK.finditer(c["body"] or "")]
     return next((w for w in reversed(waits) if w), None)
 
 
