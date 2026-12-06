@@ -4,7 +4,7 @@
 O filtro do cargo e o do vitest passam verdes com zero testes: um teste renomeado tiraria a trava do
 portão (gate.yml) sem ninguém ver. Por isso a lista é por nome, e nome que não rodou é falha.
 
-Uso: rule-tests.py <server|native|mobile|frontend|description>
+Uso: rule-tests.py <server|native|mobile|frontend|local_review>
 """
 import json
 import os
@@ -49,10 +49,11 @@ MOBILE = {
 FRONTEND = {"src/lib/i18nGuard.test.ts": []}
 CORE = {"src/contextRefs.test.ts": []}
 # PR nasce pronto para mesclar: a descrição traz "## Revisão local". Rótulo → (descrição, saída esperada).
-DESCRIPTION = {
+LOCAL_REVIEW = {
     "com a seção": ("Mudança.\n\n## Revisão local\n\nabc1234: nada achado.\n", 0),
     "com a seção e CRLF": ("Mudança.\r\n\r\n## Revisão local\r\nabc1234\r\n", 0),
     "com a seção recuada": ("\t##  Revisão local\n", 0),
+    "com o ã decomposto": ("## Revisa\u0303o local\n", 0),
     "descrição vazia": ("", 1),
     "sem a seção": ("## Resumo\n\nMudança.\n", 1),
     "só citada no meio da linha": ("Falta `## Revisão local` aqui.\n", 1),
@@ -86,15 +87,15 @@ def server() -> list[str]:
     )
 
 
-def description() -> list[str]:
+def local_review() -> list[str]:
     env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
     problems = []
-    for label, (body, expected) in DESCRIPTION.items():
-        code = subprocess.run([sys.executable, "-I", ROOT / "scripts" / "check-revisao-local.py"],
+    for label, (body, expected) in LOCAL_REVIEW.items():
+        code = subprocess.run([sys.executable, "-I", ROOT / "scripts" / "check-local-review.py"],
                               env={**env, "PR_BODY": body}, capture_output=True).returncode
         print(f"{'ok' if code == expected else 'FALHOU'} {label}: saiu {code}, esperado {expected}", flush=True)
         if code != expected:
-            problems.append(f"check-revisao-local {label}: saiu {code}, esperado {expected}")
+            problems.append(f"check-local-review {label}: saiu {code}, esperado {expected}")
     return problems
 
 
@@ -130,7 +131,7 @@ AREAS = {
     "native": lambda: cargo("desktop-native", [], NATIVE),
     "mobile": lambda: vitest("mobile", MOBILE),
     "frontend": lambda: vitest("frontend", FRONTEND) + vitest("packages/core", CORE),
-    "description": description,
+    "local_review": local_review,
 }
 
 

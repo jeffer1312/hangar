@@ -2,12 +2,13 @@
 """A descrição do PR traz a seção "## Revisão local" (CLAUDE.md, "Revisão de código: o PR nasce pronto para mesclar").
 
 Lê a descrição na variável PR_BODY, nunca num argumento: o texto é de quem abriu o PR.
-Uso: PR_BODY="$corpo" check-revisao-local.py
+Uso: PR_BODY="$body" check-local-review.py
 Saída 0 = a seção existe; 1 = falta.
 """
 import os
 import re
 import sys
+import unicodedata
 
 # Mesmo recuo que o hook do gh pr create aceita (scripts/hook-pr-novidade.mjs).
 HEADING = re.compile(r"^[ \t]*##[ \t]+Revisão local\b", re.M)
@@ -22,7 +23,7 @@ MESSAGE = (
 
 
 def main() -> int:
-    if HEADING.search(os.environ.get("PR_BODY", "")):
+    if HEADING.search(unicodedata.normalize("NFC", os.environ.get("PR_BODY", ""))):
         return 0
     if os.environ.get("GITHUB_ACTIONS"):
         print(f"::error title=Falta a revisão local::{MESSAGE}")
