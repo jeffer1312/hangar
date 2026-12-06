@@ -53,6 +53,8 @@ impl AccessRequests {
     pub fn ask(&self, root: &str, session: &str) -> Result<(), Hold> {
         let id = key(root, session);
         let mut state = self.state();
+        // Toque duplo ou repetição da rede: o pedido já está em aberto, então não é erro.
+        if state.requests.get(&id) == Some(&Request::Pending) { return Ok(()) }
         if matches!(state.requests.get(&id), Some(Request::Declined(at)) if at.elapsed() < DECLINE_HOLD) { return Err(Hold::Declined) }
         if state.asked.get(&id).is_some_and(|at| at.elapsed() < ASK_HOLD) { return Err(Hold::TooSoon) }
         state.asked.insert(id.clone(), Instant::now());

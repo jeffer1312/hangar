@@ -129,7 +129,7 @@ function PairAccessSheet({ open, serverId, name, pair, onClose }: {
   // Escolha aplicada que a lista ainda não trouxe: a folha não volta ao nível antigo nesse meio tempo.
   const [applied, setApplied] = useState<PairLevel | null>(null);
   const current = pair?.level ?? 'view';
-  useEffect(() => setApplied(null), [current]);
+  useEffect(() => setApplied(null), [current, pair?.alias]);
   const dono = pair?.owner ?? '';
 
   const choose = async (level: PairLevel) => {

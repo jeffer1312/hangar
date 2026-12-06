@@ -11,7 +11,7 @@ pub(super) fn alert(notices: Vec<Notification>, window: &mut Window, cx: &mut Co
     if notices.is_empty() { return }
     let active = window.is_window_active();
     for notice in notices { window.push_notification(if active { notice } else { notice.in_app_and_system() }, cx); }
-    std::thread::spawn(|| if let Err(error) = play() { eprintln!("chime: {error}") });
+    std::thread::spawn(|| if let Err(error) = play() { crate::log_line(&format!("chime_failed: {error}")) });
 }
 
 fn play() -> Result<(), String> {
