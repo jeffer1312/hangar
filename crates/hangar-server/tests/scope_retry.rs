@@ -40,6 +40,7 @@ async fn only_the_transient_unit_refusal_is_retried_three_times() {
     let cano = std::path::Path::new(env!("CARGO_BIN_EXE_hangar-server")).with_file_name("hangar-cano");
     assert!(cano.is_file(), "compile `hangar-cano` no mesmo target e perfil: {}", cano.display());
     process::use_cano_binary(cano).unwrap();
+    process::use_scope_retry([std::time::Duration::from_millis(1); 3]);
 
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");

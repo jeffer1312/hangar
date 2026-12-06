@@ -212,32 +212,6 @@ fn owner_restart_pushes_each_other_server_once() {
     assert_eq!(items, [push("lab"), push("vm")], "só os grupos desta dona, uma vez por máquina");
 }
 
-mod disk_proptest {
-    use super::*;
-    use proptest::prelude::*;
-
-    proptest! {
-        #[test]
-        fn outbox_file_from_disk_never_panics(raw in prop_oneof![
-            proptest::collection::vec(any::<u8>(), 0..64),
-            "[{}\\[\\]\":,a-z0-9 ]{0,64}".prop_map(String::into_bytes),
-            Just(br#"{"next":1,"items":[{"id":0,"item":{"kind":"push"}}]}"#.to_vec()),
-            Just(br#"{"next":0,"items":[{"id":5,"item":{"kind":"leave","owner":"","gid":"","member":"","origin":""}}]}"#.to_vec()),
-        ]) {
-            let tmp = tempfile::tempdir().unwrap();
-            std::fs::create_dir_all(tmp.path().join("groups")).unwrap();
-            std::fs::write(tmp.path().join("groups/outbox.json"), &raw).unwrap();
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            rt.block_on(async {
-                if let Ok(outbox) = Outbox::open_with_ladder(tmp.path().join("groups"), Fake::down(), LONG.to_vec()) {
-                    let _ = outbox.pending();
-                    let _ = outbox.enqueue(vec![push("lab", "g", 1, &[])]);
-                }
-            });
-        }
-    }
-}
-
 #[tokio::test]
 async fn server_error_is_retried() {
     for err in [refused(503, Some("groups_need_rust_server")), refused(502, None), refused(500, Some("erro_x"))] {

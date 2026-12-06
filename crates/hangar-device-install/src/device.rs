@@ -74,7 +74,7 @@ impl UsbLink {
         client.connect(&mut rp, async || "000000".to_string()).await.map_err(from_idevice)?;
         let bytes = rp.to_bytes();
         create_private_dir(&self.state_dir).map_err(io_err)?;
-        crate::pages::store::write_atomic(&file, &bytes).map_err(io_err)?;
+        hangar_core::fs::atomic_write(&file, &bytes).map_err(io_err)?;
         dict(&bytes)
     }
 
@@ -146,7 +146,7 @@ impl DeviceLink for UsbLink {
                 }
             }
             let buid = m.get_buid().await.map_err(from_idevice)?;
-            let host_id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16)).to_uppercase();
+            let host_id = crate::uuid4(&crate::random_hex(16)).to_uppercase();
             let mut lc = LockdownClient::connect(&p).await.map_err(from_idevice)?;
             let pr = tokio::time::timeout(TRUST_WAIT, lc.pair(host_id, buid, Some("Hangar")))
                 .await

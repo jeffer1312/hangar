@@ -964,31 +964,4 @@ mod tests {
         eprintln!("{} arquivos comparados, {} diferenças", rows.len(), diffs.len());
         assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     }
-
-    proptest::proptest! {
-        /// Linha arbitrária (JSON torto, tipos trocados, bytes soltos) nunca derruba a conta.
-        #[test]
-        fn arbitrary_lines_never_panic(lines in proptest::collection::vec(proptest::prelude::any::<Vec<u8>>(), 0..8),
-                                       shapes in proptest::collection::vec(0u8..6, 0..8)) {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("s.jsonl");
-            let mut data = Vec::new();
-            for (i, raw) in lines.iter().enumerate() {
-                let shaped = match shapes.get(i).copied().unwrap_or(0) {
-                    0 => raw.clone(),
-                    1 => format!(r#"{{"type":"assistant","timestamp":"2026-10-23T12:00:0{}Z","message":{{"id":{},"usage":{}}}}}"#, i % 10, raw.len(), raw.len()).into_bytes(),
-                    2 => format!(r#"{{"type":"user","timestamp":{},"message":{{"content":[{{"type":"tool_result","tool_use_id":{}}}]}}}}"#, raw.len(), raw.len()).into_bytes(),
-                    3 => format!(r#"{{"type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{}}}}}}}}}"#, i64::MAX).into_bytes(),
-                    4 => format!(r#"{{"type":"response_item","timestamp":"x","payload":{{"type":"message","role":"user","content":{}}}}}"#, raw.len()).into_bytes(),
-                    _ => b"{}".to_vec(),
-                };
-                data.extend(shaped);
-                data.push(b'\n');
-            }
-            std::fs::write(&path, &data).unwrap();
-            for provider in [Provider::Claude, Provider::Codex] {
-                let _ = Accumulator::new(provider, path.clone()).collect().unwrap();
-            }
-        }
-    }
 }

@@ -1,0 +1,21 @@
+[package]
+name = "hangar-pages"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

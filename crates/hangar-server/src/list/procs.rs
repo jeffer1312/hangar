@@ -705,41 +705,53 @@ mod tests {
 #[cfg(test)]
 mod platform_tests {
     use super::*;
-    use std::time::Instant;
 
     /// Filho real lido pelo leitor da plataforma (`/proc` no Linux, `sysinfo` nos outros).
-    #[test]
-    fn sysinfo_reads_argv_and_env() {
+    #[tokio::test]
+    async fn sysinfo_reads_argv_and_env() {
         let dir = tempfile::tempdir().unwrap();
         let mut command = if cfg!(windows) {
             let mut c = std::process::Command::new("ping");
-            c.args(["-n", "30", "127.0.0.1"]);
+            c.args(["-n", "300", "127.0.0.1"]);
             c
         } else {
             let mut c = std::process::Command::new("sleep");
-            c.arg("30");
+            c.arg("300");
             c
         };
-        let mut child = command.current_dir(dir.path()).env("PSMUX_SESSION", "sim")
-            .stdout(std::process::Stdio::null()).spawn().unwrap();
-        let pid = i64::from(child.id());
+        struct ChildGuard(Option<std::process::Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(mut c) = self.0.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+        }
+        let child = command.current_dir(dir.path()).env("PSMUX_SESSION", "sim")
+            .env_remove("HANGAR_PROCS_ABSENT")
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut guard = ChildGuard(Some(child));
+        let pid = i64::from(guard.0.as_ref().unwrap().id());
         let procs = SystemProcs::default();
         // Logo após o spawn o processo ainda pode ter o argv do pai (antes do exec).
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let argv = loop {
-            let argv = procs.argv(pid);
-            if argv.last().is_some_and(|a| a == "30" || a == "127.0.0.1") || Instant::now() > deadline { break argv; }
-            std::thread::sleep(Duration::from_millis(50));
-        };
+        let argv = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let argv = procs.argv(pid);
+                if argv.last().is_some_and(|a| a == "300" || a == "127.0.0.1") { break argv; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap_or_else(|_| procs.argv(pid));
         let env = procs.env_var(pid, "PSMUX_SESSION");
         let absent = procs.env_var(pid, "HANGAR_PROCS_ABSENT");
         let cwd = procs.cwd(pid);
         let start = procs.start_time(pid);
         let kids = procs.children(Duration::ZERO).unwrap().get(&i64::from(std::process::id())).cloned();
+        let mut child = guard.0.take().unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
 
-        assert!(argv.last().is_some_and(|a| a == "30" || a == "127.0.0.1"), "argv: {argv:?}");
+        assert!(argv.last().is_some_and(|a| a == "300" || a == "127.0.0.1"), "argv: {argv:?}");
         assert_eq!(env.unwrap(), Some(OsString::from("sim")));
         assert_eq!(absent.unwrap(), None);
         let same = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
@@ -748,8 +760,15 @@ mod platform_tests {
         assert!(start.is_some_and(|s| (now - s).abs() < 120.0), "start: {start:?}, now: {now}");
         assert!(kids.is_some_and(|k| k.contains(&pid)), "o filho aparece no mapa sob o pai");
         let gone = SystemProcs::default();
-        assert!(gone.argv(pid).is_empty() && gone.cwd(pid).is_none(), "processo morto responde vazio");
-        assert!(gone.env_var(pid, "PSMUX_SESSION").is_err(), "morto é ilegível, não ausência");
+        // No Windows o SO pode reciclar o PID imediatamente entre `wait()` e a releitura:
+        // valida quando o PID sumiu (None) ou ainda aparece com o mesmo start_time, pulando só reciclagem.
+        if gone.start_time(pid).is_none_or(|s| Some(s) == start) {
+            assert!(gone.argv(pid).is_empty() && gone.cwd(pid).is_none(), "processo morto responde vazio");
+            assert!(gone.env_var(pid, "PSMUX_SESSION").is_err(), "morto é ilegível, não ausência");
+        }
+        let absent_pid = i64::from(u32::MAX - 1);
+        assert!(gone.argv(absent_pid).is_empty() && gone.cwd(absent_pid).is_none(), "pid inexistente responde vazio");
+        assert!(gone.env_var(absent_pid, "PSMUX_SESSION").is_err(), "pid inexistente é ilegível, não ausência");
     }
 
     #[cfg(target_os = "linux")]

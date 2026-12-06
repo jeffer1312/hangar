@@ -1,0 +1,28 @@
+[package]
+name = "hangar-device-install"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hangar-core.workspace = true
+futures-util.workspace = true
+idevice.workspace = true
+plist.workspace = true
+# Login Apple e assinatura do SideStore (`apple`): a versão provada no iPad, sem o
+# keyring do sistema (o estado fica em `~/.hangar/devices/apple`).
+isideload = { version = "=0.5.0", default-features = false, features = ["install", "tokio-mt", "fs-storage"] }
+rootcause = "=0.12.1"
+# A pasta temporária onde o isideload extrai o IPA, para apagá-la.
+isideload-vfs = "=0.0.1"
+reqwest = { workspace = true, features = ["rustls"] }
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }

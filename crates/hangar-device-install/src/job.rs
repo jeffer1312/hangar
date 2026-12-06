@@ -189,7 +189,7 @@ impl DeviceInstall {
             pinned: SIDESTORE_IPA,
             config: Arc::new(|| Value::Null),
             code_wait: CODE_WAIT,
-            http: crate::http_client().timeout(DOWNLOAD_TIMEOUT).build().expect("cliente http da instalação nos aparelhos"),
+            http: hangar_core::net::http_client().timeout(DOWNLOAD_TIMEOUT).build().expect("cliente http da instalação nos aparelhos"),
             jobs: Mutex::default(),
         }
     }
@@ -209,7 +209,7 @@ impl DeviceInstall {
 
     /// Começa o trabalho; outro ainda rodando no mesmo aparelho é `device_install_busy`.
     pub fn start(self: &Arc<Self>, start: Start) -> Result<String, Failure> {
-        let id = crate::mods::state::random_hex(16);
+        let id = crate::random_hex(16);
         let job = Arc::new(Job {
             udid: start.udid.clone(),
             progress: Mutex::new(Progress { stage: Stage::Login, error: None, source_url: SOURCE_URL, certs: None }),

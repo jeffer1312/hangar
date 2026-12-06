@@ -276,6 +276,7 @@ pub struct ListBridge {
     problems: Mutex<HashMap<String, crate::problem_gate::ProblemGate>>,
     shown: Arc<crate::problem_gate::Shown>,
     problem_hold_ms: std::sync::atomic::AtomicU64,
+    tick_ms: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     test_plugins: Mutex<Option<BTreeMap<String, Result<crate::state::facts::PluginReading, String>>>>,
     #[cfg(test)]
@@ -315,6 +316,7 @@ impl ListBridge {
             state_facts: Arc::default(), demoted, published: Arc::default(), live_jsonl: Mutex::default(),
             plugin_runtime: std::sync::OnceLock::new(), plugin_projection: Mutex::default(), problems: Mutex::default(), shown: Arc::default(),
             problem_hold_ms: std::sync::atomic::AtomicU64::new(if cfg!(test) { 0 } else { crate::problem_gate::HOLD.as_millis() as u64 }),
+            tick_ms: std::sync::atomic::AtomicU64::new(super::hub::TICK.as_millis() as u64),
             #[cfg(test)] test_plugins: Mutex::default(),
             #[cfg(test)] test_round: Mutex::default(),
         }
@@ -1190,6 +1192,13 @@ impl ListBridge {
 
     /// Prazo do portão de problemas da lista; os testes dos produtores o zeram.
     pub fn set_problem_hold(&self, hold: Duration) { self.problem_hold_ms.store(hold.as_millis() as u64, std::sync::atomic::Ordering::Relaxed); }
+
+    /// Intervalo do tique da lista; permite aos testes provar acordar por arquivo sem depender de relógio real.
+    pub fn set_tick(&self, tick: Duration) { self.tick_ms.store(tick.as_millis() as u64, std::sync::atomic::Ordering::Relaxed); }
+
+    pub(crate) fn tick(&self) -> Duration { Duration::from_millis(self.tick_ms.load(std::sync::atomic::Ordering::Relaxed)) }
+
+    pub fn owner_clients_count(&self) -> u32 { self.owner_clients.load(std::sync::atomic::Ordering::Relaxed) }
 }
 
 /// O erro do plugin entra na linha só no lugar de nada ou de diagnóstico: a mensagem presa (código de tela)

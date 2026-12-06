@@ -89,6 +89,7 @@ async fn owner_vault(dir: &std::path::Path) -> (Vault, Arc<Keys>) {
 
 #[test]
 fn the_copy_round_trips_with_the_recovery_password_and_carries_nothing_in_clear() {
+    assert_eq!(backup::PROD_ITERATIONS.get(), 600_000, "produção mantém 600 mil iterações de PBKDF2");
     let recovery = backup::Recovery::new(RECOVERY).unwrap();
     let sealed = backup::seal_copy(&recovery, &doc_with("banco")).unwrap();
     assert_eq!(sealed[0], backup::FORMAT);

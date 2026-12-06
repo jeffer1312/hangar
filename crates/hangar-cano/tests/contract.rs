@@ -88,7 +88,7 @@ mod unix {
             .arg("--cwd").arg(dir.path()).args(["--", fake(), mode])
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !sock.exists() {
+        while !sock.exists() || !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("pid=")) {
             assert!(Instant::now() < deadline, "{}", std::fs::read_to_string(&log).unwrap_or_else(|_| "sem log".into()));
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -96,9 +96,28 @@ mod unix {
     }
 
     pub fn client(sock: &Path) -> Client<UnixStream> {
-        let stream = UnixStream::connect(sock).unwrap();
-        stream.set_read_timeout(Some(READ_WAIT)).unwrap();
-        Client::open(stream)
+        // Evita corrida residual entre `bind(2)` e `listen(2)` no socket Unix.
+        let (_tx, rx) = std::sync::mpsc::channel::<()>();
+        let mut last_err = None;
+        for _ in 0..500 {
+            match UnixStream::connect(sock) {
+                Ok(stream) => {
+                    stream.set_read_timeout(Some(READ_WAIT)).unwrap();
+                    return Client::open(stream);
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    last_err = Some(err);
+                    let _ = rx.recv_timeout(Duration::from_millis(10));
+                }
+                Err(err) => panic!("falha ao conectar em {}: {err}", sock.display()),
+            }
+        }
+        panic!("falha ao conectar em {}: {:?}", sock.display(), last_err);
     }
 
     fn settle() { std::thread::sleep(Duration::from_millis(200)); }

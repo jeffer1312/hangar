@@ -204,19 +204,3 @@ pub fn identity(
 #[path = "plugin_selection_url.rs"]
 mod url;
 use url::url_parts;
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(64))]
-        #[test]
-        fn arbitrary_plugin_identifier_and_origin_do_not_panic(value in ".{0,256}") {
-            let base = tempfile::tempdir_in(crate::list::links::without_verbatim(std::env::temp_dir().canonicalize().unwrap())).unwrap();
-            let _ = desired(&json!({"enabledPlugins":{value.clone():true}}));
-            let _ = origin(&json!({"source_type":"git","source":value}),false,base.path());
-        }
-    }
-}

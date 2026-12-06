@@ -8,11 +8,25 @@ fn launch(home: &Path, args: &[&str]) -> std::process::Output {
 
 /// Sem `current` o lançador cai no checkout acima do próprio binário (modo desenvolvedor). No CI o
 /// target fica dentro do repositório: a recusa sem `current` só se prova com uma cópia fora dele.
+/// Reutiliza um caminho determinístico em `temp_dir` chaveado por tamanho/mtime para evitar copiar
+/// o binário inteiro a cada teste e não vazar diretórios temporários a cada execução.
 fn launch_outside_checkout(home: &Path, args: &[&str]) -> std::process::Output {
-    let copy = home.join("launcher-copy").join(Path::new(env!("CARGO_BIN_EXE_hangar-server")).file_name().unwrap());
-    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    crate::copy_executable(Path::new(env!("CARGO_BIN_EXE_hangar-server")), &copy);
-    launch_program(&copy, home, args).output().unwrap()
+    static OUTSIDE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let copy = OUTSIDE.get_or_init(|| {
+        let src = Path::new(env!("CARGO_BIN_EXE_hangar-server"));
+        let meta = std::fs::metadata(src).unwrap();
+        let mtime = meta.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        let dir = std::env::temp_dir().join(format!("hangar-it-outside-{}-{}", meta.len(), mtime));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dst = dir.join(src.file_name().unwrap());
+        if std::fs::metadata(&dst).map_or(true, |m| m.len() != meta.len()) {
+            crate::copy_executable(src, &dst);
+        }
+        dst
+    });
+    launch_program(copy, home, args).output().unwrap()
 }
 
 fn launch_command(home: &Path, args: &[&str]) -> std::process::Command {
