@@ -614,7 +614,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   mesmo PR e a lista em `## Regras alteradas` na descrição, com o motivo; a descrição traz
   `## Revisão local` com o commit em que a revisão rodou (o hook do `gh pr create` recusa o PR sem
   ela). No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
-  até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. Quem mescla corrige
+  até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. CodeRabbit
+  sem cota (check NEUTRAL) não segura o merge: vale a revisão local do head. Quem mescla corrige
   na branch do PR o que achar com razão (conversa do CodeRabbit, CI que falha por causa do PR, conflito
   com a `main`), publica e mescla; só decisão de produto ou de rumo vira comentário para o autor. A CLI local do
   CodeRabbit continua fora deste repositório. [Motivo](docs/decisoes/plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).

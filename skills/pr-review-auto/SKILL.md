@@ -89,7 +89,7 @@ Order inside `change` (full snapshot):
    `git rev-list --no-merges <marked>..<head> ^origin/main` prints nothing) inherits the review: mark it
    without re-reviewing and treat it as no new work; a merge whose conflicts you resolved by writing code
    (not just picking a side) gets that resolution reviewed (`git show --remerge-diff <merge>`). The mark
-   gives `ready` right away; CodeRabbit comments that arrive later are handled as in this section.
+   gives `ready` right away: the merge does not wait for CodeRabbit's quota.
 6. **`failed` checks**: `gh run view <run> --log-failed`. Caused by PR → fix. Known flaky/infra →
    `gh run rerun <run> --failed` once (fails again → report and stop). Unrelated non-flaky → report
    and stop (do not merge).

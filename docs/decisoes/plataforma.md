@@ -6913,5 +6913,8 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
   merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
+- **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
+  vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
+  [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
 - **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
   esperando o autor responder a achado que o revisor podia corrigir.

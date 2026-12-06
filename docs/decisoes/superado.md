@@ -347,3 +347,12 @@ até zero. Durante o streaming ela segue segurando o histórico, porque cada mud
 A rodada do dono só conferia, mesclava a `origin/main` na branch quando ela andou e mesclava o PR; achado virava
 comentário no PR para o autor corrigir. Saiu porque PRs prontos ficavam parados de madrugada esperando o autor
 responder a achado que o revisor podia corrigir.
+
+## Espera pela cota do CodeRabbit (05 a 06/12/2026)
+
+(Retirada em 06/12/2026 → [O PR nasce pronto para mesclar](plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).)
+Com o check do CodeRabbit em NEUTRAL por falta de cota, a vigia do `pr-review-auto` (`pr_watch.py`) segurava o
+`ready` mesmo com a revisão local marcada: lia no resumo do CodeRabbit quanto faltava para a cota voltar, pedia
+`@coderabbitai review` dois minutos depois e só liberava com a revisão dele no head ou depois de 3 h
+(`CODERABBIT_WAIT_MAX`). Saiu porque segurava PR pronto por horas: o revisor passou a corrigir na branch o que
+achar, e a revisão local basta para mesclar.
