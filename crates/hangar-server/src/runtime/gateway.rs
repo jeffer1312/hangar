@@ -5470,5 +5470,14 @@ pub(crate) mod tests {
         assert_eq!(resolved.key, agy_key);
         assert!(matches!(watcher.adopt_claude(&registry, "claude-session").await, Some(Ok(()))), "entrada Claude continua sendo reconhecida");
         assert_eq!(registry.adopt_claude_by_plugin("claude-session", make_claim()).await.unwrap(), true, "entrada Claude continua reconhecida em adopt_claude_by_plugin");
+
+        // Durante troca de provedor (entrada já publicada como Antigravity/Codex, registro ainda Claude), recusar leitura em vez de devolver spec obsoleto.
+        let mut stale_spec = agy_spec;
+        stale_spec.provider = crate::session_open::AgentProvider::Claude;
+        crate::session_open::record::write(home, &stale_spec).unwrap();
+        let mismatch = registry.session_spec_for_transfer("agy-session").await
+            .expect("session_spec_for_transfer deve retornar erro quando o registro pertence a outro provedor")
+            .expect_err("spec com provedor divergente deve ser recusado");
+        assert_eq!(mismatch.code, "session_spec_provider_mismatch");
     }
 }

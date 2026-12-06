@@ -681,7 +681,13 @@ impl RuntimeRegistry {
                 .await
                 .map_err(|_| refused("session_spec_read", "a leitura do registro da sessão foi interrompida"));
             match read {
-                Ok(Ok(Some(spec))) => return Some(Ok(spec)),
+                Ok(Ok(Some(spec))) if spec.provider.name() == provider => return Some(Ok(spec)),
+                Ok(Ok(Some(_))) => {
+                    return Some(Err(refused(
+                        "session_spec_provider_mismatch",
+                        "o registro da sessão pertence a outro provedor",
+                    )));
+                }
                 Ok(Err(_)) | Err(_) => return Some(Err(refused("session_spec_read", "o registro da sessão não foi lido"))),
                 Ok(Ok(None)) => {}
             }
