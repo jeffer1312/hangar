@@ -31,8 +31,8 @@ BOT = "coderabbitai"
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 RATE_LIMITED_TITLE = "Review rate limited"
-# The quota frees one review per window of at most an hour; this covers the longest wait seen (59 min),
-# the review run itself and one more window lost to another PR. Past it, the local review alone counts.
+# Covers the quota's own wait, the review run and one more window lost to another PR; past it, the
+# local review alone counts.
 CODERABBIT_WAIT_MAX = 3 * 3600
 RATE_LIMIT_WAIT = re.compile(r"Next included review available in ([^.*\n]+)")
 WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
@@ -81,12 +81,14 @@ def graphql(query, owner, repo, number):
 
 
 def summary_wait(owner, repo, number):
-    """The wait in CodeRabbit's summary comment, which it edits in and later out; read once per head."""
+    """The wait CodeRabbit edits into its summary comment (its first one) and later edits out."""
     out = graphql(SUMMARY_QUERY, owner, repo, number)
-    if out.returncode != 0:
-        raise RuntimeError(out.stderr.strip()[:300])
-    nodes = json.loads(out.stdout, strict=False)["data"]["repository"]["pullRequest"]["comments"]["nodes"]
-    return next((w for c in nodes if (c["author"] or {}).get("login") == BOT and (w := rate_limit_wait(c["body"]))), None)
+    data = json.loads(out.stdout or "{}", strict=False)
+    if out.returncode != 0 or data.get("errors"):
+        raise RuntimeError((out.stderr.strip() or str(data.get("errors")))[:300])
+    nodes = data["data"]["repository"]["pullRequest"]["comments"]["nodes"]
+    summary = next((c for c in nodes if (c["author"] or {}).get("login") == BOT), None)
+    return rate_limit_wait(summary["body"]) if summary else None
 
 
 def fetch(owner, repo, number):
@@ -184,7 +186,7 @@ def local_review_file(owner, repo, pr):
 
 
 def local_review(owner, repo, pr):
-    """{"head", "since"}: the head the local review covers and when the PR was first marked."""
+    """{"head", "since"}: the head the local review covers and when that head was first marked."""
     path = local_review_file(owner, repo, pr)
     try:
         text = path.read_text().strip()
@@ -202,14 +204,19 @@ def mark_local_review(owner, repo, pr, head):
     previous = local_review(owner, repo, pr)
     path = local_review_file(owner, repo, pr)
     path.parent.mkdir(parents=True, exist_ok=True)
-    save_state(path, {"head": head, "since": previous["since"] if previous else time.time()})
+    kept = previous and previous["head"] == head
+    save_state(path, {"head": head, "since": previous["since"] if kept else time.time()})
+
+
+def full_review_on_head(s):
+    # A review CodeRabbit runs after its quota returns can leave the rate-limited check NEUTRAL.
+    return any(r["full"] for r in s["reviews_on_head"])
 
 
 def ready(s, mark=None, now=None):
-    # A review CodeRabbit runs after its quota returns can leave the rate-limited check NEUTRAL.
-    by_bot = s["coderabbit"] == "SUCCESS" or any(r["full"] for r in s["reviews_on_head"])
+    by_bot = s["coderabbit"] == "SUCCESS" or (s["coderabbit"] == "NEUTRAL" and full_review_on_head(s))
     # NEUTRAL: CodeRabbit concluded without reviewing this head; only a local review replaces it, and
-    # when the cause was its quota, only after CODERABBIT_WAIT_MAX from the first mark without its review.
+    # when the cause was its quota, only after CODERABBIT_WAIT_MAX since that head's mark.
     local = s["coderabbit"] == "NEUTRAL" and bool(mark) and mark["head"] == s["head"] and (
         not s["coderabbit_rate_limited"] or (now or time.time()) - mark["since"] >= CODERABBIT_WAIT_MAX)
     return (s["state"] == "OPEN" and not s["draft"] and s["mergeable"] == "MERGEABLE"
@@ -245,9 +252,6 @@ def watch(a, owner, repo):
     failures, stable_since, stable_sig, ready_sent = 0, 0.0, None, st.get("ready_sent")
     while True:
         now = time.time()
-        if st.get("taken_over_by"):
-            emit({"event": "taken_over", "pr": a.pr, "by": st["taken_over_by"]})
-            return
         if now - st["started"] > a.duration:
             state_file.unlink(missing_ok=True)
             emit({"control": "expired", "pr": a.pr})
@@ -258,11 +262,6 @@ def watch(a, owner, repo):
         try:
             me, pr = fetch(owner, repo, a.pr)
             s = snapshot(me, pr)
-            if (s["coderabbit"] == "NEUTRAL" and s["_rate_limited_at"] is not None
-                    and (st.get("review_due") or {}).get("head") != s["head"]):
-                wait = summary_wait(owner, repo, a.pr)
-                st["review_due"] = {"head": s["head"], "at": s["_rate_limited_at"] + wait if wait else None}
-                save_state(state_file, st)
         except Fatal:
             raise
         except Exception as e:  # network, auth, rate limit: retry silently, warn once
@@ -280,14 +279,23 @@ def watch(a, owner, repo):
             emit({"event": "closed", "pr": a.pr, "state": s["state"], "url": s["url"]})
             return
         if s["taken_over_by"]:
-            # Kept on disk: a later re-arm must not resume publishing on a branch someone else owns.
-            st["taken_over_by"] = s["taken_over_by"]
-            save_state(state_file, st)
-            continue
+            state_file.unlink(missing_ok=True)
+            emit({"event": "taken_over", "pr": a.pr, "by": s["taken_over_by"], "url": s["url"]})
+            return
 
+        rate_limited = s["coderabbit"] == "NEUTRAL" and s["_rate_limited_at"] is not None
+        if rate_limited and (st.get("review_due") or {}).get("head") != s["head"]:
+            try:
+                wait = summary_wait(owner, repo, a.pr)
+            except Exception:  # retried on the next poll; the rest of the watch goes on
+                wait = None
+            # The wait is edited into the summary just after the check ends: keep asking for a while.
+            if wait or now - s["_rate_limited_at"] > 600:
+                st["review_due"] = {"head": s["head"], "at": s["_rate_limited_at"] + wait if wait else None}
+                save_state(state_file, st)
         due = st.get("review_due") or {}
-        if (s["coderabbit"] == "NEUTRAL" and due.get("head") == s["head"] and due["at"] is not None
-                and now >= due["at"] and not due.get("sent")):
+        if (rate_limited and due.get("head") == s["head"] and due["at"] is not None and now >= due["at"]
+                and not due.get("sent") and not full_review_on_head(s)):
             due["sent"] = True
             save_state(state_file, st)
             emit({"event": "coderabbit_review_due", "pr": a.pr, "head": s["head"]})

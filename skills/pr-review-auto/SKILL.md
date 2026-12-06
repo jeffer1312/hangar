@@ -62,7 +62,7 @@ sleeps, crons, or periodic updates).
 | `change` | Process new items below in order, then end turn. |
 | `ready` | Go to §5. |
 | `coderabbit_review_due` | CodeRabbit's quota is back for this head: `gh pr comment <N> --body "@coderabbitai review"`, log it, end turn (emitted once per head). |
-| `taken_over` | Tell user `by` took over the PR, stop (the script exits; a re-arm only repeats this). |
+| `taken_over` | Tell user `by` took over the PR, stop (the script already exited; do not re-arm). |
 | `closed` | Report merged/closed PR, stop. |
 | `query_failed` | Warn once (script retries). |
 | `query_recovered` | Run `--once` and continue. |
@@ -87,9 +87,10 @@ Order inside `change` (full snapshot):
    re-reviewing. A head whose only commit above the marked one (`local_review.head` in `--once`) is a
    merge of `origin/main` (after `git fetch origin`,
    `git rev-list --no-merges <marked>..<head> ^origin/main` prints nothing) inherits the review: mark it
-   without re-reviewing and treat it as no new work. With `coderabbit_rate_limited: true` the mark alone
+   without re-reviewing and treat it as no new work; a merge whose conflicts you resolved by writing code
+   (not just picking a side) gets that resolution reviewed (`git show --remerge-diff <merge>`). With `coderabbit_rate_limited: true` the mark alone
    does not give `ready`: the watch waits for CodeRabbit's review of the head (`coderabbit_review_due`
-   asks for it once the quota is back) or for `CODERABBIT_WAIT_MAX` since the PR's first mark, then the
+   asks for it once the quota is back) or for `CODERABBIT_WAIT_MAX` since that head was marked, then the
    local review counts.
 6. **`failed` checks**: `gh run view <run> --log-failed`. Caused by PR → fix. Known flaky/infra →
    `gh run rerun <run> --failed` once (fails again → report and stop). Unrelated non-flaky → report
