@@ -1,0 +1,10 @@
+[package]
+name = "hangar-quota-priority"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Sem hangar-core: o app nativo depende deste crate. `serde_json` sem as features do servidor, como
+# o hangar-local-server: o `arbitrary_precision` mudaria os números do JSON do nativo.
+[dependencies]
+serde_json.workspace = true

@@ -145,10 +145,15 @@ impl LocalFacts {
         let provider = pane.provider.as_deref().and_then(AgentProvider::parse).unwrap_or(AgentProvider::Claude);
         let procs = &*self.procs;
         let pid = pane.pid.filter(|pid| *pid != 0).map(i64::from);
-        // `_caller_config_dir`: pane sem pid ou ambiente ilegível não confirmam a conta.
-        let config_dir = match pid.map(|pid| procs.env_var(pid, "CLAUDE_CONFIG_DIR")) {
-            Some(Ok(value)) => Ok(value.map(|v| v.to_string_lossy().into_owned()).filter(|v| !v.is_empty())),
-            _ => Err(()),
+        // `_caller_config_dir`: só criadora Claude/Pi/Omp tem conta Claude em `CLAUDE_CONFIG_DIR`.
+        // Antigravity com terminal sempre roda na conta padrão (`~/.gemini`), mesmo com `CLAUDE_CONFIG_DIR` no pane.
+        let config_dir = if matches!(provider, AgentProvider::Claude | AgentProvider::Pi | AgentProvider::Omp) {
+            match pid.map(|pid| procs.env_var(pid, "CLAUDE_CONFIG_DIR")) {
+                Some(Ok(value)) => Ok(value.map(|v| v.to_string_lossy().into_owned()).filter(|v| !v.is_empty())),
+                _ => Err(()),
+            }
+        } else {
+            Ok(None)
         };
         let account = config_dir.clone().ok().flatten().map(PathBuf::from).unwrap_or_else(|| self.env().claude_base.clone());
         let transcript = procs.children(std::time::Duration::ZERO).ok().and_then(|children| {
@@ -430,6 +435,17 @@ impl OpenFacts for LocalFacts {
         });
         rows.as_array().into_iter().flatten()
             .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex"))).cloned().collect()
+    }
+
+    fn limit_switch_off(&self) -> Option<Vec<String>> {
+        match hangar_limit_switch::Store::for_home(&self.env().home).load() {
+            Ok(config) => Some(config.disabled_accounts),
+            Err(error) => {
+                tracing::warn!(code = "open_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "configuração da troca automática ilegível na abertura; a conta que ninguém escolheu não gira");
+                None
+            }
+        }
     }
 
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts {
