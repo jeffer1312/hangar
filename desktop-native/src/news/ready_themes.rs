@@ -15,7 +15,7 @@ fn chosen(t: f32) -> usize { ((t % CYCLE) / STEP) as usize % SHOWN.len() }
 
 pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
     // Movimento reduzido: quadro parado no Claude, o que mais muda de cara.
-    let pick = if cx.reduce_motion() { 2 } else {
+    let pick = if cx.reduce_motion() { 3 } else {
         let t = started.elapsed().as_secs_f32() % CYCLE;
         super::repaint_in(STEP - t % STEP, window, cx);
         chosen(t)
