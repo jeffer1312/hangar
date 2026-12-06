@@ -2,7 +2,7 @@
 //! (`CREATE_BREAKAWAY_FROM_JOB`): o psmux sobe dele o servidor da sessão, que sobrevive ao reinício do
 //! backend (`runtime_process.py:67-69`, commit 412776934). Os outros comandos do multiplexador seguem
 //! dentro. Processo próprio: o teste põe o processo inteiro num Job, como o lançador faz.
-#![cfg(windows)]
+//! Contratos de Job Object no Windows para o multiplexador.
 
 use std::path::Path;
 use std::time::{Duration, Instant};

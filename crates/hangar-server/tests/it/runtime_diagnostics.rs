@@ -14,6 +14,9 @@ impl Write for Buffer {
 /// Um teste só neste binário: o assinante de log é global.
 #[tokio::test]
 async fn refusals_leave_their_reason_in_the_log() {
+    if crate::run_in_isolated_process(module_path!(), "refusals_leave_their_reason_in_the_log", "HANGAR_ISOLATED_RUNTIME_DIAGNOSTICS") {
+        return;
+    }
     let output = Arc::new(Mutex::new(Vec::new()));
     let capture = output.clone();
     let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false)

@@ -4,6 +4,7 @@
 //! quebra de linha vira `credencial-invalida` sem rede, redirecionamento não é seguido (`http-<3xx>`)
 //! e o Kimi recebe `User-Agent: hangar`. A comparação é do JSON serializado, então a ordem das chaves
 //! e o `-0.0` contam. Processo próprio porque troca o TZ.
+#[path = "contract_quotas_other_cases.rs"]
 mod contract_quotas_other_cases;
 
 use contract_quotas_other_cases::{NOW, READERS, SOURCES, TZ};
@@ -88,7 +89,10 @@ fn hex(text: &str) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn readers_answer_each_case() {
-    // SAFETY: processo próprio deste teste; ninguém mais lê o ambiente em paralelo.
+    if crate::run_in_isolated_process(module_path!(), "readers_answer_each_case", "HANGAR_ISOLATED_CONTRACT_QUOTAS_READERS") {
+        return;
+    }
+    // SAFETY: processo isolado deste teste; ninguém mais lê o ambiente em paralelo.
     unsafe { std::env::set_var("TZ", TZ) };
     let state = Arc::new(Mutex::new(Fake::default()));
     let base = serve(state.clone()).await;
@@ -150,6 +154,9 @@ async fn readers_answer_each_case() {
 
 #[test]
 fn sources_load_each_case() {
+    if crate::run_in_isolated_process(module_path!(), "sources_load_each_case", "HANGAR_ISOLATED_CONTRACT_QUOTAS_OTHER") {
+        return;
+    }
     let mut failures = vec![];
     for case in &table(SOURCES, 12) {
         let name = case["name"].as_str().unwrap();

@@ -29,6 +29,9 @@ fn generation_is_shared_by_clones_and_changes_only_after_committed_mutations() {
 }
 #[test]
 fn partial_success_before_reader_panic_advances_generation() {
+    if crate::run_in_isolated_process(module_path!(), "partial_success_before_reader_panic_advances_generation", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
     let good = d.path().join("good.jsonl"); let bad = d.path().join("bad.jsonl");
@@ -73,6 +76,9 @@ fn area_rebuild_ownership_and_forgetting_all_advance_generation() {
 
 #[test]
 fn failed_area_write_rolls_back_without_changing_generation() {
+    if crate::run_in_isolated_process(module_path!(), "failed_area_write_rolls_back_without_changing_generation", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("file.jsonl"); std::fs::write(&path, "{}\n").unwrap();
@@ -86,6 +92,9 @@ fn failed_area_write_rolls_back_without_changing_generation() {
 
 #[test]
 fn committed_batch_generation_is_visible_before_later_reader_panic() {
+    if crate::run_in_isolated_process(module_path!(), "committed_batch_generation_is_visible_before_later_reader_panic", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
     hangar_server::install_panic_hook();

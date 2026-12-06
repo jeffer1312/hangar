@@ -47,6 +47,9 @@ fn dirs(home: &Path) -> hangar_server::list::discover_other::Dirs {
 /// O serviço de grupos do processo (`groups::from_env`) arquiva o contrato em `~/.hangar/pair-arquivo`.
 #[test]
 fn b11_group_contracts_are_archived_under_the_hangar_vault_by_default() {
+    if crate::run_in_isolated_process(module_path!(), "b11_group_contracts_are_archived_under_the_hangar_vault_by_default", "HANGAR_ISOLATED_PAIR_ARCHIVE_1") {
+        return;
+    }
     let _env = EnvRemoved::new("HANGAR_PAIR_ARCHIVE");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
@@ -74,6 +77,9 @@ fn b11_group_contracts_are_archived_under_the_hangar_vault_by_default() {
 /// A orquestração lê o mesmo arquivo para saber que um grupo acabou (`orchestration::context::ended`).
 #[test]
 fn b11_orchestration_reads_the_default_archive_to_know_a_group_ended() {
+    if crate::run_in_isolated_process(module_path!(), "b11_orchestration_reads_the_default_archive_to_know_a_group_ended", "HANGAR_ISOLATED_PAIR_ARCHIVE_2") {
+        return;
+    }
     let _env = EnvRemoved::new("HANGAR_PAIR_ARCHIVE");
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");

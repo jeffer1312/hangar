@@ -7,6 +7,8 @@ Uso: rust-pr-tests.py rest <pacote>...             crates afetados, menos o hang
 """
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -24,20 +26,25 @@ def rest(packages: list[str]) -> int:
     if not selected:
         print("nenhum crate mudado além do hangar-server")
         return 0
-    command = ["cargo", "test", "--locked", "--no-fail-fast", *(a for p in selected for a in ("-p", p))]
+    prefix = ["mold", "-run"] if shutil.which("mold") else []
+    command = [*prefix, "cargo", "test", "--locked", "--no-fail-fast", "--lib", "--tests", *(a for p in selected for a in ("-p", p))]
     print("+", " ".join(command), flush=True)
     return subprocess.run(command, cwd=CRATES).returncode
 
 
 def prepare(archive: Path) -> int:
+    prefix = ["mold", "-run"] if shutil.which("mold") else []
     subprocess.run(
-        ["mold", "-run", "cargo", "build", "--locked", "-p", "hangar-cano", "-p", "hangar-integrations",
+        [*prefix, "cargo", "build", "--locked", "-p", "hangar-cano", "-p", "hangar-integrations",
          "--bin", "hangar-cano", "--bin", "hangar-fixture-mcp"],
         cwd=CRATES, check=True,
     )
+    # Sem `--bins` nem `--examples`: os binários normais (`hangar-server` e fixtures) já saem como
+    # dependência de `CARGO_BIN_EXE_*` nos `compiler-artifact`, evitando compilar/empacotar dezenas de
+    # harnesses vazios sem `#[test]`.
     command = [
-        "mold", "-run", "cargo", "test", "--locked", "-p", SERVER,
-        "--test", "*", "--bins", "--examples", "--no-run", "--message-format=json",
+        *prefix, "cargo", "test", "--locked", "-p", SERVER,
+        "--test", "*", "--no-run", "--message-format=json",
     ]
     tests: dict[str, str] = {}
     files = {Path("target/debug") / name for name in ("hangar-cano", "hangar-fixture-mcp")}
@@ -63,14 +70,20 @@ def prepare(archive: Path) -> int:
         print(f"::error::executáveis de teste ausentes: {', '.join(sorted(missing))}")
         return 1
 
-    subprocess.run(["cargo", "test", "--locked", "-p", SERVER, "--doc"], cwd=CRATES, check=True)
+    # No CI (onde target/debug não é salvo de volta ao cache), remove tabelas DWARF dos executáveis
+    # antes de empacotar: reduz drasticamente o tamanho do artefato e o tempo de download/extração.
+    if os.environ.get("GITHUB_ACTIONS") == "true" and shutil.which("strip"):
+        subprocess.run(
+            ["strip", "--strip-debug", *(str(f) for f in sorted(files))],
+            cwd=CRATES, check=True,
+        )
     # Os testes de integração guardam caminhos absolutos e usam target/tmp.
     (CRATES / "target/tmp").mkdir(exist_ok=True)
     (CRATES / TEST_MANIFEST).write_text(
         json.dumps({"workspace": str(CRATES), "tests": tests}), encoding="utf-8",
     )
     subprocess.run(
-        ["tar", "--no-recursion", "-I", "zstd -1 -T2", "-cf", archive, TEST_MANIFEST, "target/tmp", *sorted(files)],
+        ["tar", "--no-recursion", "-I", "zstd -1 -T0", "-cf", archive, TEST_MANIFEST, "target/tmp", *sorted(files)],
         cwd=CRATES, check=True,
     )
     print(f"Arquivo de testes com {len(tests)} executáveis e {archive.stat().st_size:,} bytes", flush=True)

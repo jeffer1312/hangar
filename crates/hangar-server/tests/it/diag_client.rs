@@ -319,6 +319,9 @@ impl std::io::Write for TraceBytes {
 
 #[tokio::test]
 async fn local_client_write_failure_traces_only_the_failure_code() {
+    if crate::run_in_isolated_process(module_path!(), "local_client_write_failure_traces_only_the_failure_code", "HANGAR_ISOLATED_DIAG_CLIENT") {
+        return;
+    }
     let captured = TraceBytes(Arc::default());
     let writer = captured.clone();
     let subscriber = tracing_subscriber::fmt()

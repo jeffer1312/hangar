@@ -46,6 +46,9 @@ async fn term_handshake(srv: std::net::SocketAddr, query_token: &str, origin: &s
 /// Um teste só neste binário: o assinante de log é global.
 #[tokio::test]
 async fn t06_the_terminal_refusal_that_blocks_an_origin_logs_a_warning_with_it() {
+    if crate::run_in_isolated_process(module_path!(), "t06_the_terminal_refusal_that_blocks_an_origin_logs_a_warning_with_it", "HANGAR_ISOLATED_TERMINAL_REFUSAL_LOG") {
+        return;
+    }
     let log = Log::default();
     let writer = log.clone();
     tracing::subscriber::set_global_default(tracing_subscriber::fmt().without_time().with_ansi(false)

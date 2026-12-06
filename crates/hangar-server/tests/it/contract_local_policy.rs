@@ -37,6 +37,9 @@ static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn local_policies_match_the_python_golden() {
+    if crate::run_in_isolated_process(module_path!(), "local_policies_match_the_python_golden", "HANGAR_ISOLATED_LOCAL_POLICY") {
+        return;
+    }
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let mut failures = Vec::new();
     let mut total = 0;
@@ -106,6 +109,9 @@ fn local_policies_match_the_python_golden() {
 /// `parked_state_at` (sessão Claude sem terminal parada) contra o golden do `_state_stream` do Python.
 #[test]
 fn parked_state_matches_the_python_golden() {
+    if crate::run_in_isolated_process(module_path!(), "parked_state_matches_the_python_golden", "HANGAR_ISOLATED_PARKED_STATE") {
+        return;
+    }
     use hangar_server::{list::discover_other::sanitize_session_name, state::parked::parked_state_at};
     let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let (mut failures, mut total) = (Vec::new(), 0);

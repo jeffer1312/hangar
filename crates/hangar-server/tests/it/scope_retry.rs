@@ -1,6 +1,5 @@
 //! Recusa transitória do escopo do systemd: só "Unit … not found" se repete (no máximo 3 vezes), na
 //! sondagem e na subida; outra falha responde na hora. `systemd-run` falso guiado por um roteiro.
-#![cfg(unix)]
 use hangar_server::runtime::process::{self, LaunchSpec, Provider};
 use std::{io::Write, sync::{Arc, Mutex}};
 
@@ -33,6 +32,9 @@ exec "$@"
 /// Um teste só neste binário: troca o PATH do processo e o logger global.
 #[tokio::test]
 async fn only_the_transient_unit_refusal_is_retried_three_times() {
+    if crate::run_in_isolated_process(module_path!(), "only_the_transient_unit_refusal_is_retried_three_times", "HANGAR_ISOLATED_SCOPE_RETRY") {
+        return;
+    }
     let output = Arc::new(Mutex::new(Vec::new()));
     let capture = output.clone();
     tracing::subscriber::set_global_default(tracing_subscriber::fmt().without_time().with_ansi(false)

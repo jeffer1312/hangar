@@ -300,6 +300,9 @@ fn rollout_owners_use_canonical_sessions_roots_and_reject_ambiguity() {
 }
 #[test]
 fn source_panic_is_an_error_and_can_recover() {
+    if crate::run_in_isolated_process(module_path!(), "source_panic_is_an_error_and_can_recover", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     struct Broken(Arc<Fixed>);
     impl ScopeSource for Broken {
         fn fetch(&self) -> Result<Scopes, CollectError> {
@@ -427,6 +430,9 @@ fn empty_kimi_project_falls_back_and_removed_scope_is_not_read() {
 
 #[test]
 fn writer_timestamp_panic_marks_collector_failed_and_recovers_after_partial_commit() {
+    if crate::run_in_isolated_process(module_path!(), "writer_timestamp_panic_marks_collector_failed_and_recovers_after_partial_commit", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let (_d, base) = fixtures_copy();
     let source = Fixed::new(Ok(scopes(&base)));

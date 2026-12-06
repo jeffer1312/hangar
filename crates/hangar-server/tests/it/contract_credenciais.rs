@@ -3,7 +3,7 @@
 //! Python. `claude` e `codex` falsos no PATH (login lido de `.fake-auth.json` / `.fake-account.json`
 //! da pasta da conta) e o cache de cota semeado com as linhas do caso. Processo próprio porque fixa
 //! `HANGAR_RUNTIME_INSTANCE`.
-#![cfg(unix)]
+#[path = "contract_credenciais_cases.rs"]
 mod contract_credenciais_cases;
 
 use axum::Router;
@@ -146,6 +146,9 @@ fn runtime_instance() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn credentials_answer_each_case() {
+    if crate::run_in_isolated_process(module_path!(), "credentials_answer_each_case", "HANGAR_ISOLATED_CONTRACT_CREDENCIAIS") {
+        return;
+    }
     runtime_instance();
     assert_eq!(CASES.len(), 12);
     let mut failures = vec![];
@@ -186,6 +189,9 @@ fn credentials_list_and_cookie_are_rust_owned() {
 /// hora, e o pedido que esperava a leitura sai com o cache no prazo enquanto ela segue.
 #[tokio::test(flavor = "multi_thread")]
 async fn quota_routes_answer_from_cache_while_a_read_is_slow() {
+    if crate::run_in_isolated_process(module_path!(), "quota_routes_answer_from_cache_while_a_read_is_slow", "HANGAR_ISOLATED_CONTRACT_CREDENCIAIS") {
+        return;
+    }
     runtime_instance();
     let (entered, mut in_flight) = tokio::sync::mpsc::unbounded_channel::<()>();
     let release = Arc::new(tokio::sync::Notify::new());

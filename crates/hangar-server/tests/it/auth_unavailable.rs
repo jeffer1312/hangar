@@ -1,7 +1,5 @@
-//! Binário próprio: o teste liga no ambiente do processo um contador compartilhado que não abre.
-#[path = "it/fake/mod.rs"]
-mod fake;
-use fake::{OWNER, client, config, spawn_server};
+//! Teste isolado: liga no ambiente do processo um contador compartilhado que não abre.
+use crate::fake::{OWNER, client, config, spawn_server};
 
 use std::ffi::OsString;
 
@@ -10,6 +8,9 @@ use std::ffi::OsString;
 /// contexto; aqui o estado é montado direto, para provar o portão de cada pedido.
 #[test]
 fn r5_03_unavailable_counter_is_503_from_rust() {
+    if crate::run_in_isolated_process(module_path!(), "r5_03_unavailable_counter_is_503_from_rust", "HANGAR_ISOLATED_AUTH_UNAVAILABLE") {
+        return;
+    }
     struct RestoreAuth(Option<OsString>);
     impl Drop for RestoreAuth {
         fn drop(&mut self) {

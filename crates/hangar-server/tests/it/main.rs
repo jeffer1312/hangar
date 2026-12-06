@@ -1,8 +1,7 @@
 //! Testes de integração do hangar-server num executável só: um módulo por assunto, o suporte na raiz.
-//! Um executável por arquivo eram dezenas de links de ~180 MB cada; os que mexem em estado do processo
-//! inteiro (PATH, HOME, TZ, logger global, gancho de pânico) continuam à parte (ver o Cargo.toml).
-//! O limitador de avisos do tracing (`warn_limit`) também é do processo: teste que conta avisos vive à
-//! parte. O do diário é por servidor (o Python falso de cada um), e ali os nomes de sessão podem repetir.
+//! Um executável por arquivo eram dezenas de links de ~180 MB cada; testes que mexem em estado do
+//! processo inteiro (PATH, HOME, TZ, logger global, gancho de pânico) isolam-se via `run_in_isolated_process`.
+//! O do diário é por servidor (o Python falso de cada um), e ali os nomes de sessão podem repetir.
 
 mod common;
 mod ticket_actions;
@@ -232,6 +231,55 @@ pub fn assert_ran_one(stdout: &[u8]) {
     let stdout = String::from_utf8_lossy(stdout);
     assert!(stdout.contains("running 1 test\n"), "o filho não rodou exatamente um teste:\n{stdout}");
 }
+
+/// Reexecuta o próprio executável `it` com `--exact` num processo isolado para testes que alteram
+/// estado global do processo (PATH, HOME, TZ, assinante global do tracing, gancho de pânico).
+/// Retorna `true` no processo pai após validar o filho e `false` no processo filho.
+#[track_caller]
+pub fn run_in_isolated_process(module: &str, test: &str, env_key: &str) -> bool {
+    if std::env::var_os(env_key).is_some() {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &exact_name(module, test), "--test-threads=1", "--nocapture"])
+        .env(env_key, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "teste isolado {test} falhou:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_ran_one(&output.stdout);
+    true
+}
+
+mod auth_unavailable;
+#[cfg(unix)]
+mod contract_credenciais;
+mod contract_local_policy;
+mod contract_orq_conductor;
+mod contract_quotas_other;
+mod costs_hook;
+mod diag_client;
+mod lifecycle_agents;
+#[cfg(windows)]
+mod mux_breakaway;
+mod orq_bigint;
+mod other_terminal;
+mod other_terminal_lifecycle;
+mod pair_archive_default;
+mod provider_hooks;
+mod runtime_diagnostics;
+#[cfg(unix)]
+mod scope_retry;
+mod stats_agents;
+mod tail_agents;
+mod terminal_refusal_log;
+mod usage_cli;
+mod workspace_unavailable;
+mod worktree_fetch_process;
 
 mod accounts_catalog;
 mod accounts_claude_login;

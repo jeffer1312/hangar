@@ -1,3 +1,4 @@
+#[path = "contract_orq_conductor_cases.rs"]
 mod contract_orq_conductor_cases;
 
 use serde_json::Value;

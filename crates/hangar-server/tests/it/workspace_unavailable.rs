@@ -1,15 +1,14 @@
-//! Binário próprio: o teste esvazia o PATH do processo para o `git` não iniciar.
-#[path = "it/fake/mod.rs"]
-mod fake;
-#[path = "it/workspace_fixture/mod.rs"]
-mod workspace_fixture;
-use fake::{OWNER, client};
-use workspace_fixture::refusal;
+//! Teste isolado: esvazia o PATH do processo para o `git` não iniciar.
+use crate::fake::{OWNER, client};
+use crate::workspace_fixture::{self, refusal};
 
 use std::ffi::OsString;
 
 #[test]
 fn unavailable_answers_503_with_reason() {
+    if crate::run_in_isolated_process(module_path!(), "unavailable_answers_503_with_reason", "HANGAR_ISOLATED_WORKSPACE_UNAVAILABLE") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let empty = tempfile::tempdir().unwrap();
     struct RestorePath(Option<OsString>);

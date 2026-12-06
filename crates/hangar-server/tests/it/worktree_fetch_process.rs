@@ -1,8 +1,5 @@
-#[path = "it/fake/mod.rs"]
-mod fake;
-#[path = "it/workspace_fixture/mod.rs"]
-mod workspace_fixture;
-use fake::{OWNER,client};
+use crate::fake::{OWNER, client};
+use crate::workspace_fixture;
 use std::{process::Command,time::{Duration,Instant}};
 
 #[tokio::test]
@@ -49,7 +46,7 @@ async fn fetch_process_contract() {
     for (kind,path) in [("missing",missing.as_path()),("invalid",invalid.as_path()),("timeout",missing.as_path())] {
         let home=dir.path().join(kind); std::fs::create_dir_all(home.join("tmp")).unwrap();
         let mut child=Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact","fetch_process_contract","--nocapture"]).env_clear();
+        child.args(["--exact", &crate::exact_name(module_path!(), "fetch_process_contract"), "--nocapture"]).env_clear();
         for key in ["SystemRoot","SystemDrive","COMSPEC","WINDIR","LD_LIBRARY_PATH","DYLD_LIBRARY_PATH","DYLD_FALLBACK_LIBRARY_PATH"] {
             if let Some(value)=std::env::var_os(key) { child.env(key,value); }
         }

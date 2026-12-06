@@ -126,6 +126,25 @@ jobs:
       # O runner tem 4 vCPUs. basetemp no RUNNER_TEMP: o omp extrai centenas de MB por caso.
       - run: uv run pytest -q -n 4 --dist loadfile --basetemp="$RUNNER_TEMP/pytest"
 
+  # Typechecks e suíte do @hangar/core em paralelo com as duas fatias do frontend.
+  frontend-check:
+    needs: areas
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.frontend == 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --workspace=@hangar/core --workspace=frontend
+      - run: npm run check -w @hangar/core
+      - run: npm run check -w frontend
+      - run: npm run test -w @hangar/core -- --maxWorkers=4
+
   frontend:
     needs: areas
     if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.frontend == 'true') }}
@@ -154,14 +173,8 @@ jobs:
       # dele não estão instaladas — que é sempre o caso aqui, por causa do `npm ci` seletivo acima.
       # Aqui a lista é explícita: o CI compila front e backend, e o app é assunto do Expo.
       - run: npm ci --workspace=@hangar/core --workspace=frontend
-      - run: npm run check -w @hangar/core
-        if: matrix.shard == 1
-      - run: npm run check -w frontend
-        if: matrix.shard == 1
       # Os vitest.config limitam a 2 forks para várias suítes locais não encherem a RAM; o runner roda só
       # esta e tem 4 vCPUs, como o scripts/verificar-local.
-      - run: npm run test -w @hangar/core -- --maxWorkers=4
-        if: matrix.shard == 1
       - run: npm run test -w frontend -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
   # Build em job proprio: teste vermelho no `frontend` nao pode segurar a tela publicada, senao
@@ -260,7 +273,7 @@ jobs:
               done
 
   ci-gate:
-    needs: [areas, backend, frontend, dist, statusline]
+    needs: [areas, backend, frontend-check, frontend, dist, statusline]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions: {}
@@ -271,6 +284,7 @@ jobs:
           FRONTEND_ON: ${{ needs.areas.outputs.frontend }}
           STATUSLINE_ON: ${{ needs.areas.outputs.statusline }}
           BACKEND: ${{ needs.backend.result }}
+          FRONTEND_CHECK: ${{ needs.frontend-check.result }}
           FRONTEND: ${{ needs.frontend.result }}
           DIST: ${{ needs.dist.result }}
           STATUSLINE: ${{ needs.statusline.result }}
@@ -286,6 +300,7 @@ jobs:
             esac
           }
           check backend "$BACKEND_ON" "$BACKEND"
+          check frontend-check "$FRONTEND_ON" "$FRONTEND_CHECK"
           check frontend "$FRONTEND_ON" "$FRONTEND"
           check dist "$FRONTEND_ON" "$DIST"
           check statusline "$STATUSLINE_ON" "$STATUSLINE"

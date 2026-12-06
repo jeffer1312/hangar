@@ -1727,7 +1727,7 @@ fn provider_hooks_agy_guard_runs_the_command_in_the_run_command_cwd() {
 #[test]
 fn provider_hooks_agy_statusline_records_the_quota_and_prints_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let payload = include_bytes!("../../hangar-antigravity/tests/fixtures/agy-statusline.json");
+    let payload = include_bytes!("../../../hangar-antigravity/tests/fixtures/agy-statusline.json");
     let data = root.path().join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&data).unwrap();
     let result = run(root.path(), "agy-statusline", payload, &[]);

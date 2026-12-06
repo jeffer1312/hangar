@@ -2,7 +2,7 @@ use hangar_server::orchestration::{self as orq, panel, runs, state, timeline};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 fn fixture() -> Value {
-    serde_json::from_str(include_str!("../src/orchestration/fixtures/bigint.json")).unwrap()
+    serde_json::from_str(include_str!("../../src/orchestration/fixtures/bigint.json")).unwrap()
 }
 #[test]
 fn python_task_integers_preserve_every_digit_and_type() {
@@ -354,7 +354,10 @@ async fn provider_models_pm39_warm_only_launches_present_executables_and_keeps_c
         child
             .args([
                 "--exact",
-                "provider_models_pm39_warm_only_launches_present_executables_and_keeps_cli_argv",
+                &crate::exact_name(
+                    module_path!(),
+                    "provider_models_pm39_warm_only_launches_present_executables_and_keeps_cli_argv",
+                ),
                 "--nocapture",
             ])
             .env_clear()

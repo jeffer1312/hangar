@@ -185,6 +185,9 @@ fn reentrant_corruption_defers_recovery_without_blocking_the_outer_operation() {
 
 #[test]
 fn pending_recovery_does_not_turn_a_reader_panic_into_success() {
+    if crate::run_in_isolated_process(module_path!(), "pending_recovery_does_not_turn_a_reader_panic_into_success", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("idx");
@@ -208,6 +211,9 @@ fn pending_recovery_does_not_turn_a_reader_panic_into_success() {
 #[cfg(unix)]
 #[test]
 fn reader_panic_survives_failed_rebuild_and_pending_reads_fail_until_repaired() {
+    if crate::run_in_isolated_process(module_path!(), "reader_panic_survives_failed_rebuild_and_pending_reads_fail_until_repaired", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("idx");
@@ -778,6 +784,9 @@ impl Fold for BrokenResume {
 
 #[test]
 fn resumed_fold_that_panics_is_retried_from_zero() {
+    if crate::run_in_isolated_process(module_path!(), "resumed_fold_that_panics_is_retried_from_zero", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("a.jsonl");
@@ -807,6 +816,9 @@ impl Fold for PanickingFold {
 
 #[test]
 fn persistent_fold_panic_preserves_rows_and_other_files_finish() {
+    if crate::run_in_isolated_process(module_path!(), "persistent_fold_panic_preserves_rows_and_other_files_finish", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
     let a = d.path().join("a.jsonl");
@@ -1007,6 +1019,9 @@ impl Fold for Dense {
 
 #[test]
 fn area_callback_panic_rolls_back_single_file_write_and_preserves_rows() {
+    if crate::run_in_isolated_process(module_path!(), "area_callback_panic_rolls_back_single_file_write_and_preserves_rows", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("a.jsonl");
@@ -1028,6 +1043,9 @@ fn area_callback_panic_rolls_back_single_file_write_and_preserves_rows() {
 
 #[test]
 fn area_panic_in_the_read_pool_remains_reader_panic_and_preserves_committed_rows() {
+    if crate::run_in_isolated_process(module_path!(), "area_panic_in_the_read_pool_remains_reader_panic_and_preserves_committed_rows", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     use std::sync::Arc;
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
@@ -1060,6 +1078,9 @@ fn area_panic_in_the_read_pool_remains_reader_panic_and_preserves_committed_rows
 
 #[test]
 fn saved_area_callback_panic_preserves_rows_and_forces_a_fresh_fold() {
+    if crate::run_in_isolated_process(module_path!(), "saved_area_callback_panic_preserves_rows_and_forces_a_fresh_fold", "HANGAR_ISOLATED_COSTS_PANIC") {
+        return;
+    }
     hangar_server::install_panic_hook();
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("a.jsonl");
