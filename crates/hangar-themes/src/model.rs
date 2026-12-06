@@ -102,6 +102,20 @@ pub struct Palette {
     /// Nome das abas de sessão que não estão abertas; sem ele, a cor de sempre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_text: Option<Color>,
+    /// Fundo e borda das abas ativas e inativas na barra de sessões; ausentes, seguem o cálculo do app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_active_background: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_active_border: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_background: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_border: Option<Color>,
+    /// Fundo e borda da caixa de texto do compositor; ausentes, usam `surface` e `accent_focus`/`border_strong`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_background: Option<Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_border: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Color>,
     /// Código na linha (`assim`).

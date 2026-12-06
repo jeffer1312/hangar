@@ -163,6 +163,21 @@
             "prominent"
           ]
         },
+        "composer_pills": {
+          "enum": [
+            "bordered",
+            "ghost"
+          ],
+          "description": "Estilo dos seletores internos do compositor (Ditado, modelo, modo): bordered (com borda) ou ghost (sem caixa/borda, apenas hover)."
+        },
+        "composer_button": {
+          "enum": [
+            "auto",
+            "pill",
+            "circle"
+          ],
+          "description": "Formato do botão Enviar/Parar do compositor: auto (segue a conversa), pill (com rótulo e atalho) ou circle (redondo de 30 px)."
+        },
         "transparency": {
           "type": "integer",
           "minimum": 0,
@@ -393,6 +408,30 @@
         "tab_text": {
           "$ref": "#/$defs/color",
           "description": "Nome das abas de sessão que não estão abertas; sem ele, a cor de sempre."
+        },
+        "tab_active_background": {
+          "$ref": "#/$defs/color",
+          "description": "Fundo da aba de sessão ativa na barra de abas."
+        },
+        "tab_active_border": {
+          "$ref": "#/$defs/color",
+          "description": "Borda da aba de sessão ativa na barra de abas."
+        },
+        "tab_background": {
+          "$ref": "#/$defs/color",
+          "description": "Fundo das abas de sessão inativas na barra de abas."
+        },
+        "tab_border": {
+          "$ref": "#/$defs/color",
+          "description": "Borda das abas de sessão inativas na barra de abas."
+        },
+        "composer_background": {
+          "$ref": "#/$defs/color",
+          "description": "Fundo da caixa de texto do compositor; sem ele, usa surface."
+        },
+        "composer_border": {
+          "$ref": "#/$defs/color",
+          "description": "Borda da caixa de texto do compositor (inclusive focada); sem ela, usa accent_focus / border_strong."
         },
         "link": {
           "$ref": "#/$defs/color"

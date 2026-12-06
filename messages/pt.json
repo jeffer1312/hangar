@@ -13818,8 +13818,5 @@
   "news_limit_switch_same_session": "Conversa mantida na mesma sessão",
   "native_settings_ui_text": "Texto da interface",
   "native_settings_ui_text_desc": "Aumenta todo o texto do app: abas, rodapé, status e conversa.",
-  "native_settings_ui_text_normal": "Normal",
-  "native_themes_with_agent": "Criar com agente",
-  "native_themes_with_agent_hint": "Abre uma conversa nova com o seu agente para criar um tema do seu jeito.",
-  "native_themes_agent_prompt": "Quero criar um tema para o app do Hangar. Use a tool `theme` do MCP do Hangar: comece por `action: \"schema\"` para ler o formato, as regras de validação e o exemplo. Primeiro, me pergunte se eu quero partir do zero ou me basear em um tema existente (se for a partir de um existente, use `action: \"list\"` e `action: \"export\"` para pegar a base). Depois faça poucas perguntas de cada vez sobre o estilo que eu quero (claro ou escuro, cores, fontes, cantos e painéis). A cada versão ou ajuste, confira o contraste do texto (pelo menos 4,5:1 no principal e no secundário), instale com `action: \"install\"` e `apply: true` para eu ver ao vivo no app, e vá refinando comigo pelo meu feedback. Quando eu aprovar o resultado, salve com o nome e o ID definitivos (removendo eventual rascunho temporário com `action: \"remove\"` se o ID mudar) e me pergunte se quero exportar o arquivo `.hangar-theme` para guardar ou compartilhar."
+  "native_settings_ui_text_normal": "Normal"
 }

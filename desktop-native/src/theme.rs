@@ -98,6 +98,8 @@ struct Look {
     neutral: bool,
     border: Option<u32>, border_strong: Option<u32>,
     accent_soft: Option<u32>, accent_text: Option<u32>, link: Option<u32>, glow: Option<u32>, tab_text: Option<u32>,
+    tab_active_background: Option<u32>, tab_active_border: Option<u32>, tab_background: Option<u32>, tab_border: Option<u32>,
+    composer_background: Option<u32>, composer_border: Option<u32>,
     code_background: Option<u32>, code_text: Option<u32>,
     /// Sucesso, aviso, perigo e informação.
     semantic: [Option<Semantic>; 4],
@@ -154,7 +156,10 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
         line, line_strong: palette.line_strong.as_ref().map_or(line, rgb_of), accent, on_accent };
     let fonts = &theme.fonts;
     let mut look = Look { colors, legacy, neutral: theme.id == hangar_themes::builtin::NEUTRAL,
-        border: None, border_strong: None, accent_soft: None, accent_text: None, link: None, glow: None, tab_text: None, code_background: None, code_text: None,
+        border: None, border_strong: None, accent_soft: None, accent_text: None, link: None, glow: None, tab_text: None,
+        tab_active_background: None, tab_active_border: None, tab_background: None, tab_border: None,
+        composer_background: None, composer_border: None,
+        code_background: None, code_text: None,
         semantic: [None; 4], syntax: Vec::new(),
         panel_radius: theme.radii.panel.unwrap_or(24.), control_radius: theme.radii.control, pill: theme.radii.pill,
         ui_font: fonts.ui.as_deref().map_or(SANS, intern), reading_font: fonts.reading.as_deref().map(intern) };
@@ -166,6 +171,12 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     look.link = palette.link.as_ref().filter(follows).map(solid);
     look.glow = palette.glow.as_ref().filter(follows).map(raw);
     look.tab_text = palette.tab_text.as_ref().filter(follows).map(solid);
+    look.tab_active_background = palette.tab_active_background.as_ref().filter(follows).map(raw);
+    look.tab_active_border = palette.tab_active_border.as_ref().filter(follows).map(raw);
+    look.tab_background = palette.tab_background.as_ref().filter(follows).map(raw);
+    look.tab_border = palette.tab_border.as_ref().filter(follows).map(raw);
+    look.composer_background = palette.composer_background.as_ref().filter(follows).map(raw);
+    look.composer_border = palette.composer_border.as_ref().filter(follows).map(raw);
     look.code_background = palette.code_background.as_ref().map(raw);
     look.code_text = palette.code_text.as_ref().filter(follows).map(solid);
     look.semantic = [&palette.success, &palette.warning, &palette.danger, &palette.info].map(|s| s.as_ref().map(|s| Semantic {
@@ -547,6 +558,17 @@ pub fn accent_dim() -> Hsla {
 pub fn accent_press() -> Hsla { let a = accent(); hsla(a.h, a.s, (a.l - 0.06).max(0.), 1.) }
 /// Nos temas novos o anel chega a 3:1 sobre o fundo; Clássico e Neutro ficam como eram.
 pub fn accent_focus() -> Hsla { if look().legacy { accent().alpha(0.75) } else { accent() } }
+/// Fundo da caixa de texto do compositor; sem token próprio, usa `boxed` (`surface`).
+pub fn composer_bg() -> Hsla { look().composer_background.map_or_else(boxed, |c| rgba(c).into()) }
+/// Borda da caixa de texto do compositor (inclusive focada); sem token próprio, segue `accent_focus`/`border_strong`.
+pub fn composer_border(focused: bool) -> Hsla {
+    look().composer_border.map_or_else(|| if focused { accent_focus() } else { border_strong() }, |c| rgba(c).into())
+}
+/// Fundo e borda das abas ativas e inativas na barra de sessões; sem token próprio, devolve o fallback.
+pub fn tab_active_bg(fallback: Hsla) -> Hsla { look().tab_active_background.map_or(fallback, |c| rgba(c).into()) }
+pub fn tab_active_border(fallback: Hsla) -> Hsla { look().tab_active_border.map_or(fallback, |c| rgba(c).into()) }
+pub fn tab_inactive_bg(fallback: Hsla) -> Hsla { look().tab_background.map_or(fallback, |c| rgba(c).into()) }
+pub fn tab_inactive_border(fallback: Hsla) -> Hsla { look().tab_border.map_or(fallback, |c| rgba(c).into()) }
 /// Texto sobre fundo de destaque suave: claro no escuro (`#c5cbf7` com o índigo), escuro no claro.
 pub fn accent_text() -> Hsla {
     if let Some(text) = look().accent_text { return rgb(text).into(); }

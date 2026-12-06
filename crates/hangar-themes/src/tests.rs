@@ -20,7 +20,7 @@ fn the_six_ready_themes_keep_the_approved_text_contrast() {
     // Os pares medidos na referência aprovada: texto, secundário e apagado sobre o fundo.
     for (id, dark, pairs) in [
         ("tokyo-night", true, [(0xe5e7f0, 0x0e0f13), (0xb3b6c3, 0x0e0f13), (0x8a8ea0, 0x0e0f13)]),
-        ("dark", true, [(0xd6dce6, 0x000000), (0x9ea6b3, 0x000000), (0x7d8594, 0x000000)]),
+        ("dark", true, [(0xededed, 0x000000), (0xa1a1a1, 0x000000), (0x7d7d7d, 0x000000)]),
         ("claro", false, [(0x12141a, 0xf6f7f9), (0x3e4350, 0xf6f7f9), (0x596070, 0xf6f7f9)]),
         ("claude", false, [(0x2a2824, 0xfaf9f5), (0x55514a, 0xfaf9f5), (0x646055, 0xfaf9f5)]),
         ("fiorde", true, [(0xe5edf6, 0x0e1520), (0xb5c7da, 0x0e1520), (0x9babbf, 0x0e1520)]),

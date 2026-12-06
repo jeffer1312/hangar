@@ -128,6 +128,8 @@ pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
     a.tool_look = defaults.tool_look;
     a.ask_highlight = defaults.ask_highlight;
     a.answer_buttons = defaults.answer_buttons;
+    a.composer_pills = defaults.composer_pills;
+    a.composer_button = defaults.composer_button;
     a.column = defaults.column;
     if theme.settings.is_empty() { return a; }
     let Ok(mut value) = serde_json::to_value(a) else { return a };
@@ -278,7 +280,11 @@ mod tests {
         assert_eq!(fiorde.ask_highlight, appearance::AskHighlight::Amber);
         assert_eq!(fiorde.wallpaper, appearance::Wallpaper::Window, "Vidro não vaza wallpaper para o Fiorde");
 
-        let classic = applied(builtin::get(builtin::CLASSIC).unwrap(), fiorde);
+        let dark = applied(builtin::get("dark").unwrap(), fiorde);
+        assert_eq!(dark.composer_pills, appearance::ComposerPills::Ghost);
+        assert_eq!(dark.composer_button, appearance::ComposerButton::Circle);
+
+        let classic = applied(builtin::get(builtin::CLASSIC).unwrap(), dark);
         let neutral = applied(builtin::get(builtin::NEUTRAL).unwrap(), classic);
         let defaults = Appearance::default();
         for a in [classic, neutral] {
@@ -290,6 +296,8 @@ mod tests {
             assert_eq!(a.wallpaper, defaults.wallpaper);
             assert_eq!(a.ui_text_offset, 0, "deslocamento de fonte volta a 0");
             assert_eq!(a.ask_highlight, defaults.ask_highlight, "ask_highlight do Fiorde não vaza para Clássico/Neutro");
+            assert_eq!(a.composer_pills, defaults.composer_pills, "composer_pills do Dark volta ao padrão");
+            assert_eq!(a.composer_button, defaults.composer_button, "composer_button do Dark volta ao padrão");
             assert_eq!(a.code_font, CodeFont::JetBrainsMono);
             assert_eq!(a.text_size, 86, "preferência pessoal de leitura continua");
             assert_eq!(a.navigation, appearance::Navigation::BottomTabs, "navegação escolhida continua");

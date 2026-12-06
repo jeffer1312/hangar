@@ -104,9 +104,20 @@ fn check_palette(mode: &str, p: &Palette, r: &mut Report) {
     for (name, token) in [("accent_text", &p.accent_text), ("link", &p.link)] {
         if let Some(token) = token { need(name, on_bg(token), surfaces[0], MIN_TEXT, None); }
     }
-    // As abas ficam sobre a barra lateral (abas embaixo) ou o fundo.
+    // As abas ficam sobre a barra lateral (abas embaixo) ou o fundo (ou sobre `tab_background`).
     if let Some(tab) = &p.tab_text {
         for back in &surfaces[..2] { need("tab_text", on_bg(tab), *back, MIN_TEXT, None); }
+        if let Some(tab_bg) = &p.tab_background {
+            need("tab_text", on_bg(tab), ("tab_background", on_bg(tab_bg)), MIN_TEXT, None);
+        }
+    }
+    if let Some(active_bg) = &p.tab_active_background {
+        need("text", text, ("tab_active_background", on_bg(active_bg)), MIN_TEXT, None);
+    }
+    if let Some(comp_bg) = &p.composer_background {
+        let comp = on_bg(comp_bg);
+        need("text", text, ("composer_background", comp), MIN_TEXT, None);
+        need("text_muted", muted, ("composer_background", comp), MIN_TEXT, None);
     }
     if let Some(code) = &p.code_text {
         let back = p.code_background.as_ref().map_or(bg, on_bg);

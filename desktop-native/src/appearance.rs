@@ -165,6 +165,16 @@ pub enum AskHighlight { Accent, Amber }
 #[serde(rename_all = "snake_case")]
 pub enum AnswerButtons { Subtle, Prominent }
 
+/// Estilo dos seletores internos do compositor (Ditado, modelo, modo): com borda ou fantasma (só hover).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerPills { Bordered, Ghost }
+
+/// Formato do botão Enviar/Parar do compositor: acompanha a conversa, pílula com rótulo ou círculo de 30 px.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerButton { Auto, Pill, Circle }
+
 /// Idioma da interface: Sistema segue `HANGAR_NATIVE_LANG`/`LANG`; os outros vencem as variáveis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -299,6 +309,8 @@ pub struct Appearance {
     pub claude_code_mode: bool,
     pub ask_highlight: AskHighlight,
     pub answer_buttons: AnswerButtons,
+    pub composer_pills: ComposerPills,
+    pub composer_button: ComposerButton,
     /// Geral: também deste computador, no mesmo arquivo; o "Voltar ao padrão" da Aparência não mexe nelas.
     pub language: Language,
     pub currency: Currency,
@@ -339,7 +351,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     font: Font::System, text_size: 100, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, sidebar_compact: false, tabs_full: false, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
-    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent,
+    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
     terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false };
 

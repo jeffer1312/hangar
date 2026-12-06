@@ -261,7 +261,7 @@ thread_local! {
 /// O cartão do compositor (borda que acende com o foco, fundo e sombra), o mesmo na conversa e no subagente.
 pub(crate) fn composer_card(focused: bool) -> Div {
     div().relative().flex().flex_col().gap(px(10.)).pt(px(12.)).pr(px(12.)).pb(px(10.)).pl(px(16.)).rounded(px(18.)).border_1()
-        .border_color(if focused { theme::accent_focus() } else { theme::border_strong() }).bg(theme::boxed()).shadow(theme::card_shadow())
+        .border_color(theme::composer_border(focused)).bg(theme::composer_bg()).shadow(theme::card_shadow())
 }
 
 /// Botão na cor do Enviar, e a cor do conteúdo dele. Colado: botão claro com a tinta na cor do fundo; caixa solta:
@@ -327,8 +327,14 @@ pub(crate) fn menu_pill(id: impl Into<ElementId>, text: String, accent: bool, cx
 /// passar da borda do cartão por cima do painel.
 /// Parar o turno: o quadrado vermelho no botão redondo, o mesmo com o campo vazio e ao lado do Enviar.
 fn turn_stop_button(stopping: bool, cx: &App) -> Button {
-    Button::new("stop").custom(ButtonCustomVariant::new(cx).color(theme::elevated()).foreground(theme::danger()).hover(theme::raised()).active(theme::raised()))
-        .bg(theme::elevated()).child(div().size(px(10.)).rounded(px(2.)).bg(theme::danger())).size(px(30.)).rounded_full()
+    let solid_circle = appearance::get().composer_button == appearance::ComposerButton::Circle;
+    let (fill, hover, square) = if solid_circle {
+        (theme::danger(), theme::danger().opacity(0.86), theme::on_press())
+    } else {
+        (theme::elevated(), theme::raised(), theme::danger())
+    };
+    Button::new("stop").custom(ButtonCustomVariant::new(cx).color(fill).foreground(square).hover(hover).active(hover))
+        .bg(fill).child(div().size(px(10.)).rounded(px(2.)).bg(square)).size(px(30.)).rounded_full()
         .tooltip(tr("stop_hint")).accessibility_label(tr("stop")).disabled(stopping)
 }
 
@@ -361,12 +367,15 @@ fn beta_send_button(enabled: bool, label: String, cx: &App) -> Button {
         .tooltip(tr("send_hint")).accessibility_label(label)
 }
 
-/// Seletor da conversa nova: caixa de 30 px com borda, rótulo apagado, o valor em negrito e a seta do menu.
-/// `provider` vazio deixa a pílula sem o símbolo do agente.
+/// Seletor da conversa nova: caixa de 30 px com borda (ou fantasma sem borda quando `composer_pills` é `ghost`),
+/// rótulo apagado, o valor em negrito e a seta do menu. `provider` vazio deixa a pílula sem o símbolo do agente.
 pub(crate) fn beta_pill(id: impl Into<ElementId>, provider: &str, prefix: Option<String>, value: String, rest: Option<String>, cx: &App) -> Button {
+    let ghost = appearance::get().composer_pills == appearance::ComposerPills::Ghost;
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
         .h(px(30.)).p_0().rounded(px(8.))
-        .child(div().h_full().px(px(10.)).rounded(px(8.)).border_1().border_color(theme::border_strong()).flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).whitespace_nowrap()
+        .child(div().h_full().px(px(if ghost { 8. } else { 10. })).rounded(px(8.))
+            .when(!ghost, |el| el.border_1().border_color(theme::border_strong()))
+            .flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).whitespace_nowrap()
             .when(!provider.is_empty(), |el| el.child(chrome::provider_glyph(provider, 14.)))
             .when_some(prefix, |el, prefix| el.child(prefix))
             .child(div().max_w(px(170.)).truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(value))
@@ -376,9 +385,12 @@ pub(crate) fn beta_pill(id: impl Into<ElementId>, provider: &str, prefix: Option
 
 /// Conversa nova: o modo de permissão sem destaque nenhum, nem no bypass; o valor no tom dos outros rótulos.
 pub(crate) fn beta_mode_pill(id: impl Into<ElementId>, text: String, cx: &App) -> Button {
+    let ghost = appearance::get().composer_pills == appearance::ComposerPills::Ghost;
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
         .h(px(30.)).p_0().rounded(px(8.))
-        .child(div().h_full().px(px(10.)).rounded(px(8.)).border_1().border_color(theme::border_strong()).flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).whitespace_nowrap()
+        .child(div().h_full().px(px(if ghost { 8. } else { 10. })).rounded(px(8.))
+            .when(!ghost, |el| el.border_1().border_color(theme::border_strong()))
+            .flex().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted()).whitespace_nowrap()
             .child(div().max_w(px(170.)).truncate().child(text)).child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
 }
 
@@ -7168,19 +7180,24 @@ impl Hangar {
         });
 
         let send_label = tr(if creating { "create_creating" } else if sending && attached || uploading.is_some() || resuming { "sending" } else { "send" });
-        // Conversa nova (fora da tela sem sessão): Parar e Enviar com nome e tecla; com rascunho no meio do turno, os dois
-        // ficam lado a lado, e uma linha diz para onde a mensagem vai antes do clique.
+        let use_pill_button = match appearance::get().composer_button {
+            appearance::ComposerButton::Auto => beta,
+            appearance::ComposerButton::Pill => true,
+            appearance::ComposerButton::Circle => false,
+        };
+        // Conversa nova (ou tema com `composer_button: "pill"`): Parar e Enviar com nome e tecla; em `"circle"`,
+        // botão redondo de 30 px unificando Parar (campo vazio) e Enviar.
         let action = if editing {
             let payload = key.as_ref().map(|key| self.compose_with_refs(key, &text)).unwrap_or_else(|| text.clone());
             let enabled = crate::queue_panel::can_update(&payload) && !busy && self.chat_online && self.history_installed;
             self.queue_update_button(enabled, cx).into_any_element()
-        } else if beta && can_stop {
+        } else if use_pill_button && can_stop {
             let stop = beta_stop_button(stopping, cx).on_click(cx.listener(|this, _, window, cx| this.request_stop(window, cx)));
             div().flex().items_center().gap(px(12.)).child(stop)
                 .when(has_input, |el| el.child(beta_send_button(!blocked, send_label.clone(), cx)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(false, false, window, cx)))))
                 .into_any_element()
-        } else if beta {
+        } else if use_pill_button {
             beta_send_button(!blocked && has_input, send_label, cx)
                 .on_click(cx.listener(|this, _, window, cx| this.submit(false, false, window, cx))).into_any_element()
         } else if can_stop && !has_input {

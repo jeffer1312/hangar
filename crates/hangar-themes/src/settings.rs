@@ -15,6 +15,8 @@ pub const CHOICES: &[(&str, &[&str])] = &[
     ("tool_look", &["classic", "chips", "tree", "terminal", "claude_desktop"]),
     ("ask_highlight", &["accent", "amber"]),
     ("answer_buttons", &["subtle", "prominent"]),
+    ("composer_pills", &["bordered", "ghost"]),
+    ("composer_button", &["auto", "pill", "circle"]),
 ];
 
 /// Números com a faixa que a Aparência aceita.
