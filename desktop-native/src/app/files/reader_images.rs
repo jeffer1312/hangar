@@ -156,8 +156,9 @@ impl ReaderImages {
                         Err(error) => Err(error),
                     }.map_err(|error| gpui_kit::ImageCacheError::Io(Arc::new(std::io::Error::other(error))));
                     let over = Self::finish(&cache_ref, budget, in_use, &key_owned, &target, result);
+                    let schedule_trim = over && !pending.swap(true, std::sync::atomic::Ordering::SeqCst);
                     let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImageReady(id)) }).await;
-                    if over && !pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    if schedule_trim {
                         tokio::time::sleep(in_use).await;
                         let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImagesTrim(id)) }).await;
                     }

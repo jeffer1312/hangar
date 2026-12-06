@@ -1620,9 +1620,13 @@ def note(entry):
 note({{"start": time.time(), "pid": os.getpid(), "ppid": os.getppid()}})
 crash = os.path.exists(os.path.join(d, "crash"))
 def watch():
-    while not os.path.exists(os.path.join(d, "die")):
-        time.sleep(0.02)
-    os._exit(1)
+    die_path = os.path.join(d, "die")
+    while True:
+        try:
+            os.remove(die_path)
+            os._exit(1)
+        except FileNotFoundError:
+            time.sleep(0.02)
 if not crash:
     threading.Thread(target=watch, daemon=True).start()
 def send(obj):
@@ -1750,8 +1754,8 @@ for line in sys.stdin:
         std::fs::write(dir.path().join("die"),"").unwrap();
         let first = recorded(dir.path())[0].pid;
         until("o processo caiu",||!matches!(process::liveness(first,&key),process::Liveness::Ours)).await;
-        // A subida seguinte fica de pé: só a gravação no arquivo da sessão a recusa.
-        std::fs::remove_file(dir.path().join("die")).unwrap();
+        // O filho já consumiu `die` atomicamente ao sair; remove por segurança se o teste anterior deixou algo.
+        let _ = std::fs::remove_file(dir.path().join("die"));
         let gone = |fake:&crate::fake::Fake|fake.diag().iter().filter(|line|line["codigo"] == "codex_sidecar_gone").count();
         // O estouro diz o que o ator fez no lugar da parada, e encerra os canos antes de cair.
         // estavel: os 20 ms são o intervalo de consulta da espera pelo diário, com teto de 20 s.

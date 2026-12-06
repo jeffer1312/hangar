@@ -349,13 +349,12 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
     std::fs::create_dir_all(home.path().join(".hangar/config")).unwrap();
 
     let client = reqwest::Client::new();
-    // Portas novas a cada tentativa: em paralelo, outro teste pode estar na porta da ponte do plugin
-    // (127.0.0.1 na mesma porta da principal) ou na do front, e o servidor sai com `AddrInUse`.
+    // Usa 127.0.0.1 para a ponte do plugin não abrir uma segunda escuta na mesma porta em outro IP.
     let mut started = None;
     for _ in 0..5 {
-        let front_port = std::net::TcpListener::bind("127.0.0.2:0").unwrap().local_addr().unwrap().port();
+        let front_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         std::fs::write(home.path().join(".hangar/config/.env"), format!("CP_AUTH_TOKEN=x\nCP_FRONT_PORT={front_port}\n")).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let front = hangar_server::routes::front_address(home.path(), address);
         assert_eq!(front, Some(std::net::SocketAddr::new(address.ip(), front_port)));
@@ -374,13 +373,13 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
         state.front = front;
         let server = tokio::spawn(hangar_server::serve_until_with_guest(listener, state, None, std::future::pending()));
 
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-        let health = loop {
-            if let Ok(r) = client.get(format!("http://127.0.0.2:{front_port}/__hangar_server/health")).send().await { break Some(r); }
-            if server.is_finished() { break None; }
-            assert!(tokio::time::Instant::now() < deadline, "a porta do front não abriu em 20 s");
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        };
+        let health = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                if let Ok(r) = client.get(format!("http://127.0.0.1:{front_port}/__hangar_server/health")).send().await { break Some(r); }
+                if server.is_finished() { break None; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("a porta do front não abriu em 20 s");
         match health {
             Some(health) => { started = Some((front_port, server, health)); break; }
             None => {
@@ -391,7 +390,7 @@ async fn update_routes_front_port_answers_like_the_public_one_on_a_migrated_mach
     }
     let (front_port, server, health) = started.expect("nenhuma porta livre para a ponte e o front");
     assert_eq!(health.status(), 200);
-    let status = client.get(format!("http://127.0.0.2:{front_port}/api/atualizacao")).bearer_auth("fixture-owner").send().await.unwrap();
+    let status = client.get(format!("http://127.0.0.1:{front_port}/api/atualizacao")).bearer_auth("fixture-owner").send().await.unwrap();
     assert_eq!(status.status(), 200);
     assert_eq!(body(status).await["modo"], "pacote", "o dono pela porta do front é atendido pelo mesmo servidor");
     server.abort();

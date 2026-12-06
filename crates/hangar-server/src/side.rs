@@ -2498,9 +2498,8 @@ mod tests {
 
     fn write_queue(dir: &std::path::Path, name: &str, rows: &[serde_json::Value]) {
         let path = crate::runtime::queue::projection_path(dir, name);
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        std::fs::rename(tmp, path).unwrap();
+        let body = rows.iter().map(|r| format!("{r}\n")).collect::<String>();
+        crate::runtime::queue::atomic_write(&path, body.as_bytes()).unwrap();
     }
 
     /// Espera no canal o quadro da fila com o id e o trecho dados.

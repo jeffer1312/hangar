@@ -110,7 +110,10 @@ pub fn names(v: &Value) -> Vec<&str> { v.as_array().unwrap().iter().map(|r| r["n
 
 pub fn write_marker(root: &Path, i: usize, state: &str) {
     let sid = format!("00000000-0000-0000-0000-{i:012}");
-    std::fs::write(root.join(format!("home/.claude/.hangar-state/{sid}.json")), format!(r#"{{"state":"{state}","ts":{}}}"#, now() + 60.0)).unwrap();
+    let path = root.join(format!("home/.claude/.hangar-state/{sid}.json"));
+    let body = format!(r#"{{"state":"{state}","ts":{}}}"#, now() + 60.0);
+    // Escrita atômica para o watcher não acordar sobre arquivo truncado a meio caminho.
+    hangar_server::runtime::queue::atomic_write(&path, body.as_bytes()).unwrap();
 }
 
 /// Próximo `sessions` em que a sessão `i` está em `state`, e quanto demorou desde `since`.
