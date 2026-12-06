@@ -74,9 +74,18 @@ pub(in crate::app) struct WebhooksSettings {
     sse_abort: Option<tokio::task::AbortHandle>,
     _sse_task: Option<Task<()>>,
     // Cache separado para a aba Portas quando a sessão aberta pertence a outra máquina.
-    remote_ports_cache: Option<(String, Vec<WebhookBridge>)>,
+    // `Err(())` registra falha recente para evitar loop de `GET /api/webhooks` a cada render.
+    remote_ports_cache: Option<(String, Result<Vec<WebhookBridge>, ()>)>,
     remote_ports_loading: Option<String>,
     remote_ports_gen: u64,
+}
+
+impl Drop for WebhooksSettings {
+    fn drop(&mut self) {
+        if let Some(abort) = self.sse_abort.take() {
+            abort.abort();
+        }
+    }
 }
 
 impl WebhooksSettings {
@@ -114,12 +123,28 @@ impl WebhooksSettings {
         self.selected_req_id = None;
         self.requests.clear();
         self.requests_error = None;
+        self.replaying_id = None;
         self.sse_live = false;
         self.sse_generation += 1;
         if let Some(abort) = self.sse_abort.take() {
             abort.abort();
         }
         self._sse_task = None;
+    }
+
+    pub(in crate::app) fn reset(&mut self) {
+        self.close_inspector();
+        self.generation += 1;
+        self.opened = false;
+        self.refreshing = false;
+        self.read = WebhooksRead::Loading;
+        self.busy = false;
+        self.action_error = None;
+        self.action_ok = None;
+        self.show_create = false;
+        self.remote_ports_cache = None;
+        self.remote_ports_loading = None;
+        self.remote_ports_gen += 1;
     }
 }
 
@@ -332,8 +357,13 @@ impl Hangar {
                     return;
                 }
                 this.webhooks.remote_ports_loading = None;
-                if let Ok(list) = result {
-                    this.webhooks.remote_ports_cache = Some((identity, list.webhooks));
+                match result {
+                    Ok(list) => {
+                        this.webhooks.remote_ports_cache = Some((identity, Ok(list.webhooks)));
+                    }
+                    Err(_) => {
+                        this.webhooks.remote_ports_cache = Some((identity, Err(())));
+                    }
                 }
                 cx.notify();
             });
@@ -350,7 +380,8 @@ impl Hangar {
             .remote_ports_cache
             .as_ref()
             .filter(|(id, _)| *id == identity)
-            .map(|(_, hooks)| hooks.clone())
+            .and_then(|(_, res)| res.as_ref().ok())
+            .cloned()
             .unwrap_or_default()
     }
 
@@ -611,6 +642,7 @@ impl Hangar {
         self.webhooks.action_error = None;
         self.webhooks.action_ok = None;
         cx.notify();
+        let api_reload = api.clone();
         let task = self.runtime.spawn(async move { api.create_webhook(&body).await });
         cx.spawn(async move |this, cx| {
             let res = task.await.unwrap_or_else(|_| Err(Failure::local("task_cancelled")));
@@ -634,12 +666,17 @@ impl Hangar {
                                     this.webhooks.read = WebhooksRead::Ready(WebhooksList { status, webhooks: vec![webhook] });
                                 }
                             }
-                        } else if let Some((id, hooks)) = &mut this.webhooks.remote_ports_cache
-                            && id == &target_identity
-                        {
-                            hooks.push(webhook);
                         } else {
-                            this.webhooks.remote_ports_cache = Some((target_identity, vec![webhook]));
+                            this.webhooks.remote_ports_gen += 1;
+                            this.webhooks.remote_ports_loading = None;
+                            if let Some((id, Ok(hooks))) = &mut this.webhooks.remote_ports_cache
+                                && id == &target_identity
+                            {
+                                hooks.push(webhook);
+                            } else {
+                                this.webhooks.remote_ports_cache = None;
+                                this.load_webhooks_for_session_api(&api_reload, cx);
+                            }
                         }
                     }
                     Err(err) => {
@@ -677,7 +714,7 @@ impl Hangar {
                             {
                                 *slot = updated;
                             }
-                        } else if let Some((id, hooks)) = &mut this.webhooks.remote_ports_cache
+                        } else if let Some((id, Ok(hooks))) = &mut this.webhooks.remote_ports_cache
                             && id == &target_identity
                             && let Some(slot) = hooks.iter_mut().find(|w| w.id == updated.id)
                         {

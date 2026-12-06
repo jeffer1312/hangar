@@ -349,7 +349,17 @@ impl Webhooks {
         let _ = validate_rate_limit(input.rate_limit_per_min)?;
         let _ = validate_max_body(input.max_body_bytes.unwrap_or(DEFAULT_MAX_BODY_BYTES))?;
         let _ = normalize_allowed_ips(&input.allowed_ips)?;
-        if lock(&self.inner).bridges.len() >= MAX_BRIDGES {
+        let inner = lock(&self.inner);
+        if input.scope == WebhookScope::Machine
+            && let Some(reason) = &inner.store_unreadable
+        {
+            return Err(WebhookError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "erro_webhook_armazenamento",
+                format!("o arquivo de webhooks não pôde ser lido na inicialização e foi protegido contra sobrescrita ({reason})"),
+            ));
+        }
+        if inner.bridges.len() >= MAX_BRIDGES {
             return Err(WebhookError::new(
                 StatusCode::CONFLICT,
                 "erro_webhook_limite_pontes",
@@ -854,19 +864,19 @@ mod tests {
         let path = dir.path().join("webhooks.json");
         std::fs::write(&path, b"{corrompido").unwrap();
         let store = Webhooks::open(path.clone());
-        let err = store
-            .create(CreateWebhook {
-                name: "Nova".to_owned(),
-                port: 3457,
-                target_path: String::new(),
-                scope: WebhookScope::Machine,
-                session_name: None,
-                allowed_methods: Vec::new(),
-                rate_limit_per_min: None,
-                max_body_bytes: None,
-                allowed_ips: Vec::new(),
-            })
-            .unwrap_err();
+        let input = CreateWebhook {
+            name: "Nova".to_owned(),
+            port: 3457,
+            target_path: String::new(),
+            scope: WebhookScope::Machine,
+            session_name: None,
+            allowed_methods: Vec::new(),
+            rate_limit_per_min: None,
+            max_body_bytes: None,
+            allowed_ips: Vec::new(),
+        };
+        assert_eq!(store.validate_create(&input).unwrap_err().code, "erro_webhook_armazenamento");
+        let err = store.create(input).unwrap_err();
         assert_eq!(err.code, "erro_webhook_armazenamento");
         assert_eq!(std::fs::read(&path).unwrap(), b"{corrompido");
     }

@@ -2032,6 +2032,7 @@ impl Hangar {
         self.system_notifications = SystemNotifications::default();
         self.computer = computer::Computer::default();
         self.whatsapp = whatsapp::WhatsApp::default();
+        self.webhooks.reset();
     }
 
     /// Sessão da lista do servidor ativo.

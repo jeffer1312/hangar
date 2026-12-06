@@ -83,8 +83,11 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     // Ainda com o nome reservado: atalho de uma sessão nova com o mesmo nome não pode ser alcançado.
     let mut cleanup = if closed.is_ok() { close_shortcuts(&st, &name).await } else { Vec::new() };
-    // Também com o nome reservado: depois dele, as páginas seriam as de uma sessão nova com o mesmo nome.
-    if closed.is_ok() { forget_session_indexes(&st, &name); }
+    // Também com o nome reservado: depois dele, as páginas e webhooks seriam os de uma sessão nova com o mesmo nome.
+    if closed.is_ok() {
+        forget_session_indexes(&st, &name);
+        st.webhooks.remove_for_session(&name);
+    }
     drop(closing);
     let closed = match closed {
         Ok(closed) => closed,
@@ -167,7 +170,6 @@ fn forget_session_indexes(st: &AppState, name: &str) {
     st.side.hubs.forget_pages(name);
     crate::visual::forget(st, name);
     crate::dictation::rename_suggestion::forget_pane_key(name);
-    st.webhooks.remove_for_session(name);
 }
 
 /// As descendentes ligadas que o fechamento para: só no fechamento do dono, porque o convidado alcança a
@@ -501,6 +503,7 @@ pub(crate) async fn close_opened_local(
     if closed.is_ok() {
         let _ = close_shortcuts(st, name).await;
         forget_session_indexes(st, name);
+        st.webhooks.remove_for_session(name);
     }
     match closed {
         Ok(_) => {

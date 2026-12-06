@@ -159,7 +159,7 @@ export default function WebhooksScreen() {
   };
 
   const handleDelete = (bridge: WebhookBridge) => {
-    if (!server) return;
+    if (!server || busy) return;
     Alert.alert(m.webhooks_delete_confirm_title(), m.webhooks_delete_confirm_body(), [
       { text: m.comum_cancelar(), style: 'cancel' },
       {
@@ -167,13 +167,16 @@ export default function WebhooksScreen() {
         style: 'destructive',
         onPress: () => {
           void (async () => {
+            setBusy(true);
             try {
               await deleteWebhook(server, bridge.id);
               setWebhooks((prev) => prev.filter((w) => w.id !== bridge.id));
-              if (mode.kind !== 'list' && mode.bridge.id === bridge.id) setMode({ kind: 'list' });
+              setMode((prev) => (prev.kind !== 'list' && prev.bridge.id === bridge.id ? { kind: 'list' } : prev));
               haptic.success();
             } catch (e) {
               toast.erro(errText(e));
+            } finally {
+              setBusy(false);
             }
           })();
         },
@@ -279,19 +282,22 @@ export default function WebhooksScreen() {
             <Pressable
               onPress={() => {
                 if (!server) return;
-                void clearWebhookRequests(server, bridge.id).then(() => setRequests([]));
+                void clearWebhookRequests(server, bridge.id)
+                  .then(() => setRequests([]))
+                  .catch((e) => toast.erro(errText(e)));
               }}
               style={[styles.outlineBtn, { borderColor: c.border }]}
             >
               <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_inspector_clear()}</Text>
             </Pressable>
             <Pressable
+              disabled={busy}
               onPress={() => void handleTogglePause(bridge)}
               style={[styles.outlineBtn, { borderColor: c.border }]}
             >
               <Text style={[styles.outlineBtnText, { color: c.text }]}>{bridge.paused ? m.webhooks_resume() : m.webhooks_pause()}</Text>
             </Pressable>
-            <Pressable onPress={() => handleDelete(bridge)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+            <Pressable disabled={busy} onPress={() => handleDelete(bridge)} style={[styles.outlineBtn, { borderColor: c.border }]}>
               <Text style={[styles.outlineBtnText, { color: theme.tokens.status.error }]}>{m.webhooks_delete()}</Text>
             </Pressable>
           </View>
@@ -420,13 +426,13 @@ export default function WebhooksScreen() {
                     onInspect={() => void openInspector(w)}
                   />
                   <View style={styles.rowGap}>
-                    <Pressable onPress={() => void handleTogglePause(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                    <Pressable disabled={busy} onPress={() => void handleTogglePause(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
                       <Text style={[styles.outlineBtnText, { color: c.text }]}>{w.paused ? m.webhooks_resume() : m.webhooks_pause()}</Text>
                     </Pressable>
-                    <Pressable onPress={() => void handleRotate(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                    <Pressable disabled={busy} onPress={() => void handleRotate(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
                       <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_rotate()}</Text>
                     </Pressable>
-                    <Pressable onPress={() => handleDelete(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                    <Pressable disabled={busy} onPress={() => handleDelete(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
                       <Text style={[styles.outlineBtnText, { color: theme.tokens.status.error }]}>{m.webhooks_delete()}</Text>
                     </Pressable>
                   </View>
@@ -453,13 +459,13 @@ export default function WebhooksScreen() {
                     onInspect={() => void openInspector(w)}
                   />
                   <View style={styles.rowGap}>
-                    <Pressable onPress={() => void handleTogglePause(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                    <Pressable disabled={busy} onPress={() => void handleTogglePause(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
                       <Text style={[styles.outlineBtnText, { color: c.text }]}>{w.paused ? m.webhooks_resume() : m.webhooks_pause()}</Text>
                     </Pressable>
-                    <Pressable onPress={() => void handleRotate(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                    <Pressable disabled={busy} onPress={() => void handleRotate(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
                       <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.webhooks_rotate()}</Text>
                     </Pressable>
-                    <Pressable onPress={() => handleDelete(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
+                    <Pressable disabled={busy} onPress={() => handleDelete(w)} style={[styles.outlineBtn, { borderColor: c.border }]}>
                       <Text style={[styles.outlineBtnText, { color: theme.tokens.status.error }]}>{m.webhooks_delete()}</Text>
                     </Pressable>
                   </View>
@@ -474,7 +480,7 @@ export default function WebhooksScreen() {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
+  topRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
   subtitle: { flex: 1, fontSize: theme.base.text.xs },
   rowGap: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   stackGap: { gap: theme.base.space[2] },
@@ -488,10 +494,10 @@ const styles = StyleSheet.create((theme) => ({
   outlineBtnText: { fontSize: theme.base.text.xxs },
   bodyMuted: { fontSize: theme.base.text.xs },
   input: { borderWidth: 1, borderRadius: theme.base.radius.sm, paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], fontSize: theme.base.text.xs },
-  mono: { fontSize: theme.base.text.xxs, fontFamily: 'monospace' },
+  mono: { fontSize: theme.base.text.xxs, fontFamily: theme.base.fontMono },
   meta: { fontSize: theme.base.text.xxxs },
   label: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
-  code: { padding: theme.base.space[3], borderRadius: theme.base.radius.sm, fontFamily: 'monospace', fontSize: theme.base.text.xxxs },
+  code: { padding: theme.base.space[3], borderRadius: theme.base.radius.sm, fontFamily: theme.base.fontMono, fontSize: theme.base.text.xxxs },
   tabs: { flexDirection: 'row', gap: theme.base.space[1.5], marginVertical: theme.base.space[1] },
   tabBtn: { paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[1.5], borderRadius: theme.base.radius.sm },
   tabText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
