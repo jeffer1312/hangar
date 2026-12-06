@@ -83,6 +83,7 @@ jobs:
       - run: python3 -I scripts/test_rust_pr_tests.py
       - run: python3 -I scripts/test_cargo_pinned.py
       - run: python3 -I scripts/test_run_locked.py
+      - run: python3 -I scripts/test_montar_pacote.py
       - run: python3 -I scripts/rule-tests.py local_review
       - name: Regras do diff
         if: always() && steps.base.outputs.sha != ''

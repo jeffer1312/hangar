@@ -87,9 +87,9 @@ caminhos de workspace no Metro e `react-dom` dos testes na versão de `react`.
 Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.md](docs/decisoes/instalacao.md#instalação-seletiva-dos-workspaces).
 
 ```bash
-# Server — binds http://127.0.0.1:8765 (set CP_LAN_BIND_IP to a LAN IP for phone access); reads backend/.env
-cd backend && CP_AUTH_TOKEN=$(openssl rand -hex 24) CP_LAN_BIND_IP=127.0.0.1 ../scripts/hangar-server-command
-cd backend && uv run pytest -v             # tests of the remaining Python tools
+# Server — binds http://127.0.0.1:8765 (set CP_LAN_BIND_IP to a LAN IP for phone access)
+CP_AUTH_TOKEN=$(openssl rand -hex 24) CP_LAN_BIND_IP=127.0.0.1 ./scripts/hangar-server-command
+node --test scripts/test-omp-extensions.mjs # provas das extensões OMP em Node (sem Python)
 
 # Frontend (run from repo root with --prefix, or cd frontend first)
 npm --prefix frontend run dev              # Vite dev server
@@ -106,17 +106,17 @@ node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subage
 ```
 
 **A verificação da tarefa é o uso real**: abrir a tela, clicar, rodar o fluxo. **Teste
-automatizado avulso (vitest, pytest, check) só roda quando o usuário pedir** — ele pede no fim, antes do
+automatizado avulso (vitest, cargo test, check) só roda quando o usuário pedir** — ele pede no fim, antes do
 push; nem entre edições, nem ao terminar a tarefa. Pedido o focado: num comando só, os testes dos
-arquivos tocados (`cd backend && uv run pytest tests/test_x.py tests/test_y.py`,
-`cd frontend && npx vitest run src/x.test.ts src/y.test.ts`); falhou → repita só o que falhou.
-Pedido o completo: `npm run check` na raiz, `vitest` e `pytest` inteiros. **Quem trava o PR é o CI, não a
+arquivos tocados (`cd frontend && npx vitest run src/x.test.ts src/y.test.ts`,
+`scripts/cargo-pinned test -p hangar-server --test it -- <filtro>`); falhou → repita só o que falhou.
+Pedido o completo: `npm run check` na raiz e `vitest` inteiro. **Quem trava o PR é o CI, não a
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
 (`scripts/check-*` e os testes de `scripts/rule-tests.py`), PR sem `## Revisão local` na descrição e o
 que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
 testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila uma vez para
-três fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
-diff do PR. As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
+cinco fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
+diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
 `gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
 `HANGAR_<REGRA>_AUTORIZADO: <motivo>` só entra num commit com a autorização dita pelo dono; decisão em
@@ -127,7 +127,7 @@ no Linux e, com arquivo de Windows no diff, na VM (`git config hangar.verificarW
 10 min), e grava pela árvore cada passo que passou; commit cujo ancestral já passou roda só o que mudou
 desde ele. De Rust o padrão confere se o workspace compila (`cargo check`) e testa os crates mudados e
 os que dependem deles, menos o `hangar-server`. No Linux os
-passos rodam em faixas paralelas e o pytest em vários processos: `git config hangar.verificarProcessos <n>`
+passos rodam em faixas paralelas: `git config hangar.verificarProcessos <n>`
 (padrão 4; `1` = tudo em fila). O Node é o do `.node-version`, o mesmo do CI: com o `fnm` instalado, o
 script e o `ci-gates.sh` trocam sozinhos; sem ele, o aviso diz que front e mobile podem falhar por isso. `npm run build` só para servir o `dist` local. Ao reportar, diga o que foi conferido no uso real e que os testes automatizados não rodaram.
 

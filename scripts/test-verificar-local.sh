@@ -11,15 +11,14 @@ falhou=0
     verifier_path="$(realpath "$V")"
     preparation_root="$(mktemp -d)"
     trap 'rm -rf "$preparation_root"' EXIT
-    mkdir -p "$preparation_root/crates" "$preparation_root/backend"
+    mkdir -p "$preparation_root/crates"
     preparation_log="$preparation_root/cargo.log"
     cargo() { printf '%s\n' "$*" >> "$preparation_log"; }
-    uv() { :; }
     python3() { :; }
     pin_auth_pair() { :; }
     omp_de_teste() { :; }
     wait_for_memory() { printf 'espera %s\n' "$1" >> "$preparation_log"; }
-    PLANO='rust backend'
+    PLANO='rust omp'
     PROCESSOS=2
     CARGO_BUILD_JOBS=2
     MEM_BUILD_GB=11
@@ -28,7 +27,7 @@ falhou=0
     passo_preparo || exit 1
     # As bibliotecas de teste antes do resto: os dois rustc do hangar-server nunca compilam juntos.
     [[ "$(cat "$preparation_log")" == $'espera 11\ntest --locked --workspace --lib --no-run\nbuild --locked --workspace --all-targets' ]] || {
-        echo 'FALHOU: preparo Rust/backend não compilou em fila, ou repetiu compilação'
+        echo 'FALHOU: preparo Rust/omp não compilou em fila, ou repetiu compilação'
         cat "$preparation_log"
         exit 1
     }
@@ -37,11 +36,10 @@ falhou=0
     wait_for_memory() { return 1; }
     passo_preparo && { echo 'FALHOU: preparo compilou sem memória'; exit 1; }
     [[ ! -s "$preparation_log" ]] || { echo 'FALHOU: preparo chamou o cargo sem memória'; cat "$preparation_log"; exit 1; }
-    # Plano só de backend: o cargo muitas vezes não tem o que compilar, e o preparo não espera memória.
-    PLANO='backend_rapido'
-    passo_preparo || { echo 'FALHOU: preparo de backend esperou memória'; exit 1; }
-    [[ "$(cat "$preparation_log")" == $'build --locked -p hangar-server -p hangar-auth\nbuild --locked -p hangar-server --example orq_contract' ]] || {
-        echo 'FALHOU: preparo de backend não compilou o par'; cat "$preparation_log"; exit 1; }
+    # Plano só de omp: não compila Rust e não espera memória.
+    PLANO='omp'
+    passo_preparo || { echo 'FALHOU: preparo de omp esperou memória'; exit 1; }
+    [[ ! -s "$preparation_log" ]] || { echo 'FALHOU: preparo de omp chamou o cargo'; cat "$preparation_log"; exit 1; }
 ) || falhou=1
 
 # Na VM o roteiro é copiado sozinho: sem o memory-scope ao lado, roda direto.
@@ -90,25 +88,25 @@ caso() {   # $1 = arquivos (um por linha), $2 = linux esperado, $3 = windows esp
     fi
 }
 
-caso "crates/hangar-server/src/main.rs" "rust backend" "rust"
-caso "crates/hangar-api/src/lib.rs" "rust backend nativo" "rust"
-caso "backend/app/config.py" "backend" ""
-caso "crates/hangar-cano/tests/contract.rs" "rust backend" "rust"
-caso "frontend/src/App.svelte" "backend front" ""
-caso "packages/core/src/api.ts" "backend front" ""
-caso "messages/pt.json" "backend front nativo" ""
-caso "mobile/src/App.tsx" "backend mobile" ""
+caso "crates/hangar-server/src/main.rs" "rust" "rust"
+caso "crates/hangar-api/src/lib.rs" "rust nativo" "rust"
+caso "scripts/omp/claude-bridge.ts" "omp" ""
+caso "crates/hangar-cano/tests/contract.rs" "rust" "rust"
+caso "frontend/src/App.svelte" "front" ""
+caso "packages/core/src/api.ts" "front" ""
+caso "messages/pt.json" "front nativo" ""
+caso "mobile/src/App.tsx" "mobile" ""
 caso "desktop-native/src/main.rs" "nativo" ""
-caso "install.ps1" "backend" "runtime"
-caso "scripts/shell/claude.fish" "backend shell" ""
-caso "scripts/shell/pi.ps1" "backend shell" "runtime wrappers"
-caso "scripts/test-windows-wrappers.ps1" "backend" "runtime wrappers"
-caso "scripts/hooks/pre-push" "backend shell" ""
-caso "scripts/memory-scope" "backend shell" ""
-caso "scripts/configure-statusline.cjs" "backend statusline" "statusline"
+caso "install.ps1" "" "runtime"
+caso "scripts/shell/claude.fish" "shell" ""
+caso "scripts/shell/pi.ps1" "shell" "runtime wrappers"
+caso "scripts/test-windows-wrappers.ps1" "" "runtime wrappers"
+caso "scripts/hooks/pre-push" "shell" ""
+caso "scripts/memory-scope" "shell" ""
+caso "scripts/configure-statusline.cjs" "statusline" "statusline"
 caso ".github/workflows/server.yml" "" ""
 caso "docs/migracao-rust/pedidos/x.md" "" ""
-caso "docs/decisoes/instalacao.md" "backend" ""
+caso "docs/decisoes/instalacao.md" "" ""
 
 # Plano rápido (o padrão, que as travas exigem): só o ligado aos arquivos mudados; Windows só com
 # arquivo de Windows; documentação não roda nada.
@@ -125,8 +123,8 @@ rapido() {   # $1 = arquivos, $2 = linux esperado, $3 = windows esperado
 }
 rapido "crates/hangar-server/src/main.rs" "rust_rapido" ""
 rapido "crates/hangar-api/src/lib.rs" "rust_rapido nativo" ""
-rapido "backend/app/config.py" "backend_rapido" ""
-rapido "backend/app/atomico.py" "backend_rapido" ""
+rapido "scripts/omp/claude-bridge.ts" "omp" ""
+rapido "skills/orquestrar/scripts/orq" "rust_rapido" ""
 rapido "crates/hangar-core/src/fs.rs" "rust_rapido" "runtime"
 rapido "frontend/src/App.svelte" "front_rapido" ""
 rapido "packages/core/src/api.ts" "front_rapido" ""
@@ -146,8 +144,8 @@ rapido $'crates/hangar-server/src/a.rs\nfrontend/src/b.ts\ndocs/x.md' "rust_rapi
 # O passo completo já gravado cobre o rápido da mesma área; o rápido não cobre o completo.
 reg="$(mktemp)"
 printf 'passos=rust nativo\n' > "$reg"
-falta="$("$V" --faltando "$reg" rust_rapido backend_rapido)"
-[[ "$falta" == "backend_rapido" ]] || { echo "FALHOU completo não cobriu o rápido: \"$falta\""; falhou=1; }
+falta="$("$V" --faltando "$reg" rust_rapido front_rapido)"
+[[ "$falta" == "front_rapido" ]] || { echo "FALHOU completo não cobriu o rápido: \"$falta\""; falhou=1; }
 printf 'passos=rust_rapido\n' > "$reg"
 falta="$("$V" --faltando "$reg" rust)"
 [[ "$falta" == "rust" ]] || { echo "FALHOU rápido cobriu o completo: \"$falta\""; falhou=1; }

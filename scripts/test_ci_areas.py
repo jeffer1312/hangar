@@ -23,23 +23,28 @@ class WorkflowAreas(unittest.TestCase):
         self.assertEqual(areas("crates/hangar-server/src/lib.rs").get("gate_changed"), "false")
 
     def test_ci_skips_desktop_only_and_keeps_shared_inputs(self):
-        for paths, backend, frontend, statusline in (
+        for paths, omp, frontend, statusline in (
             (("desktop-native/src/main.rs",), "false", "false", "false"),
             (("frontend/src/app.css",), "false", "true", "false"),
-            (("backend/app/api.py",), "true", "false", "false"),
+            (("scripts/omp/claude-bridge.ts",), "true", "false", "false"),
             (("plugins/hangar/hooks/contextRefs.ts",), "true", "true", "false"),
-            (("crates/hangar-api/tests/fixtures/status.json",), "true", "true", "false"),
-            (("scripts/configure-statusline.cjs",), "true", "false", "true"),
-            (("messages/pt.json",), "true", "true", "false"),
+            (("crates/hangar-api/tests/fixtures/status.json",), "false", "true", "false"),
+            (("scripts/configure-statusline.cjs",), "false", "false", "true"),
+            (("messages/pt.json",), "false", "true", "false"),
             ((".github/workflows/ci.yml",), "true", "true", "true"),
         ):
             with self.subTest(paths=paths):
                 selected = areas(*paths, flags=("--ci",))
-                self.assertEqual(selected.get("backend"), backend)
+                self.assertEqual(selected.get("omp"), omp)
                 self.assertEqual(selected.get("frontend"), frontend)
                 self.assertEqual(selected.get("statusline"), statusline)
         selected = areas(flags=("--ci", "--all"))
-        self.assertTrue(all(selected.get(name) == "true" for name in ("backend", "frontend", "statusline")))
+        self.assertTrue(all(selected.get(name) == "true" for name in ("omp", "frontend", "statusline")))
+
+    def test_orq_skill_scripts_trigger_hangar_server(self):
+        selected = areas("skills/orquestrar/scripts/orq")
+        self.assertEqual(selected.get("server"), "true")
+        self.assertIn("hangar-server", selected.get("rust_packages", "").split())
 
     def test_client_sources_run_the_telemetry_code_lists(self):
         for path in ("mobile/src/net/diag.ts", "mobile/app/index.tsx", "packages/core/src/diag.ts", "desktop-native/src/main.rs"):

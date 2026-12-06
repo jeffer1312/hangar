@@ -18,7 +18,7 @@
 # Paralelismo: git config hangar.verificarProcessos <n> (ou HANGAR_VERIFICAR_PROCESSOS), padrão 4.
 # Teto do crates/target da árvore fixa: HANGAR_VERIFICAR_TARGET_GB (padrão 40); passou, limpa.
 # Com n > 1, os passos do Linux rodam em duas faixas paralelas (os de cargo | o resto), e n vale por
-# faixa: o pytest e o vitest usam n processos e o cargo do preparo até n jobs. Com 1, tudo em fila.
+# faixa: o vitest usa n processos e o cargo do preparo até n jobs. Com 1, tudo em fila.
 # Memória disponível abaixo de HANGAR_VERIFICAR_MEM_GB (padrão 6, mais a reserva do cargo) ao abrir
 # a segunda faixa: ela espera a primeira terminar, com os mesmos passos.
 #
@@ -103,18 +103,14 @@ base_padrao() {
 # Imprime "linux: p1 p2" e "windows: p1" a partir da lista de arquivos no stdin.
 classificar() {
     local f lin=() win=()
-    local rust=0 back=0 front=0 mobile=0 nativo=0 wrap=0 status=0 pi=0 winback=0 winwrap=0
+    local rust=0 omp=0 front=0 mobile=0 nativo=0 wrap=0 status=0 pi=0 winback=0 winwrap=0
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
         case "$f" in
-            crates/*|backend/tests/fixtures/*|plugins/hangar/hooks/*) rust=1 ;;
+            crates/*|backend/tests/fixtures/*|plugins/hangar/hooks/*|skills/orquestrar/*) rust=1 ;;
         esac
-        # A suíte do backend lê quase o repositório inteiro (scripts, skills, plugins, docs, front).
-        # Fica de fora só o que ela comprovadamente não lê. Workflow do CI não é código: quem o
-        # confere é o próprio CI.
         case "$f" in
-            desktop-native/*|docs/migracao-rust/*|docs/superpowers/*|site/*|.github/*) ;;
-            *) back=1 ;;
+            plugins/hangar/*|scripts/omp/*|scripts/pi/*|scripts/test-omp-extensions.mjs|.node-version|package.json|package-lock.json) omp=1 ;;
         esac
         case "$f" in
             packages/*|frontend/*|messages/*|project.inlang/*|package.json|package-lock.json) front=1 ;;
@@ -149,7 +145,7 @@ classificar() {
         esac
     done
     (( rust )) && lin+=(rust) && win+=(rust)
-    (( back )) && lin+=(backend)
+    (( omp )) && lin+=(omp)
     (( front )) && lin+=(front)
     (( mobile )) && lin+=(mobile)
     (( nativo )) && lin+=(nativo)
@@ -162,19 +158,19 @@ classificar() {
     echo "windows: ${win[*]}"
 }
 
-TODOS_LINUX="rust backend front mobile nativo shell statusline pi"
+TODOS_LINUX="rust omp front mobile nativo shell statusline pi"
 TODOS_WINDOWS="rust statusline wrappers"
-RAPIDOS="rust_rapido backend_rapido front_rapido mobile_rapido"
+RAPIDOS="rust_rapido front_rapido mobile_rapido"
 
 # O plano padrão: só o ligado aos arquivos mudados (cada passo `*_rapido` lê a
 # lista); a bateria inteira é do CI e do `--completo`. Windows só com arquivo de Windows no diff.
 classificar_rapido() {
     local f lin=() win=()
-    local rust=0 back=0 front=0 mobile=0 nativo=0 wrap=0 status=0 pi=0 winback=0 winwrap=0
+    local rust=0 omp=0 front=0 mobile=0 nativo=0 wrap=0 status=0 pi=0 winback=0 winwrap=0
     while IFS= read -r f; do
         [[ -z "$f" ]] && continue
-        case "$f" in crates/*) rust=1 ;; esac
-        case "$f" in backend/*) back=1 ;; esac
+        case "$f" in crates/*|skills/orquestrar/*) rust=1 ;; esac
+        case "$f" in plugins/hangar/*|scripts/omp/*|scripts/pi/*|scripts/test-omp-extensions.mjs) omp=1 ;; esac
         case "$f" in packages/*|frontend/*|messages/*|project.inlang/*|package.json|package-lock.json) front=1 ;; esac
         case "$f" in mobile/*) mobile=1 ;; esac
         case "$f" in desktop-native/*|crates/hangar-api/*|crates/hangar-workspace/*|crates/Cargo.toml|messages/*) nativo=1 ;; esac
@@ -195,7 +191,7 @@ classificar_rapido() {
         esac
     done
     (( rust )) && lin+=(rust_rapido)
-    (( back )) && lin+=(backend_rapido)
+    (( omp )) && lin+=(omp)
     (( front )) && lin+=(front_rapido)
     (( mobile )) && lin+=(mobile_rapido)
     (( nativo )) && lin+=(nativo)
@@ -218,15 +214,9 @@ passo_rust() {
 # A trava e a leitura dos arquivos trocados por outro processo, que no Windows se comportam diferente.
 passo_runtime() { (cd crates && cargo test --locked -p hangar-core --test sidecar_coordination --test replace_windows); }
 
-passo_backend() {   # só Linux: no Windows fica o passo_runtime
+passo_omp() {
     local omp; omp="$(omp_de_teste)" || return 1
-    local pytest=(pytest -q)
-    # Um arquivo inteiro por processo: há testes com nome fixo de sessão tmux, que colidem
-    # quando o mesmo arquivo se divide entre processos.
-    (( PROCESSOS > 1 )) && pytest+=(-n "$PROCESSOS" --dist loadfile)
-    # basetemp em disco: o omp extrai centenas de MB por caso (7 GB na suíte), e o /tmp pode ser tmpfs.
-    mkdir -p "/var/tmp/hangar-verificacao-$USER"
-    (cd backend && HANGAR_SHARED_AUTH_TEST_BIN="$PWD/../crates/target/par-auth/hangar-server" OMP_TEST_BIN="$omp" uv run "${pytest[@]}" --basetemp="/var/tmp/hangar-verificacao-$USER/pytest")
+    OMP_TEST_BIN="$omp" node --test scripts/test-omp-extensions.mjs
 }
 
 # Em target/debug, que o `hangar-server conta` dos testes usa, e numa cópia: outro `cargo` com outros
@@ -238,8 +228,7 @@ pin_auth_pair() {
 }
 
 # Só Linux, antes dos outros: o único que compila e instala. Depois dele os passos só executam,
-# então rodar em paralelo não deixa um cargo reescrever binário que outro passo está usando, nem o
-# pytest chegar antes das sondas de contas.
+# então rodar em paralelo não deixa um cargo reescrever binário que outro passo está usando.
 passo_preparo() {
     local plano=" $PLANO " pid pids=() falhou=0
     (( PROCESSOS > CARGO_BUILD_JOBS )) && export CARGO_BUILD_JOBS="$PROCESSOS"
@@ -252,17 +241,12 @@ passo_preparo() {
             { (( ! mobile )) || npm_ci_se_mudou mobile/package-lock.json npm ci --prefix mobile; }; } &
         pids+=($!)
     fi
-    if [[ "$plano" == *" backend "* || "$plano" == *" backend_rapido "* ]]; then
+    if [[ "$plano" == *" omp "* ]]; then
         omp_de_teste >/dev/null &
         pids+=($!)
     fi
-    # Os rápidos compilam só o que usam, no próprio passo.
-    if [[ "$plano" == *" backend "* || "$plano" == *" backend_rapido "* ]]; then
-        (cd backend && uv sync) || falhou=1
-    fi
     if [[ "$plano" == *" rust "* ]]; then
-        # Só aqui o build é certo e inteiro. Nos planos de backend o cargo muitas vezes não tem o que
-        # compilar: esperar memória ali barraria todo push de Python numa máquina cheia.
+        # Só aqui o build é certo e inteiro.
         wait_for_memory "$MEM_BUILD_GB" || { wait "${pids[@]}"; return 1; }
         # A biblioteca do hangar-server compila duas vezes (normal e de teste), e os dois rustc juntos
         # não cabem na memória: primeiro só as de teste, como no server-jobs.yml. Binários, exemplos e
@@ -271,26 +255,9 @@ passo_preparo() {
         (cd crates && cargo test --locked --workspace --lib --no-run && \
             cargo build --locked --workspace --all-targets) || falhou=1
     fi
-    if [[ "$plano" == *" backend "* ]]; then
-        # Os contratos que o pytest executa (ci.yml): o servidor, o par do porteiro e o `orq_contract`.
-        if [[ "$plano" == *" rust "* ]]; then
-            (cd crates && pin_auth_pair) || falhou=1
-        else
-            (cd crates && cargo build --locked -p hangar-server -p hangar-auth && \
-                pin_auth_pair && \
-                cargo build --locked -p hangar-server --example orq_contract) || falhou=1
-        fi
-    fi
-    if [[ "$plano" == *" backend_rapido "* ]]; then
-        # A prova das duas portas precisa do mesmo executável e biblioteca desta árvore fixa. Sempre:
-        # teste ou dependência mudada puxa a suíte inteira, e quem usa o par não dá para listar pelo diff.
-        # Os testes de orquestração chamam o exemplo `orq_contract`, que só o passo completo compilava.
-        (cd crates && cargo build --locked -p hangar-server -p hangar-auth && pin_auth_pair && \
-            cargo build --locked -p hangar-server --example orq_contract) || falhou=1
-    fi
     # cargo test também pode regravar o servidor: publicar só depois do último build.
-    if [[ "$plano" == *" rust "* || "$plano" == *" backend "* ]]; then
-        (cd crates && python3 ../scripts/pin-auth-pair.py --server target/debug/hangar-server --library target/debug/libhangar_auth.so) || falhou=1
+    if [[ "$plano" == *" rust "* ]]; then
+        (cd crates && pin_auth_pair) || falhou=1
     fi
     for pid in "${pids[@]}"; do wait "$pid" || falhou=1; done
     return $falhou
@@ -424,39 +391,6 @@ wait_for_memory() {   # $1 = GB
         fi
         sleep 15
     done
-}
-
-# Os testes que mudaram e os que importam um módulo do app que mudou.
-passo_backend_rapido() {
-    local f m t testes=() inteiro=0
-    while IFS= read -r f; do
-        case "$f" in
-            backend/tests/test_*.py) [[ -f "$f" ]] && testes+=("${f#backend/}") ;;
-            backend/app/*.py)
-                m="$(basename "$f" .py)"
-                [[ "$m" == __init__ ]] && m="$(basename "$(dirname "$f")")"
-                [[ "$m" == app ]] && { inteiro=1; continue; }
-                # O teste com o nome do módulo pode chegar a ele por outro.
-                [[ -f "backend/tests/test_${m}.py" ]] && testes+=("tests/test_${m}.py")
-                # Quem importa o módulo: `app.x`, `from app import ... x` e a linha só com o nome dentro
-                # de um import em várias linhas (`from app import (\n    x,`). A palavra solta pegava
-                # quase a suíte inteira com nomes comuns ("transcript": 63 arquivos contra 14).
-                while IFS= read -r t; do testes+=("$t"); done < <(cd backend && grep -lE -- \
-                    "\\bapp(\\.[A-Za-z_]+)*\\.${m}\\b|from app(\\.[A-Za-z_.]+)? import [^#]*\\b${m}\\b|^[[:space:]]+${m},?[[:space:]]*(#.*)?\$" \
-                    tests/test_*.py 2>/dev/null) ;;
-            # Dependência, conftest e helper de teste valem para a suíte inteira.
-            backend/pyproject.toml|backend/uv.lock|backend/tests/*.py) inteiro=1 ;;
-        esac
-    done <<< "$(mudados '^backend/')"
-    (( inteiro )) && { echo "mudou o que vale para a suíte inteira: pytest completo"; passo_backend; return; }
-    mapfile -t testes < <(printf '%s\n' "${testes[@]}" | grep . | sort -u)
-    (( ${#testes[@]} )) || { echo "nenhum teste ligado aos arquivos mudados do backend"; return 0; }
-    echo "pytest: ${testes[*]}"
-    local omp; omp="$(omp_de_teste)" || return 1
-    local pytest=(pytest -q)
-    (( PROCESSOS > 1 )) && pytest+=(-n "$PROCESSOS" --dist loadfile)
-    mkdir -p "/var/tmp/hangar-verificacao-$USER"
-    (cd backend && HANGAR_SHARED_AUTH_TEST_BIN="$PWD/../crates/target/par-auth/hangar-server" OMP_TEST_BIN="$omp" uv run "${pytest[@]}" --basetemp="/var/tmp/hangar-verificacao-$USER/pytest-rapido" "${testes[@]}")
 }
 
 # Tipos só com .ts/.svelte ou mensagens no diff (chave removida quebra o m.<chave>()); testes, os

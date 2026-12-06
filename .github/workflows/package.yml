@@ -1,9 +1,9 @@
 # Pacote por versão (docs/superpowers/plans/2026-10-24-pacote-por-versao.md): por sistema, monta com
-# scripts/montar-pacote.py o .tar.gz com binários Rust, Python embutido e o código, e publica na release
+# scripts/montar-pacote.py o .tar.gz com binários Rust e arquivos de runtime, e publica na release
 # `package-latest` (main) ou `package-<branch>`, com o índice `package-<canal>.json` escrito por último.
 #
-# Só publica um commit cujos testes passaram NAQUELE commit: o job `backend` de um run de push do ci.yml
-# (Python) e os testes do workflow do servidor daquele sistema (server.yml no Linux, server-windows.yml no Windows;
+# Só publica um commit cujos testes passaram NAQUELE commit: o job `omp` de um run de push do ci.yml
+# e os testes do workflow do servidor daquele sistema (server.yml no Linux, server-windows.yml no Windows;
 # artefatos `testes-ok-<sistema>` e `server-<sistema>`). Roda quando qualquer um deles termina; sistema cujo
 # workflow ainda roda sai sem publicar e o fim dele dispara de novo, sem segurar o outro sistema. Commit sem run
 # do workflow do sistema (o filtro de caminhos dele não pegou nada) usa os binários da release `server-*` se
@@ -35,16 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # python-build-standalone 20261021, CPython 3.14.9, variante stripped (sem símbolos de depuração:
-          # 123 MB contra 216 MB no pacote de Linux). sha256 do SHA256SUMS da release.
-          - platform: linux-x86_64
-            python: cpython-3.14.9+20261021-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz
-            python_sha256: 561e91c1cadf30e84aec94d1917384ae3267e5f3e6e135e51fd1578bb19f4064
-          - platform: windows-x86_64
-            python: cpython-3.14.9+20261021-x86_64-pc-windows-msvc-install_only_stripped.tar.gz
-            python_sha256: 57cc230da61d897e8e593511c9dac781491675a036cb727b7de5cb7a62ceebea
-    # O de Windows também monta no Linux: as dependências entram por `uv pip install --python-platform`.
+        platform: [linux-x86_64, windows-x86_64]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -78,12 +69,12 @@ jobs:
           while read -r id status; do
             [ -n "$id" ] || continue
             if [ "$status" != completed ]; then ci_pendente=true; continue; fi
-            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.name == "backend") | .conclusion' </dev/null)
+            c=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" --paginate --jq '.jobs[] | select(.name == "omp") | .conclusion' </dev/null)
             if [ "$c" = success ]; then ci_ok=true; fi
           done <<<"$ci"
           if ! $ci_ok; then
             $ci_pendente && nao "o ci.yml ainda roda (o fim dele dispara de novo)"
-            nao "sem o job backend verde num run de push do ci.yml neste commit"
+            nao "sem o job omp verde num run de push do ci.yml neste commit"
           fi
 
           # Commit de antes do workflow próprio do Windows: o Windows dele saiu do server.yml.
@@ -133,28 +124,13 @@ jobs:
           echo "$want  bins/hangar-auth-$PLATFORM$auth" | sha256sum -c -
           echo "::notice::$PLATFORM: binários de $stag ($de), mesmas fontes testadas de $SHA"
           echo ok=true >> "$GITHUB_OUTPUT"
-      - if: steps.pronto.outputs.ok == 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-      - if: steps.pronto.outputs.ok == 'true'
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.14"
       - name: Montar
         if: steps.pronto.outputs.ok == 'true'
-        env:
-          PYTHON_ARCHIVE: ${{ matrix.python }}
-          PYTHON_SHA256: ${{ matrix.python_sha256 }}
         run: |
           set -euo pipefail
-          curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/python.tar.gz" \
-            "https://github.com/astral-sh/python-build-standalone/releases/download/20261021/${PYTHON_ARCHIVE//+/%2B}"
-          echo "$PYTHON_SHA256  $RUNNER_TEMP/python.tar.gz" | sha256sum -c -
           if [ "$BRANCH" = main ]; then canal=latest; else canal="${BRANCH//[^A-Za-z0-9._-]/-}"; fi
           [ "$BRANCH" = main ] || [ "$canal" != latest ] || { echo "::error::a branch '$BRANCH' vira o canal latest, que é o da main"; exit 1; }
-          python3 scripts/montar-pacote.py --os "$PLATFORM" --bin-dir bins \
-            --python-archive "$RUNNER_TEMP/python.tar.gz" --out out --channel "$canal"
+          python3 -I scripts/montar-pacote.py --os "$PLATFORM" --bin-dir bins --out out --channel "$canal"
       - if: steps.pronto.outputs.ok == 'true'
         uses: actions/upload-artifact@v4
         with:
