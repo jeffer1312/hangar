@@ -185,7 +185,6 @@ fn rebuild_bridge(
     sources.retain(|name, _| !copy.join("skills").join(name).join("SKILL.md").is_file());
     rebuild_one(bridge, &sources, roots, dry)
 }
-/// Pasta da cópia do PPC no Antigravity.
 fn agy_ppc_copy(home: &Path) -> PathBuf {
     hangar_antigravity::Account::default().plugins_dir(home).join(PPC_PLUGIN)
 }

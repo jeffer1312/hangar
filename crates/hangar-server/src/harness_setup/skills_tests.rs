@@ -102,7 +102,7 @@ fn ppc_home() -> (tempfile::TempDir, AccountEnvironment, PathBuf) {
     (home, env, repo)
 }
 
-/// Com a cópia do PPC no cliente, a ponte dele fica sem as skills do pmedico e solta o atalho antigo.
+/// O atalho antigo sai sem apagar o destino, e a ponte do Pi não muda.
 #[test]
 fn the_ppc_copy_keeps_the_pmedico_skills_out_of_the_agy_and_kimi_bridges() {
     let (home, env, repo) = ppc_home();
@@ -122,7 +122,6 @@ fn the_ppc_copy_keeps_the_pmedico_skills_out_of_the_agy_and_kimi_bridges() {
     assert!(old.join("SKILL.md").is_file(), "o destino do atalho fica");
 }
 
-/// Sem a marca da cópia, o pmedico segue na ponte do Antigravity e do Kimi.
 #[test]
 fn without_the_ppc_copy_the_pmedico_skills_stay_in_the_bridges() {
     let (home, env, repo) = ppc_home();
@@ -133,7 +132,6 @@ fn without_the_ppc_copy_the_pmedico_skills_stay_in_the_bridges() {
     assert_eq!(names(&h.join(".kimi-code/skills-bridge")), ["glab-outro", "help", "nova", "pessoal"]);
 }
 
-/// O conserto que liga a ponte do Antigravity também respeita a cópia do PPC.
 #[test]
 fn the_agy_repair_respects_the_ppc_copy() {
     let (home, env, repo) = ppc_home();
@@ -143,7 +141,6 @@ fn the_agy_repair_respects_the_ppc_copy() {
     assert_eq!(names(&agy_bridge(h)), ["glab-outro", "pessoal"]);
 }
 
-/// A skill que a cópia do PPC já tem sai da ponte qualquer que seja a fonte que ganhou o nome.
 #[test]
 fn a_skill_the_ppc_copy_has_leaves_the_bridge_whatever_source_won_the_name() {
     let (home, env, repo) = ppc_home();
