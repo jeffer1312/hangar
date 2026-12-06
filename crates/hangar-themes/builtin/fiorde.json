@@ -73,6 +73,7 @@
     "solidity": 55,
     "tool_look": "terminal",
     "ask_highlight": "amber",
-    "column": 100
+    "column": 100,
+    "composer_button": "circle"
   }
 }

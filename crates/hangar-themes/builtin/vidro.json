@@ -69,6 +69,7 @@
     "transparency": 14,
     "solidity": 74,
     "tool_look": "terminal",
-    "column": 100
+    "column": 100,
+    "composer_button": "circle"
   }
 }
