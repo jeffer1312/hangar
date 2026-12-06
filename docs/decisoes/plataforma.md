@@ -6905,13 +6905,19 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) recusa o PR cuja
   descrição (`--body`, heredoc ou `--body-file`) não tem `## Revisão local`, e a recusa repete os passos. Só
   lembrar não bastava: o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
-- **Quem mescla não muda código.** A rodada do dono só confere, mescla a `origin/main` quando ela andou e mescla
-  o PR. Achado vira comentário no PR para o autor; mudança de regra listada em `## Regras alteradas` é a única
-  coisa que sobe ao dono.
-- **Por quê:** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
+- **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
+  (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
+  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
+  subindo ao dono. A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
+- **Por quê (revisão local do autor):** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
   merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
+- **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
+  vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
+  [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
+- **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
+  esperando o autor responder a achado que o revisor podia corrigir.
 
 ## Prints de antes e depois da tela (05/12/2026)
 

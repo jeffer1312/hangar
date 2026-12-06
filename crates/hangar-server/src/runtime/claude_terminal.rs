@@ -207,7 +207,9 @@ impl Watcher {
     pub async fn adopt_claude_claimed(&self, registry: &RuntimeRegistry, name: &str, claim: Option<PluginClaim>) -> Option<Result<(), RuntimeError>> {
         let _round = self.misses.lock().await;
         if let Err(error) = self.retire_other_life(registry, name).await { return Some(Err(error)); }
-        if registry.has_entry(None, name).await { return Some(Ok(())); }
+        if let Some(provider) = registry.entry_provider(name).await {
+            return (provider == "claude").then_some(Ok(()));
+        }
         let panes = match self.cfg.mux.list_panes().await {
             Ok(panes) => panes,
             Err(_) => return None,
