@@ -34,8 +34,7 @@ RATE_LIMITED_TITLE = "Review rate limited"
 RATE_LIMITED_BLOCK = re.compile(
     r"<!-- This is an auto-generated comment: rate limited by coderabbit\.ai -->(.*?)"
     r"<!-- end of auto-generated comment: rate limited by coderabbit\.ai -->", re.S)
-# Covers the quota's own wait, the review run and one more window lost to another PR; past it, the
-# local review alone counts.
+# Room for the quota wait, the review and one window lost to another PR; then the local review counts.
 CODERABBIT_WAIT_MAX = 3 * 3600
 # CodeRabbit's countdown is rounded: a request right at the end can still hit the limit.
 REVIEW_DUE_MARGIN = 120
@@ -67,7 +66,7 @@ def preview(text, n=240):
 
 
 def rate_limit_wait(body):
-    """Seconds CodeRabbit says its quota needs ("Next included review available in 37 minutes")."""
+    """Seconds until CodeRabbit's quota returns, as its rate-limit notice says, or None."""
     m = RATE_LIMIT_WAIT.search(body or "")
     if not m:
         return None
@@ -333,8 +332,7 @@ def watch(a, owner, repo):
             if full != stable_sig:
                 stable_sig, stable_since = full, now
             elif now - stable_since >= a.stable and ready_sent != full:
-                # An admin's re-arm after a lost turn must see `ready` again to merge; anyone else only
-                # tells the user once, so the watch that keeps running after it is kept on disk.
+                # Kept on disk only for non-admins, whose watch keeps running after telling the user.
                 ready_sent = full
                 if s["viewer_permission"] != "ADMIN":
                     st["ready_sent"] = full
