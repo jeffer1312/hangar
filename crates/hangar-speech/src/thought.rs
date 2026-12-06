@@ -127,7 +127,7 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::speech::text_client::testing::*;
+    use crate::text_client::testing::*;
 
     #[tokio::test]
     async fn reopening_a_thought_reuses_its_translation() {

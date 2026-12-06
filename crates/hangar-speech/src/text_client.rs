@@ -38,7 +38,7 @@ pub async fn chat(
         .header("content-type", "application/json")
         .header("user-agent", "hangar/1.0")
         .timeout(timeout)
-        .body(crate::transcript::pyjson::dumps_unicode(&body, false))
+        .body(hangar_transcript::pyjson::dumps_unicode(&body, false))
         .send()
         .await
         .map_err(transport_error)?;
@@ -99,7 +99,7 @@ fn client() -> Result<&'static reqwest::Client, SpeechError> {
     static CLIENT: OnceLock<Result<reqwest::Client, ()>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            crate::http_client()
+            hangar_core::net::http_client()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|_| ())
@@ -330,7 +330,7 @@ pub(super) mod testing {
 
     pub fn fixture() -> Value {
         serde_json::from_str(include_str!(
-            "../../tests/fixtures/speech/text_contract.json"
+            "../tests/fixtures/text_contract.json"
         ))
         .unwrap()
     }

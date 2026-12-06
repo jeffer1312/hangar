@@ -66,7 +66,7 @@ fn normalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::speech::text_client::testing::*;
+    use crate::text_client::testing::*;
 
     #[tokio::test]
     async fn the_first_nonempty_line_is_the_suggestion() {

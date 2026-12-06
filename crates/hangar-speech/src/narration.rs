@@ -65,7 +65,7 @@ pub async fn narrate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::speech::text_client::testing::*;
+    use crate::text_client::testing::*;
 
     #[tokio::test]
     async fn literal_reading_never_calls_the_provider() {

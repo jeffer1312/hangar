@@ -117,7 +117,7 @@ impl LoadedCache {
 async fn load(path: PathBuf, lease: CacheLease) -> LoadedCache {
     tokio::task::spawn_blocking(move || {
         let _lease = lease;
-        let bytes = match crate::runtime::queue::read_replaced(&path) {
+        let bytes = match hangar_core::fs::read_replaced(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return LoadedCache::default();
@@ -176,7 +176,7 @@ async fn save(
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        crate::runtime::queue::atomic_write(&path, &bytes)
+        hangar_core::fs::atomic_write(&path, &bytes)
     })
     .await
     .map_err(|_| "Não consegui gravar o cache de tradução.".to_owned())?
@@ -193,7 +193,7 @@ async fn call(
         return Err(SpeechError::new(400, "Idioma de tradução inválido."));
     };
     let system = SYSTEM.replace("{lang}", name);
-    let prompt = crate::transcript::pyjson::dumps_unicode(&serde_json::json!(batch), false);
+    let prompt = hangar_transcript::pyjson::dumps_unicode(&serde_json::json!(batch), false);
     let raw = text_client::chat(config, &system, &prompt, 0.1, timeout).await?;
     parse_batch(&raw, batch)
 }
@@ -384,7 +384,7 @@ fn is_rate_limit(error: &SpeechError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::speech::text_client::testing::*;
+    use crate::text_client::testing::*;
 
     #[tokio::test]
     async fn descriptions_are_translated_once_and_cached_on_disk() {

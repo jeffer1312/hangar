@@ -124,7 +124,7 @@ fn boolean(input: &Value) -> Result<bool, &'static str> {
         return Ok(value);
     }
     if let Some(value) = input.as_str() {
-        return crate::query::fastapi_bool(value).ok_or("bool_parsing");
+        return hangar_core::query::fastapi_bool(value).ok_or("bool_parsing");
     }
     match input.as_f64() {
         Some(0.) => Ok(false),

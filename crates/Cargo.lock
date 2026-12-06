@@ -3008,10 +3008,12 @@ name = "hangar-speech"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "hangar-core",
  "hangar-terminal-launch",
+ "hangar-transcript",
  "num-bigint 0.5.1",
  "percent-encoding",
  "proptest",
