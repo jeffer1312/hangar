@@ -301,7 +301,7 @@ const opensTurn = (ev: ChatEvent) => ev.kind === 'user_msg' && !ev.id.startsWith
 function turnStart(rows: MessageRow[], i: number): number | null {
   for (let j = i; j < rows.length; j++) {
     const row = rows[j];
-    if (row.type !== 'event') continue;
+    if (row.type !== 'event' || row.ev.id.startsWith('queued-') || row.ev.id.startsWith('held:')) continue;
     if (j > i && opensTurn(row.ev)) return null;
     if (row.ev.ts != null) return row.ev.ts * 1000;
   }
