@@ -44,7 +44,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      SCCACHE_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' }}
+      SCCACHE_RW: &sccache-rw ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' }}
     # `actions: write` apaga as cópias antigas do cache que este job grava.
     permissions:
       contents: read
@@ -52,7 +52,7 @@ jobs:
     # A chave de escrita do sccache só existe no ambiente sccache-rw, que aceita só a main. Fora do push da main o
     # nome fica vazio e o job lê o cache com a chave do repositório; sem deployment para não registrar deploy a cada push.
     # O SCCACHE_RW do env repete a mesma condição: o nome do ambiente não lê o contexto env.
-    environment:
+    environment: &sccache-rw-env
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && 'sccache-rw' || '' }}
       deployment: false
     defaults:
@@ -202,17 +202,12 @@ jobs:
       cancel-in-progress: true
     env:
       CARGO_INCREMENTAL: "0"
-      SCCACHE_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' }}
+      SCCACHE_RW: *sccache-rw
       PERFIL: ${{ inputs.branch == 'main' && 'dist' || 'release' }}
     permissions:
       contents: read
       actions: write
-    # A chave de escrita do sccache só existe no ambiente sccache-rw, que aceita só a main. Fora do push da main o
-    # nome fica vazio e o job lê o cache com a chave do repositório; sem deployment para não registrar deploy a cada push.
-    # O SCCACHE_RW do env repete a mesma condição: o nome do ambiente não lê o contexto env.
-    environment:
-      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && 'sccache-rw' || '' }}
-      deployment: false
+    environment: *sccache-rw-env
     defaults:
       run:
         working-directory: crates
