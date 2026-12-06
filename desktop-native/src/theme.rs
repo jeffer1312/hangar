@@ -287,12 +287,56 @@ pub struct ThemeSwatch { pub background: Hsla, pub sidebar: Hsla, pub bubble: Hs
     pub accent: Hsla, pub on_accent: Hsla, pub radius: f32 }
 
 pub fn theme_swatch(theme: &ThemeFile) -> ThemeSwatch {
-    let dark = theme.only_mode().unwrap_or_else(is_dark);
+    let dark = theme.only_mode().unwrap_or_else(|| theme.dark.is_some());
     let look = build_look(theme, dark, None, crate::system_accent::get(), false);
     let c = look.colors;
     ThemeSwatch { background: rgb(c.bg).into(), sidebar: rgb(c.chrome).into(), bubble: rgb(c.bubble).into(), text: rgb(c.text).into(),
         faint: hex(c.faint, 0.55), accent: rgb(c.accent).into(), on_accent: rgb(c.on_accent).into(),
         radius: look.control_radius.unwrap_or(8.) }
+}
+
+/// Captura a paleta efetiva atual do app (modo, destaque e tinta) pronta para salvar como tema do usuário.
+pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, hangar_themes::Palette) {
+    let dark = match a.theme {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::Auto | ThemeMode::Desktop => SYSTEM_DARK.load(Ordering::Relaxed),
+    };
+    let swatch = chosen_accent(a, dark);
+    let system = crate::system_accent::get();
+    let look = build_look(base, dark, swatch, system, false);
+    let mode_colors = a.colors(dark);
+    let tint = match mode_colors.tint {
+        Swatch::Preset(0) => None,
+        Swatch::Preset(n) => (if dark { &TINTS[..] } else { &TINTS_LIGHT[..] }).get(n).copied(),
+        Swatch::Custom(appearance::Hex(h)) => Some(h),
+    }.map(|color| (color, mode_colors.tint_strength as f32 / 100.));
+    let apply_tint = |c: u32| tint.map_or(c, |(t, strength)| mix(c, t, strength));
+    let hex_color = |c: u32| hangar_themes::Color::parse(&format!("#{c:06x}")).expect("hex válido");
+
+    let mut palette = base.palette(dark).or_else(|| base.palette(!dark)).expect("tema validado tem paleta").clone();
+    let base_accent = palette.accent.resolve(0) >> 8;
+    let c = look.colors;
+    palette.background = hex_color(apply_tint(c.bg));
+    palette.sidebar = hex_color(apply_tint(c.chrome));
+    palette.surface = hex_color(c.boxed);
+    palette.inset = hex_color(c.inset);
+    palette.hover = hex_color(c.hover);
+    palette.user_bubble = hex_color(c.bubble);
+    palette.selected = hex_color(c.selected);
+    palette.popover = hex_color(c.elevated);
+    palette.raised = hex_color(c.raised);
+    palette.text = hex_color(c.text);
+    palette.text_muted = hex_color(c.muted);
+    palette.text_faint = hex_color(c.faint);
+    palette.accent = hex_color(c.accent);
+    palette.on_accent = Some(hex_color(c.on_accent));
+    if c.accent != base_accent {
+        if palette.accent_soft.as_ref().is_some_and(|col| !col.uses_accent()) { palette.accent_soft = None; }
+        if palette.accent_text.as_ref().is_some_and(|col| !col.uses_accent()) { palette.accent_text = None; }
+        if palette.link.as_ref().is_some_and(|col| !col.uses_accent()) { palette.link = None; }
+    }
+    (c.dark, palette)
 }
 
 /// Miniatura de um tema nas cores dele: barra lateral, bolha, linhas de texto e o botão de destaque. A galeria da

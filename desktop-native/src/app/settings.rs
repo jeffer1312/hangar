@@ -385,6 +385,9 @@ pub(super) struct SettingsUi {
     /// Cor livre de Destaque e de Tinta.
     accent_picker: Entity<ColorPickerState>,
     tint_picker: Entity<ColorPickerState>,
+    /// Campo inline de "Salvar como tema" na galeria de Temas.
+    pub(super) theme_save_open: bool,
+    pub(super) theme_save_name: Entity<InputState>,
     search: Entity<InputState>,
     /// Resultados da busca, refeitos quando o texto muda; o desenho só lê.
     found: Vec<Found>,
@@ -551,6 +554,10 @@ impl SettingsUi {
         };
         let accent_picker = picker(Custom::Accent, cx);
         let tint_picker = picker(Custom::Tint, cx);
+        let theme_save_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("themes_save_name")));
+        subscriptions.push(cx.subscribe_in(&theme_save_name, window, |this: &mut Hangar, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) { this.confirm_save_theme(window, cx); }
+        }));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("settings_search")));
         subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
@@ -565,7 +572,7 @@ impl SettingsUi {
             _ => {}
         }));
         Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
-            accent_picker, tint_picker, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
+            accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
             reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }

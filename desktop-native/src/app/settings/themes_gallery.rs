@@ -9,6 +9,7 @@ impl Hangar {
         let Some(theme) = themes::find(id) else {
             return window.push_notification(Notification::warning(tr("themes_missing").replace("{id}", id)), cx);
         };
+        self.settings_ui.theme_save_open = false;
         let next = themes::applied(&theme, appearance::get());
         self.apply_appearance(next, true, cx);
         theme::sync_kit(Some(window), cx);
@@ -17,6 +18,36 @@ impl Hangar {
         self.sync_sliders(window, cx);
         // O tema pode ligar o fundo Desktop (Vidro): a imagem do papel de parede é lida agora.
         self.refresh_backdrop(window, cx);
+    }
+
+    fn open_save_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_ui.theme_save_open = true;
+        self.settings_ui.theme_save_name.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn confirm_save_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.settings_ui.theme_save_name.read(cx).value().trim().to_owned();
+        if name.is_empty() { return; }
+        let snapshot = appearance::get();
+        cx.spawn_in(window, async move |this, cx| {
+            let saved_name = name.clone();
+            let result = cx.background_executor().spawn(async move { themes::save_current_as(&saved_name, &snapshot) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok((id, warnings)) => {
+                    this.settings_ui.theme_save_open = false;
+                    themes::load_fonts(cx);
+                    this.apply_theme(&id, window, cx);
+                    let mut text = tr("themes_saved").replace("{name}", &name);
+                    for warning in warnings { text.push('\n'); text.push_str(&warning); }
+                    window.push_notification(Notification::success(text), cx);
+                }
+                Err(reason) => window.push_notification(Notification::error(tr("themes_save_failed").replace("{reason}", &reason)), cx),
+            });
+        }).detach();
     }
 
     /// Instala o pacote ou o JSON puro e já aplica. A validação recusa o tema com erro e diz o que corrigir.
@@ -124,7 +155,26 @@ impl Hangar {
         let cards = if live { cards } else { popup::anchor(cards, crate::tour::anchors::THEMES_GALLERY) };
         let problems = themes::problems();
         let button = |id: &'static str, key: &'static str, icon: IconName| Button::new(id).outline().small().icon(icon).label(tr(key));
+        let save_row = (custom && self.settings_ui.theme_save_open).then(|| {
+            div().px(inset).flex().flex_wrap().items_center().gap_2()
+                .child(div().flex_1().min_w(px(180.)).max_w(px(300.))
+                    .child(Input::new(&self.settings_ui.theme_save_name).small()))
+                .child(Button::new("theme-save-confirm").small()
+                    .custom(ButtonCustomVariant::new(cx).color(theme::accent()).foreground(theme::on_accent())
+                        .hover(theme::accent_press()).active(theme::accent_press()))
+                    .bg(theme::accent()).text_color(theme::on_accent())
+                    .label(tr("themes_save_confirm"))
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm_save_theme(window, cx))))
+                .child(Button::new("theme-save-cancel").outline().small().label(tr("cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.theme_save_open = false; cx.notify(); })))
+        });
         let actions = div().px(inset).flex().flex_wrap().items_center().gap_2()
+            .when(custom, |el| el.child(Button::new("theme-save-as").small()
+                .custom(ButtonCustomVariant::new(cx).color(theme::accent()).foreground(theme::on_accent())
+                    .hover(theme::accent_press()).active(theme::accent_press()))
+                .bg(theme::accent()).text_color(theme::on_accent())
+                .icon(IconName::Plus).label(tr("themes_save_as"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_save_theme(window, cx)))))
             .child(button("theme-import", "themes_import", IconName::Upload)
                 .on_click(cx.listener(|this, _, window, cx| this.pick_theme_file(window, cx))))
             .when_some(current.clone(), |el, entry| {
@@ -145,6 +195,7 @@ impl Hangar {
             }))
             .child(cards)
             .child(actions)
+            .children(save_row)
             .when(!problems.is_empty(), |el| el.child(div().px(inset).text_size(px(12.)).text_color(theme::warning_text()).whitespace_normal()
                 .child(tr("themes_broken").replace("{list}", &problems.join("; ")))))
     }

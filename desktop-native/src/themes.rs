@@ -104,7 +104,9 @@ pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
         builtin::NEUTRAL => { a.theme_id = None; a.palette = Palette::Neutral; }
         id => a.theme_id = Some(ThemeId::intern(id)),
     }
-    if let Some(dark) = theme.only_mode() { a.theme = if dark { ThemeMode::Dark } else { ThemeMode::Light }; }
+    // Modo único por tema na galeria: temas com modo fixo seguem o dele; Clássico e Neutro aplicam sempre o escuro.
+    let dark = theme.only_mode().unwrap_or_else(|| theme.dark.is_some());
+    a.theme = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     for mode in [&mut a.dark, &mut a.light] { mode.accent = Swatch::Preset(0); mode.tint = Swatch::Preset(0); }
     a.font = Font::System;
     a.code_font = match theme.fonts.mono.as_deref() {
@@ -205,6 +207,104 @@ pub fn remove(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Transforma o nome escolhido pela pessoa num id válido de tema (`a-z`, `0-9`, `-`, 2 a 40 caracteres).
+pub(crate) fn slugify_theme_id(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = true;
+    for ch in name.trim().chars().flat_map(char::to_lowercase) {
+        let mapped = match ch {
+            'á' | 'à' | 'â' | 'ã' | 'ä' => Some('a'),
+            'é' | 'è' | 'ê' | 'ë' => Some('e'),
+            'í' | 'ì' | 'î' | 'ï' => Some('i'),
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => Some('o'),
+            'ú' | 'ù' | 'û' | 'ü' => Some('u'),
+            'ç' => Some('c'),
+            'ñ' => Some('n'),
+            'a'..='z' | '0'..='9' => Some(ch),
+            _ => None,
+        };
+        match mapped {
+            Some(c) => { out.push(c); prev_dash = false; }
+            None if !prev_dash => { out.push('-'); prev_dash = true; }
+            None => {}
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    let clipped: String = trimmed.chars().take(36).collect();
+    let clipped = clipped.trim_end_matches('-');
+    if clipped.len() >= 2 { clipped.to_owned() } else { "meu-tema".to_owned() }
+}
+
+/// Monta o `ThemeFile` de um tema personalizado a partir da Aparência atual e do tema base.
+pub(crate) fn build_user_theme(name: &str, a: &Appearance, base: &ThemeFile, taken_ids: &[String]) -> Result<ThemeFile, String> {
+    let name = name.trim();
+    if name.is_empty() { return Err("digite um nome para o tema".into()); }
+    let base_slug = slugify_theme_id(name);
+    let mut id = base_slug.clone();
+    let mut suffix = 2usize;
+    while builtin::get(&id).is_some() || taken_ids.iter().any(|t| t == &id) {
+        let tail = format!("-{suffix}");
+        let head: String = base_slug.chars().take(40usize.saturating_sub(tail.len())).collect();
+        id = format!("{}{tail}", head.trim_end_matches('-'));
+        suffix += 1;
+    }
+
+    let (dark, palette) = crate::theme::snapshot_palette(base, a);
+    let mut fonts = base.fonts.clone();
+    if let Font::Named(family) = a.font { fonts.ui = Some(family.0.to_owned()); fonts.reading = None; }
+    fonts.mono = match a.code_font {
+        CodeFont::JetBrainsMono => Some(crate::theme::CODE_MONO.to_owned()),
+        CodeFont::Named(family) => Some(family.0.to_owned()),
+        CodeFont::System => None,
+    };
+
+    let mut settings = serde_json::Map::new();
+    if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(a) {
+        let keys = hangar_themes::settings::CHOICES.iter().map(|(k, _)| *k)
+            .chain(hangar_themes::settings::NUMBERS.iter().map(|(k, ..)| *k))
+            .chain(hangar_themes::settings::FLAGS.iter().copied());
+        for key in keys {
+            if let Some(value) = map.get(key) && hangar_themes::settings::check(key, value).is_none() {
+                settings.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+
+    let chosen_custom_accent = !matches!(a.colors(dark).accent, Swatch::Preset(0));
+    let accent_source = if chosen_custom_accent { hangar_themes::AccentSource::Fixed } else { base.accent_source };
+    Ok(ThemeFile {
+        format: 1,
+        id,
+        name: name.to_owned(),
+        description: format!("Personalizado a partir de {}.", base.name),
+        author: "Você".to_owned(),
+        dark: dark.then_some(palette.clone()),
+        light: (!dark).then_some(palette),
+        fonts,
+        radii: base.radii.clone(),
+        accent_source,
+        settings,
+    })
+}
+
+/// Bloqueante. Salva a Aparência personalizada atual como um novo tema do usuário na galeria.
+pub fn save_current_as(name: &str, a: &Appearance) -> Result<(String, Vec<String>), String> {
+    let root = dir().ok_or("sem pasta de configuração")?;
+    let base = active();
+    let taken: Vec<String> = all().into_iter().map(|e| e.id.clone()).collect();
+    let theme = build_user_theme(name, a, &base, &taken)?;
+    let fonts = match &base {
+        Entry::Builtin(_) => Vec::new(),
+        Entry::User(installed) => installed.theme.fonts.files.iter()
+            .filter_map(|file| std::fs::read(installed.font_path(file)).ok().map(|bytes| (file.clone(), bytes)))
+            .collect(),
+    };
+    let id = theme.id.clone();
+    let report = store::install(&root, &Package { theme, fonts }).map_err(|report| report.errors.join("\n"))?;
+    rescan(true);
+    Ok((id, report.warnings))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,11 +384,15 @@ mod tests {
         assert_eq!(dark.composer_pills, appearance::ComposerPills::Ghost);
         assert_eq!(dark.composer_button, appearance::ComposerButton::Circle);
 
-        let classic = applied(builtin::get(builtin::CLASSIC).unwrap(), dark);
-        let neutral = applied(builtin::get(builtin::NEUTRAL).unwrap(), classic);
+        let claude = applied(builtin::get("claude").unwrap(), dark);
+        assert_eq!(claude.theme, ThemeMode::Light);
+
+        let classic = applied(builtin::get(builtin::CLASSIC).unwrap(), claude);
+        let neutral = applied(builtin::get(builtin::NEUTRAL).unwrap(), claude);
         let defaults = Appearance::default();
         for a in [classic, neutral] {
             assert_eq!(a.theme_id, None);
+            assert_eq!(a.theme, ThemeMode::Dark, "Clássico e Neutro na galeria aplicam sempre sua versão escura");
             assert_eq!(a.background, defaults.background, "luz do Fiorde não vaza para Clássico/Neutro");
             assert_eq!(a.panels, defaults.panels);
             assert_eq!(a.solidity, defaults.solidity);
@@ -299,10 +403,35 @@ mod tests {
             assert_eq!(a.composer_pills, defaults.composer_pills, "composer_pills do Dark volta ao padrão");
             assert_eq!(a.composer_button, defaults.composer_button, "composer_button do Dark volta ao padrão");
             assert_eq!(a.code_font, CodeFont::JetBrainsMono);
-            assert_eq!(a.text_size, 86, "preferência pessoal de leitura continua");
+            assert_eq!(a.text_size, 112, "preferência de tamanho do tema anterior não é zerada por Clássico/Neutro");
             assert_eq!(a.navigation, appearance::Navigation::BottomTabs, "navegação escolhida continua");
         }
         assert_eq!(classic.palette, Palette::Classic);
         assert_eq!(neutral.palette, Palette::Neutral);
+    }
+
+    #[test]
+    fn saving_customized_neutral_in_light_mode_produces_valid_single_mode_theme() {
+        let mut a = applied(builtin::get(builtin::NEUTRAL).unwrap(), Appearance::default());
+        assert_eq!(a.theme, ThemeMode::Dark);
+        // Trocar o Modo para Claro marca o Neutro como personalizado.
+        a.theme = ThemeMode::Light;
+        a.composer_pills = appearance::ComposerPills::Ghost;
+        a.composer_button = appearance::ComposerButton::Circle;
+        assert!(customized_since(&a, None));
+
+        let built = build_user_theme("Neutro Claro!", &a, builtin::get(builtin::NEUTRAL).unwrap(), &[]).unwrap();
+        assert_eq!(built.id, "neutro-claro");
+        assert_eq!(built.name, "Neutro Claro!");
+        assert!(built.light.is_some() && built.dark.is_none(), "tema salvo fixa o modo ativo");
+        assert_eq!(built.settings.get("composer_pills"), Some(&serde_json::json!("ghost")));
+        assert_eq!(built.settings.get("composer_button"), Some(&serde_json::json!("circle")));
+        let report = hangar_themes::validate(&built, &[]);
+        assert!(report.ok(), "{:?}", report.errors);
+
+        // Colisão com id existente ou embutido ganha sufixo numérico.
+        let dup = build_user_theme("Dark", &a, builtin::get(builtin::NEUTRAL).unwrap(), &[]).unwrap();
+        assert_eq!(dup.id, "dark-2");
+        assert_eq!(slugify_theme_id("  Café & Código  "), "cafe-codigo");
     }
 }

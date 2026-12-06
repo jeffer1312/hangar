@@ -410,6 +410,7 @@ impl Hangar {
     pub(super) fn set_capsule_filter_here(&mut self, row: String, filter: CapsuleFilter, cx: &mut Context<Self>) {
         if self.capsule_filters.get(&row) == Some(&filter) { return; }
         self.capsule_filters.insert(row.clone(), filter);
+        self.refresh_group_anchors();
         if let Some(ix) = self.row_of(&row) { self.list_state.remeasure_items(ix..ix + 1); }
         cx.notify();
     }

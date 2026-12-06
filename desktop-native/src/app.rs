@@ -1003,8 +1003,13 @@ pub struct Hangar {
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
     /// Rolagem persistida dos blocos roláveis da cápsula (lista e raciocínio) e o tamanho do conteúdo visto.
     capsule_scrolls: HashMap<String, (ScrollHandle, usize)>,
-    // O `expanded` das conversas que saíram da tela: o que foi aberto ou fechado volta com a conversa.
+    // O `expanded`, os filtros de cápsula e as âncoras de grupos das conversas que saíram da tela: tudo volta igual.
     kept_expanded: HashMap<SessionKey, HashSet<String>>,
+    kept_capsule_filters: HashMap<SessionKey, HashMap<String, capsule_look::CapsuleFilter>>,
+    kept_group_anchors: HashMap<SessionKey, HashMap<String, String>>,
+    /// Mapeia o último `event.id` de um grupo com estado salvo para o `row` atual dele, preservando o estado quando
+    /// a primeira página (`FIRST_PAGE`) corta o começo do grupo antes da janela completa (`HISTORY_PAGE`) chegar.
+    group_anchors: HashMap<String, String>,
     // Sessão orq: ids dos eventos que abrem um dia novo, para o separador sair antes deles.
     orq_days: HashSet<String>,
     // Coluna que o gráfico de cada tabela mostra, pela chave "<linha>#t<n>".
@@ -1547,7 +1552,7 @@ impl Hangar {
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
-            list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
+            list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
@@ -2090,6 +2095,8 @@ impl Hangar {
         self.prune_session_media(key.as_ref(), window, cx);
         let draft = key.as_ref().and_then(|key| self.drafts.get(key).cloned()).unwrap_or_default();
         self.expanded = key.as_ref().and_then(|key| self.kept_expanded.get(key).cloned()).unwrap_or_default();
+        self.capsule_filters = key.as_ref().and_then(|key| self.kept_capsule_filters.get(key).cloned()).unwrap_or_default();
+        self.group_anchors = key.as_ref().and_then(|key| self.kept_group_anchors.get(key).cloned()).unwrap_or_default();
         self.composer.update(cx, |input, cx| input.set_value(draft, window, cx));
         self.confirm = None;
         self.terminal_suggestion.clear();
@@ -3915,17 +3922,28 @@ impl Hangar {
         }
     }
 
-    /// Guarda o que está aberto na conversa que sai da tela; a chave leva o transcript, e um `/clear` não herda nada.
+    /// Guarda o que está aberto, os filtros de cápsula e as âncoras de grupos na conversa que sai da tela; a chave
+    /// leva o transcript, e um `/clear` não herda nada.
     fn keep_expanded(&mut self) {
         let Some(key) = self.selected_key() else { return; };
+        self.refresh_group_anchors();
         if self.expanded.is_empty() { self.kept_expanded.remove(&key); }
-        else { self.kept_expanded.insert(key, self.expanded.clone()); }
+        else { self.kept_expanded.insert(key.clone(), self.expanded.clone()); }
+        if self.capsule_filters.is_empty() { self.kept_capsule_filters.remove(&key); }
+        else { self.kept_capsule_filters.insert(key.clone(), self.capsule_filters.clone()); }
+        if self.group_anchors.is_empty() { self.kept_group_anchors.remove(&key); }
+        else { self.kept_group_anchors.insert(key, self.group_anchors.clone()); }
+    }
+
+    pub(super) fn refresh_group_anchors(&mut self) {
+        capture_group_anchors(&self.conversation.items, &self.chat.events, &self.expanded, &self.capsule_filters, &mut self.group_anchors);
     }
 
     fn reset_details(&mut self) {
         self.expanded.clear();
         self.capsule_filters.clear();
         self.capsule_scrolls.clear();
+        self.group_anchors.clear();
         self.table_column.clear();
         self.tables.clear();
         self.ask_form = AskForm::default();
@@ -4007,6 +4025,7 @@ impl Hangar {
 
     fn toggle_here(&mut self, key: String, cx: &mut Context<Self>) {
         toggle_detail(&mut self.expanded, &mut self.prepared, &key);
+        self.refresh_group_anchors();
         self.prepare_tools();
         if let Some(row) = self.row_of(&key) { self.list_state.remeasure_items(row..row + 1); }
         cx.notify();
@@ -5281,6 +5300,7 @@ impl Hangar {
         self.conversation.set_agent_states(self.codex_agent_states());
         let had_activity = self.has_activity();
         let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true));
+        reconcile_group_keys(&self.conversation.items, &self.chat.events, &mut self.expanded, &mut self.capsule_filters, &mut self.group_anchors);
         if delta.activity_changed {
             self.sync_activity(cx);
             self.redraw(panes::Area::Side, cx);
@@ -9532,6 +9552,68 @@ fn toggle_detail(expanded: &mut HashSet<String>, prepared: &mut HashMap<String, 
     } else { expanded.insert(key.to_owned()); }
 }
 
+fn group_has_state(id: &str, expanded: &HashSet<String>, filters: &HashMap<String, capsule_look::CapsuleFilter>) -> bool {
+    expanded.contains(id)
+        || filters.contains_key(id)
+        || expanded.iter().any(|k| k.strip_prefix(id).is_some_and(|rest| rest.starts_with('#')))
+}
+
+/// Registra o último `event.id` de cada grupo que possui estado de abertura/filtro, para que o estado sobreviva
+/// quando `FIRST_PAGE` corta o início do grupo e muda o prefixo `g-{primeiro}` antes de `HISTORY_PAGE` chegar.
+fn capture_group_anchors(
+    items: &[Item],
+    events: &[ChatEvent],
+    expanded: &HashSet<String>,
+    filters: &HashMap<String, capsule_look::CapsuleFilter>,
+    anchors: &mut HashMap<String, String>,
+) {
+    for item in items {
+        let Item::Group { id, tools } = item else { continue };
+        let Some(last) = tools.last().and_then(|t| events.get(t.call)) else { continue };
+        if group_has_state(id, expanded, filters) {
+            anchors.insert(last.id.clone(), id.clone());
+        } else if anchors.get(&last.id).is_some_and(|mapped| mapped == id) {
+            anchors.remove(&last.id);
+        }
+    }
+}
+
+/// Reconcilia chaves de `expanded` e `capsule_filters` quando um grupo troca de `id` entre `FIRST_PAGE` (truncado à
+/// esquerda) e `HISTORY_PAGE` (completo) ou `Carregar anteriores`, evitando piscar aberto e fechar depois.
+fn reconcile_group_keys(
+    items: &[Item],
+    events: &[ChatEvent],
+    expanded: &mut HashSet<String>,
+    filters: &mut HashMap<String, capsule_look::CapsuleFilter>,
+    anchors: &mut HashMap<String, String>,
+) {
+    for item in items {
+        let Item::Group { id, tools } = item else { continue };
+        let Some(last_ev) = tools.last().and_then(|t| events.get(t.call)) else { continue };
+        let matched = tools.iter().rev().find_map(|t| {
+            let ev = events.get(t.call)?;
+            let mapped = anchors.get(&ev.id)?;
+            Some((ev.id.clone(), mapped.clone()))
+        });
+        if let Some((anchor_ev, old_id)) = matched && old_id != *id {
+            if expanded.remove(&old_id) { expanded.insert(id.clone()); }
+            let prefix = format!("{old_id}#");
+            let children: Vec<String> = expanded.iter().filter(|k| k.starts_with(&prefix)).cloned().collect();
+            for child in children {
+                expanded.remove(&child);
+                expanded.insert(format!("{id}{}", &child[old_id.len()..]));
+            }
+            if let Some(filter) = filters.remove(&old_id) {
+                filters.insert(id.clone(), filter);
+            }
+            if anchor_ev != last_ev.id { anchors.remove(&anchor_ev); }
+            anchors.insert(last_ev.id.clone(), id.clone());
+        } else if group_has_state(id, expanded, filters) {
+            anchors.insert(last_ev.id.clone(), id.clone());
+        }
+    }
+}
+
 fn prepare_detail(full: String) -> Prepared {
     let total = full.chars().count();
     let (shown, clipped) = conversation::clip(&full, DETAIL_MAX);
@@ -12048,5 +12130,40 @@ mod tests {
         assert_eq!(super::diff_list_keys(&s(&["a", "b", "c"]), &s(&["b", "c"])), Some((0..1, 0)));
         assert_eq!(super::coalesce_indices(&[]), Vec::<std::ops::Range<usize>>::new());
         assert_eq!(super::coalesce_indices(&[1, 2, 3, 7, 9, 10]), vec![1..4, 7..8, 9..11]);
+    }
+
+    #[test]
+    fn reconcile_group_keys_keeps_capsule_state_across_first_and_full_history_pages() {
+        use super::{capsule_look::CapsuleFilter, capture_group_anchors, reconcile_group_keys};
+        use crate::conversation::{self, Item};
+        use std::collections::{HashMap, HashSet};
+        let ev = |id: &str| ChatEvent { kind: "thinking".into(), id: id.into(), text: Some("ok".into()), ..Default::default() };
+        let full_events = vec![ev("e1"), ev("e2"), ev("e3"), ev("e4")];
+        let full_items = vec![Item::Group {
+            id: "g-e1".into(),
+            tools: (0..4).map(|call| conversation::Tool { call, result: None }).collect(),
+        }];
+        let mut expanded: HashSet<String> = ["g-e1".into(), "g-e1#thought-e3".into()].into_iter().collect();
+        let mut filters: HashMap<String, CapsuleFilter> = [("g-e1".into(), CapsuleFilter::Actions)].into_iter().collect();
+        let mut anchors = HashMap::new();
+        capture_group_anchors(&full_items, &full_events, &expanded, &filters, &mut anchors);
+        assert_eq!(anchors.get("e4").map(String::as_str), Some("g-e1"));
+
+        // Ao voltar para a conversa, FIRST_PAGE corta o início do grupo (começa em e3, termina em e4).
+        let first_events = vec![ev("e3"), ev("e4")];
+        let first_items = vec![Item::Group {
+            id: "g-e3".into(),
+            tools: (0..2).map(|call| conversation::Tool { call, result: None }).collect(),
+        }];
+        reconcile_group_keys(&first_items, &first_events, &mut expanded, &mut filters, &mut anchors);
+        assert!(expanded.contains("g-e3"), "grupo já nasce fechado na primeira página");
+        assert!(expanded.contains("g-e3#thought-e3"), "estado individual do pensamento segue migrado");
+        assert_eq!(filters.get("g-e3"), Some(&CapsuleFilter::Actions), "aba escolhida volta preservada");
+
+        // Logo depois chega HISTORY_PAGE inteira: volta para g-e1 sem piscar nem perder estado.
+        reconcile_group_keys(&full_items, &full_events, &mut expanded, &mut filters, &mut anchors);
+        assert!(expanded.contains("g-e1"));
+        assert!(expanded.contains("g-e1#thought-e3"));
+        assert_eq!(filters.get("g-e1"), Some(&CapsuleFilter::Actions));
     }
 }
