@@ -1,4 +1,5 @@
 //! Operações de arquivos e Git compartilhadas pelo servidor e pelo desktop.
+pub mod altered_repos;
 pub mod citations;
 pub mod files;
 pub mod folder_state;
@@ -129,6 +130,10 @@ pub enum Operation {
     },
     ChangedFiles {
         cwd: String,
+    },
+    AlteredRepos {
+        dirs: Vec<String>,
+        jsonl: Option<String>,
     },
     FileDiff {
         cwd: String,
@@ -445,6 +450,7 @@ pub fn execute(op: Operation) -> Result<Value> {
         GitLogSince { cwd, desde, n } => Ok(git::log_since(Path::new(&cwd), desde, n)),
         AssignLanes { commits } => Ok(git::lanes(commits)),
         ChangedFiles { cwd } => git::changed(Path::new(&cwd)),
+        AlteredRepos { dirs, jsonl } => altered_repos::altered(&dirs, jsonl.as_deref()),
         FileDiff { cwd, path } => git::file_diff(Path::new(&cwd), &path),
         DiscardFile { cwd, path } => git::discard(Path::new(&cwd), &path),
         CommitFiles { cwd, sha } => git::commit_files(Path::new(&cwd), &sha),
