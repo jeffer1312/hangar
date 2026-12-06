@@ -18,7 +18,8 @@ estendidos com a máquina; os clientes nativo e Expo têm menu, janela com prév
 
 **Spec:** `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`. Decisões do dono
 (06/12): **1A** conversa inteira onde dá, resumo no resto; **2A** a worktree do Hangar na origem sai
-depois da confirmação, a branch fica; **3A** grupo, pai e filhas ligadas vão junto.
+depois da confirmação, a branch fica; **3A** grupo, pai e filhas ligadas vão junto; **4A** a worktree sai
+mesmo com ignorados dentro, listados na prévia.
 
 ## Global Constraints
 
@@ -220,8 +221,6 @@ Status: ready-for-agent
 
 Tarefa de risco (concorrência com a fila, prazo, as duas vivas).
 
-Depende da decisão pendente da spec (ignorados que não se refazem) no Step 6.
-
 **Files:**
 - Create: `crates/hangar-server/src/machine_move/outgoing.rs`, `preview.rs`, `guard.rs`, `tests/it/machine_move_outgoing.rs`
 - Modify: `crates/hangar-server/src/groups/peers.rs` (envio de arquivo em fluxo, prazo pelo tamanho, rede local e salvo antes do Connect; o `send_secret` longo tem 30 s no total e não serve)
@@ -234,7 +233,7 @@ Depende da decisão pendente da spec (ignorados que não se refazem) no Step 6.
 - [ ] **Step 1: Prévia** — `GET /api/sessions/{name}/move/preview?machine=`: recusas locais (`orq`,
   convidado, pergunta aberta, git do `git_cwd`), oferta `dry_run` em B (nome, repositório, cwd
   planejado, versão da dona do grupo), números do pacote, modo da conversa, caminho do envio, avisos
-  (convite, tarefas agendadas, portas e shells que morrem, ignorados apagados com a worktree,
+  (convite, tarefas agendadas, portas e shells que morrem, ignorados apagados com a worktree, com os que não se refazem em destaque,
   `child_status` fora de alcance); B sem a rota (404 sem código) vira `machine_move_peer_outdated`;
   teste.
 - [ ] **Step 2: Pedido e espera do turno** — `POST /api/sessions/{name}/move` 202 `{id}`, tarefa própria;
@@ -253,7 +252,7 @@ Depende da decisão pendente da spec (ignorados que não se refazem) no Step 6.
   de B ou `force`; teste com B falso que cai em cada etapa e com A reiniciado em cada fase.
 - [ ] **Step 6: Fechar a origem** — fecha a sessão (spec, sidecars, fila, convite), repassa a B as linhas
   que chegaram depois do pacote, aposenta a conversa (Task 4), pede o `Move` do grupo (Task 8), apaga a
-  worktree pelo `remove_with_guard` só em `~/.hangar/worktrees` (respeitando a decisão sobre ignorados),
+  worktree pelo `remove_with_guard` só em `~/.hangar/worktrees` (mesmo com ignorados dentro, decisão 4A),
   manda `commit` a B; o que não fechou vai na resposta e no diário; teste.
 - [ ] **Step 7: Recuperação na subida** — tabela da spec por fase; teste de cada uma.
 - [ ] **Step 8: Commit**

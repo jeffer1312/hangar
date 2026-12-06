@@ -2,7 +2,9 @@
 
 Status: rascunho para aprovação (2026-12-06). Decisões do dono tomadas em 06/12: **1A** conversa
 inteira onde dá e resumo no resto; **2A** a worktree do Hangar na origem é apagada depois da
-confirmação, a branch fica; **3A** grupo, pai e filhas ligadas vão junto.
+confirmação, a branch fica; **3A** grupo, pai e filhas ligadas vão junto; **4A** a worktree é apagada
+mesmo com arquivos ignorados dentro (`.env`, banco local), que somem: a prévia os lista antes do
+"Continuar lá".
 
 Referência: T3 Code, "Continue on another machine…" (PRs pingdotgg/t3code#44774 e #44775, código em
 `apps/server/src/peer/handoff/HandoffGit.ts`). A parte do git abaixo segue o mesmo desenho, com uma
@@ -149,7 +151,7 @@ Manifesto ao lado: `{branch, tip, index, worktree, origin, bundle_sha256, bytes}
 | repositório ausente lá | clone pelo passo do balanceamento (`POST /api/placement/clone`) |
 | repositório atrasado lá | `fetch origin` e confere de novo |
 | branch aberta lá noutra pasta (mesmo no mesmo commit) ou divergente | recusa citando a pasta |
-| arquivos ignorados (`.env`, `node_modules`, `target`) | não vão; com a worktree apagada aqui, somem (ver decisão pendente abaixo) |
+| arquivos ignorados (`.env`, `node_modules`, `target`) | não vão; com a worktree apagada aqui, somem (decisão 4A); a prévia lista os que não se refazem (`.env`, banco local) em destaque |
 | pacote acima de 100 MiB | recusa com os maiores arquivos novos listados |
 | destino Windows ou macOS com nome que o sistema de lá não aceita | o `checkout` de B falha, B desfaz e a mensagem traz o erro do git; symlink e bit de execução seguem a configuração do git de lá |
 | fim de linha (`autocrlf`) | o conteúdo do git é o mesmo; os bytes na pasta seguem a configuração de lá |
@@ -252,12 +254,6 @@ espera o `commit`.
 Todas `owner_only`, fora da 8766, na tabela de `owned_routes.rs`. Pela 8768 (Connect) passam como
 rota do dono. Versão sem o recurso (404 sem código na oferta) aparece na janela como "atualize a
 máquina".
-
-## Decisão pendente
-
-Arquivos ignorados que não se refazem (`.env`, banco local) somem quando a worktree de A é apagada
-(decisão 2A). Recomendação: não apagar a worktree quando houver ignorado fora das pastas que se
-refazem (`node_modules`, `target`, `dist`, `.venv`, caches); a prévia lista o que fica.
 
 ## Fora do escopo
 
