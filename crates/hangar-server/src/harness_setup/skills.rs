@@ -2,7 +2,6 @@
 use crate::accounts::environment::AccountEnvironment;
 use serde_json::{Value, json};
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -120,11 +119,22 @@ pub fn sources(
     env: &AccountEnvironment,
     repo: &Path,
 ) -> std::io::Result<BTreeMap<String, PathBuf>> {
+    collect_sources(env, repo).map(|sources| sources.skills)
+}
+fn collect_sources(env: &AccountEnvironment, repo: &Path) -> std::io::Result<Sources> {
     let mut result = BTreeMap::new();
+    let mut ppc = BTreeSet::new();
     for (i, root) in roots(env, repo).iter().enumerate() {
         let mut found = Vec::new();
         match i {
-            2 => found = installed_skills(&env.home)?.into_iter().map(|(_, skill)| skill).collect(),
+            2 => {
+                for (plugin, skill) in installed_skills(&env.home)? {
+                    if plugin == PPC_PLUGIN {
+                        ppc.insert(skill.clone());
+                    }
+                    found.push(skill);
+                }
+            }
             3 => {
                 for market in children(root)? {
                     found.extend(skills(&market.join("skills"))?);
@@ -148,7 +158,7 @@ pub fn sources(
             }
         }
     }
-    Ok(result)
+    Ok(Sources { skills: result, ppc })
 }
 fn normalized(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -174,41 +184,30 @@ fn managed(path: &Path, roots: &[PathBuf]) -> bool {
     });
     roots.iter().any(|root| link.starts_with(normalized(root)))
 }
-/// Pasta onde o PPC instala a cópia adaptada do plugin no cliente da ponte.
-fn ppc_copy_dir(home: &Path, target: &str) -> Option<PathBuf> {
-    match target {
-        "kimi" => Some(home.join(".kimi-code/plugins/managed").join(PPC_PLUGIN)),
-        "antigravity" => Some(
-            hangar_antigravity::Account::default()
-                .gemini_dir(home)
-                .join("config/plugins")
-                .join(PPC_PLUGIN),
-        ),
-        _ => None,
-    }
+/// As skills que a ponte pode ligar, por nome, e as que vêm do plugin que o PPC copia adaptado.
+struct Sources {
+    skills: BTreeMap<String, PathBuf>,
+    ppc: BTreeSet<PathBuf>,
 }
-/// As fontes da ponte do cliente. Com a cópia do PPC nele, as skills do plugin ficam de fora: o
-/// cliente as listaria duas vezes, e o atalho abre a versão sem as adaptações da cópia.
-fn bridge_sources<'a>(
-    home: &Path,
-    sources: &'a BTreeMap<String, PathBuf>,
-    target: &str,
-) -> std::io::Result<Cow<'a, BTreeMap<String, PathBuf>>> {
-    if !ppc_copy_dir(home, target).is_some_and(|dir| dir.join(PPC_COPY_MARK).is_file()) {
-        return Ok(Cow::Borrowed(sources));
+/// Com a cópia do PPC no cliente (`copy`), as skills do plugin ficam fora da ponte: o cliente as
+/// listaria duas vezes, e o atalho abre a versão sem as adaptações da cópia.
+fn rebuild_bridge(
+    bridge: &Path,
+    copy: Option<PathBuf>,
+    sources: &Sources,
+    roots: &[PathBuf],
+    dry: bool,
+) -> std::io::Result<(Value, Vec<(String, std::io::Error)>)> {
+    if copy.is_some_and(|dir| dir.join(PPC_COPY_MARK).is_file()) {
+        let mut skills = sources.skills.clone();
+        skills.retain(|_, source| !sources.ppc.contains(source));
+        return rebuild_one(bridge, &skills, roots, dry);
     }
-    let copied: BTreeSet<PathBuf> = installed_skills(home)?
-        .into_iter()
-        .filter(|(plugin, _)| plugin == PPC_PLUGIN)
-        .map(|(_, skill)| skill)
-        .collect();
-    Ok(Cow::Owned(
-        sources
-            .iter()
-            .filter(|(_, source)| !copied.contains(*source))
-            .map(|(name, source)| (name.clone(), source.clone()))
-            .collect(),
-    ))
+    rebuild_one(bridge, &sources.skills, roots, dry)
+}
+/// Pasta da cópia do PPC no Antigravity.
+fn agy_ppc_copy(home: &Path) -> PathBuf {
+    hangar_antigravity::Account::default().plugins_dir(home).join(PPC_PLUGIN)
 }
 /// Os links da pasta que apontam para dentro das fontes; o resto é da pessoa.
 pub(crate) fn managed_links(bridge: &Path, roots: &[PathBuf]) -> std::io::Result<Vec<PathBuf>> {
@@ -373,7 +372,7 @@ pub fn rebuild(env: &AccountEnvironment, repo: &Path, dry: bool) -> Value {
 
 pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> RebuildReport {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let sources = match sources(env, repo) {
+    let sources = match collect_sources(env, repo) {
         Ok(sources) => sources,
         Err(error) => {
             tracing::warn!(code = "skills_sources_unreadable", error = &error as &dyn std::error::Error, "Varredura de fontes incompleta; espelhos preservados");
@@ -383,21 +382,21 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
             };
         }
     };
-    if sources.is_empty() {
+    if sources.skills.is_empty() {
         tracing::warn!("Nenhuma fonte de skills encontrada; espelhos preservados");
         return RebuildReport { stats: json!({}), errors: BTreeMap::new() };
     }
     let roots = roots(env, repo);
     let mut result = json!({});
     let mut errors = BTreeMap::new();
-    for (target, relative) in [("pi", ".pi/agent"), ("kimi", ".kimi-code")] {
+    for (target, relative, copy) in [("pi", ".pi/agent", None), ("kimi", ".kimi-code", Some("plugins/managed"))] {
         let parent = env.home.join(relative);
         if !parent.is_dir() {
             continue;
         }
         let bridge = parent.join("skills-bridge");
-        let outcome = bridge_sources(&env.home, &sources, target)
-            .and_then(|sources| rebuild_one(&bridge, &sources, &roots, dry));
+        let copy = copy.map(|plugins| parent.join(plugins).join(PPC_PLUGIN));
+        let outcome = rebuild_bridge(&bridge, copy, &sources, &roots, dry);
         let ran = outcome.is_ok();
         result[target] = record(target, &bridge, outcome, &mut errors);
         if ran {
@@ -420,8 +419,7 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
     // Só a pasta que já existe: ligar é o conserto, a subida nunca a cria.
     let (target, bridge) = ("antigravity", agy_bridge(&env.home));
     if bridge.is_dir() {
-        let outcome = bridge_sources(&env.home, &sources, target)
-            .and_then(|sources| rebuild_one(&bridge, &sources, &roots, dry));
+        let outcome = rebuild_bridge(&bridge, Some(agy_ppc_copy(&env.home)), &sources, &roots, dry);
         result[target] = record(target, &bridge, outcome, &mut errors);
         tracing::info!(target,stats=%result[target],"Skills conferidas");
     }
@@ -431,14 +429,13 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
 /// Cria a pasta do Antigravity e a preenche; sem fonte nenhuma não cria nada.
 pub fn rebuild_agy(env: &AccountEnvironment, repo: &Path) -> Result<Value, String> {
     let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let sources = sources(env, repo).map_err(|error| format!("{}: {error}", env.home.display()))?;
-    if sources.is_empty() {
+    let sources = collect_sources(env, repo).map_err(|error| format!("{}: {error}", env.home.display()))?;
+    if sources.skills.is_empty() {
         return Err("nenhuma fonte de skills encontrada".into());
     }
     let bridge = agy_bridge(&env.home);
     fs::create_dir_all(&bridge).map_err(|error| format!("{}: {error}", bridge.display()))?;
-    let (stats, failures) = bridge_sources(&env.home, &sources, "antigravity")
-        .and_then(|sources| rebuild_one(&bridge, &sources, &roots(env, repo), false))
+    let (stats, failures) = rebuild_bridge(&bridge, Some(agy_ppc_copy(&env.home)), &sources, &roots(env, repo), false)
         .map_err(|error| format!("{}: {error}", bridge.display()))?;
     if failures.is_empty() {
         Ok(stats)
