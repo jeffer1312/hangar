@@ -152,7 +152,33 @@ async fn create(State(st): State<Arc<AppState>>, req: Request) -> Response {
         return from_webhook_error(err);
     }
     let session_gen = if input.scope == hangar_webhooks::WebhookScope::Session {
-        input.session_name.as_deref().map(str::trim).map(|s| st.webhooks.session_close_generation(s))
+        let Some(sess) = input.session_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "erro_webhook_sessao_obrigatoria",
+                "informe o nome da sessão",
+            );
+        };
+        // Lê a geração ANTES da checagem de vida: se a sessão fechar durante `fresh_session`, `publish_hook`
+        // ou `check_answer_until`, `remove_for_session` avança a geração e `create_checked` recusa atomicamente.
+        let close_gen = st.webhooks.session_close_generation(sess);
+        match st.list.fresh_session(sess).await {
+            Ok(Some(_)) => Some(close_gen),
+            Ok(None) => {
+                return error_response(
+                    StatusCode::CONFLICT,
+                    "erro_webhook_sessao_encerrada",
+                    "a sessão não está aberta ou já foi encerrada",
+                );
+            }
+            Err(_) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "erro_webhook_sessao_encerrada",
+                    "não foi possível confirmar se a sessão está aberta",
+                );
+            }
+        }
     } else {
         None
     };
