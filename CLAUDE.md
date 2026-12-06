@@ -24,7 +24,8 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
   como filho do mesmo cano do Claude sem terminal, e o servidor abre a thread e responde as
   aprovações por cartão. Decisões e armadilhas:
   [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md).
-- Voz ao vivo — roda no `hangar-server` (`crates/hangar-server/src/voice/`), **disponível em todo
+- Voz ao vivo — roda no `hangar-server` (rotas em `crates/hangar-server/src/voice/`, motor em
+  `crates/hangar-voice/`), **disponível em todo
   servidor com Codex instalado e ao menos uma conta Codex**, sem interruptor; o microfone só abre
   quando a pessoa liga a chamada. Uma chamada por
   servidor, só do dono (`/api/voice`); o áudio fica no
@@ -849,7 +850,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `jev_endpoint` e `jev_model` no `runtime_config`; no ambiente `TYPESAFE_API_KEY`, `JEV_ENDPOINT`
   e `JEV_MODEL`, já resolvidos. Não existe chave do Jev só para o Computer Use. A regra do destino
   (chave `sk-or-` ou endereço do OpenRouter) tem cinco cópias que mudam juntas: `destination` em
-  `crates/hangar-server/src/voice/jev.rs`, `jev::destination` em
+  `crates/hangar-voice/src/jev.rs`, `jev::destination` em
   `desktop-native/src/app/server_config.rs`, `destinoDoJev` em `shell/jev_objetivo.cjs` (só o CLI
   fora de sessão), `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
   lança) e `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração

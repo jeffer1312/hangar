@@ -167,7 +167,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      # Mesma versão do server-jobs.yml, lida do cache que a main grava (~15 MB), sem gravar cópia por PR.
+      # Mesma versão do server-jobs.yml, lida do cache que a main grava, sem gravar cópia por PR.
       - uses: actions/cache/restore@v4
         id: codex-cache
         with:

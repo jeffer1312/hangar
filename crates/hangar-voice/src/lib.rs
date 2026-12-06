@@ -1,4 +1,7 @@
 //! Voz ao vivo: organizador, chamada, controlador, ferramentas e memória da voz.
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub mod call;
 pub mod computer;
 pub mod controller;
@@ -12,8 +15,6 @@ pub mod protocol;
 pub mod rpc;
 pub mod rules;
 pub mod settings;
-#[cfg(test)]
-pub(crate) mod test_support;
 pub mod transcript;
 pub mod usage;
 

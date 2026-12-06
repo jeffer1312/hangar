@@ -2,9 +2,10 @@
 #![forbid(unsafe_code)]
 
 mod classify;
-pub mod client;
 mod error;
 mod store;
+
+pub mod client;
 
 pub use classify::classify;
 pub use error::Error;
