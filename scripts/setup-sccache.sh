@@ -95,14 +95,17 @@ export SCCACHE_S3_KEY_PREFIX="${SCCACHE_S3_KEY_PREFIX:-v1}"
 export SCCACHE_S3_RW_MODE="$RW_MODE"
 export SCCACHE_IDLE_TIMEOUT="0"
 
-"$exe" --version
+if ! "$exe" --version; then
+    echo "::warning::sccache não executa neste runner; seguindo sem cache remoto."
+    exit 0
+fi
 # Para qualquer servidor anterior caso o runner reaproveite ambiente e sobe com o modo escolhido.
 "$exe" --stop-server >/dev/null 2>&1 || true
 if ! "$exe" --start-server; then
     echo "::warning::sccache não iniciou; seguindo sem cache remoto."
     exit 0
 fi
-"$exe" --show-stats
+"$exe" --show-stats || true
 
 export_dest="$dest"
 export_exe="$exe"
