@@ -450,7 +450,11 @@ fn watch_disk(window: &mut Window, cx: &mut Context<Hangar>) -> Task<()> {
                 if let Some(read) = read { this.receive_disk_appearance(read, window, cx); }
                 match request {
                     Some(id) => this.apply_theme(&id, window, cx),
-                    None if themes_changed || accent_changed => { theme::sync_kit(Some(window), cx); cx.notify(); }
+                    None if themes_changed || accent_changed => {
+                        theme::sync_kit(Some(window), cx);
+                        this.restyle_conversation(cx);
+                        cx.notify();
+                    }
                     None => {}
                 }
             });
@@ -735,6 +739,16 @@ impl Hangar {
 
     pub(super) fn live_dragging(&self) -> bool { self.settings_ui.drag.is_some() }
 
+    /// Limpa o cache de markdown/código e remede a conversa quando tema, cores ou tipografia mudam.
+    pub(super) fn restyle_conversation(&mut self, cx: &mut Context<Self>) {
+        self.rich.clear();
+        self.chat.invalidate();
+        self.sync_rows(cx);
+        self.list_state.remeasure();
+        self.restyle_subagent(cx);
+        self.restyle_tab_preview(cx);
+    }
+
     /// Aplica na hora (o tema lê a cada desenho) e grava fora da thread da janela quando `save`.
     pub(super) fn apply_appearance(&mut self, next: Appearance, save: bool, cx: &mut Context<Self>) {
         let before = appearance::get();
@@ -750,12 +764,7 @@ impl Hangar {
             != (next.theme_id, next.palette, next.theme, next.font,
                 next.ui_text_offset, next.text_size, next.line_height);
         if rows_changed || look_changed {
-            self.rich.clear();
-            self.chat.invalidate();
-            self.sync_rows(cx);
-            self.list_state.remeasure();
-            self.restyle_subagent(cx);
-            self.restyle_tab_preview(cx);
+            self.restyle_conversation(cx);
         }
         if !next.tab_preview || !next.navigation.tabs() { self.close_tab_preview(cx); }
         if before.keep_in_tray != next.keep_in_tray { self.sync_tray(cx); }

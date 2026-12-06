@@ -126,7 +126,10 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     let (palette, palette_dark) = match (theme.palette(dark), theme.palette(!dark)) {
         (Some(p), _) => (p, dark),
         (None, Some(p)) => (p, !dark),
-        (None, None) => unreachable!("tema validado tem paleta"),
+        (None, None) => {
+            let classic = hangar_themes::builtin::get(hangar_themes::builtin::CLASSIC).expect("Clássico embutido");
+            (classic.palette(dark).or_else(|| classic.palette(!dark)).expect("Clássico tem paleta"), dark)
+        }
     };
     let base_accent = palette.accent.resolve(0) >> 8;
     let system = system.filter(|_| theme.accent_source == hangar_themes::AccentSource::System);
@@ -201,7 +204,7 @@ fn look_for(a: &appearance::Appearance, dark: bool, swatch: Option<u32>, plain: 
     let id = crate::themes::active_id(a);
     let key: LookKey = (crate::themes::generation(), id, dark, swatch, crate::system_accent::get(), plain);
     if let Some((_, hit)) = CACHE.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) { return hit.clone(); }
-    let theme = crate::themes::active();
+    let theme = crate::themes::entry_for(id);
     let built = std::sync::Arc::new(build_look(&theme, dark, swatch, key.4, plain));
     let mut cache = CACHE.write().unwrap_or_else(|e| e.into_inner());
     // Poucas combinações vivas (modo, amostra, Desktop); a lista curta não cresce com o uso.
@@ -314,7 +317,10 @@ pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, 
     let apply_tint = |c: u32| tint.map_or(c, |(t, strength)| mix(c, t, strength));
     let hex_color = |c: u32| hangar_themes::Color::parse(&format!("#{c:06x}")).expect("hex válido");
 
-    let mut palette = base.palette(dark).or_else(|| base.palette(!dark)).expect("tema validado tem paleta").clone();
+    let mut palette = base.palette(dark).or_else(|| base.palette(!dark)).unwrap_or_else(|| {
+        let classic = hangar_themes::builtin::get(hangar_themes::builtin::CLASSIC).expect("Clássico embutido");
+        classic.palette(dark).or_else(|| classic.palette(!dark)).expect("Clássico tem paleta")
+    }).clone();
     let base_accent = palette.accent.resolve(0) >> 8;
     let c = look.colors;
     palette.background = hex_color(apply_tint(c.bg));
@@ -332,9 +338,14 @@ pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, 
     palette.accent = hex_color(c.accent);
     palette.on_accent = Some(hex_color(c.on_accent));
     if c.accent != base_accent {
-        if palette.accent_soft.as_ref().is_some_and(|col| !col.uses_accent()) { palette.accent_soft = None; }
-        if palette.accent_text.as_ref().is_some_and(|col| !col.uses_accent()) { palette.accent_text = None; }
-        if palette.link.as_ref().is_some_and(|col| !col.uses_accent()) { palette.link = None; }
+        for slot in [
+            &mut palette.accent_soft, &mut palette.accent_text, &mut palette.link, &mut palette.glow,
+            &mut palette.tab_text, &mut palette.tab_active_background, &mut palette.tab_active_border,
+            &mut palette.tab_background, &mut palette.tab_border,
+            &mut palette.composer_background, &mut palette.composer_border, &mut palette.code_text,
+        ] {
+            if slot.as_ref().is_some_and(|col| !col.uses_accent()) { *slot = None; }
+        }
     }
     (c.dark, palette)
 }

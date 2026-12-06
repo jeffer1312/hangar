@@ -521,7 +521,7 @@ fn font_script(family: &str, faces: &[(&[u8], &str, &str, &str)]) -> String {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-static GEIST_FACES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| font_script(theme::ui_font(), &[
+static GEIST_FACES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| font_script(theme::SANS, &[
     (crate::embedded_fonts::GEIST_REGULAR, "ttf", "400", "normal"),
     (crate::embedded_fonts::GEIST_MEDIUM, "ttf", "500", "normal"),
     (crate::embedded_fonts::GEIST_SEMIBOLD, "ttf", "600", "normal"),
@@ -542,7 +542,7 @@ static CODE_MONO_FACES: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn embedded_faces(family: &str) -> Option<&'static str> {
     match family {
-        f if f == theme::ui_font() => Some(&GEIST_FACES),
+        f if f == theme::SANS => Some(&GEIST_FACES),
         f if f == theme::INTER => Some(&INTER_FACES),
         // A Nerd Font da escolha Mono só existe instalada: sem ela a página cai na JetBrains Mono embutida.
         f if f == theme::CODE_MONO || f == theme::MONO => Some(&CODE_MONO_FACES),

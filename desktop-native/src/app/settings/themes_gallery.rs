@@ -10,11 +10,20 @@ impl Hangar {
             return window.push_notification(Notification::warning(tr("themes_missing").replace("{id}", id)), cx);
         };
         self.settings_ui.theme_save_open = false;
-        let next = themes::applied(&theme, appearance::get());
+        let before = appearance::get();
+        let next = themes::applied(&theme, before);
         self.apply_appearance(next, true, cx);
+        // Reinstalar o tema já ativo (mesmo id) não muda `before.theme_id`, mas pode trocar cores, sintaxe ou fontes.
+        if before.theme_id == next.theme_id && before.palette == next.palette && before.theme == next.theme {
+            self.restyle_conversation(cx);
+        }
         theme::sync_kit(Some(window), cx);
         themes::remember_applied(appearance::get());
-        cx.background_spawn(async { let _ = themes::save_applied(); }).detach();
+        cx.background_spawn(async {
+            if let Err(e) = themes::save_applied() {
+                crate::log_line(&format!("themes save_applied: {e}"));
+            }
+        }).detach();
         self.sync_sliders(window, cx);
         // O tema pode ligar o fundo Desktop (Vidro): a imagem do papel de parede é lida agora.
         self.refresh_backdrop(window, cx);
@@ -102,14 +111,21 @@ impl Hangar {
         chrome::confirm_alert(window, cx, tr("themes_delete_title").replace("{name}", &name), tr("themes_delete_desc"), tr("themes_delete"),
             ButtonVariant::Danger, move |window, cx| {
                 let name = name.clone();
-                let _ = weak.update(cx, |this, cx| {
-                    // Quem usa o tema excluído volta ao Clássico antes de a pasta sumir.
-                    if themes::active_id(&appearance::get()) == id { this.apply_theme(hangar_themes::builtin::CLASSIC, window, cx); }
-                    match themes::remove(id) {
-                        Ok(()) => window.push_notification(Notification::success(tr("themes_deleted").replace("{name}", &name)), cx),
-                        Err(reason) => window.push_notification(Notification::error(reason), cx),
-                    }
-                    cx.notify();
+                let weak = weak.clone();
+                let _ = weak.update(cx, |_, cx| {
+                    cx.spawn_in(window, async move |this, cx| {
+                        let result = cx.background_executor().spawn(async move { themes::remove(id) }).await;
+                        let _ = this.update_in(cx, |this, window, cx| match result {
+                            Ok(()) => {
+                                if themes::active_id(&appearance::get()) == id {
+                                    this.apply_theme(hangar_themes::builtin::CLASSIC, window, cx);
+                                }
+                                window.push_notification(Notification::success(tr("themes_deleted").replace("{name}", &name)), cx);
+                                cx.notify();
+                            }
+                            Err(reason) => window.push_notification(Notification::error(reason), cx),
+                        });
+                    }).detach();
                 });
                 true
             });

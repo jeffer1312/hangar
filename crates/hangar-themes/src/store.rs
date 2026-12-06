@@ -3,9 +3,17 @@
 use crate::model::ThemeFile;
 use crate::package::Package;
 use crate::validate::{self, Report};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const REQUEST: &str = "apply-request.json";
+
+/// Sufixo único por operação no processo: evita colisões de staging/tmp entre requisições concorrentes.
+fn unique_tag() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed))
+}
 
 /// Pasta das configurações do app nativo. No Windows não há `HOME`: o `APPDATA`.
 pub fn native_dir() -> Option<PathBuf> {
@@ -28,8 +36,22 @@ impl Installed {
 /// Temas da pasta; pasta torta não esconde as outras e volta como motivo.
 pub fn list(root: &Path) -> (Vec<Installed>, Vec<String>) {
     let (mut found, mut problems) = (Vec::new(), Vec::new());
-    let Ok(entries) = std::fs::read_dir(root) else { return (found, problems) };
-    for entry in entries.flatten() {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return (found, problems),
+        Err(e) => {
+            problems.push(format!("{}: {e}", root.display()));
+            return (found, problems);
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                problems.push(format!("{}: {e}", root.display()));
+                continue;
+            }
+        };
         let dir = entry.path();
         let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { continue };
         if !dir.is_dir() || !validate::valid_id(name) { continue; }
@@ -45,7 +67,14 @@ pub fn list(root: &Path) -> (Vec<Installed>, Vec<String>) {
 
 fn load(dir: &Path) -> Result<ThemeFile, String> {
     let bytes = std::fs::read(dir.join("theme.json")).map_err(|e| e.to_string())?;
-    crate::package::parse_theme(&bytes)
+    let theme = crate::package::parse_theme(&bytes)?;
+    let present: Vec<&str> = theme.fonts.files.iter()
+        .filter(|path| validate::valid_font_path(path) && dir.join(path).is_file())
+        .map(String::as_str)
+        .collect();
+    let report = validate::validate(&theme, &present);
+    if !report.ok() { return Err(report.errors.join("; ")); }
+    Ok(theme)
 }
 
 /// Instala ou troca o tema do usuário. Recusa id de tema embutido e tema com erro; devolve os avisos.
@@ -55,24 +84,48 @@ pub fn install(root: &Path, package: &Package) -> Result<Report, Report> {
     if crate::builtin::get(&theme.id).is_some() {
         report.errors.push(format!("id \"{}\" é de um tema embutido: escolha outro", theme.id));
     }
+    for (path, _) in &package.fonts {
+        if !validate::valid_font_path(path) {
+            report.errors.push(format!("fonts: \"{path}\" precisa ser fonts/<nome>.ttf ou .otf"));
+        }
+    }
     if !report.ok() { return Err(report); }
     let fail = |e: std::io::Error| Report { errors: vec![format!("não gravou o tema: {e}")], warnings: Vec::new() };
     std::fs::create_dir_all(root).map_err(fail)?;
     // Pasta nova ao lado e troca no fim: falha no meio não deixa tema pela metade.
-    let staging = root.join(format!(".{}-{}", theme.id, std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(staging.join("fonts")).map_err(fail)?;
-    let json = serde_json::to_vec_pretty(theme).map_err(|e| fail(std::io::Error::other(e)))?;
-    std::fs::write(staging.join("theme.json"), json).map_err(fail)?;
-    for (path, data) in &package.fonts { std::fs::write(staging.join(path), data).map_err(fail)?; }
-    let target = root.join(&theme.id);
-    let old = root.join(format!(".{}-old-{}", theme.id, std::process::id()));
-    if target.exists() { std::fs::rename(&target, &old).map_err(fail)?; }
-    if let Err(e) = std::fs::rename(&staging, &target) {
-        let _ = std::fs::rename(&old, &target);
+    let tag = unique_tag();
+    let staging = root.join(format!(".{}-{tag}", theme.id));
+    let write_staging = || -> std::io::Result<()> {
+        std::fs::create_dir_all(staging.join("fonts"))?;
+        let json = serde_json::to_vec_pretty(theme).map_err(std::io::Error::other)?;
+        std::fs::write(staging.join("theme.json"), json)?;
+        for (path, data) in &package.fonts { std::fs::write(staging.join(path), data)?; }
+        Ok(())
+    };
+    if let Err(e) = write_staging() {
+        let _ = std::fs::remove_dir_all(&staging);
         return Err(fail(e));
     }
-    let _ = std::fs::remove_dir_all(&old);
+    let target = root.join(&theme.id);
+    let old = root.join(format!(".{}-old-{tag}", theme.id));
+    let moved_old = if target.exists() {
+        if let Err(e) = std::fs::rename(&target, &old) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(fail(e));
+        }
+        true
+    } else { false };
+    if let Err(e) = std::fs::rename(&staging, &target) {
+        let _ = std::fs::remove_dir_all(&staging);
+        let mut errors = vec![format!("não gravou o tema: {e}")];
+        if moved_old && let Err(rb) = std::fs::rename(&old, &target) {
+            errors.push(format!("não restaurou a versão anterior em {}: {rb}", old.display()));
+        }
+        return Err(Report { errors, warnings: Vec::new() });
+    }
+    if moved_old && let Err(e) = std::fs::remove_dir_all(&old) {
+        report.warnings.push(format!("não removeu a versão anterior em {}: {e}", old.display()));
+    }
     Ok(report)
 }
 
@@ -100,17 +153,40 @@ pub fn remove(root: &Path, id: &str) -> Result<(), String> {
 pub fn request_apply(root: &Path, id: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(root)?;
     let path = root.join(REQUEST);
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::json!({ "id": id }).to_string())?;
-    std::fs::rename(tmp, path)
+    let tmp = root.join(format!("{REQUEST}.{}.tmp", unique_tag()));
+    if let Err(e) = std::fs::write(&tmp, serde_json::json!({ "id": id }).to_string()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// O pedido de aplicar pendente, apagado na leitura. Pedido ilegível também sai, para não repetir o erro.
 pub fn take_apply_request(root: &Path) -> Option<String> {
     let path = root.join(REQUEST);
-    let bytes = std::fs::read(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!("tema: não leu {}: {e}", path.display());
+            return None;
+        }
+    };
+    if let Err(e) = std::fs::remove_file(&path) && e.kind() != ErrorKind::NotFound {
+        eprintln!("tema: não removeu {}: {e}", path.display());
+        return None;
+    }
+    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(e) => {
+            eprintln!("tema: {} inválido: {e}", path.display());
+            return None;
+        }
+    };
     value.get("id")?.as_str().filter(|id| validate::valid_id(id)).map(str::to_owned)
 }
 

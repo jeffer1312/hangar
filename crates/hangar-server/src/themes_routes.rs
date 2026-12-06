@@ -74,12 +74,20 @@ fn package_of(body: Install) -> Result<Package, Failure> {
         (Some(theme), None) => {
             let theme: ThemeFile = serde_json::from_value(theme).map_err(|e| invalid(format!("theme.json inválido: {e}")))?;
             let mut fonts = Vec::new();
+            let mut total = 0u64;
             for (path, data) in body.fonts.unwrap_or_default() {
+                if !validate::valid_font_path(&path) { return Err(invalid(format!("{path}: use fonts/<nome>.ttf ou .otf"))); }
                 let bytes = data.as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
                     .ok_or_else(|| invalid(format!("{path}: fonte em base64 inválida")))?;
-                if !validate::valid_font_path(&path) { return Err(invalid(format!("{path}: use fonts/<nome>.ttf ou .otf"))); }
+                if bytes.len() as u64 > package::MAX_FONT { return Err(invalid(format!("{path}: arquivo grande demais"))); }
+                total = total.saturating_add(bytes.len() as u64);
+                if total > package::MAX_PACKAGE { return Err(invalid("pacote maior que 64 MB".into())); }
                 if !package::is_font(&bytes) { return Err(invalid(format!("{path}: não é uma fonte TrueType ou OpenType"))); }
                 fonts.push((path, bytes));
+            }
+            fonts.retain(|(path, _)| theme.fonts.files.contains(path));
+            if fonts.len() > validate::MAX_FONT_FILES {
+                return Err(invalid(format!("fonts.files: no máximo {} arquivos", validate::MAX_FONT_FILES)));
             }
             Ok(Package { theme, fonts })
         }
@@ -111,7 +119,7 @@ async fn request_apply(root: PathBuf, id: String) -> Result<Value, Failure> {
     let deadline = tokio::time::Instant::now() + APPLY_WAIT;
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        if !request.exists() {
+        if !tokio::fs::try_exists(&request).await.unwrap_or(true) {
             return Ok(json!({"id": id, "applied": true}));
         }
     }
@@ -119,11 +127,24 @@ async fn request_apply(root: PathBuf, id: String) -> Result<Value, Failure> {
         "note": "o app nativo não pegou o pedido: não está aberto nesta máquina; o tema é aplicado quando ele abrir"}))
 }
 
+fn is_length_limit(err: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(err), |e| e.source())
+        .any(|e| e.to_string().to_ascii_lowercase().contains("length limit"))
+}
+
 async fn body_of<T: serde::de::DeserializeOwned>(req: Request) -> Result<T, Failure> {
-    let raw = to_bytes(req.into_body(), BODY_LIMIT).await
-        .map_err(|_| fail(StatusCode::PAYLOAD_TOO_LARGE, "theme_too_large", "corpo maior que 96 MB"))?;
+    let raw = to_bytes(req.into_body(), BODY_LIMIT).await.map_err(|e| {
+        if is_length_limit(&e) {
+            fail(StatusCode::PAYLOAD_TOO_LARGE, "theme_too_large", "corpo maior que 96 MB")
+        } else {
+            fail(StatusCode::BAD_REQUEST, "theme_body_unreadable", format!("não leu o corpo: {e}"))
+        }
+    })?;
     serde_json::from_slice(&raw).map_err(|e| fail(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", e.to_string()))
 }
+
+/// Rotas de temas atendidas só pelo Rust (usado por `owned_routes`).
+pub(crate) fn owns_path(path: &str) -> bool { path == "/api/themes" || path.starts_with("/api/themes/") }
 
 /// `GET /api/themes` (lista) e `POST /api/themes` (instala; `apply` aplica em seguida).
 pub(crate) async fn collection(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -131,7 +152,8 @@ pub(crate) async fn collection(State(st): State<Arc<AppState>>, ConnectInfo(peer
     respond(async {
         let root = themes_root()?;
         if req.method() == Method::GET {
-            return Ok(tokio::task::spawn_blocking(move || list(&root, store::active_id())).await.unwrap_or(Value::Null));
+            return tokio::task::spawn_blocking(move || list(&root, store::active_id())).await
+                .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, "theme_failed", e.to_string()));
         }
         let body: Install = body_of(req).await?;
         let apply = body.apply;

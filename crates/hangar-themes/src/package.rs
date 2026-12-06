@@ -53,17 +53,20 @@ pub fn read(bytes: &[u8]) -> Result<Package, String> {
         let name = entry.name().replace('\\', "/");
         let limit = if name == "theme.json" { MAX_THEME_JSON } else { MAX_FONT };
         if entry.size() > limit { return Err(format!("{name}: arquivo grande demais")); }
-        total += entry.size();
-        if total > MAX_PACKAGE { return Err("pacote maior que 64 MB descompactado".into()); }
         if name == "theme.json" {
             let mut data = Vec::new();
             entry.by_ref().take(limit + 1).read_to_end(&mut data).map_err(|e| format!("theme.json: {e}"))?;
+            if data.len() as u64 > limit { return Err("theme.json: arquivo grande demais".into()); }
+            total = total.saturating_add(data.len() as u64);
+            if total > MAX_PACKAGE { return Err("pacote maior que 64 MB descompactado".into()); }
             theme = Some(parse_theme(&data)?);
         } else if name.starts_with("fonts/") {
             if !crate::validate::valid_font_path(&name) { return Err(format!("{name}: nome de fonte inválido (fonts/<nome>.ttf ou .otf)")); }
             let mut data = Vec::new();
             entry.by_ref().take(limit + 1).read_to_end(&mut data).map_err(|e| format!("{name}: {e}"))?;
             if data.len() as u64 > limit { return Err(format!("{name}: arquivo grande demais")); }
+            total = total.saturating_add(data.len() as u64);
+            if total > MAX_PACKAGE { return Err("pacote maior que 64 MB descompactado".into()); }
             if !is_font(&data) { return Err(format!("{name}: não é uma fonte TrueType ou OpenType")); }
             fonts.push((name, data));
         }

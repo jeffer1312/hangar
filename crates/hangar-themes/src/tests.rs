@@ -145,6 +145,13 @@ fn store_installs_lists_exports_and_removes_user_themes() {
     let builtin = Package { theme: tokyo_night(), fonts: Vec::new() };
     assert!(store::install(root.path(), &builtin).unwrap_err().errors.iter().any(|e| e.contains("embutido")));
     assert!(store::remove(root.path(), "tokyo-night").is_err());
+    // Tema manual no disco sem paleta (nem dark nem light) cai em `problems`, nunca em `found`.
+    let broken = root.path().join("sem-paleta");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("theme.json"), r#"{"format":1,"id":"sem-paleta","name":"Quebrado"}"#).unwrap();
+    let (found, problems) = store::list(root.path());
+    assert!(found.is_empty(), "tema sem paleta não pode entrar em found");
+    assert!(problems.iter().any(|p| p.contains("sem-paleta") && p.contains("paleta")), "{problems:?}");
 }
 
 #[test]

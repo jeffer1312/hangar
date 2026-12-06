@@ -3,7 +3,7 @@
 use crate::appearance::{self, Appearance, CodeFont, Font, Palette, Swatch, ThemeId, ThemeMode};
 use gpui_kit::App;
 use hangar_themes::{Package, ThemeFile, builtin, package, store};
-use std::{borrow::Cow, collections::HashSet, path::{Path, PathBuf}, sync::{Arc, Mutex, RwLock, atomic::{AtomicU64, Ordering}}};
+use std::{borrow::Cow, collections::HashMap, io::ErrorKind, path::{Path, PathBuf}, sync::{Arc, Mutex, RwLock, atomic::{AtomicU64, Ordering}}, time::SystemTime};
 
 #[derive(Clone)]
 pub enum Entry { Builtin(&'static ThemeFile), User(Arc<store::Installed>) }
@@ -21,10 +21,11 @@ static USER: RwLock<Vec<Arc<store::Installed>>> = RwLock::new(Vec::new());
 static PROBLEMS: RwLock<Vec<String>> = RwLock::new(Vec::new());
 /// Sobe a cada releitura com mudança: a paleta resolvida em cache é refeita.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static STAMP: Mutex<Option<std::time::SystemTime>> = Mutex::new(None);
-static LOADED_FONTS: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+static STAMP: Mutex<Option<SystemTime>> = Mutex::new(None);
+type FontStamp = Option<(Option<SystemTime>, u64)>;
+static LOADED_FONTS: Mutex<Option<HashMap<PathBuf, FontStamp>>> = Mutex::new(None);
 
-pub fn generation() -> u64 { GENERATION.load(Ordering::Relaxed) }
+pub fn generation() -> u64 { GENERATION.load(Ordering::Acquire) }
 
 pub fn dir() -> Option<PathBuf> { Some(appearance::dir()?.join("themes")) }
 
@@ -46,29 +47,47 @@ pub fn rescan(force: bool) -> bool {
     let same = user.len() == found.len() && user.iter().zip(&found).all(|(a, b)| a.theme == b.theme && a.dir == b.dir);
     *user = found;
     *PROBLEMS.write().unwrap_or_else(|e| e.into_inner()) = problems;
-    if !same { GENERATION.fetch_add(1, Ordering::Relaxed); }
+    if !same { GENERATION.fetch_add(1, Ordering::Release); }
     !same || force
 }
 
-/// Fontes dos temas do usuário ainda não carregadas. Cada arquivo entra uma vez por execução.
+/// Fontes dos temas do usuário ainda não carregadas (ou alteradas no disco). Só marca como carregada após sucesso.
 pub fn load_fonts(cx: &mut App) {
     let user = USER.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut loaded = LOADED_FONTS.lock().unwrap_or_else(|e| e.into_inner());
-    let loaded = loaded.get_or_insert_with(HashSet::new);
-    let mut fresh = Vec::new();
+    let loaded = loaded.get_or_insert_with(HashMap::new);
+    let mut pending: Vec<(PathBuf, FontStamp, Vec<u8>)> = Vec::new();
     for installed in &user {
         for file in &installed.theme.fonts.files {
+            if !hangar_themes::validate::valid_font_path(file) {
+                crate::log_line(&format!("tema {}: caminho de fonte inválido ({file})", installed.theme.id));
+                continue;
+            }
             let path = installed.font_path(file);
-            if loaded.contains(&path) { continue; }
+            let stamp: FontStamp = std::fs::metadata(&path).ok().map(|m| (m.modified().ok(), m.len()));
+            if loaded.get(&path) == Some(&stamp) { continue; }
             match std::fs::read(&path) {
-                Ok(bytes) if package::is_font(&bytes) => { fresh.push(Cow::Owned(bytes)); loaded.insert(path); }
-                Ok(_) => eprintln!("tema {}: {} não é fonte", installed.theme.id, path.display()),
-                Err(e) => eprintln!("tema {}: {}: {e}", installed.theme.id, path.display()),
+                Ok(bytes) if package::is_font(&bytes) => pending.push((path, stamp, bytes)),
+                Ok(_) => crate::log_line(&format!("tema {}: {} não é fonte", installed.theme.id, path.display())),
+                Err(e) => crate::log_line(&format!("tema {}: {}: {e}", installed.theme.id, path.display())),
             }
         }
     }
-    if !fresh.is_empty() && let Err(error) = cx.text_system().add_fonts(fresh) {
-        eprintln!("fontes dos temas não carregaram: {error}");
+    if pending.is_empty() { return; }
+    let batch: Vec<Cow<'static, [u8]>> = pending.iter().map(|(_, _, b)| Cow::Owned(b.clone())).collect();
+    match cx.text_system().add_fonts(batch) {
+        Ok(()) => {
+            for (path, stamp, _) in pending { loaded.insert(path, stamp); }
+        }
+        Err(error) => {
+            crate::log_line(&format!("fontes dos temas: lote falhou ({error}), carregando uma a uma"));
+            for (path, stamp, bytes) in pending {
+                match cx.text_system().add_fonts(vec![Cow::Owned(bytes)]) {
+                    Ok(()) => { loaded.insert(path, stamp); }
+                    Err(e) => crate::log_line(&format!("fonte {} não carregou: {e}", path.display())),
+                }
+            }
+        }
     }
 }
 
@@ -88,10 +107,15 @@ pub fn active_id(a: &Appearance) -> &'static str {
     a.theme_id.map(|id| id.0).unwrap_or(match a.palette { Palette::Classic => builtin::CLASSIC, Palette::Neutral => builtin::NEUTRAL })
 }
 
+/// Tema pelo id; apagado ou ilegível volta ao Clássico, sem perder a escolha gravada.
+pub fn entry_for(id: &str) -> Entry {
+    find(id).unwrap_or_else(|| Entry::Builtin(builtin::get(builtin::CLASSIC).expect("Clássico embutido")))
+}
+
 /// Tema apagado ou ilegível volta ao Clássico, sem perder a escolha gravada.
 pub fn active() -> Entry {
     let a = appearance::get();
-    find(active_id(&a)).unwrap_or_else(|| Entry::Builtin(builtin::get(builtin::CLASSIC).expect("Clássico embutido")))
+    entry_for(active_id(&a))
 }
 
 /// A Aparência com o tema aplicado: paleta, modo (tema de um modo só), destaque e tinta da paleta, fontes, reset dos
@@ -136,7 +160,22 @@ pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
     if theme.settings.is_empty() { return a; }
     let Ok(mut value) = serde_json::to_value(a) else { return a };
     for (key, setting) in &theme.settings { value[key] = setting.clone(); }
-    serde_json::from_value(value).unwrap_or(a)
+    match serde_json::from_value(value) {
+        Ok(next) => next,
+        Err(error) => {
+            crate::log_line(&format!("tema {}: settings falhou ({error}); aplicando chave por chave", theme.id));
+            let mut merged = a;
+            for (key, setting) in &theme.settings {
+                let Ok(mut one) = serde_json::to_value(merged) else { break };
+                one[key] = setting.clone();
+                match serde_json::from_value(one) {
+                    Ok(next) => merged = next,
+                    Err(e) => crate::log_line(&format!("tema {}: settings.{key} ignorado ({e})", theme.id)),
+                }
+            }
+            merged
+        }
+    }
 }
 
 /// Algum ajuste da Aparência foi mexido depois de aplicar o tema.
@@ -160,15 +199,24 @@ fn applied_path() -> Option<PathBuf> { Some(dir()?.join("applied.json")) }
 
 /// Bloqueante. Lê o retrato gravado na última aplicação de tema.
 pub fn load_applied() {
-    let base = applied_path().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let base = applied_path().and_then(|path| match std::fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(parsed) => Some(parsed),
+            Err(e) => { crate::log_line(&format!("themes load_applied ({}): {e}", path.display())); None }
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => { crate::log_line(&format!("themes load_applied ({}): {e}", path.display())); None }
+    });
     *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = base;
 }
 
 /// Guarda o retrato da Aparência recém-aplicada; `save_applied` grava em disco.
 pub fn remember_applied(a: Appearance) { *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) = Some(a); }
 
-/// Bloqueante.
+/// Bloqueante. Grava dentro de uma trava lendo o retrato atual, evitando corridas entre cliques rápidos.
 pub fn save_applied() -> std::io::Result<()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let Some(base) = *APPLIED.lock().unwrap_or_else(|e| e.into_inner()) else { return Ok(()) };
     let path = applied_path().ok_or_else(|| std::io::Error::other("sem pasta de configuração"))?;
     std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
@@ -296,8 +344,15 @@ pub fn save_current_as(name: &str, a: &Appearance) -> Result<(String, Vec<String
     let fonts = match &base {
         Entry::Builtin(_) => Vec::new(),
         Entry::User(installed) => installed.theme.fonts.files.iter()
-            .filter_map(|file| std::fs::read(installed.font_path(file)).ok().map(|bytes| (file.clone(), bytes)))
-            .collect(),
+            .map(|file| {
+                if !hangar_themes::validate::valid_font_path(file) {
+                    return Err(format!("{file}: nome de fonte inválido"));
+                }
+                std::fs::read(installed.font_path(file))
+                    .map(|bytes| (file.clone(), bytes))
+                    .map_err(|e| format!("{file}: {e}"))
+            })
+            .collect::<Result<Vec<_>, String>>()?,
     };
     let id = theme.id.clone();
     let report = store::install(&root, &Package { theme, fonts }).map_err(|report| report.errors.join("\n"))?;
@@ -433,5 +488,22 @@ mod tests {
         let dup = build_user_theme("Dark", &a, builtin::get(builtin::NEUTRAL).unwrap(), &[]).unwrap();
         assert_eq!(dup.id, "dark-2");
         assert_eq!(slugify_theme_id("  Café & Código  "), "cafe-codigo");
+    }
+
+    #[test]
+    fn saving_with_custom_accent_clears_fixed_accent_tokens_and_invalid_setting_keeps_valid_ones() {
+        let fiorde = builtin::get("fiorde").unwrap();
+        let mut a = applied(fiorde, Appearance::default());
+        a.dark.accent = Swatch::Preset(2);
+        let built = build_user_theme("Fiorde Laranja", &a, fiorde, &[]).unwrap();
+        let p = built.dark.as_ref().unwrap();
+        assert!(p.glow.is_none(), "glow fixo do Fiorde é limpo ao trocar o destaque");
+        assert!(p.code_text.is_none(), "code_text fixo do Fiorde é limpo ao trocar o destaque");
+
+        let mut mixed = fiorde.clone();
+        mixed.settings.insert("composer_pills".into(), serde_json::json!("ghost"));
+        mixed.settings.insert("panels".into(), serde_json::json!("valor_invalido_futuro"));
+        let result = applied(&mixed, Appearance::default());
+        assert_eq!(result.composer_pills, appearance::ComposerPills::Ghost, "ajuste válido sobrevive a outro inválido");
     }
 }
