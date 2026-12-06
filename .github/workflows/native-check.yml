@@ -15,6 +15,11 @@ jobs:
     permissions:
       contents: read
       actions: write
+    # A chave de escrita do sccache só existe no ambiente sccache-rw, que aceita só a main. Fora do push da main o
+    # nome fica vazio e o job lê o cache com a chave do repositório; sem deployment para não registrar deploy a cada push.
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'sccache-rw' || '' }}
+      deployment: false
     env:
       CARGO_INCREMENTAL: "0"
     defaults:
