@@ -268,12 +268,15 @@ pub(crate) fn composer_card(focused: bool) -> Div {
 /// destaque, como nos mocks.
 fn send_colored(id: &'static str, enabled: bool, cx: &App) -> (Button, Hsla) {
     let (fill, ink) = match (enabled, theme::is_floating()) {
-        (false, _) => (theme::raised(), theme::faint()),
+        (false, _) => theme::send_idle(),
         (true, true) => (theme::accent(), theme::on_accent()),
         (true, false) => (theme::text(), theme::background()),
     };
-    let button = Button::new(id).custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.88)).active(fill.opacity(0.8)))
-        .bg(fill).disabled(!enabled);
+    let button = Button::new(id)
+        .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.88)).active(fill.opacity(0.8)))
+        .bg(fill)
+        .text_color(ink)
+        .disabled(!enabled);
     (button, ink)
 }
 
@@ -357,9 +360,9 @@ fn beta_stop_button(stopping: bool, cx: &App) -> Button {
 
 /// Conversa nova: Enviar com ícone, nome e a tecla, em destaque quando há o que mandar.
 fn beta_send_button(enabled: bool, label: String, cx: &App) -> Button {
-    let (fill, ink) = if enabled { (theme::accent(), theme::on_accent()) } else { (theme::raised(), theme::faint()) };
+    let (fill, ink) = if enabled { (theme::accent(), theme::on_accent()) } else { theme::send_idle() };
     Button::new("send").custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(fill.opacity(0.88)).active(fill.opacity(0.8)))
-        .bg(fill).h(px(32.)).p_0().rounded(px(8.)).disabled(!enabled)
+        .bg(fill).text_color(ink).h(px(32.)).p_0().rounded(px(8.)).disabled(!enabled)
         .child(div().h_full().px(px(12.)).rounded(px(8.))
             .when(!enabled, |el| el.border_1().border_color(theme::control_border().opacity(0.65)))
             .flex().items_center().gap(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)

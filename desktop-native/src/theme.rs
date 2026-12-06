@@ -560,6 +560,15 @@ pub fn accent_press() -> Hsla { let a = accent(); hsla(a.h, a.s, (a.l - 0.06).ma
 pub fn accent_focus() -> Hsla { if look().legacy { accent().alpha(0.75) } else { accent() } }
 /// Fundo da caixa de texto do compositor; sem token próprio, usa `boxed` (`surface`).
 pub fn composer_bg() -> Hsla { look().composer_background.map_or_else(boxed, |c| rgba(c).into()) }
+/// Fundo e seta do botão Enviar com o campo vazio: um degrau nítido sobre o compositor em qualquer tema
+/// (escuro ou claro), mantendo o botão redondo claramente visível mesmo desabilitado.
+pub fn send_idle() -> (Hsla, Hsla) {
+    let base = look()
+        .composer_background
+        .map(|c| rgba_over(c, colors().bg))
+        .unwrap_or_else(|| if floating() { colors().float_boxed } else { colors().boxed });
+    (rgb(mix(base, colors().text, 0.13)).into(), muted())
+}
 /// Borda da caixa de texto do compositor (inclusive focada); sem token próprio, segue `accent_focus`/`border_strong`.
 pub fn composer_border(focused: bool) -> Hsla {
     look().composer_border.map_or_else(|| if focused { accent_focus() } else { border_strong() }, |c| rgba(c).into())
@@ -1102,6 +1111,34 @@ mod tests {
                 let input_on_card = over(super::hsla_to_rgba(super::input_border()), c.elevated);
                 assert!(contrast(input_on_card, c.elevated) >= 3.0, "{}: borda de rádio {:.2}:1", theme.id, contrast(input_on_card, c.elevated));
             });
+        }
+    }
+
+    #[test]
+    fn send_idle_stays_visible_in_every_builtin_theme() {
+        use crate::appearance::{Appearance, ThemeMode, with_test_appearance};
+        use hangar_themes::color::{contrast, over};
+        for theme in hangar_themes::builtin::all() {
+            let modes: &[ThemeMode] = match (theme.dark.is_some(), theme.light.is_some()) {
+                (true, true) => &[ThemeMode::Dark, ThemeMode::Light],
+                (true, false) => &[ThemeMode::Dark],
+                (false, true) => &[ThemeMode::Light],
+                (false, false) => &[],
+            };
+            for &mode in modes {
+                let mut applied = crate::themes::applied(theme, Appearance::default());
+                applied.theme = mode;
+                with_test_appearance(applied, || {
+                    let c = super::colors();
+                    let bg = if super::floating() { c.float_bg } else { c.bg };
+                    let comp = over(super::hsla_to_rgba(super::composer_bg()), bg);
+                    let (fill, ink) = super::send_idle();
+                    let fill_rgb = over(super::hsla_to_rgba(fill), comp);
+                    let ink_rgb = over(super::hsla_to_rgba(ink), fill_rgb);
+                    assert!(contrast(fill_rgb, comp) >= 1.25, "{}/{mode:?}: círculo {:.2}:1 sobre compositor", theme.id, contrast(fill_rgb, comp));
+                    assert!(contrast(ink_rgb, fill_rgb) >= 4.0, "{}/{mode:?}: seta {:.2}:1 sobre círculo", theme.id, contrast(ink_rgb, fill_rgb));
+                });
+            }
         }
     }
 
