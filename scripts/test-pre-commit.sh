@@ -25,9 +25,10 @@ KEY="AKIA""EXAMPLEEXAMPLE12"
 
 commit() { git add -A && git commit -q --no-verify -m "$1"; }
 
-check_case() {   # $1 = rótulo, $2 = saída esperada
-    local got
-    bash "$HOOK" >/dev/null 2>&1; got=$?
+check_case() {   # $1 = rótulo, $2 = saída esperada; recusa só vale pelo padrão, não por erro de leitura
+    local got out
+    out="$(bash "$HOOK" 2>&1)"; got=$?
+    [[ "$got" == 1 && "$out" != *"chave AWS"* ]] && got="1 sem o padrão: $out"
     if [[ "$got" != "$2" ]]; then
         printf 'FALHOU %s: saiu %s, esperado %s\n' "$1" "$got" "$2"
         failed=1
