@@ -121,8 +121,8 @@ fn read(root: &Path) -> Result<Repo> {
     })
 }
 
-/// Os commits que a base não tem: a gravada na criação da branch (a local, senão a do remoto, como na criação), depois
-/// as principais do remoto e as locais (a própria branch não é base dela).
+/// Os commits que a base não tem: a gravada na criação da branch (a local, senão a do remoto, como na criação); sem ela, a
+/// mais próxima entre as principais do remoto e as locais (a própria branch não é base dela).
 fn ahead_of_base(root: &Path, branch: Option<&str>) -> u64 {
     let count = |base: &str| {
         let out = run(root, &["rev-list", "--count", &format!("{base}..HEAD")], TIMEOUT).ok()?;
@@ -131,7 +131,8 @@ fn ahead_of_base(root: &Path, branch: Option<&str>) -> u64 {
     let recorded = branch.and_then(|b| run(root, &["config", "--get", &format!("branch.{b}.hangar-base")], TIMEOUT).ok())
         .filter(|out| out.code == 0).map(|out| out.stdout.trim().to_owned()).filter(|base| !base.is_empty());
     let from_recorded = recorded.and_then(|base| count(&base).or_else(|| count(&git::remote_ref(root, &base).ok()?)));
-    from_recorded.or_else(|| git::MAINLINES.iter().chain(LOCAL_BASES).copied().filter(|base| branch != Some(*base)).find_map(&count))
+    // A menor contagem: com `origin/HEAD` na master, a develop limpa não fica com os commits dela "à frente".
+    from_recorded.or_else(|| git::MAINLINES.iter().chain(LOCAL_BASES).copied().filter(|base| branch != Some(*base)).filter_map(&count).min())
         .unwrap_or(0)
 }
 
@@ -219,6 +220,33 @@ mod tests {
         std::fs::create_dir_all(dir.join("nova")).unwrap();
         for n in 1..=3 { std::fs::write(dir.join(format!("nova/{n}.txt")), "x\n").unwrap(); }
         assert_eq!(read(&dir).unwrap().files, 4, "três arquivos da pasta nova e o b.txt; o a.txt só mudou o fim de linha");
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "tudo"]);
+        git(&dir, &["mv", "b.txt", "c.txt"]);
+        assert_eq!(read(&dir).unwrap().files, 1, "rename sem mudança de conteúdo conta");
+    }
+
+    #[test]
+    fn without_a_recorded_base_the_closest_mainline_counts() {
+        let base = tempfile::tempdir().unwrap();
+        let path = real(base.path());
+        let dir = repo(&path, "r");
+        let remote = path.join("remote.git");
+        git(&path, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&dir, &["switch", "-qc", "develop"]);
+        for file in ["d1.txt", "d2.txt"] {
+            std::fs::write(dir.join(file), "d\n").unwrap();
+            git(&dir, &["add", file]);
+            git(&dir, &["commit", "-qm", file]);
+        }
+        git(&dir, &["push", "-q", "origin", "main", "develop"]);
+        git(&dir, &["remote", "set-head", "origin", "main"]);
+        git(&dir, &["switch", "-qc", "feat"]);
+        std::fs::write(dir.join("f.txt"), "f\n").unwrap();
+        git(&dir, &["add", "f.txt"]);
+        git(&dir, &["commit", "-qm", "f"]);
+        assert_eq!(read(&dir).unwrap().ahead, 1, "com origin/HEAD na main, a develop está mais perto");
     }
 
     #[test]

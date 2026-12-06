@@ -19,6 +19,8 @@ const PANEL_EDGE: f32 = 3.;
 const COST_EVERY: u64 = 30;
 /// Espera da conversa nova antes de reler a lista de arquivos depois de uma falha: longa o bastante para não martelar o servidor.
 const BETA_FILES_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+/// Teto da espera pelas filhas depois da lista da sessão: o prazo da leitura de cada uma, com folga.
+const FILES_CHILDREN_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Shortcut {
@@ -236,6 +238,8 @@ pub(super) struct Side {
     files_gen: u64,
     /// A leitura em voo foi a automática da conversa nova: falha dela vai ao log, não à tela, e o diff aberto fica.
     files_auto: bool,
+    /// A lista da sessão chegou e as filhas ainda leem: conta como leitura em voo até a resposta delas, com teto.
+    files_partial: Option<std::time::Instant>,
     /// Conversa nova: subagentes dispensados no painel, pelo id da chamada.
     beta_dismissed: HashSet<String>,
     reloading: HashSet<SessionKey>,
@@ -272,7 +276,7 @@ impl Default for Side {
     fn default() -> Self {
         let saved = appearance::get();
         Self { open: true, menu: false, width: saved.side_width, browser_width: saved.side_browser_width, drag: None, shortcuts: None, project: ProjectShortcuts::default(), cost: None, cost_task: None, cost_gen: 0, orq: Default::default(),
-            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
+            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
             #[cfg(target_os = "linux")] warm: None,
             shortcut_terms: HashMap::new(), shortcut_focus: HashMap::new(), shortcut_running: HashMap::new(), shortcut_recheck: HashMap::new() }
     }
@@ -512,6 +516,7 @@ impl Hangar {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return false; };
         self.side.files = Some((key.clone(), None));
         self.side.files_auto = auto;
+        self.side.files_partial = None;
         // A pedida pela pessoa mostra o próprio resultado.
         if !auto { self.side.beta_files_failed = None; }
         self.side.files_gen += 1;
@@ -530,7 +535,7 @@ impl Hangar {
             let reads = children.iter().map(|name| api.read(name, &["git", "repos"], &[], 30));
             let kids: Vec<Value> = children.iter().zip(futures::future::join_all(reads).await).map(|(name, read)| match read {
                 Ok(value) => json!([name, value]),
-                Err(error) => json!([name, null, format!("{:?} {}", error.status, error.detail)]),
+                Err(error) => json!([name, null, format!("{} {}", error.status.map_or_else(|| "sem resposta".to_owned(), |s| s.to_string()), error.detail)]),
             }).collect();
             let _ = tx.send(reply(Ok(json!({"own": own, "children": kids, "here": here})))).await;
         });
@@ -715,6 +720,8 @@ impl Hangar {
                 let older = matches!(&result, Err(error) if error.status == Some(404));
                 let fallback = older.then(|| self.sessions_of(&key.server).iter().find(|s| s.name == key.name).and_then(repo_of_session)).flatten();
                 let result = if older { Ok(Value::Null) } else { result };
+                let partial = !older && matches!(&result, Ok(value) if value.get("children").is_none());
+                self.side.files_partial = partial.then(std::time::Instant::now);
                 let previous = self.side.beta_files_last.as_ref().filter(|(owner, _)| *owner == key).map(|(_, list)| list.rows.clone()).unwrap_or_default();
                 let mut child_failure = None;
                 let Some((owner, slot)) = self.side.files.as_mut() else { return; };
@@ -745,7 +752,7 @@ impl Hangar {
                     Some(reason) => {
                         // Uma linha por motivo: a nova tentativa a cada prazo não enche o log.
                         if self.side.beta_files_failed.as_ref().is_none_or(|(owner, _, old)| *owner != key || *old != reason) {
-                            crate::log_line(&format!("painel: leitura automática dos repositórios alterados falhou: {reason}"));
+                            crate::log_line(&format!("painel: leitura dos repositórios alterados falhou: {reason}"));
                         }
                         self.side.beta_files_failed = Some((key.clone(), std::time::Instant::now(), reason));
                         // Sem nada mudando na sessão não haveria outro desenho para tentar de novo.
@@ -1015,7 +1022,7 @@ impl Hangar {
                 None => div().text_xs().text_color(theme::muted()).child(tr("side_files_loading")).into_any_element(),
                 Some(Err(reason)) => div().text_xs().text_color(theme::warning()).child(reason.clone()).into_any_element(),
                 Some(Ok(list)) if list.rows.is_empty() && list.primary.is_none() => div().text_xs().text_color(theme::muted()).child(tr("side_files_empty")).into_any_element(),
-                Some(Ok(list)) => { let list = list.clone(); self.repo_rows(&list, cx).into_any_element() }
+                Some(Ok(list)) => { let list = list.clone(); self.repo_rows(&list, cx) }
             };
             body = body.child(listing);
         }
@@ -1042,7 +1049,8 @@ impl Hangar {
             || failed.is_some_and(|(_, at, _)| at.elapsed() >= BETA_FILES_RETRY);
         // Uma leitura por vez: a nova trocaria a geração e a resposta da pedida pela pessoa se perderia; a assinatura
         // que mudou no meio lê quando esta chegar.
-        let in_flight = self.side.files.as_ref().is_some_and(|(owner, slot)| *owner == key && slot.is_none());
+        let partial = self.side.files_partial.is_some_and(|at| at.elapsed() < FILES_CHILDREN_WAIT);
+        let in_flight = self.side.files.as_ref().is_some_and(|(owner, slot)| *owner == key && (slot.is_none() || partial));
         // A assinatura só vale quando a leitura começou: sem conexão agora, a próxima vez tenta de novo.
         if stale && !in_flight && self.read_files(true, cx) { self.side.beta_files_sig = Some((key.clone(), sig)); }
         let list = self.side.beta_files_last.as_ref().filter(|(owner, _)| owner == &key).map(|(_, list)| list.clone());
@@ -1074,12 +1082,12 @@ impl Hangar {
 
     /// Uma linha por repositório: nome e branch em cima, com +N −M à direita; embaixo os arquivos da working tree, os
     /// commits à frente e, na linha de uma filha, o nome dela. Sem nenhum alterado, só o da pasta da sessão.
-    fn repo_rows(&self, list: &RepoList, cx: &mut Context<Self>) -> Div {
+    fn repo_rows(&self, list: &RepoList, cx: &mut Context<Self>) -> AnyElement {
         let clean = list.rows.is_empty();
         let rows: Vec<RepoRow> = if clean { list.primary.iter().cloned().collect() } else { list.rows.clone() };
         // Pela raiz: a pasta da sessão também abre a janela de Git dela quando a linha veio de uma filha.
         let panel_root = list.primary.as_ref().filter(|own| own.primary).map(|own| own.root.clone());
-        div().mt(px(6.)).flex().flex_col().gap(px(2.)).children(rows.into_iter().enumerate().map(|(n, row)| {
+        div().id("side-repos-list").mt(px(6.)).max_h(px(260.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).children(rows.into_iter().enumerate().map(|(n, row)| {
             let panel = panel_root.as_deref() == Some(row.root.as_str());
             let opens = panel || row.local;
             let count = |one: &str, many: &str, value: u64| tr(if value == 1 { one } else { many }).replace("{n}", &value.to_string());
@@ -1106,7 +1114,7 @@ impl Hangar {
                         .when_some(row.child.clone(), |el, child| el.child(div().flex_shrink_0().max_w(px(150.)).truncate()
                             .text_size(px(11.)).text_color(theme::faint()).child(child)))))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_repo(&target, panel, window, cx)))
-        }))
+        })).into_any_element()
     }
 
     /// Conversa nova: o subagente mais recente da conversa, com o estado, o tipo, o modelo e o tempo; o × o tira do

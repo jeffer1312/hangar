@@ -85,13 +85,14 @@ fn differs_beyond_eol(root: &Path) -> Result<bool> {
     }
 }
 
-/// Quantos arquivos mudam além do fim de linha; a resposta de sim ou não fica com o `--quiet`, que para no primeiro.
+/// Quantos arquivos mudam além do fim de linha; a resposta de sim ou não fica com o `--quiet`, que para no primeiro. A lista
+/// de nomes, não o `--numstat`: rename, modo e arquivo vazio também saem `0 0` nele.
 fn changed_beyond_eol(root: &Path) -> Result<u64> {
-    let out = run(root, &["diff", "HEAD", "--ignore-cr-at-eol", "--numstat"], TIMEOUT)?;
+    let out = run(root, &["diff", "HEAD", "--ignore-cr-at-eol", "--name-only"], TIMEOUT)?;
     if out.code != 0 {
         return Err(unavailable(out.reason("git diff falhou")));
     }
-    Ok(out.stdout.lines().filter(|line| !line.trim().is_empty() && !line.starts_with("0\t0\t")).count() as u64)
+    Ok(out.stdout.lines().filter(|line| !line.is_empty()).count() as u64)
 }
 
 #[derive(Default)]

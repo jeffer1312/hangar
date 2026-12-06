@@ -17,7 +17,7 @@ pub const LOG: &str = "state_hook-falhas.log";
 const WRITES: &str = ".hangar-writes";
 /// Ferramentas de escrita do Claude Code e o campo do caminho escrito.
 const WRITE_TOOLS: &[(&str, &str)] = &[("Edit", "file_path"), ("Write", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")];
-/// Uma sessão longa não faz o marcador crescer sem fim: ficam as mais recentes.
+/// Uma sessão longa não faz o marcador crescer sem fim: sai a raiz gravada primeiro.
 const WRITES_KEPT: usize = 32;
 
 fn state_of(event: &str) -> Option<&'static str> {
@@ -113,12 +113,17 @@ fn with_root(mut roots: Vec<Value>, root: &str) -> Option<Vec<Value>> {
 
 fn remember_write(context: &Context, base: &Path, sid: &Value, root: &str) -> Option<()> {
     let file = base.join(WRITES).join(format!("{}.json", file_key(sid)?));
-    let roots = std::fs::read(&file).ok()
+    let read = || std::fs::read(&file).ok()
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
         .and_then(|v| v.get("roots")?.as_array().cloned())
         .unwrap_or_default();
-    let Some(roots) = with_root(roots, root) else { return Some(()) };
-    marker(context, base, WRITES, sid, &json!({"roots": roots}))
+    // Escritas em paralelo da mesma sessão regravam o arquivo inteiro: a que perdeu a corrida confere e grava de novo.
+    // ponytail: sem trava, três tentativas; arquivo por raiz se a disputa crescer.
+    for _ in 0..3 {
+        let Some(roots) = with_root(read(), root) else { return Some(()) };
+        marker(context, base, WRITES, sid, &json!({"roots": roots}))?;
+    }
+    Some(())
 }
 
 /// A pasta nasce antes de conferir a chave, como no Python (chave que não é texto deixava a pasta).
