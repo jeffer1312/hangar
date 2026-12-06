@@ -32,7 +32,9 @@ OSES = {"linux-x86_64": "", "windows-x86_64": ".exe"}
 # Os instaladores vão juntos: a instalação nova roda o do `current`, em modo pacote (sem git nem build).
 TREES = ["resources", "scripts", "skills", "plugins", "shell", "messages",
          "docs/atualizacoes", "docs/novidades", "docs/manual", "docs/tmux.conf.windows.example", "docs/tmux.conf.example",
-         "VERSION", "install.sh", "install.ps1"]
+         "VERSION", "install.sh", "install.ps1",
+         # O passo das licenças das fontes copia daqui para o app nativo já instalado.
+         "desktop-native/assets/fonts/LICENSES"]
 # Testes, provas, medições e ferramentas de quem desenvolve: rodam do checkout (modo desenvolvedor).
 EXCLUDE = [
     "*__pycache__*", "*.pyc", "*node_modules*", "*/tests/*", "*/test_*", "*/test-*", "*.test.*",

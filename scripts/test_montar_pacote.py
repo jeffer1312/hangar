@@ -96,7 +96,8 @@ class MontarPacoteTests(unittest.TestCase):
                              "resources/", "skills/", "plugins/hangar/",
                              "messages/pt.json", "docs/atualizacoes/README.md", "shell/preview_fmt.cjs",
                              "scripts/hangar-send", "scripts/hangar-preview",
-                             "docs/tmux.conf.windows.example", "docs/tmux.conf.example"):
+                             "docs/tmux.conf.windows.example", "docs/tmux.conf.example",
+                             "desktop-native/assets/fonts/LICENSES/"):
                     self.assertTrue(any(n == must or n.startswith(must.rstrip("/") + "/") for n in members), must)
 
                 self.assertEqual(
