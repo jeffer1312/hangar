@@ -528,7 +528,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   function wirePosition(id: string | undefined): { stem: string; offset: number } | null {
     const at = id?.lastIndexOf(':') ?? -1;
-    if (!id || at <= 0) return null;
+    if (!id || at <= 0 || !/^\d+$/.test(id.slice(at + 1))) return null;
     const offset = Number(id.slice(at + 1));
     return Number.isSafeInteger(offset) ? { stem: id.slice(0, at), offset } : null;
   }
@@ -741,12 +741,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       // O id ("<stem>:<offset>") é do transcript; quadro sem o seu herda o anterior, e a bolha da fila não conta.
       try {
         const ev = JSON.parse(e.data as string) as ChatEvent;
-        const pos = transcript && !ev.id.startsWith('queued-') ? wirePosition(e.lastEventId) : null;
+        // Bolha da fila e nota local não são do transcript: herdam o id do quadro anterior.
+        const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
+        const pos = own ? wirePosition(e.lastEventId) : null;
         if (replayedFromOldCursor(ev, pos)) return;
         if (e.lastEventId) lastEventId = e.lastEventId;
         ingest(ev);
         noteApplied(ev, pos);
       } catch {
+        if (e.lastEventId) lastEventId = e.lastEventId;
         quadroFalhou('message');
         // evento ilegível não derruba o stream
       }

@@ -26,7 +26,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--header" => parsed.header = true,
             "--last-event-id" => { at += 1; parsed.last_event_id = Some(args.get(at).ok_or("informe --last-event-id ID")?.clone()); }
             "--follow" => {
-                let seconds = args.get(at + 1).and_then(|value| value.parse::<u64>().ok());
+                // Sem a sessão ainda, o número seguinte é ela, não a duração.
+                let seconds = args.get(at + 1).filter(|_| !parsed.session.is_empty()).and_then(|value| value.parse::<u64>().ok());
                 if seconds.is_some() { at += 1; }
                 parsed.follow = Some(seconds.unwrap_or(10));
             }
@@ -37,6 +38,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
         at += 1;
     }
     if parsed.session.is_empty() { return Err("informe a sessão".into()); }
+    if parsed.follow.is_some() && parsed.limit.is_some() { return Err("--limit só vale sem --follow".into()); }
+    if parsed.follow.is_none() && (parsed.last_event_id.is_some() || parsed.header) { return Err("--last-event-id e --header só valem com --follow".into()); }
+    if parsed.header && parsed.last_event_id.is_none() { return Err("--header pede --last-event-id".into()); }
     Ok(parsed)
 }
 
@@ -54,10 +58,12 @@ fn url(base: &str, args: &Args) -> Result<reqwest::Url, String> {
 
 async fn run(args: Args) -> Result<(), String> {
     let (base, token) = crate::connectors_cli::local_server()?;
-    let client = reqwest::Client::builder().build().map_err(|error| format!("cliente HTTP: {error}"))?;
+    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().map_err(|error| format!("cliente HTTP: {error}"))?;
     let mut request = client.get(url(&base, &args)?).bearer_auth(&token);
     if let Some(id) = args.last_event_id.as_deref().filter(|_| args.header) { request = request.header("last-event-id", id); }
-    let mut response = request.send().await
+    // O /history inteiro de conversa longa demora; o SSE tem o prazo do --follow.
+    let mut response = tokio::time::timeout(Duration::from_secs(120), request.send()).await
+        .map_err(|_| format!("servidor não respondeu em 120 s ({base})"))?
         .map_err(|error| format!("servidor não respondeu em {base}: {}", error.without_url()))?;
     let status = response.status();
     if !status.is_success() {

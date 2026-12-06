@@ -283,9 +283,11 @@ test('reenvio de cursor antigo não põe no fim da conversa o que a tela não te
     expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3']);
     // A mensagem retida pelo servidor chega com posição menor, mas é do turno atual: entra.
     created[0].trigger('message', JSON.stringify(ev({ id: 'h', kind: 'assistant_msg', text: 'retida', ts: 2_999 })), 'stem:850');
+    // Nota local da fila herda o id do quadro anterior: não é posição dela.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'local-n', kind: 'assistant_msg', text: 'nota', ts: null })), 'stem:10');
     // Transcript novo (outro stem) começa do zero.
     created[0].trigger('message', JSON.stringify(ev({ id: 'n1', text: 'outra conversa', ts: null })), 'novo:5');
-    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3', 'h', 'n1']);
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3', 'h', 'local-n', 'n1']);
     chat.release();
   } finally {
     vi.useRealTimers();

@@ -244,10 +244,14 @@ fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str
     -> std::io::Result<(Vec<Bytes>, LineParser, u64)> {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let resumed = resume.and_then(|raw| resume_offset(raw, key, size));
+    // Cursor desta conversa além do fim: o arquivo encolheu, e o que o aparelho mostra não vale mais.
+    let shrunk = resumed.is_none() && resume.and_then(|raw| raw.rsplit_once(':'))
+        .is_some_and(|(stem, off)| stem == key && off.trim().parse::<u64>().is_ok_and(|off| off > size));
+    let restart = || if shrunk { vec![reset_frame()] } else { Vec::new() };
     let start = resumed.map_or_else(|| tail_offset(path, BACKFILL_LINES), Ok)?;
     let mut parser = LineParser::new(provider).with_path(path).with_notices();
     if start >= cut {
-        return Ok((Vec::new(), parser, cut));
+        return Ok((restart(), parser, cut));
     }
     // O aparelho que volta no meio do turno precisa do começo dele, como o leitor compartilhado.
     if matches!(provider, Provider::Claude | Provider::ClaudeHeadless) {
@@ -256,7 +260,9 @@ fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str
         seed_parser(path, &mut parser, crate::transcript::agy_seed_start(path, start), start, key);
     }
     let (frames, end) = read_frames_before(path, start, Some(cut), &mut parser, key, None, transfer)?;
-    Ok((frames, parser, end))
+    let mut out = restart();
+    out.extend(frames);
+    Ok((out, parser, end))
 }
 
 pub fn backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str>, cut: u64) -> Vec<Bytes> {
@@ -928,7 +934,9 @@ mod tests {
         let foreign = backfill(&p, "k", Provider::Claude, Some(&format!("outro:{}", offs[245])), cut);
         assert_eq!(foreign.len(), 200);
         assert_eq!(first_line(&foreign[0]), format!("id: k:{}", offs[50]));
-        assert_eq!(backfill(&p, "k", Provider::Claude, Some("k:999999999"), cut).len(), 200);
+        // Cursor além do arquivo = transcript encolheu: o aparelho recomeça (`reset`) antes da cauda.
+        let shrunk = backfill(&p, "k", Provider::Claude, Some("k:999999999"), cut);
+        assert_eq!((shrunk.len(), first_line(&shrunk[0])), (201, "event: reset".to_owned()));
         assert_eq!(backfill(&p, "k", Provider::Claude, None, offs[10]).len(), 0, "cauda começa depois do corte");
     }
 

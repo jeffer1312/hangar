@@ -126,7 +126,8 @@ impl Chat {
     /// Quadro do transcript (`<stem>:<offset>`): o que a tela não tem, de posição anterior à maior já admitida e mais
     /// velho que a folga da mensagem retida, é reenvio de cursor velho e não entra no fim da conversa.
     pub fn admit(&mut self, event: &ChatEvent, wire_id: &str) -> bool {
-        if event.queued() { return true; }
+        // Bolha da fila e nota local não são do transcript: herdam o id do quadro anterior.
+        if event.queued() || event.id.starts_with("local-") { return true; }
         let Some((stem, offset)) = crate::api::sse::cursor_position(wire_id) else { return true };
         let ts = event.ts.unwrap_or(0.);
         match &mut self.applied {
@@ -663,6 +664,7 @@ mod tests {
         assert!(!chat.admit(&at("a1", Some(1_000.)), "stem:20"), "começo da conversa com horário");
         assert!(chat.admit(&at("a2", Some(2_001.)), "stem:5"), "o que já está na tela segue atualizando no lugar");
         assert!(chat.admit(&at("h", Some(2_999.)), "stem:850"), "mensagem retida do turno atual");
+        assert!(chat.admit(&at("local-n", None), "stem:10"), "nota local herda o id do quadro anterior");
         assert!(chat.admit(&at("q", None), "outro:1"), "transcript novo começa do zero");
         chat.forget_wire();
         assert!(chat.admit(&at("u0", None), "outro:0"));
