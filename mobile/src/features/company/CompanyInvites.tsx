@@ -217,7 +217,7 @@ export function CompanyInvitesSheet() {
     try {
       await completeOrgSessionInvite(originServer, id);
       useCompanyInvites.getState().markCompleted(originRecoveryKey, id, pollSeq);
-      await pollServer(originServer, originKey, originRecoveryKey);
+      await pollServer(originServer, originKey, originRecoveryKey, true);
       const nav = Object.hasOwn(pendingShareNav, id) ? pendingShareNav[id] : undefined;
       if (nav) {
         setPendingShareNav((prev) => {
@@ -255,7 +255,7 @@ export function CompanyInvitesSheet() {
       try {
         await completeOrgSessionInvite(originServer, invite.id);
         useCompanyInvites.getState().markCompleted(originRecoveryKey, invite.id, pollSeq);
-        await pollServer(originServer, originKey, originRecoveryKey);
+        await pollServer(originServer, originKey, originRecoveryKey, true);
         haptic.success();
         toast.ok(m.company_inbox_accepted_share());
         setOpen(false);
@@ -309,7 +309,7 @@ export function CompanyInvitesSheet() {
         setCreatedFallback(null);
       } else {
         useCompanyInvites.getState().markCompleted(originRecoveryKey, responding.id, pollSeq);
-        await pollServer(originServer, originKey, originRecoveryKey);
+        await pollServer(originServer, originKey, originRecoveryKey, true);
         haptic.success();
         toast.ok(m.company_inbox_accepted_pair());
         setResponding(null);
@@ -337,7 +337,7 @@ export function CompanyInvitesSheet() {
     try {
       await declineOrgSessionInvite(originServer, id);
       useCompanyInvites.getState().markCompleted(originRecoveryKey, id, pollSeq);
-      await pollServer(originServer, originKey, originRecoveryKey);
+      await pollServer(originServer, originKey, originRecoveryKey, true);
       toast.ok(m.company_inbox_declined());
     } catch (err) {
       toast.erro(orgErrorText(err));
@@ -379,7 +379,7 @@ export function CompanyInvitesSheet() {
       }
       await cancelOrgSessionInvite(originServer, id);
       useCompanyInvites.getState().clearRevokedLocal(originRecoveryKey, id);
-      await pollServer(originServer, originKey, originRecoveryKey);
+      await pollServer(originServer, originKey, originRecoveryKey, true);
     } catch (err) {
       toast.erro(orgErrorText(err));
     } finally {
