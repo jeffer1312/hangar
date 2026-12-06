@@ -3,7 +3,8 @@
 # aviso: a maquina fica com o Electron que ja tinha, ou com o navegador. Tambem poe a libmpv do player de video ao
 # lado do exe (scripts/install-libmpv.ps1). Arquivo so em ASCII: o PowerShell 5.1 le sem BOM como cp1252.
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/install-native.ps1 [-Forcar]
-param([switch]$Forcar)
+#      -Licencas: so copia as licencas das fontes desta versao para o app instalado.
+param([switch]$Forcar, [switch]$Licencas)
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
 
@@ -16,6 +17,12 @@ $app = Join-Path $destDir 'Hangar.exe'
 function Marca($texto) {
     New-Item -ItemType Directory -Force -Path $marcaDir | Out-Null
     [IO.File]::WriteAllText($marca, $texto)
+}
+# Licenca de cada fonte embutida no app, ao lado do exe. Copia o conteudo: copiar a pasta sobre uma que ja existe aninharia.
+function Copia-Licencas($origem) {
+    $dest = Join-Path $destDir 'licenses\fonts'
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Copy-Item (Join-Path $origem '*.txt') $dest -Force
 }
 function Versao-De($texto) { if ("$texto" -match '"version":\s*"([0-9.]+)"') { $Matches[1] } else { '' } }
 # A libmpv do player de video, ao lado do exe. Roda tambem com o app ja em dia; falhar so avisa (o video abre
@@ -37,13 +44,23 @@ function Instala-Libmpv {
     } catch { Write-Host "video do app nativo: aviso - nao consegui ler a marca da libmpv ($($_.Exception.Message))" }
 }
 
+# Passo de atualizacao: as licencas saem desta versao (checkout ou pacote), sem depender da release nativa,
+# que sai depois e as vezes sem algum sistema. Sem app instalado so fica a marca.
+if ($Licencas) {
+    $lic = Join-Path $raiz 'desktop-native\assets\fonts\LICENSES'
+    if (-not (Test-Path -LiteralPath $lic)) { Write-Host "licencas das fontes: $lic nao esta nesta versao"; exit 1 }
+    if (Test-Path -LiteralPath $app) { Copia-Licencas $lic }
+    New-Item -ItemType Directory -Force -Path $marcaDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $marcaDir 'font-licenses'), '')
+    exit 0
+}
+
 $arq = "$env:PROCESSOR_ARCHITEW6432$env:PROCESSOR_ARCHITECTURE"
 if ($arq -notmatch 'AMD64') {
     Write-Host "app nativo: a release nao tem build para Windows $arq; o Hangar segue no navegador"
     Marca '{"sem_build": true}'
     # Sem build nao ha o que registrar: a marca do passo do link hangar:// so diz "passo feito nesta maquina".
     [IO.File]::WriteAllText((Join-Path $marcaDir 'scheme-hangar'), '')
-    [IO.File]::WriteAllText((Join-Path $marcaDir 'font-licenses'), '')
     exit 0
 }
 $pacote = 'Hangar-windows-x86_64.zip'
@@ -91,6 +108,12 @@ try {
     try { Copy-Item (Join-Path $tmp 'app\Hangar.exe') $app -Force }
     catch { if (Test-Path $velho) { Rename-Item $velho $app -Force }; throw }
     if (-not (Test-Path $app)) { Write-Host "app nativo: $app nao ficou no lugar; nada foi marcado"; exit 1 }
+    # Pacote antigo sem a pasta segue sem ela. Falha aqui so avisa: o exe novo ja esta no lugar e os atalhos vem a seguir.
+    $licencas = Join-Path $tmp 'app\licenses\fonts'
+    if (Test-Path -LiteralPath $licencas) {
+        try { Copia-Licencas $licencas }
+        catch { Write-Host "app nativo: aviso - licencas das fontes nao copiadas ($($_.Exception.Message))" }
+    }
 
     $ws = New-Object -ComObject WScript.Shell
     foreach ($pasta in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('DesktopDirectory'))) {
@@ -112,15 +135,6 @@ try {
     # A marca e a prova do passo de atualizacao: so existe depois da chave gravada.
     New-Item -ItemType Directory -Force -Path $marcaDir | Out-Null
     [IO.File]::WriteAllText((Join-Path $marcaDir 'scheme-hangar'), '')
-
-    # Licenca de cada fonte embutida no app, ao lado do exe. Pacote antigo sem a pasta segue sem ela, e sem a marca.
-    # A pasta velha sai antes: copiar sobre uma que ja existe aninharia licenses\licenses.
-    $licencas = Join-Path $tmp 'app\licenses'
-    if (Test-Path -LiteralPath $licencas) {
-        Remove-Item (Join-Path $destDir 'licenses') -Recurse -Force -ErrorAction SilentlyContinue
-        Copy-Item $licencas $destDir -Recurse -Force
-        [IO.File]::WriteAllText((Join-Path $marcaDir 'font-licenses'), '')
-    }
 
     # Primeira abertura ja conectada ao backend desta maquina. So quando o app ainda nao tem conexao:
     # a que a pessoa escolheu depois nunca e sobrescrita.

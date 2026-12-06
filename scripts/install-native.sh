@@ -5,6 +5,7 @@
 # No Linux também garante o Chromium do navegador do painel (scripts/install-chromium.sh), e nos dois a libmpv do
 # player de vídeo (scripts/install-libmpv.sh).
 # Uso: scripts/install-native.sh [--forcar]   (sem --forcar, pula quando a versão instalada já é a da release)
+#      scripts/install-native.sh --licencas  (só copia as licenças das fontes desta versão para o app instalado)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,6 +13,7 @@ RELEASE=${HANGAR_NATIVE_UPDATE_URL:-https://github.com/jeffer1312/hangar/release
 MARCA_DIR="$HOME/.hangar/native"
 MARCA="$MARCA_DIR/release.json"
 FORCAR=0; [ "${1:-}" = --forcar ] && FORCAR=1
+LICENCAS=0; [ "${1:-}" = --licencas ] && LICENCAS=1
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) PACOTE=Hangar-linux-x86_64.tar.gz; APP="$HOME/.local/bin/hangar-native" ;;
@@ -23,13 +25,26 @@ esac
 marca() { mkdir -p "$MARCA_DIR"; printf '%s\n' "$1" > "$MARCA"; }
 # Prova do passo do link hangar://: aqui (sem build, macOS) não há o que registrar, então a marca só diz "passo feito nesta máquina".
 marca_esquema() { mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/scheme-hangar"; }
-# Prova do passo das licenças das fontes: só com elas no lugar.
-marca_licencas() { mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/font-licenses"; }
 versao_de() { grep -o '"version": *"[^"]*"' "$1" 2>/dev/null | grep -o '[0-9][0-9.]*' || true; }
+
+# Passo de atualização: as licenças saem desta versão (checkout ou pacote), sem depender da release nativa,
+# que sai depois e às vezes sem algum sistema. Sem app instalado só fica a marca.
+if [ "$LICENCAS" = 1 ]; then
+  LIC=desktop-native/assets/fonts/LICENSES
+  [ -d "$LIC" ] || { echo "licenças das fontes: $LIC não está nesta versão" >&2; exit 1; }
+  case "$PACOTE" in
+    *.tar.gz) DESTINO="${XDG_DATA_HOME:-$HOME/.local/share}/doc/hangar/fonts" ;;
+    *.zip) DESTINO="$APP/Contents/Resources/licenses/fonts" ;;
+    *) DESTINO= ;;
+  esac
+  if [ -n "$DESTINO" ] && [ -e "$APP" ]; then mkdir -p "$DESTINO" && cp "$LIC"/*.txt "$DESTINO"/; fi
+  mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/font-licenses"
+  exit 0
+fi
 
 if [ -z "$PACOTE" ]; then
   echo "app nativo: a release não tem build para $(uname -s) $(uname -m); use o Hangar pelo navegador"
-  marca '{"sem_build": true}'; marca_esquema; marca_licencas
+  marca '{"sem_build": true}'; marca_esquema
   exit 0
 fi
 # O navegador do painel lateral é um Chromium sem janela: sem ele o app funciona, só sem a linha "Navegador".
@@ -58,7 +73,6 @@ case "$PACOTE" in
   *.tar.gz)
     tar -xzf "$TMP/$PACOTE" -C "$TMP"
     "$TMP/install-linux.sh" >/dev/null
-    if [ -d "$TMP/licenses/fonts" ]; then marca_licencas; fi
     APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     # Atalho de instalação antiga, com o ícone velho: o dock escolhe qualquer um dos dois pela mesma classe de janela.
     rm -f "$APPS/hangar-native.desktop"
@@ -72,7 +86,6 @@ case "$PACOTE" in
     rm -rf "$APP.old"; [ -e "$APP" ] && mv "$APP" "$APP.old"
     if mv "$TMP/app/Hangar.app" "$APP"; then rm -rf "$APP.old"; else [ -e "$APP.old" ] && mv "$APP.old" "$APP"; exit 1; fi
     marca_esquema
-    if [ -d "$APP/Contents/Resources/licenses/fonts" ]; then marca_licencas; fi
     ;;
 esac
 # A marca é a prova do passo de atualização: só existe se o app ficou de fato no lugar.
