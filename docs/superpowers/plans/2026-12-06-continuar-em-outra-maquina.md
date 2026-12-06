@@ -78,14 +78,14 @@ sessões descartáveis, nada do trabalho dele.
 - Modify: `docs/decisoes/harnesses.md` (entrada nova "Conversa levada para outra máquina", com a medição)
 - Modify: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md` (tabela por harness, se mudar)
 
-- [ ] **Step 1: Claude, cwd diferente (verificação manual)** — conversa curta com palavra-chave e uma
+- [x] **Step 1: Claude, cwd diferente (verificação manual)** — conversa curta com palavra-chave e uma
   ferramenta; copiar `<sid>.jsonl` + `<sid>/` + `file-history/<sid>/` para outra conta da outra
   máquina, na pasta do cwd de lá; `claude --resume <sid>` com e sem terminal. Anotar: lembrou a
   palavra, o `/rewind` funciona, o prompt de sistema cita o cwd antigo.
-- [ ] **Step 2: Codex (verificação manual)** — rollout copiado para `sessions/AAAA/MM/DD/` de outra
+- [x] **Step 2: Codex (verificação manual)** — rollout copiado para `sessions/AAAA/MM/DD/` de outra
   conta lá, sem tocar no sqlite; `thread/resume{threadId, cwd}` com cwd novo, thread paginada e não
   paginada; rollout comprimido, se houver.
-- [ ] **Step 3: Pi e omp (verificação manual)** — mesmo caminho absoluto: copiar e retomar; caminho
+- [x] **Step 3: Pi e omp (verificação manual)** — mesmo caminho absoluto: copiar e retomar; caminho
   diferente: anotar o que o CLI faz sob o tmux do Hangar (`--session-id`, `-r`, `--fork`).
 - [ ] **Step 4: Kimi Code (verificação manual)** — mesmo caminho: pasta da sessão + linha do
   `session_index.jsonl` + confiança; testar também sem a linha do índice.
@@ -93,7 +93,7 @@ sessões descartáveis, nada do trabalho dele.
   `conversations/`, linha do `history.jsonl`; `agy --conversation`. Sem prova, fica resumo.
 - [ ] **Step 6: Git no Windows (verificação manual)** — importar o pacote da spec na VM: symlink, bit de
   execução, nome com maiúscula diferente, `autocrlf`.
-- [ ] **Step 7: Registrar** — entrada em `harnesses.md` com versão de cada CLI e o resultado; corrigir a
+- [x] **Step 7: Registrar** — entrada em `harnesses.md` com versão de cada CLI e o resultado; corrigir a
   tabela da spec onde a medição contrariar; commit.
 
 ### Task 2: Pacote do git no crate `hangar-machine-move`
@@ -106,23 +106,23 @@ Tarefa de base e de risco (contrato entre as duas pontas).
 - Create: `crates/hangar-machine-move/Cargo.toml`, `src/lib.rs`, `src/git.rs`, `tests/git.rs`
 - Modify: `crates/Cargo.toml` (membro novo)
 
-- [ ] **Step 1: Recusas da origem** — teste: merge/rebase/cherry-pick/revert/bisect em andamento,
+- [x] **Step 1: Recusas da origem** — teste: merge/rebase/cherry-pick/revert/bisect em andamento,
   qualquer submódulo, ponteiro LFS, sparse checkout, sem `origin`, sem commit → erro com código
   (`machine_move_git_in_progress`, `_submodule`, `_lfs`, `_sparse`, `_no_origin`, `_empty`).
-- [ ] **Step 2: Exportar** — `export(git_cwd, id) -> Package{bundle, manifest}` com os retratos I e W da
+- [x] **Step 2: Exportar** — `export(git_cwd, id) -> Package{bundle, manifest}` com os retratos I e W da
   spec e `--not --remotes=<remoto do origin>` (teste com um segundo remoto `upstream`); teste: refs, índice, pasta, stash e `git status -z` da origem iguais antes e depois.
-- [ ] **Step 3: Importar numa worktree nova** — `import(repo, bundle, manifest, dest)`: `verify`, busca
+- [x] **Step 3: Importar numa worktree nova** — `import(repo, bundle, manifest, dest)`: `verify`, busca
   da base no `origin` quando falta, ref privada, branch criada ou só avançada, `worktree add
   --no-checkout`, `checkout --no-overlay`, `read-tree`; teste com o caso da pesquisa (rename e
   deleção em stage, `MM`, bit de execução, binário, symlink, arquivo novo em pasta nova, nome fora de
   UTF-8): `git status --porcelain=v1 -z` igual dos dois lados.
-- [ ] **Step 4: Conferir e desfazer** — `verify(dest)` (HEAD, `write-tree` do índice, retrato da pasta);
+- [x] **Step 4: Conferir e desfazer** — `verify(dest)` (HEAD, `write-tree` do índice, retrato da pasta);
   `undo(Imported)` remove a worktree, volta a branch com troca condicionada ou a apaga, apaga a ref;
   teste: branch divergente e branch aberta noutra pasta (mesmo no mesmo commit) recusam sem efeito;
   desfazer deixa o repositório como antes; `checkout` que falha desfaz e devolve o erro do git.
-- [ ] **Step 5: Bordas** — HEAD solto, origem worktree, destino atrasado (`fetch origin`) e raso sem a
+- [x] **Step 5: Bordas** — HEAD solto, origem worktree, destino atrasado (`fetch origin`) e raso sem a
   base (recusa), teto de 100 MiB com os maiores arquivos novos na recusa, ignorados não vão.
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ### Task 3: Registro, fases, manifesto e `tar` no `hangar-machine-move`
 
@@ -131,23 +131,23 @@ Status: ready-for-agent
 **Files:**
 - Create: `crates/hangar-machine-move/src/record.rs`, `src/manifest.rs`, `src/archive.rs`, `src/mode.rs`
 
-- [ ] **Step 1: Fases** — `OutgoingPhase` (`checking`, `waiting_idle`, `parked`, `packed`, `sent`,
+- [x] **Step 1: Fases** — `OutgoingPhase` (`checking`, `waiting_idle`, `parked`, `packed`, `sent`,
   `opening`, `closing_source`, `complete`, `restoring`, `rolled_back`, `failed`) e
   `IncomingPhase` (`offered`, `received`, `opening`, `opened`, `committed`, `undone`); transições
   válidas como função pura (`opened` não volta a `undone`); teste das inválidas.
-- [ ] **Step 2: Registro durável** — gravação atômica em `~/.hangar/machine-moves/<id>.json` e
+- [x] **Step 2: Registro durável** — gravação atômica em `~/.hangar/machine-moves/<id>.json` e
   `…/incoming/<id>.json`; ilegível vira erro com código, nunca registro vazio; `recovery_action(phase)`
   da tabela da spec; `blocks_revival(phase)` (`parked` a `closing_source`); validade de 1 h de
   `offered`/`received`; teste.
-- [ ] **Step 3: Manifesto** — sessão (nome, provedor, superfície, modelo, esforço, permissão, motor),
+- [x] **Step 3: Manifesto** — sessão (nome, provedor, superfície, modelo, esforço, permissão, motor),
   git (da Task 2), conversa (`native` com a lista de arquivos e hashes, ou `summary`), fila pendente,
   sistema e cwd da origem; versão do formato; teste de ida e volta.
-- [ ] **Step 4: `tar`** — montar e ler em fluxo com o crate `tar` do workspace (`default-features = false`),
+- [x] **Step 4: `tar`** — montar e ler em fluxo com o crate `tar` do workspace (`default-features = false`),
   no cache em disco; só arquivo comum e pasta, caminho relativo sem `..`, symlink e hardlink recusados;
   sha256 do arquivo inteiro; teste de entrada maliciosa recusada.
-- [ ] **Step 5: Inteira ou resumo** — `mode(provider, cwd_here, planned_cwd_there)` com a tabela da
+- [x] **Step 5: Inteira ou resumo** — `mode(provider, cwd_here, planned_cwd_there)` com a tabela da
   spec (após a Task 1); o cwd de lá é o que a oferta de B devolve; teste por harness.
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ### Task 4: Coletar, pôr e aposentar a conversa nativa (`hangar-archive-resume`)
 
@@ -157,19 +157,19 @@ Status: ready-for-agent
 - Modify: `crates/hangar-archive-resume/src/lib.rs` (`plan()`, `move_with` passa a público no crate), `src/agent_paths.rs`
 - Create: `crates/hangar-archive-resume/src/portable.rs`, `tests/portable.rs`
 
-- [ ] **Step 1: Coletar na origem** — por harness, a lista de arquivos da conversa (Claude: `.jsonl` e
+- [x] **Step 1: Coletar na origem** — por harness, a lista de arquivos da conversa (Claude: `.jsonl` e
   `<sid>/`, sem `file-history`; Codex: rollout; Pi/omp: jsonl e artefatos ao lado; Kimi: pasta
   da sessão e a linha do índice); teste com árvores falsas.
-- [ ] **Step 2: Pôr no destino** — com a conta já resolvida pela abertura: arquivos postos no lugar
+- [x] **Step 2: Pôr no destino** — com a conta já resolvida pela abertura: arquivos postos no lugar
   nativo do cwd de lá e o mover do Arquivo (`plan()`/`move_with`) leva à conta;
   Codex no `sessions/` da data do rollout, retomado com o cwd de lá explícito; Pi em qualquer pasta (mesmo
   caminho: `--session-id`; outro: `pi --fork <arquivo>`, id novo que o spec da sessão passa a guardar);
   omp/Kimi só com o mesmo cwd (Kimi acrescenta a linha do
   índice e a confiança); cópia velha do mesmo id substituída só quando é prefixo da nova, senão
   recusa; cada um devolve o desfazer; teste.
-- [ ] **Step 3: Aposentar na origem** — no fechamento, a conversa de A vai para a lixeira do Hangar e
+- [x] **Step 3: Aposentar na origem** — no fechamento, a conversa de A vai para a lixeira do Hangar e
   sai do Arquivo; teste da ida e volta (A → B → A) sem `erro_conversa_ja_na_conta`.
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ### Task 5: Resumo com origem e destino Pi e omp
 
@@ -180,13 +180,13 @@ Status: ready-for-agent
 - Modify: `crates/hangar-server/src/runtime/claude_reopen/transfer/destinations.rs` (Pi e omp como destino do envelope `<hangar-handoff-context>`)
 - Modify: `crates/hangar-limit-switch/src/config.rs` só se a troca entre agentes também passar a aceitá-los (perguntar antes)
 
-- [ ] **Step 1: Origem** — `normalize_source` lê o JSONL do Pi/omp (texto de usuário e assistente);
+- [x] **Step 1: Origem** — `normalize_source` lê o JSONL do Pi/omp (texto de usuário e assistente);
   teste com amostra real anonimizada.
-- [ ] **Step 2: Destino** — conversa nova com o envelope no primeiro turno pela fila, retirado do
+- [x] **Step 2: Destino** — conversa nova com o envelope no primeiro turno pela fila, retirado do
   `/history` e das respostas automáticas como no Kimi; teste.
-- [ ] **Step 3: Nota de mudança de máquina** — o mesmo envelope leva `kind="machine_move"` com máquina e
+- [x] **Step 3: Nota de mudança de máquina** — o mesmo envelope leva `kind="machine_move"` com máquina e
   pastas de antes e de agora, usado também na conversa inteira com cwd diferente; teste da retirada.
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ### Task 6: Lado do destino (B): rotas `/api/machine-moves/incoming*`
 
@@ -200,22 +200,22 @@ Tarefa de risco (contrato entre máquinas, prazo, desfazer).
 - Modify: `crates/hangar-telemetry/src/events/catalog.rs` (`SERVER_CODES`, `API_ROUTES`)
 - Modify: `crates/hangar-server/src/session_open/` (nome ocupado também consulta os registros de entrada)
 
-- [ ] **Step 1: Oferta** — `POST /api/machine-moves/incoming`: confere nome livre, provedor e motor
+- [x] **Step 1: Oferta** — `POST /api/machine-moves/incoming`: confere nome livre, provedor e motor
   instalados, conta possível, repositório (presente ou a clonar), cwd planejado; com `dry_run` só
   responde; sem ele grava o registro `offered`, que é a reserva do nome (vale 1 h); teste, inclusive
   de abertura comum recusada pelo nome reservado.
-- [ ] **Step 2: Pacote** — `PUT …/{id}/package` lê corpo cru em fluxo para o disco com `http_body_limit`
+- [x] **Step 2: Pacote** — `PUT …/{id}/package` lê corpo cru em fluxo para o disco com `http_body_limit`
   (100 MiB, `precheck` do `content-length`), confere sha256; mesmo sha repetido = 200; teste do teto,
   do hash errado e da repetição.
-- [ ] **Step 3: Abrir** — `POST …/{id}/open` responde 202 e roda em tarefa própria: grava `opening`,
+- [x] **Step 3: Abrir** — `POST …/{id}/open` responde 202 e roda em tarefa própria: grava `opening`,
   clone pelo passo do balanceamento quando falta, `fetch`, importa (Task 2), confere, resolve a
   abertura (conta), põe a conversa (Task 4) ou prepara o resumo (Task 5), reenfileira a fila, abre pelo
   lançador único com `resume_existing`, grava `opened` com o `target`; falha desfaz na ordem inversa e
   grava `etapa`, `codigo`, `nao_desfeito`; teste.
-- [ ] **Step 4: Estado, `commit` e `abort`** — `GET …/{id}`; `commit` apaga o desfazer; `abort` desfaz
+- [x] **Step 4: Estado, `commit` e `abort`** — `GET …/{id}`; `commit` apaga o desfazer; `abort` desfaz
   antes de `opened` e responde 409 depois; repetidos devolvem o estado; `opened` nunca se conclui
   sozinho; recuperação na subida (`opening` encerra o processo que houver e desfaz); teste.
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ### Task 7: Lado da origem (A): prévia, pedido, duas fases e recuperação
 
@@ -232,32 +232,32 @@ Tarefa de risco (concorrência com a fila, prazo, as duas vivas).
 - Modify: pontos de reviver a sessão (`runtime/gateway.rs` acordar, `reopen_session`, `session_open/restore.rs`, `session_open/fallen.rs`, `session_write/limit_switch.rs`) pela trava de `guard.rs`
 - Modify: `crates/hangar-server/src/routes.rs`, `owned_routes.rs`, `crates/hangar-telemetry/src/events/catalog.rs`
 
-- [ ] **Step 1: Prévia** — `GET /api/sessions/{name}/move/preview?machine=`: recusas locais (`orq`,
+- [x] **Step 1: Prévia** — `GET /api/sessions/{name}/move/preview?machine=`: recusas locais (`orq`,
   convidado, pergunta aberta, git do `git_cwd`), oferta `dry_run` em B (nome, repositório, cwd
   planejado, versão da dona do grupo), números do pacote, modo da conversa, caminho do envio, avisos
   (convite, tarefas agendadas, portas e shells que morrem, ignorados apagados com a worktree, com os que não se refazem em destaque,
   `child_status` fora de alcance); B sem a rota (404 sem código) vira `machine_move_peer_outdated`;
   teste.
-- [ ] **Step 2: Pedido e espera do turno** — `POST /api/sessions/{name}/move` 202 `{id}`, tarefa própria;
+- [x] **Step 2: Pedido e espera do turno** — `POST /api/sessions/{name}/move` 202 `{id}`, tarefa própria;
   `waiting_idle` pelo `hold_handoff` da troca de agente (texto que chega fica na fila e vai junto);
   `DELETE` só nessa fase; a linha mostra `handoff` com a máquina; teste.
-- [ ] **Step 3: Trava única** — `guard.rs` consulta o registro e recusa com 409
+- [x] **Step 3: Trava única** — `guard.rs` consulta o registro e recusa com 409
   `session_machine_move_busy` em todo ponto que revive a sessão (lista dos Files); a recuperação roda
   antes do restore na subida; o 409 entra nas listas de recusa dos clientes
   (`desktop-native/src/api/mod.rs`, `isInputRefusal` do core); teste por ponto de entrada.
-- [ ] **Step 4: Parar a origem** — `stop_claude`/`close_locked_as` com `ChangeReason::MachineMove` e erro
+- [x] **Step 4: Parar a origem** — `stop_claude`/`close_locked_as` com `ChangeReason::MachineMove` e erro
   explícito; espera os pids saírem antes de ler a conversa; desfazer reabre pelo spec; teste por harness
   e superfície.
-- [ ] **Step 5: Empacotar, enviar, abrir lá** — fase gravada antes de cada chamada; `packed` → `sent` →
+- [x] **Step 5: Empacotar, enviar, abrir lá** — fase gravada antes de cada chamada; `packed` → `sent` →
   `opening` com consulta a B até `opened`/`undone`; falha antes de `opened` manda `abort` a B e reabre
   aqui; B mudo deixa parada aqui; "Voltar aqui" (`POST /api/machine-moves/{id}/back`) só com o `abort`
   de B ou `force`; teste com B falso que cai em cada etapa e com A reiniciado em cada fase.
-- [ ] **Step 6: Fechar a origem** — fecha a sessão (spec, sidecars, fila, convite), repassa a B as linhas
+- [x] **Step 6: Fechar a origem** — fecha a sessão (spec, sidecars, fila, convite), repassa a B as linhas
   que chegaram depois do pacote, aposenta a conversa (Task 4), pede o `Move` do grupo (Task 8), apaga a
   worktree pelo `remove_with_guard` só em `~/.hangar/worktrees` (mesmo com ignorados dentro, decisão 4A),
   manda `commit` a B; o que não fechou vai na resposta e no diário; teste.
-- [ ] **Step 7: Recuperação na subida** — tabela da spec por fase; teste de cada uma.
-- [ ] **Step 8: Commit**
+- [x] **Step 7: Recuperação na subida** — tabela da spec por fase; teste de cada uma.
+- [x] **Step 8: Commit**
 
 ### Task 8: Grupo e filhas mudam de máquina (`Move`)
 
@@ -267,12 +267,12 @@ Status: ready-for-agent
 - Modify: `crates/hangar-server/src/groups/outbox.rs` (`OutboxItem::Move{from, to}`; o enum tem `deny_unknown_fields`)
 - Modify: `crates/hangar-server/src/groups/fed_exit.rs` (aplicar na dona como o `owner_rename`)
 
-- [ ] **Step 1: Item e aplicação** — a dona troca o membro `A::nome` por `B::nome`, reescreve `links`,
+- [x] **Step 1: Item e aplicação** — a dona troca o membro `A::nome` por `B::nome`, reescreve `links`,
   `linked_by` e `linked_children`; a versão da dona é conferida no `checking` (Task 7), antes de B abrir;
   teste.
-- [ ] **Step 2: Grupo local vira entre máquinas** — sessão num grupo só desta máquina entra lá pela
+- [x] **Step 2: Grupo local vira entre máquinas** — sessão num grupo só desta máquina entra lá pela
   entrada federada que já existe, com a dona aqui; teste.
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ### Task 9: Tool MCP `continue_on_machine` e `hangar-send --continuar-em`
 
@@ -282,11 +282,11 @@ Status: ready-for-agent
 - Modify: `crates/hangar-server/src/mcp/catalog.json`, `mcp/tools.rs`, `shared_guard.rs`
 - Modify: `crates/hangar-send/src/`, `help.txt`
 
-- [ ] **Step 1: Tool** — `continue_on_machine{machine}` age sobre quem chama, pela rota `POST …/move` da Task 7;
+- [x] **Step 1: Tool** — `continue_on_machine{machine}` age sobre quem chama, pela rota `POST …/move` da Task 7;
   resposta diz que a mudança roda no fim do turno e o `target`; recusa em sessão compartilhada e de
   convidado; teste.
-- [ ] **Step 2: CLI** — `--continuar-em <máquina>` pela mesma rota; teste.
-- [ ] **Step 3: Commit**
+- [x] **Step 2: CLI** — `--continuar-em <máquina>` pela mesma rota; teste.
+- [x] **Step 3: Commit**
 
 ### Task 10: Telemetria
 
@@ -295,10 +295,10 @@ Status: ready-for-agent
 **Files:**
 - Modify: `crates/hangar-telemetry/src/events.rs`, `docs/telemetria.md`
 
-- [ ] **Step 1: Eventos** — pedido, concluído, recusado (código), falhou (etapa, código), desfeito,
+- [x] **Step 1: Eventos** — pedido, concluído, recusado (código), falhou (etapa, código), desfeito,
   voltou aqui; modo da conversa e harness como valores fechados; confere que códigos e rotas das Tasks
   6 e 7 estão nas listas; teste da lista fechada.
-- [ ] **Step 2: Commit**
+- [x] **Step 2: Commit**
 
 ### Task 11: Desktop nativo
 
@@ -310,14 +310,14 @@ Status: ready-for-agent
 - Modify: linhas da sessão nas abas, seletor e busca; `desktop-native/src/tour/anchors.rs`, `steps.rs`
 - Modify: `messages/pt.json`, `messages/en.json`
 
-- [ ] **Step 1: Menu e janela** — lista de máquinas com estado (fora, versão antiga, tem repositório, vai
+- [x] **Step 1: Menu e janela** — lista de máquinas com estado (fora, versão antiga, tem repositório, vai
   clonar, carga), prévia da escolhida, recusas com o texto do código, "Continuar lá".
-- [ ] **Step 2: Fase na linha** — o `handoff` da linha com `machine` mostra a fase da mudança em todas as
+- [x] **Step 2: Fase na linha** — o `handoff` da linha com `machine` mostra a fase da mudança em todas as
   listas do nativo; ao concluir, a seleção segue para `B::nome`; falha mostra a etapa e o que não
   voltou; B mudo oferece "Voltar aqui" com o aviso de duas cópias.
-- [ ] **Step 3: Dica do tour** — âncora `session-machine-move` e dica em `steps.rs`.
-- [ ] **Step 4: Ver na tela (verificação manual)** — print real ao lado do mock aprovado.
-- [ ] **Step 5: Commit**
+- [x] **Step 3: Dica do tour** — âncora `session-machine-move` e dica em `steps.rs`.
+- [x] **Step 4: Ver na tela (verificação manual)** — print real ao lado do mock aprovado.
+- [x] **Step 5: Commit**
 
 ### Task 12: App Expo
 
@@ -329,11 +329,11 @@ Status: ready-for-agent
 - Create: `mobile/src/features/machineMove/`
 - Modify: `messages/pt.json`, `messages/en.json`
 
-- [ ] **Step 1: Folha** — mesma lista de máquinas, prévia, quatro estados, lista de ajustes agrupados.
-- [ ] **Step 2: Fase na linha** — lista, barra do tablet e seletor; conclusão leva ao chat em `B::nome`.
-- [ ] **Step 3: Dica** — `mobile-tip:session-machine-move` com `useTourAnchor`.
+- [x] **Step 1: Folha** — mesma lista de máquinas, prévia, quatro estados, lista de ajustes agrupados.
+- [x] **Step 2: Fase na linha** — lista, barra do tablet e seletor; conclusão leva ao chat em `B::nome`.
+- [x] **Step 3: Dica** — `mobile-tip:session-machine-move` com `useTourAnchor`.
 - [ ] **Step 4: Ver no iPhone (verificação manual)**
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ### Task 13: Novidade e decisão registrada
 
@@ -344,10 +344,10 @@ Status: ready-for-agent
 - Modify: `docs/decisoes/plataforma.md` (entrada nova; "Fora do escopo" do balanceamento deixa de citar mover sessão aberta)
 - Modify: `CLAUDE.md` (regra curta com link para a entrada)
 
-- [ ] **Step 1: Novidade** — pela skill `hangar-novidade`.
-- [ ] **Step 2: Decisão e regra** — entrada em `plataforma.md` com as fases, o pacote e as recusas; linha em
+- [x] **Step 1: Novidade** — pela skill `hangar-novidade`.
+- [x] **Step 2: Decisão e regra** — entrada em `plataforma.md` com as fases, o pacote e as recusas; linha em
   `CLAUDE.md`.
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ### Task 14: Uso real entre as máquinas
 
