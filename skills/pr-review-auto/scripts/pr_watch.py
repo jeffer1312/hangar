@@ -5,6 +5,7 @@ Run under the Monitor tool: stdout is the event stream. State lives in
 ~/.cache/hangar-pr-watch/ so re-arming after the 30 min Monitor cap does not re-emit.
 """
 import argparse
+import calendar
 import hashlib
 import json
 import os
@@ -24,11 +25,23 @@ query($o:String!,$r:String!,$n:Int!){viewer{login}
   reviews(last:30){nodes{databaseId author{login} state commit{oid} body url}}
   comments(last:30){nodes{databaseId author{login} url body}}
   commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{__typename
-   ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}
+   ... on CheckRun{name status conclusion title completedAt} ... on StatusContext{context state}}}}}}}}}}
 """
 BOT = "coderabbitai"
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
+RATE_LIMITED_TITLE = "Review rate limited"
+# The quota frees one review per window of at most an hour; this covers the longest wait seen (59 min),
+# the review run itself and one more window lost to another PR. Past it, the local review alone counts.
+CODERABBIT_WAIT_MAX = 3 * 3600
+RATE_LIMIT_WAIT = re.compile(r"Next included review available in ([^.*\n]+)")
+WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
+WAIT_PART = re.compile(r"(\d+)\s*(" + "|".join(WAIT_UNITS) + ")")
+SUMMARY_QUERY = """
+query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
+  comments(first:5){nodes{author{login} body}}}}}
+"""
+TAKEOVER = re.compile(r"^pr-review-auto: assumido por \S+", re.M)
 
 # Windows pipes default to the ANSI codepage, which cannot encode emoji in bot comments.
 sys.stdout.reconfigure(encoding="utf-8")
@@ -48,11 +61,36 @@ def preview(text, n=240):
     return " ".join(text.split())[:n]
 
 
-def fetch(owner, repo, number):
-    out = subprocess.run(
-        ["gh", "api", "graphql", "-f", f"query={QUERY}", "-F", f"o={owner}", "-F", f"r={repo}", "-F", f"n={number}"],
+def rate_limit_wait(body):
+    """Seconds CodeRabbit says its quota needs ("Next included review available in 37 minutes")."""
+    m = RATE_LIMIT_WAIT.search(body or "")
+    if not m:
+        return None
+    return sum(int(n) * WAIT_UNITS[u] for n, u in WAIT_PART.findall(m.group(1))) or None
+
+
+def epoch(iso):
+    return calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def graphql(query, owner, repo, number):
+    return subprocess.run(
+        ["gh", "api", "graphql", "-f", f"query={query}", "-F", f"o={owner}", "-F", f"r={repo}", "-F", f"n={number}"],
         capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
+
+
+def summary_wait(owner, repo, number):
+    """The wait in CodeRabbit's summary comment, which it edits in and later out; read once per head."""
+    out = graphql(SUMMARY_QUERY, owner, repo, number)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip()[:300])
+    nodes = json.loads(out.stdout, strict=False)["data"]["repository"]["pullRequest"]["comments"]["nodes"]
+    return next((w for c in nodes if (c["author"] or {}).get("login") == BOT and (w := rate_limit_wait(c["body"]))), None)
+
+
+def fetch(owner, repo, number):
+    out = graphql(QUERY, owner, repo, number)
     data = json.loads(out.stdout or "{}", strict=False)
     if any(e.get("type") == "NOT_FOUND" for e in data.get("errors") or []):
         raise Fatal(f"PR {number} not found in {owner}/{repo}")
@@ -87,7 +125,8 @@ def snapshot(me, pr):
             threads.append(item)
     reviews = [
         {"id": r["databaseId"], "url": r["url"], "nitpicks": "Nitpick comments" in (r["body"] or ""),
-         "text": preview(r["body"])}
+         # Thread replies are reviews with an empty body; only a full review has one.
+         "full": bool((r["body"] or "").strip()), "text": preview(r["body"])}
         for r in pr["reviews"]["nodes"]
         if (r["author"] or {}).get("login") == BOT and (r["commit"] or {}).get("oid") == head
     ]
@@ -95,7 +134,10 @@ def snapshot(me, pr):
         {"id": c["databaseId"], "url": c["url"], "text": preview(c["body"])}
         for c in pr["comments"]["nodes"] if (c["author"] or {}).get("login") == BOT
     ]
-    checks, coderabbit = [], None
+    # Only the newest takeover line counts: whoever posted it last is the one watching.
+    takeovers = [(c["author"] or {}).get("login") for c in pr["comments"]["nodes"] if TAKEOVER.search(c["body"] or "")]
+    taken_over_by = takeovers[-1] if takeovers and takeovers[-1] != me else None
+    checks, coderabbit, rate_limited_at = [], None, None
     rollup = (pr["commits"]["nodes"] or [{}])[0].get("commit", {}).get("statusCheckRollup") or {}
     contexts = rollup.get("contexts") or {}
     if contexts.get("totalCount", 0) > 100:
@@ -108,11 +150,15 @@ def snapshot(me, pr):
             name, st = c["name"], (c["conclusion"] or c["status"])
         if name == "CodeRabbit":
             coderabbit = st
+            if c.get("title") == RATE_LIMITED_TITLE and c.get("completedAt"):
+                rate_limited_at = epoch(c["completedAt"])
         else:
             checks.append((name, st))
     return {
         "head": head, "state": pr["state"], "draft": pr["isDraft"], "mergeable": pr["mergeable"],
         "coderabbit": coderabbit, "threads": threads, "me": me,
+        "coderabbit_rate_limited": rate_limited_at is not None, "_rate_limited_at": rate_limited_at,
+        "taken_over_by": taken_over_by,
         "viewer_permission": pr.get("viewerPermission"),
         "reviews_on_head": reviews, "bot_comments": bot_comments[-3:],
         "failed": sorted({n for n, s in checks if s not in OK and s not in PENDING}),
@@ -137,18 +183,38 @@ def local_review_file(owner, repo, pr):
     return Path.home() / ".cache" / "hangar-pr-watch" / f"{owner}_{repo}_{pr}.local-review"
 
 
-def locally_reviewed_head(owner, repo, pr):
+def local_review(owner, repo, pr):
+    """{"head", "since"}: the head the local review covers and when the PR was first marked."""
+    path = local_review_file(owner, repo, pr)
     try:
-        return local_review_file(owner, repo, pr).read_text().strip()
+        text = path.read_text().strip()
+        since = path.stat().st_mtime
     except OSError:
         return None
+    try:
+        mark = json.loads(text)
+    except ValueError:  # plain head written before the mark kept its time
+        return {"head": text, "since": since}
+    return mark if isinstance(mark, dict) and mark.get("head") else None
 
 
-def ready(s, reviewed_head=None):
-    # NEUTRAL: CodeRabbit concluded without reviewing this head; only a local review replaces it.
-    reviewed = s["coderabbit"] == "SUCCESS" or (s["coderabbit"] == "NEUTRAL" and reviewed_head == s["head"])
+def mark_local_review(owner, repo, pr, head):
+    previous = local_review(owner, repo, pr)
+    path = local_review_file(owner, repo, pr)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_state(path, {"head": head, "since": previous["since"] if previous else time.time()})
+
+
+def ready(s, mark=None, now=None):
+    # A review CodeRabbit runs after its quota returns can leave the rate-limited check NEUTRAL.
+    by_bot = s["coderabbit"] == "SUCCESS" or any(r["full"] for r in s["reviews_on_head"])
+    # NEUTRAL: CodeRabbit concluded without reviewing this head; only a local review replaces it, and
+    # when the cause was its quota, only after CODERABBIT_WAIT_MAX from the first mark without its review.
+    local = s["coderabbit"] == "NEUTRAL" and bool(mark) and mark["head"] == s["head"] and (
+        not s["coderabbit_rate_limited"] or (now or time.time()) - mark["since"] >= CODERABBIT_WAIT_MAX)
     return (s["state"] == "OPEN" and not s["draft"] and s["mergeable"] == "MERGEABLE"
-            and reviewed and not s["threads"] and not s["failed"] and not s["pending"])
+            and (by_bot or local)
+            and not s["threads"] and not s["failed"] and not s["pending"])
 
 
 def load_state(path):
@@ -176,9 +242,12 @@ def watch(a, owner, repo):
     save_state(state_file, st)
 
     window_end = time.time() + a.window
-    failures, stable_since, stable_sig, ready_sent = 0, 0.0, None, None
+    failures, stable_since, stable_sig, ready_sent = 0, 0.0, None, st.get("ready_sent")
     while True:
         now = time.time()
+        if st.get("taken_over_by"):
+            emit({"event": "taken_over", "pr": a.pr, "by": st["taken_over_by"]})
+            return
         if now - st["started"] > a.duration:
             state_file.unlink(missing_ok=True)
             emit({"control": "expired", "pr": a.pr})
@@ -189,6 +258,11 @@ def watch(a, owner, repo):
         try:
             me, pr = fetch(owner, repo, a.pr)
             s = snapshot(me, pr)
+            if (s["coderabbit"] == "NEUTRAL" and s["_rate_limited_at"] is not None
+                    and (st.get("review_due") or {}).get("head") != s["head"]):
+                wait = summary_wait(owner, repo, a.pr)
+                st["review_due"] = {"head": s["head"], "at": s["_rate_limited_at"] + wait if wait else None}
+                save_state(state_file, st)
         except Fatal:
             raise
         except Exception as e:  # network, auth, rate limit: retry silently, warn once
@@ -205,6 +279,18 @@ def watch(a, owner, repo):
             state_file.unlink(missing_ok=True)
             emit({"event": "closed", "pr": a.pr, "state": s["state"], "url": s["url"]})
             return
+        if s["taken_over_by"]:
+            # Kept on disk: a later re-arm must not resume publishing on a branch someone else owns.
+            st["taken_over_by"] = s["taken_over_by"]
+            save_state(state_file, st)
+            continue
+
+        due = st.get("review_due") or {}
+        if (s["coderabbit"] == "NEUTRAL" and due.get("head") == s["head"] and due["at"] is not None
+                and now >= due["at"] and not due.get("sent")):
+            due["sent"] = True
+            save_state(state_file, st)
+            emit({"event": "coderabbit_review_due", "pr": a.pr, "head": s["head"]})
 
         # A bot reply in a thread already resolved never shows up in `threads`: track its last note.
         tails = {tid: t["last_id"] for tid, t in s["_bot_tails"].items()}
@@ -223,17 +309,21 @@ def watch(a, owner, repo):
             save_state(state_file, st)
 
         full = sig + json.dumps([s["pending"], s["mergeable"], len(s["threads"])])
-        is_ready = ready(s, locally_reviewed_head(owner, repo, a.pr))
+        is_ready = ready(s, local_review(owner, repo, a.pr), now)
         if is_ready:
             if full != stable_sig:
                 stable_sig, stable_since = full, now
             elif now - stable_since >= a.stable and ready_sent != full:
-                # Deduped in memory only: a re-arm after a lost turn must announce `ready` again.
+                # An admin's re-arm after a lost turn must see `ready` again to merge; anyone else only
+                # tells the user once, so the watch that keeps running after it is kept on disk.
                 ready_sent = full
+                if s["viewer_permission"] != "ADMIN":
+                    st["ready_sent"] = full
+                    save_state(state_file, st)
                 emit({"event": "ready", "pr": a.pr, "head": s["head"], "url": s["url"]})
         else:
             stable_sig = None
-        time.sleep(min(a.interval, 30) if is_ready else a.interval)
+        time.sleep(min(a.interval, 30) if is_ready and ready_sent != full else a.interval)
 
 
 def main():
@@ -259,13 +349,12 @@ def main():
         raise Fatal(f"--repo must be owner/name, got {a.repo!r}")
 
     if a.mark_local_review is not None:
-        marker = local_review_file(owner, repo, a.pr)
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(a.mark_local_review)
+        mark_local_review(owner, repo, a.pr, a.mark_local_review)
         return
     if a.once:
         s = snapshot(*fetch(owner, repo, a.pr))
-        s["ready"] = ready(s, locally_reviewed_head(owner, repo, a.pr))
+        s["local_review"] = local_review(owner, repo, a.pr)
+        s["ready"] = ready(s, s["local_review"])
         emit({k: v for k, v in s.items() if not k.startswith("_")})
         return
     watch(a, owner, repo)
