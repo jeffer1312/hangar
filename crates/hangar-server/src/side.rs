@@ -458,6 +458,8 @@ pub struct Attach {
     pub resent: usize,
     /// Posição do cursor que a retomada usou; `None` = sem cursor válido, foi a cauda.
     pub resumed_at: Option<u64>,
+    /// A leitura da cauda falhou: o aparelho ficou sem os quadros que perdeu.
+    pub backfill_failed: bool,
 }
 
 /// Item da fila de envio de um aparelho: quadro pronto, ou o marcador do `plugin_ui`, resolvido pelo
@@ -1147,14 +1149,14 @@ impl Hub {
                 }
             };
             let transfer = transfer_context(&self.ctx, &self.name, &binding);
-            let (mut frames, resumed_at) = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
+            let tail::Backfill { mut frames, resumed_at, failed: backfill_failed } = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
             if self.bound.lock().unwrap().as_ref().map(|current| current.generation) != Some(b.generation) {
                 continue;
             }
             let resent = frames.len();
             frames.extend(cached);
             frames.extend(self.ctx.hubs.recent_pages(&self.name, &b.binding.key, &b.binding.jsonl));
-            return Some(Attach { generation: b.generation, rx, frames, ui, has_ui, resent, resumed_at });
+            return Some(Attach { generation: b.generation, rx, frames, ui, has_ui, resent, resumed_at, backfill_failed });
         }
     }
 }

@@ -285,27 +285,27 @@ pub async fn backfill_guarded<F: std::future::Future<Output = ()>>(
     path: PathBuf, key: String, provider: Provider, resume: Option<String>, cut: u64,
     wait: impl FnOnce(Duration) -> F,
 ) -> Vec<Bytes> {
-    backfill_guarded_with_transfer(path,key,provider,resume,cut,wait,None).await.0
+    backfill_guarded_with_transfer(path,key,provider,resume,cut,wait,None).await.frames
 }
 
 pub(crate) async fn backfill_guarded_with_transfer<F:std::future::Future<Output=()>>(
     path:PathBuf,key:String,provider:Provider,resume:Option<String>,cut:u64,
     wait:impl FnOnce(Duration)->F,transfer:Option<LiveContext>,
-)->(Vec<Bytes>, Option<u64>) {
+)->Backfill {
     let (read_path, read_key, read_transfer) = (path.clone(), key.clone(), transfer.clone());
     let read = tokio::task::spawn_blocking(move || read_backfill(&read_path, &read_key, provider, resume.as_deref(), cut,read_transfer.as_ref())).await;
     let (mut frames, mut parser, end, resumed) = match read {
         Ok(Ok(batch)) => batch,
         Ok(Err(error)) => {
             tracing::warn!(key, kind = ?error.kind(), "cauda do transcript falhou");
-            return (Vec::new(), None);
+            return Backfill { frames: Vec::new(), resumed_at: None, failed: true };
         }
         Err(error) => {
             tracing::error!(key, panic = error.is_panic(), "leitura da cauda não concluiu");
-            return (Vec::new(), None);
+            return Backfill { frames: Vec::new(), resumed_at: None, failed: true };
         }
     };
-    if !parser.has_pending() { return (frames, resumed); }
+    if !parser.has_pending() { return Backfill { frames, resumed_at: resumed, failed: false }; }
     wait(HOOK_GRACE).await;
     let read_key = key.clone();
     let reread = tokio::task::spawn_blocking(move || {
@@ -321,8 +321,11 @@ pub(crate) async fn backfill_guarded_with_transfer<F:std::future::Future<Output=
         Ok(Err(error)) => tracing::warn!(key, kind = ?error.kind(), "releitura da mensagem retida falhou"),
         Err(error) => tracing::error!(key, panic = error.is_panic(), "releitura da mensagem retida não concluiu"),
     }
-    (frames, resumed)
+    Backfill { frames, resumed_at: resumed, failed: false }
 }
+
+/// A cauda de um aparelho: os quadros, a posição do cursor que valeu (`None` = cauda) e se a leitura falhou.
+pub(crate) struct Backfill { pub frames: Vec<Bytes>, pub resumed_at: Option<u64>, pub failed: bool }
 
 /// Última resposta gravada na cauda que o `backfill` leria, direto dos eventos: montar e reler os
 /// quadros SSE só para achá-la dobrava o trabalho de cada hub que nasce.
@@ -812,7 +815,7 @@ mod tests {
         let mut file=std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file,"{imported}\n{first}").unwrap();
         let cut=complete_end(&path).unwrap();
-        let (frames,_)=backfill_guarded_with_transfer(path.clone(),"thread".into(),Provider::Codex,None,cut,tokio::time::sleep,Some(context.clone())).await;
+        let frames=backfill_guarded_with_transfer(path.clone(),"thread".into(),Provider::Codex,None,cut,tokio::time::sleep,Some(context.clone())).await.frames;
         let decode=|frames:Vec<Bytes>|frames.into_iter().map(|frame| {
             let text=std::str::from_utf8(&frame).unwrap();let data=text.lines().find_map(|line|line.strip_prefix("data: ")).unwrap();serde_json::from_str::<Value>(data).unwrap()
         }).collect::<Vec<_>>();

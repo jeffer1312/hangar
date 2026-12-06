@@ -1998,9 +1998,9 @@ fn resume_cursor(query: Option<String>, header: Option<&str>) -> Option<(String,
 }
 
 /// A retomada no diário: de onde veio o cursor, a posição que valeu (nula = cauda) e quantos quadros voltaram.
-fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: &[Bytes]) -> serde_json::Value {
+fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: &[Bytes], failed: bool) -> serde_json::Value {
     let reset = resent.first().is_some_and(|frame| frame.starts_with(b"event: reset"));
-    serde_json::json!({"evento": "sse.resume", "nivel": "ok", "sessao": session, "cursor_source": from,
+    serde_json::json!({"evento": "sse.resume", "nivel": if failed { "erro" } else { "ok" }, "sessao": session, "cursor_source": from,
         "position": resumed_at, "frames": resent.len(), "reset": reset})
 }
 
@@ -2019,7 +2019,7 @@ async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: 
             let _ = push(&out, tail::reset_frame()).await;
             return;
         };
-        if let Some(from) = from.take() { hub.diag().record_line(resume_line(&hub.name, from, att.resumed_at, &att.frames[..att.resent])); }
+        if let Some(from) = from.take() { hub.diag().record_line(resume_line(&hub.name, from, att.resumed_at, &att.frames[..att.resent], att.backfill_failed)); }
         for f in att.frames {
             if !push(&out, f).await {
                 return;
@@ -2092,12 +2092,13 @@ mod tests {
     #[test]
     fn the_resume_line_says_where_the_cursor_came_from_and_how_many_frames_returned() {
         let tail = vec![tail::sse_frame("message", "{}", Some("k:1")); 3];
-        assert!(resume_line("s", "query", None, &tail)["position"].is_null(), "cursor ignorado: foi a cauda");
-        let line = resume_line("s", "header", Some(66714), &tail);
+        assert!(resume_line("s", "query", None, &tail, false)["position"].is_null(), "cursor ignorado: foi a cauda");
+        let line = resume_line("s", "header", Some(66714), &tail, false);
         assert_eq!((line["evento"].as_str(), line["cursor_source"].as_str(), line["position"].as_u64(), line["frames"].as_u64(), line["reset"].as_bool()),
             (Some("sse.resume"), Some("header"), Some(66714), Some(3), Some(false)));
         let shrunk = [tail::reset_frame(), tail[0].clone()];
-        assert_eq!(resume_line("s", "header", None, &shrunk)["reset"].as_bool(), Some(true), "o transcript encolheu");
+        assert_eq!(resume_line("s", "header", None, &shrunk, false)["reset"].as_bool(), Some(true), "o transcript encolheu");
+        assert_eq!(resume_line("s", "header", None, &[], true)["nivel"].as_str(), Some("erro"), "a cauda não foi lida");
     }
 
     /// A tela Status não se mede: o `GET` frio esperando os peers e o 503 dela não entram na lentidão
