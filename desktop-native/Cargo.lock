@@ -3735,6 +3735,7 @@ dependencies = [
  "hangar-api",
  "hangar-connect-client",
  "hangar-local-server",
+ "hangar-quota-priority",
  "hangar-session-open-fields",
  "hangar-video",
  "hangar-workspace",
@@ -3769,6 +3770,13 @@ dependencies = [
  "windows 0.61.3",
  "wry",
  "zbus",
+]
+
+[[package]]
+name = "hangar-quota-priority"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
