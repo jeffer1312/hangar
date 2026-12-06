@@ -1,7 +1,7 @@
 use gpui_kit::{component::{Theme, ThemeMode as KitMode}, *};
 use std::sync::{OnceLock, RwLock, atomic::{AtomicBool, Ordering}};
 use crate::appearance::{self, Background as Backdrop, BackgroundScope, DesktopText, Panels, Reading, SurfaceMaterial, Swatch, ThemeMode, Wallpaper};
-use hangar_themes::ThemeFile;
+use hangar_themes::{ThemeFile, color::{contrast, luminance}};
 
 // Cores dos mocks aprovados (Task 12): o padrão é "Colados", opaco; "Caixa solta", ou colados sobre imagem ou área de
 // trabalho "em tudo", deixa passar o que está atrás nas medidas de Transparência e Solidez. O nome de cada função diz o
@@ -440,14 +440,6 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
     channel(16) | channel(8) | channel(0)
 }
 
-/// Luminância relativa (WCAG) de uma cor sRGB.
-fn luminance(c: u32) -> f32 {
-    let lin = |shift: u32| {
-        let v = ((c >> shift) & 0xff) as f32 / 255.;
-        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * lin(16) + 0.7152 * lin(8) + 0.0722 * lin(0)
-}
 
 fn solidity() -> f32 { appearance::get().solidity as f32 / 100. }
 
@@ -620,7 +612,7 @@ pub fn composer_bg() -> Hsla { look().composer_background.map_or_else(boxed, |c|
 pub fn send_idle() -> (Hsla, Hsla) {
     let base = look()
         .composer_background
-        .map(|c| rgba_over(c, colors().bg))
+        .map(|c| hangar_themes::color::over(c, colors().bg))
         .unwrap_or_else(|| if floating() { colors().float_boxed } else { colors().boxed });
     (rgb(mix(base, colors().text, 0.13)).into(), muted())
 }
@@ -803,8 +795,8 @@ pub fn input_border() -> Hsla {
         rgb(mix(base, colors().line_strong, a)).into()
     } else {
         let border = control_border();
-        let blended = rgba_over(hsla_to_rgba(border), base);
-        if contrast_ratio(blended, base) >= 3.0 {
+        let blended = hangar_themes::color::over(hsla_to_rgba(border), base);
+        if contrast(blended, base) >= 3.0 {
             border
         } else {
             rgb(mix(base, colors().text, if colors().dark { 0.46 } else { 0.54 })).into()
@@ -817,21 +809,6 @@ fn hsla_to_rgba(color: Hsla) -> u32 {
     let rgba = color.to_rgb();
     let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
     (ch(rgba.r) << 24) | (ch(rgba.g) << 16) | (ch(rgba.b) << 8) | ch(rgba.a)
-}
-
-fn rgba_over(fg_rgba: u32, bg_rgb: u32) -> u32 {
-    let a = (fg_rgba & 0xff) as f32 / 255.;
-    let ch = |shift: u32| -> u32 {
-        let f = ((fg_rgba >> (shift + 8)) & 0xff) as f32;
-        let b = ((bg_rgb >> shift) & 0xff) as f32;
-        (f * a + b * (1. - a)).round().clamp(0., 255.) as u32
-    };
-    (ch(16) << 16) | (ch(8) << 8) | ch(0)
-}
-
-fn contrast_ratio(a: u32, b: u32) -> f32 {
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Superfície elevada do cartão de pergunta: preserva o tom próprio do tema (sem tingir o corpo no Neutro),
@@ -875,9 +852,9 @@ pub fn pill(state: &str) -> (Hsla, Hsla) {
     }
 }
 /// Texto da pílula: o do tema sobre o fundo dele; sem tema, a própria cor, como antes.
-fn success_pill_text() -> Hsla { if look().semantic[0].is_some() { success_text() } else { success() } }
-fn warning_pill_text() -> Hsla { if look().semantic[1].is_some() { warning_text() } else { warning() } }
-fn danger_pill_text() -> Hsla { if look().semantic[2].is_some() { danger_text() } else { danger() } }
+fn success_pill_text() -> Hsla { if look().semantic[State::Success as usize].is_some() { success_text() } else { success() } }
+fn warning_pill_text() -> Hsla { if look().semantic[State::Warning as usize].is_some() { warning_text() } else { warning() } }
+fn danger_pill_text() -> Hsla { if look().semantic[State::Danger as usize].is_some() { danger_text() } else { danger() } }
 
 /// Cor de marca de cada provider, como no `ProviderGlyph` do web.
 pub fn provider(name: &str) -> (Hsla, &'static str) {

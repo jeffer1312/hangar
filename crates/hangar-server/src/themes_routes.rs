@@ -127,14 +127,9 @@ async fn request_apply(root: PathBuf, id: String) -> Result<Value, Failure> {
         "note": "o app nativo não pegou o pedido: não está aberto nesta máquina; o tema é aplicado quando ele abrir"}))
 }
 
-fn is_length_limit(err: &(dyn std::error::Error + 'static)) -> bool {
-    std::iter::successors(Some(err), |e| e.source())
-        .any(|e| e.to_string().to_ascii_lowercase().contains("length limit"))
-}
-
 async fn body_of<T: serde::de::DeserializeOwned>(req: Request) -> Result<T, Failure> {
     let raw = to_bytes(req.into_body(), BODY_LIMIT).await.map_err(|e| {
-        if is_length_limit(&e) {
+        if hangar_core::http_body_limit::is_limit(&e) {
             fail(StatusCode::PAYLOAD_TOO_LARGE, "theme_too_large", "corpo maior que 96 MB")
         } else {
             fail(StatusCode::BAD_REQUEST, "theme_body_unreadable", format!("não leu o corpo: {e}"))

@@ -260,50 +260,22 @@ fn agy_ancestors_nested_or_non_interactive(ancestors: &[Vec<String>]) -> bool {
         .any(|argv| crate::list::discover::provider_from_argv(argv).is_some())
 }
 
-#[cfg(target_os = "linux")]
-fn linux_ppid(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_comm = stat.rsplit_once(')')?.1;
-    after_comm.split_whitespace().nth(1)?.parse().ok()
-}
-
-#[cfg(target_os = "linux")]
-fn linux_argv(pid: u32) -> Option<Vec<String>> {
-    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let argv: Vec<String> = raw
-        .split(|b| *b == 0)
-        .filter(|part| !part.is_empty())
-        .map(|part| String::from_utf8_lossy(part).into_owned())
-        .collect();
-    (!argv.is_empty()).then_some(argv)
-}
-
 fn ancestor_argvs() -> Vec<Vec<String>> {
-    #[cfg(target_os = "linux")]
-    {
-        let mut out = Vec::new();
-        let mut cur = linux_ppid(std::process::id());
-        let mut depth = 0;
-        while let Some(pid) = cur {
-            if pid <= 1 || depth >= 16 {
-                break;
-            }
-            if let Some(argv) = linux_argv(pid) {
-                out.push(argv);
-            }
-            let next = linux_ppid(pid);
-            if next == Some(pid) {
-                break;
-            }
-            cur = next;
-            depth += 1;
+    use hangar_agent_hooks::tree::{MAX_HOPS, Processes, System, parent_pid};
+    let mut out = Vec::new();
+    let mut cur = parent_pid();
+    for _ in 0..MAX_HOPS {
+        let Some(pid) = cur.filter(|pid| *pid > 1) else { break };
+        if let Some(argv) = System.argv(pid) {
+            out.push(argv.into_iter().filter(|arg| !arg.is_empty()).collect());
         }
-        out
+        let next = System.parent(pid);
+        if next == Some(pid) {
+            break;
+        }
+        cur = next;
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Vec::new()
-    }
+    out
 }
 
 fn agy_state(input: Result<&[u8], &'static str>) -> ExitCode {
