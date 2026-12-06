@@ -36,7 +36,6 @@ vi.mock('react-native', async (original) => {
       createElement('button', { 'aria-label': props.accessibilityLabel, onClick: props.onPress, disabled: props.disabled }, props.children),
   };
 });
-vi.mock('../../stores/servers', () => ({ useServers: () => null }));
 vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, getString: () => undefined, set: () => {} } }));
 vi.mock('../../stores/aparencia', () => ({ useAparencia: (select: (s: { destaquePergunta: string }) => unknown) => select({ destaquePergunta: 'amber' }) }));
 vi.mock('expo-haptics', () => ({ impactAsync: () => Promise.resolve(), ImpactFeedbackStyle: { Medium: 'medium' } }));
@@ -86,7 +85,7 @@ import { ROW_OPTIONS, type RowOption } from '@hangar/core';
 import * as msg from '../../paraglide/messages';
 import { HANGAR_MARK_ARCS } from '../../ui/HangarMark';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
-import { _resetVisualForTests, useVisualStore, visualKey } from '../visual/store';
+import { useVisualStore, visualKey } from '../visual/entries';
 
 // O tema de teste não traz as pílulas de estado, que pintam a marca da linha.
 useUnistyles().theme.tokens.pill = {
@@ -470,7 +469,7 @@ describe('SessionRow', () => {
       await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
       expect(onWorkReview).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
       act(() => root.unmount());
-    } finally { _resetVisualForTests(); }
+    } finally { useVisualStore.setState({ entries: {} }); }
   });
 
   it.each([

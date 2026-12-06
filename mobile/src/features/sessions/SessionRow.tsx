@@ -19,7 +19,7 @@ import { GroupGlyph } from '../pair/GroupGlyph';
 import { problemLabel } from '../../chat/SessionProblem';
 import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
-import { useVisualStore, visualKey } from '../visual/store';
+import { useVisualStore, visualKey } from '../visual/entries';
 import * as m from '../../paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
 import { useRowOptions } from '../../stores/rowOptions';

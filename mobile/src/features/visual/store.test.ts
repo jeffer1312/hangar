@@ -64,18 +64,19 @@ describe('prints por sessão', () => {
     expect(entry()?.error).toBe('caiu');
   });
 
-  it('leitura que saiu antes de uma gravação não a desfaz, nem com o resultado nem com o erro', async () => {
+  it('leitura que saiu antes de uma gravação não a desfaz, nem com o resultado nem com o erro, e lê de novo', async () => {
     let answer!: (value: VisualListing) => void;
     let fail!: (err: unknown) => void;
-    core.reply = [() => new Promise((resolve) => { answer = resolve; })];
+    core.reply = [() => new Promise((resolve) => { answer = resolve; }), async () => ({ ...listing(pair('a')), enabled: false })];
     stops.push(watchVisual(server, 'sess'));
     applyVisualListing('srv', 'sess', { ...listing(pair('a')), enabled: false });
     answer(listing(pair('a'), pair('velho')));
     await settle();
     expect(entry()).toMatchObject({ error: null, loading: false });
     expect(entry()!.listing).toMatchObject({ enabled: false, pairs: [{ id: 'a' }] });
+    expect(core.calls).toBe(2);
 
-    core.reply = [() => new Promise((_resolve, reject) => { fail = reject; })];
+    core.reply = [() => new Promise((_resolve, reject) => { fail = reject; }), async () => listing(pair('a', 0.9))];
     core.calls = 0;
     reloadVisual('srv', 'sess');
     applyVisualPair('srv', 'sess', pair('a', 0.9));
@@ -83,6 +84,7 @@ describe('prints por sessão', () => {
     await settle();
     expect(entry()).toMatchObject({ error: null, loading: false });
     expect(entry()!.listing!.pairs[0].changed).toBe(0.9);
+    expect(core.calls).toBe(2);
   });
 
   it('o par regravado troca só ele', async () => {

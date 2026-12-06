@@ -198,8 +198,15 @@ impl Store {
                 return Err(e)
             }
         }
-        for (next, path, _) in &files { hangar_core::fs::replace(next, path)?; }
-        Ok(())
+        // A segunda troca que falha devolve o diff.png anterior: imagem e json ficam da mesma revisão.
+        let ([(diff_next, diff, _), (json_next, json_path, _)], backup) = (&files, dir.join(".diff.png.prev"));
+        let _ = std::fs::remove_file(&backup);
+        let saved = std::fs::hard_link(diff, &backup).is_ok();
+        let swapped = hangar_core::fs::replace(diff_next, diff).and_then(|()| hangar_core::fs::replace(json_next, json_path).inspect_err(|_| {
+            if saved { let _ = hangar_core::fs::replace(&backup, diff); }
+        }));
+        for path in [diff_next, json_next, &backup] { let _ = std::fs::remove_file(path); }
+        swapped
     }
 
     pub fn pair(&self, name: &str, id: &str) -> io::Result<Option<Pair>> { Ok(read(&self.dir(name, id)?.join("pair.json"))) }

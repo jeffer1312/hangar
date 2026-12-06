@@ -1,20 +1,12 @@
 import { useEffect, useRef } from 'react';
-import { create } from 'zustand';
 import { errorText, getVisual, reuseVisualPairs, type Server, type VisualListing, type VisualPair } from '@hangar/core';
 import { useServers } from '../../stores/servers';
+import { EMPTY, useVisualStore, visualKey, type VisualEntry } from './entries';
+
+export { useVisualStore, visualKey, type VisualEntry };
 
 // Prints de antes e depois por sessão. Só lê com alguém mostrando (conversa aberta, aba Revisão): o SSE
 // `visual` e a reconexão do chat só pedem a releitura, e sessão sem tela não gasta pedido.
-export interface VisualEntry {
-  listing: VisualListing | null;
-  error: string | null;
-  loading: boolean;
-}
-
-const EMPTY: VisualEntry = { listing: null, error: null, loading: false };
-export const visualKey = (serverId: string, name: string) => `${serverId}::${name}`;
-
-export const useVisualStore = create<{ entries: Record<string, VisualEntry> }>(() => ({ entries: {} }));
 
 // Quem olha guarda também o servidor com que leu: a releitura pedida pelo SSE usa o mesmo.
 const watchers = new Map<string, { count: number; server: Server }>();
@@ -42,11 +34,11 @@ function load(key: string, name: string): void {
   const gen = writes.get(key) ?? 0;
   const stale = () => (writes.get(key) ?? 0) !== gen;
   void getVisual(watched.server, name).then((listing) => {
-    if (stale()) { patch(key, { loading: false }); return; }
+    if (stale()) { run.again = true; patch(key, { loading: false }); return; }
     const prev = useVisualStore.getState().entries[key]?.listing;
     patch(key, { listing: { ...listing, pairs: reuseVisualPairs(prev?.pairs, listing.pairs) }, error: null, loading: false });
   }, (err: unknown) => {
-    if (stale()) { patch(key, { loading: false }); return; }
+    if (stale()) { run.again = true; patch(key, { loading: false }); return; }
     // Servidor sem a rota: nada a mostrar, e não é falha de quem olha.
     if ((err as { status?: unknown } | null)?.status === 404) patch(key, { listing: null, error: null, loading: false });
     else patch(key, { error: errorText(err), loading: false });

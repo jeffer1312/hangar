@@ -118,7 +118,7 @@ fn page_host(url: &str) -> Option<(Host, u16)> {
         Ok(IpAddr::V6(v6)) if v6.is_unique_local() || v6.is_unicast_link_local() => Host::Lan,
         Ok(_) => Host::Other,
         Err(_) if host == "localhost" || host.ends_with(".localhost") => Host::Loopback,
-        Err(_) if !host.contains('.') || host.ends_with(".local") || host.ends_with(".ts.net") => Host::Lan,
+        Err(_) if !host.contains('.') || [".local", ".lan", ".home.arpa", ".internal", ".ts.net"].iter().any(|s| host.ends_with(s)) => Host::Lan,
         Err(_) => Host::Other,
     };
     Some((kind, port))
