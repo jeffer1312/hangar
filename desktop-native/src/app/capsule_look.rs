@@ -15,9 +15,8 @@ const LIVE_THOUGHT_MAX_H: f32 = 240.;
 /// Caracteres do fim do pensamento ao vivo na prévia recolhida: cabem nas quatro linhas da coluna.
 const LIVE_PREVIEW_CHARS: usize = 320;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CapsuleFilter {
-    #[default]
     All,
     Actions,
     Thoughts,
@@ -545,9 +544,9 @@ impl Hangar {
             Some(strip)
         }).flatten();
 
-        let filter = self.capsule_filters.get(row).copied().unwrap_or_else(|| {
-            default_capsule_filter(appearance::get().thinking_collapsed, summary.thoughts + usize::from(absorbed_live))
-        });
+        let thought_count = summary.thoughts + usize::from(absorbed_live);
+        let filter = self.capsule_filters.get(row).copied()
+            .unwrap_or_else(|| default_capsule_filter(appearance::get().thinking_collapsed, thought_count));
         // Corpo expandido: abertura direta quando só tem pensamentos, ou lista rolável no turno misto.
         let body: Option<Div> = open.then(|| {
             if summary.actions == 0 {
@@ -566,8 +565,6 @@ impl Hangar {
             }).collect();
 
             let mut toolbar = div().pl(px(34.)).pr(px(4.)).flex().items_center().justify_between().gap(px(8.)).flex_wrap();
-            let live_count = usize::from(absorbed_live);
-            let thought_count = summary.thoughts + live_count;
             if has_both {
                 let total = thought_count + summary.actions;
                 let tabs = [
