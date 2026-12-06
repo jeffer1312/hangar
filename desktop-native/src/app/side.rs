@@ -1562,21 +1562,24 @@ impl Hangar {
         if self.plugin_context_cards.is_empty() {
             return None;
         }
-        let view = cx.entity().downgrade();
-        let on_open: std::rc::Rc<dyn Fn(Option<String>, &mut Window, &mut App)> =
-            std::rc::Rc::new(move |pane_id, window, cx| {
-                let Some(pane_id) = pane_id else { return };
-                let _ = view.update(cx, |this, cx| {
-                    this.open_plugin(Some(&pane_id), window, cx);
-                    this.redraw(panes::Area::Bottom, cx);
-                });
-            });
+        // A dica da tela grande aponta o primeiro cartão que a abre agora, com painel dela já publicado.
+        let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
+        let anchor_at = self.plugin_context_cards.iter().position(|card| card.expand_panes.iter().any(|id| ids.contains(id)));
         let cards: Vec<AnyElement> = self
             .plugin_context_cards
             .iter()
             .enumerate()
             .map(|(idx, card)| {
-                crate::plugin_ui::render_context_card(card, &format!("ctx-card-{idx}"), on_open.clone())
+                let view = cx.entity().downgrade();
+                let plugin = card.plugin.clone();
+                let on_open: std::rc::Rc<dyn Fn(Option<String>, &mut Window, &mut App)> =
+                    std::rc::Rc::new(move |pane_id, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.open_context_card(&plugin, pane_id, window, cx));
+                    });
+                let element = crate::plugin_ui::render_context_card(card, &format!("ctx-card-{idx}"), on_open);
+                if anchor_at == Some(idx) {
+                    popup::anchor(div().relative().w_full().min_w_0(), crate::tour::anchors::CONTEXT_CARD).child(element).into_any_element()
+                } else { element }
             })
             .collect();
         Some(div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(cards).into_any_element())
