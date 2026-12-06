@@ -121,6 +121,8 @@ impl Visual {
 
     /// A sessão trocou de nome: o antes pendente e os pares vão junto.
     pub fn rename(&self, old: &str, new: &str) -> std::io::Result<bool> {
+        // O pendente que sobrou no nome novo é de outra vida: sai com a pasta dela.
+        self.reset(new);
         let moved = self.store.rename(old, new)?;
         let mut pending = self.pending();
         if let Some(left) = pending.remove(old) { pending.insert(new.to_owned(), left); }
@@ -140,7 +142,7 @@ impl Visual {
     }
 
     async fn shot(&self, b: &dyn Browser, name: &str, path: &std::path::Path) -> Result<(), String> {
-        if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+        if let Some(dir) = path.parent() { tokio::fs::create_dir_all(dir).await.map_err(|e| e.to_string())?; }
         b.verb(name, "shot", &[path.display().to_string()]).await.map(|_| ())
     }
 
