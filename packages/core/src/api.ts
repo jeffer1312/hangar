@@ -4324,11 +4324,10 @@ export async function narrarSelecao(
  * In dev, appends ?token= as fallback.
  */
 // `lastEventId`: posição de retomada do transcript ("<stem-do-jsonl>:<offset>"), enviada como QUERY
-// PARAM de propósito. O header `Last-Event-ID` só é reenviado quando o MESMO objeto EventSource se
-// reconecta sozinho — e este app nunca deixa isso acontecer: o `onerror` fecha o es e o `connectSSE`
-// cria um novo (para o auto-retry nativo não virar uma 2ª máquina de retry em paralelo), e o
-// watchdog de 25s faz o mesmo. Objeto novo nasce sem memória de id, então sem este param a retomada
-// exata jamais dispararia no uso real, e toda queda voltaria a custar o backfill cego de 200 linhas.
+// PARAM: objeto EventSource novo nasce sem memória de id, e sem ela toda queda custaria o backfill cego.
+// O MESMO objeto que se reconecta sozinho (o `react-native-sse` faz isso quando a resposta termina
+// limpa) repete esta URL antiga e manda o id novo no `Last-Event-ID`; por isso o servidor dá preferência
+// ao cabeçalho.
 export function openEventStream(name: string, lastEventId?: string | null, req = novoReq(), server?: Server | null): EventSourceLike {
   if (server) return openEventStreamForServer(server, name, req, lastEventId);
   const base = apiEnv().getBaseUrl();

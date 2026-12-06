@@ -981,8 +981,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#módulo-novo-nasce-como-crate-próprio-06112026).
   Exceções: `hangar-connect-client`, crate folha compartilhado com o `desktop-native`, que não pode
   depender do `hangar-core` ([motivo](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026));
-  `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`); e
-  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`.
+  `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`);
+  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`; e
+  `hangar-history-cli`, comando de diagnóstico que só fala HTTP com o servidor e recebe dele endereço e senha.
 - **Motores, login de convidados e peers são do Rust.** Catálogo, CLIProxy, espelhos e instalação
   ficam em `engines/`, `harness_setup/` e `codex_setup/`; identidade, permissões, raízes e lista do
   convidado em `login_guests/`; configuração, descoberta e canal dos peers em `machine_peers/`.
