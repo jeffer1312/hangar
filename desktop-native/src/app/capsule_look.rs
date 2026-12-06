@@ -544,9 +544,9 @@ impl Hangar {
             Some(strip)
         }).flatten();
 
-        let thought_count = summary.thoughts + usize::from(absorbed_live);
+        // Só o pensamento gravado abre as abas (`has_both`): contar o ao vivo esconderia as ações sem aba para voltar.
         let filter = self.capsule_filters.get(row).copied()
-            .unwrap_or_else(|| default_capsule_filter(appearance::get().thinking_collapsed, thought_count));
+            .unwrap_or_else(|| default_capsule_filter(appearance::get().thinking_collapsed, summary.thoughts));
         // Corpo expandido: abertura direta quando só tem pensamentos, ou lista rolável no turno misto.
         let body: Option<Div> = open.then(|| {
             if summary.actions == 0 {
@@ -564,6 +564,7 @@ impl Hangar {
                 }
             }).collect();
 
+            let thought_count = summary.thoughts + usize::from(absorbed_live);
             let mut toolbar = div().pl(px(34.)).pr(px(4.)).flex().items_center().justify_between().gap(px(8.)).flex_wrap();
             if has_both {
                 let total = thought_count + summary.actions;
