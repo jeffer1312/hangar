@@ -292,20 +292,12 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         match creator_info.as_ref() {
             None => warnings.push(format!("sessão criadora '{creator}' não encontrada; nada foi herdado")),
             Some(info) => {
-                // Perfil do omp já define a conta; só criadora Claude/Pi/Omp tem conta Claude (`config_dir`).
-                // Criadoras Codex, Antigravity (que guarda `gemini_home` em `config_dir`) e Kimi não têm conta Claude.
-                if config_dir.is_none()
-                    && matches!(provider, AgentProvider::Claude | AgentProvider::Pi | AgentProvider::Omp)
-                    && !truthy(&request.omp_profile)
-                    && matches!(info.provider, AgentProvider::Claude | AgentProvider::Pi | AgentProvider::Omp)
-                {
+                // Só herda `config_dir` entre provedores com o mesmo tipo de conta (Claude/Pi/Omp ou Antigravity->Antigravity).
+                let claude_account = |p| matches!(p, AgentProvider::Claude | AgentProvider::Pi | AgentProvider::Omp);
+                let inherit_config_dir = (claude_account(provider) && claude_account(info.provider) && !truthy(&request.omp_profile))
+                    || (provider == AgentProvider::Antigravity && info.provider == AgentProvider::Antigravity);
+                if config_dir.is_none() && inherit_config_dir {
                     // Nascer na padrão calado gastaria a cota de quem ninguém escolheu.
-                    config_dir = info.config_dir.clone().map_err(|()| OpenError::new(409, "erro_conta_criadora", format!(
-                        "não consegui confirmar a conta da sessão '{creator}' — escolha a conta (`conta` no MCP, `--conta` no hangar-send)")))?;
-                    source = AccountSource::Inherited;
-                }
-                // Para o Antigravity: a conta Google da criadora Antigravity.
-                if config_dir.is_none() && provider == AgentProvider::Antigravity && info.provider == AgentProvider::Antigravity {
                     config_dir = info.config_dir.clone().map_err(|()| OpenError::new(409, "erro_conta_criadora", format!(
                         "não consegui confirmar a conta da sessão '{creator}' — escolha a conta (`conta` no MCP, `--conta` no hangar-send)")))?;
                     source = AccountSource::Inherited;
