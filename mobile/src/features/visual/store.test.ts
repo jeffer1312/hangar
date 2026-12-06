@@ -8,7 +8,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 vi.mock('../../stores/servers', () => ({ useServers: Object.assign(() => null, { getState: () => ({ servers: [] }) }) }));
 
-import { _resetVisualForTests, applyVisualPair, reloadVisual, useVisualStore, visualKey, watchVisual } from './store';
+import { _resetVisualForTests, applyVisualListing, applyVisualPair, reloadVisual, useVisualStore, visualKey, watchVisual } from './store';
 
 const server: Server = { id: 'srv', label: 'pc', baseUrl: 'http://pc:8765', token: 'tok' };
 const pair = (id: string, changed = 0.1) => parseVisualPair({ id, url: 'http://x/a', source: 'auto', created_at: 1, width: 10, height: 10,
@@ -62,6 +62,27 @@ describe('prints por sessão', () => {
     reloadVisual('srv', 'sess');
     await settle();
     expect(entry()?.error).toBe('caiu');
+  });
+
+  it('leitura que saiu antes de uma gravação não a desfaz, nem com o resultado nem com o erro', async () => {
+    let answer!: (value: VisualListing) => void;
+    let fail!: (err: unknown) => void;
+    core.reply = [() => new Promise((resolve) => { answer = resolve; })];
+    stops.push(watchVisual(server, 'sess'));
+    applyVisualListing('srv', 'sess', { ...listing(pair('a')), enabled: false });
+    answer(listing(pair('a'), pair('velho')));
+    await settle();
+    expect(entry()).toMatchObject({ error: null, loading: false });
+    expect(entry()!.listing).toMatchObject({ enabled: false, pairs: [{ id: 'a' }] });
+
+    core.reply = [() => new Promise((_resolve, reject) => { fail = reject; })];
+    core.calls = 0;
+    reloadVisual('srv', 'sess');
+    applyVisualPair('srv', 'sess', pair('a', 0.9));
+    fail(new Error('caiu'));
+    await settle();
+    expect(entry()).toMatchObject({ error: null, loading: false });
+    expect(entry()!.listing!.pairs[0].changed).toBe(0.9);
   });
 
   it('o par regravado troca só ele', async () => {

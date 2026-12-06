@@ -48,12 +48,14 @@ pub(super) struct Panel {
     mask_error: Option<String>,
     /// Lugar dos cartões na conversa e a (leitura, versão dos eventos, linhas) em que foi calculado.
     placed: Option<((u64, u64, usize), Placement)>,
+    /// A comparação aberta destes prints: fecha junto com a sessão.
+    compare: Option<WeakEntity<compare::Compare>>,
 }
 
 impl Default for Panel {
     fn default() -> Self {
         Self { owner: None, read: Remote::default(), reads: 0, round: 0, images: MediaCache::with_budget(IMAGE_BUDGET), failed: HashMap::new(),
-            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, placed: None }
+            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, placed: None, compare: None }
     }
 }
 
@@ -190,8 +192,11 @@ impl Hangar {
         self.load_visual(window, cx);
     }
 
-    /// A conversa fechou: as imagens e o lugar dos cartões eram dela.
-    pub(super) fn visual_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.reset_visual(None, window, cx); }
+    /// A conversa fechou: as imagens, o lugar dos cartões e a comparação aberta eram dela.
+    pub(super) fn visual_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.visual.compare.take().and_then(|c| c.upgrade()).and_then(|c| c.read(cx).dialog) { window.close_dialog_by_id(dialog, cx); }
+        self.reset_visual(None, window, cx);
+    }
 
     fn reset_visual(&mut self, owner: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.visual;
@@ -316,9 +321,12 @@ impl Hangar {
             if this.visual.round != round { return; }
             this.visual.toggling = false;
             match result {
-                Ok(listing) => {
-                    let seq = this.visual.read.start();
-                    this.install_visual(seq, Some(listing), window, cx);
+                // Uma leitura ou máscara que chegou durante o PUT é mais nova que os pares da resposta: dela fica só o
+                // interruptor, e a releitura traz os pares de depois dele.
+                Ok(answer) => {
+                    if let Some(Ok(Some(listing))) = this.visual.read.value.as_mut() { listing.take_switch(&answer); }
+                    this.load_visual(window, cx);
+                    this.visual_changed(cx);
                 }
                 Err(error) => this.visual.toggle_error = Some(Self::read_failure(&error)),
             }
@@ -362,7 +370,7 @@ impl Hangar {
             size: (p.width > 0 && p.height > 0).then_some((p.width, p.height)), shot: Some(p.clone()),
         }).collect();
         let labels = (tr_shared("visual_before", &[]), tr_shared("visual_after", &[]));
-        compare::open(compare::Images::Visual, pairs, at, labels, false, window, cx);
+        self.visual.compare = compare::open(compare::Images::Visual, pairs, at, labels, false, window, cx);
     }
 
     /// Painel Contexto › Repositório: "TELAS · N", o interruptor da conversa e os pares, do mais novo para o mais velho.

@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseVisualPair, visualPath, visualPercent, visualSizeLabel, type VisualPair } from '@hangar/core';
+import { parseVisualPair, visualImageSource, visualPath, visualPercent, visualSizeLabel, type Server, type VisualPair } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -16,6 +16,21 @@ vi.mock('react-native-gesture-handler', () => {
     GestureHandlerRootView: ({ children }: { children: ReactNode }) => createElement('div', null, children),
   };
 });
+// O palco só monta as imagens depois de medido: a View com `onLayout` recebe uma medida ao montar.
+vi.mock('react-native', async (original) => {
+  const rn = await original<typeof import('react-native')>();
+  const { useEffect } = await import('react');
+  const View = (props: { onLayout?: (e: unknown) => void }) => {
+    useEffect(() => { props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }); }, []);
+    return (rn.View as unknown as (p: unknown) => ReactNode)(props);
+  };
+  return { ...rn, View };
+});
+// A imagem vira um <img> com a URL e o token da fonte, para o teste ler o que seria buscado.
+vi.mock('expo-image', () => ({
+  Image: ({ source, onError }: { source: { uri: string; headers: Record<string, string> }; onError?: () => void }) =>
+    createElement('img', { src: source.uri, 'data-auth': source.headers.Authorization, onError }),
+}));
 vi.mock('@react-native-community/slider', () => ({ default: () => null }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
@@ -30,7 +45,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 
 import { VisualCompareSheet } from './VisualCompareSheet';
-import { VisualTurnCard } from './VisualCard';
+import { VisualThumb, VisualTurnCard } from './VisualCard';
 import { _resetVisualForTests, useVisualStore, visualKey } from './store';
 
 const pair = (id: string, url: string, extra: Record<string, unknown> = {}): VisualPair => parseVisualPair({
@@ -52,6 +67,9 @@ beforeEach(() => {
   root = createRoot(container);
 });
 afterEach(() => act(() => root.unmount()));
+const srv = servers.servers[0] as Server;
+const src = (p: VisualPair, image: 'before' | 'after' | 'diff') => visualImageSource(srv, 'sess', p, image).uri;
+const images = () => [...container.querySelectorAll('img')].map((img) => img.getAttribute('src'));
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label);
 
 describe('VisualCompareSheet', () => {
@@ -71,6 +89,17 @@ describe('VisualCompareSheet', () => {
     expect(container.querySelector(`[role="radio"][aria-label="${m.visual_mode_swipe()}"]`)).not.toBeNull();
   });
 
+  it('cada modo monta no palco medido as imagens do par', () => {
+    open();
+    expect(images()).toEqual([src(first, 'before'), src(first, 'after')]);
+    act(() => button(m.visual_mode_side())!.click());
+    expect(images()).toEqual([src(first, 'before'), src(first, 'after')]);
+    act(() => button(m.visual_mode_onion())!.click());
+    expect(images()).toEqual([src(first, 'before'), src(first, 'after')]);
+    act(() => button(m.visual_mode_diff())!.click());
+    expect(images()).toEqual([src(first, 'diff')]);
+  });
+
   it('Diferença mostra quanto mudou em âmbar, as regiões, a máscara e a nota do turno automático', () => {
     open();
     act(() => button(m.visual_mode_diff())!.click());
@@ -85,6 +114,7 @@ describe('VisualCompareSheet', () => {
     masks.next = { ...first, masks: [] };
     open();
     act(() => button(m.visual_mode_diff())!.click());
+    expect(images()).toEqual([src(first, 'diff')]);
     // A gravação é uma cadeia de promessas já resolvidas: algumas voltas de microtarefa bastam.
     await act(async () => {
       button(m.visual_mask_clear())!.click();
@@ -93,6 +123,9 @@ describe('VisualCompareSheet', () => {
     expect(masks.calls[0]?.slice(1)).toEqual(['sess', 'a', []]);
     expect(useVisualStore.getState().entries[visualKey('srv', 'sess')]?.listing?.pairs[0].masks).toEqual([]);
     expect(button(m.visual_mask_clear())).toBeUndefined();
+    // A diferença sem a máscara é outra imagem: a URL muda para o aparelho não mostrar a guardada.
+    expect(images()).toEqual([src({ ...first, masks: [] }, 'diff')]);
+    expect(src({ ...first, masks: [] }, 'diff')).not.toBe(src(first, 'diff'));
   });
 
   it('anterior e próxima dão a volta; fechar fecha', () => {
@@ -110,6 +143,24 @@ describe('VisualCompareSheet', () => {
     const onClose = vi.fn();
     act(() => root.render(createElement(VisualCompareSheet, { serverId: 'srv', name: 'sess', ids: ['sumiu'], index: 0, onIndex: vi.fn(), onClose })));
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe('VisualThumb', () => {
+  const thumb = (uri: string, token: string) =>
+    act(() => root.render(createElement(VisualThumb, { source: { uri, headers: { Authorization: `Bearer ${token}` } }, width: 58, ratio: 0.6 })));
+
+  it('a falha vale só para a fonte que falhou: outra URL ou outro token volta a buscar', () => {
+    thumb('http://pc/a.png', 'tok');
+    act(() => { container.querySelector('img')!.dispatchEvent(new Event('error')); });
+    expect(container.querySelector('img')).toBeNull();
+    thumb('http://pc/a.png', 'tok');
+    expect(container.querySelector('img')).toBeNull();
+    thumb('http://pc/b.png', 'tok');
+    expect(images()).toEqual(['http://pc/b.png']);
+    act(() => { container.querySelector('img')!.dispatchEvent(new Event('error')); });
+    thumb('http://pc/b.png', 'novo');
+    expect(container.querySelector('img')?.getAttribute('data-auth')).toBe('Bearer novo');
   });
 });
 

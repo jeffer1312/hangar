@@ -1489,7 +1489,8 @@ impl Hangar {
             if let Some(cards) = self.render_plugin_context_cards(cx) { content = content.child(section(cards)); }
             if !read_only {
                 // Telas (os prints de antes e depois) moram sob a linha do git; sem repositório, ficam numa seção só delas.
-                let screens = self.render_visual_section(window, cx);
+                // A seção só se monta com o Contexto à vista; a lista e os cartões da conversa são lidos por fora dela.
+                let screens = if tab == Some(SideTab::Context) && !orq { self.render_visual_section(window, cx) } else { None };
                 match self.render_project(status.as_ref(), cx) {
                     Some(project) => content = content.child(section(div().flex().flex_col().child(project)
                         .children(screens.map(|screens| screens.mt(px(16.)))).into_any_element())),

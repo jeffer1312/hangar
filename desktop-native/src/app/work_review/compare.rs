@@ -4,7 +4,7 @@
 //! ←/→ trocam. O Esc é do diálogo, que devolve o foco a quem abriu.
 use super::*;
 use crate::app::visual::model::{self as visual, Shot};
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::{DialogId, slider::{Slider, SliderEvent, SliderState}};
 
 /// Folga do diálogo às bordas da janela e o que ele gasta além do palco (respiro e borda), como no visor.
 const EDGE: f32 = 24.;
@@ -70,7 +70,11 @@ pub(in crate::app) struct Pair {
 /// O que ocupa o lugar de uma imagem: ela, a busca em curso ou a falha.
 enum Fill { Image(Arc<RenderImage>), Loading, Failed }
 
-pub(super) struct Compare {
+impl Fill {
+    fn image(&self) -> Option<Arc<RenderImage>> { match self { Fill::Image(image) => Some(image.clone()), _ => None } }
+}
+
+pub(in crate::app) struct Compare {
     hangar: WeakEntity<Hangar>,
     images: Images,
     pairs: Vec<Pair>,
@@ -95,6 +99,8 @@ pub(super) struct Compare {
     focus: FocusHandle,
     /// Onde a imagem (a de antes, no lado a lado) caiu no último quadro: a divisória e a máscara contam a partir dela.
     frame: Option<Bounds<Pixels>>,
+    /// O diálogo em que está; nenhum em tela cheia.
+    pub(in crate::app) dialog: Option<DialogId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -164,9 +170,7 @@ impl Compare {
         }
     }
 
-    fn image(&self, which: Shot, cx: &mut App) -> Option<Arc<RenderImage>> {
-        match self.fill(which, cx) { Fill::Image(image) => Some(image), _ => None }
-    }
+    fn image(&self, which: Shot, cx: &mut App) -> Option<Arc<RenderImage>> { self.fill(which, cx).image() }
 
     /// Pede as imagens que o modo mostra; cada cache busca uma vez só.
     fn want(&self, window: &mut Window, cx: &mut App) {
@@ -210,7 +214,7 @@ impl Compare {
     fn enter_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity();
         window.close_dialog(cx);
-        self.full = true;
+        (self.full, self.dialog) = (true, None);
         let _ = self.hangar.update(cx, |hangar, cx| { hangar.work_review.full = Some(me); cx.notify(); });
     }
 
@@ -220,7 +224,7 @@ impl Compare {
         let me = cx.entity();
         // O diálogo devolve o foco a quem estava focado ao abrir: a raiz, não a cortina que sai da tela.
         let _ = self.hangar.update(cx, |hangar, cx| { hangar.work_review.full = None; hangar.root_focus.focus(window, cx); cx.notify(); });
-        show(me, self.focus.clone(), window, cx);
+        self.dialog = Some(show(me, self.focus.clone(), window, cx));
     }
 
     /// Anterior, posição e próxima; sem elas na comparação de uma decisão.
@@ -328,7 +332,7 @@ impl Compare {
                     .into_any_element()
             }
             Mode::Swipe => {
-                let (before, after) = (self.image(Shot::Before, cx), self.image(Shot::After, cx));
+                let (before, after) = (self.fill(Shot::Before, cx), self.fill(Shot::After, cx));
                 let cut = (w * self.split / 100.).round();
                 frame_box("work-review-curtain", w, h).cursor(CursorStyle::ResizeLeftRight)
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -339,22 +343,27 @@ impl Compare {
                         if event.pressed_button == Some(MouseButton::Left) { this.drag_to(event.position, window, cx); }
                     }))
                     .child(self.measure(cx))
-                    .when(before.is_none() && after.is_none(), |el| el.child(spinner("work-review-curtain-loading")))
-                    .children(before.map(|image| super::cover(image, w, h, 0.)))
-                    .children(after.map(|image| swipe_after(image, w, h, cut)))
+                    .children(before.image().map(|image| super::cover(image, w, h, 0.)))
+                    .children(after.image().map(|image| swipe_after(image, w, h, cut)))
+                    // Cada lado que falta marca a sua faixa: antes até a divisória, depois dela em diante.
+                    .children(missing("work-review-curtain-loading", &before, 0., cut, h))
+                    .children(missing("work-review-curtain-after-loading", &after, cut, w - cut, h))
                     .child(swipe_line(cut))
                     .child(tag(self.labels.0.clone(), false))
                     .child(tag(after_tag(self), true))
                     .into_any_element()
             }
             Mode::Onion => {
-                let (before, after) = (self.image(Shot::Before, cx), self.image(Shot::After, cx));
+                let (before, after) = (self.fill(Shot::Before, cx), self.fill(Shot::After, cx));
                 let opacity = self.fade / 100.;
+                let half = (w / 2.).round();
                 frame_box("work-review-curtain", w, h)
                     .child(self.measure(cx))
-                    .when(before.is_none() && after.is_none(), |el| el.child(spinner("work-review-curtain-loading")))
-                    .children(before.map(|image| super::cover(image, w, h, 0.)))
-                    .children(after.map(|image| onion_after(image, w, h, opacity)))
+                    .children(before.image().map(|image| super::cover(image, w, h, 0.)))
+                    .children(after.image().map(|image| onion_after(image, w, h, opacity)))
+                    // As duas imagens ocupam o palco inteiro: o marcador de cada uma fica na metade da etiqueta dela.
+                    .children(missing("work-review-curtain-loading", &before, 0., half, h))
+                    .children(missing("work-review-curtain-after-loading", &after, half, w - half, h))
                     .child(tag(self.labels.0.clone(), false))
                     .child(tag(after_tag(self), true))
                     .into_any_element()
@@ -488,11 +497,25 @@ fn frame_box(id: &'static str, w: f32, h: f32) -> Stateful<Div> {
 /// Uma imagem no palco: ela, o marcador da busca ou o da falha.
 fn picture(id: &'static str, w: f32, h: f32, fill: Fill) -> Stateful<Div> {
     let frame = frame_box(id, w, h);
+    let spinner_id = if id == "work-review-curtain" { "work-review-curtain-loading" } else { "work-review-curtain-after-loading" };
     match fill {
         Fill::Image(image) => frame.child(super::cover(image, w, h, 0.)),
-        Fill::Loading => frame.child(spinner(if id == "work-review-curtain" { "work-review-curtain-loading" } else { "work-review-curtain-after-loading" })),
-        Fill::Failed => frame.child(div().absolute().inset_0().flex().items_center().justify_center().child(chrome::small_icon(IconName::Image, 20., theme::faint()))),
+        other => frame.children(placeholder(spinner_id, &other)),
     }
+}
+
+/// O marcador de uma imagem que não está no quadro: a busca em curso ou a falha; nada para a imagem.
+fn placeholder(spinner_id: &'static str, fill: &Fill) -> Option<Div> {
+    match fill {
+        Fill::Image(_) => None,
+        Fill::Loading => Some(spinner(spinner_id)),
+        Fill::Failed => Some(div().absolute().inset_0().flex().items_center().justify_center().child(chrome::small_icon(IconName::Image, 20., theme::faint()))),
+    }
+}
+
+/// O marcador de `placeholder` na faixa do palco que começa em `left` e tem `width`.
+fn missing(spinner_id: &'static str, fill: &Fill, left: f32, width: f32, h: f32) -> Option<Div> {
+    placeholder(spinner_id, fill).map(|mark| div().absolute().top_0().left(px(left)).w(px(width.max(0.))).h(px(h)).child(mark))
 }
 
 impl Render for Compare {
@@ -572,7 +595,8 @@ impl Render for Compare {
                 .child(full_button)
                 .child(Button::new("work-review-curtain-close").outline().xsmall().label(tr("close"))
                     .on_click(|_, window, cx| window.close_dialog(cx))))
-            .child(div().flex().items_center().gap_2().mb(px(10.)).child(mode_picker).child(div().flex_1()).children(mask_buttons).child(zoom_picker))
+            // Diálogo estreito: os controles descem para outra linha em vez de serem cortados.
+            .child(div().flex().flex_wrap().items_center().gap_2().mb(px(10.)).child(mode_picker).child(div().flex_1()).children(mask_buttons).child(zoom_picker))
             .child(stage)
             .child(footer.mt(px(8.)))
             .into_any_element()
@@ -580,8 +604,9 @@ impl Render for Compare {
 }
 
 /// Abre a comparação no par `index`; as imagens que faltam são pedidas no primeiro desenho.
-pub(in crate::app) fn open(images: Images, pairs: Vec<Pair>, index: usize, labels: (String, String), single: bool, window: &mut Window, cx: &mut Context<Hangar>) {
-    if pairs.is_empty() { return; }
+pub(in crate::app) fn open(images: Images, pairs: Vec<Pair>, index: usize, labels: (String, String), single: bool, window: &mut Window, cx: &mut Context<Hangar>)
+    -> Option<WeakEntity<Compare>> {
+    if pairs.is_empty() { return None; }
     let index = index.min(pairs.len() - 1);
     let owner = cx.entity();
     let compare = cx.new(|cx| {
@@ -600,21 +625,24 @@ pub(in crate::app) fn open(images: Images, pairs: Vec<Pair>, index: usize, label
         // As imagens e as máscaras chegam no `Hangar`: a comparação redesenha junto.
         let arrivals = cx.observe(&owner, |_, _, cx| cx.notify());
         Compare { hangar: owner.downgrade(), images, pairs, index, labels, single, full: false, mode: Mode::Swipe, zoom: Zoom::Fit, split: 50., fade: 50.,
-            slider, fader, masking: false, drag: None, focus: cx.focus_handle(), frame: None, _subscriptions: vec![slide, fade, arrivals] }
+            slider, fader, masking: false, drag: None, focus: cx.focus_handle(), frame: None, dialog: None, _subscriptions: vec![slide, fade, arrivals] }
     });
     let focus = compare.read(cx).focus.clone();
-    show(compare, focus, window, cx);
+    let dialog = show(compare.clone(), focus, window, cx);
+    compare.update(cx, |compare, _| compare.dialog = Some(dialog));
+    Some(compare.downgrade())
 }
 
 /// O foco vem de quem chama: a cortina pode estar no meio de um `update`, que não deixa ser lida.
-fn show(compare: Entity<Compare>, focus: FocusHandle, window: &mut Window, cx: &mut App) {
+fn show(compare: Entity<Compare>, focus: FocusHandle, window: &mut Window, cx: &mut App) -> DialogId {
     let shown = compare.clone();
-    window.open_dialog(cx, move |dialog, window, cx| {
+    let id = window.open_dialog_with_id(cx, move |dialog, window, cx| {
         let (w, h) = shown.update(cx, |compare, cx| compare.stage(window, cx));
         let top = ((dialog_view(window).1 - h - CHROME_H) / 2.).max(EDGE);
         dialog.w(px(w + CHROME_W)).margin_top(px(top)).close_button(false).child(shown.clone())
     });
     window.defer(cx, move |window, cx| window.focus(&focus, cx));
+    id
 }
 
 #[cfg(test)]

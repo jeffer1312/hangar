@@ -37,6 +37,16 @@ struct Pending {
     y: f64,
     source: &'static str,
     created_at: u64,
+    /// A vida do nome no Store quando o antes começou; o par só é publicado nela.
+    life: u64,
+}
+
+/// O pendente e a vez de cada sessão sob a mesma trava: o registro do antes confere a vez que a captura viu.
+#[derive(Default)]
+struct Turns {
+    pending: HashMap<String, Vec<Pending>>,
+    /// Turno novo, fechar e trocar de nome apagam a vez; o antes em voo que viu a anterior não fica pendente.
+    turn: HashMap<String, u64>,
 }
 
 /// De onde veio o pedido de antes: o automático só vale com o interruptor da conversa ligado e página local.
@@ -84,34 +94,59 @@ pub fn normal(url: &str) -> String {
     match port.filter(|&p| p != default) { Some(p) => format!("{scheme}://{host}:{p}{tail}"), None => format!("{scheme}://{host}{tail}") }
 }
 
-/// A porta de uma página http(s) e se o host dela é a própria máquina (loopback, `localhost`, `0.0.0.0`).
-fn page_host(url: &str) -> Option<(bool, u16)> {
-    let (scheme, host, port, _) = parts(url)?;
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let loopback = host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| {
-        let ip = match ip { std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4), v4 => v4 };
-        ip.is_loopback() || ip.is_unspecified()
-    });
-    Some((loopback, port.unwrap_or(if scheme == "http" { 80 } else { 443 })))
+/// Onde fica o host de uma página.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Host {
+    /// A própria máquina: loopback, `localhost`, `0.0.0.0`.
+    Loopback,
+    /// Rede local ou a tailnet: IP privado, de enlace, do Tailscale, nome sem domínio ou `.local`/`.ts.net`.
+    Lan,
+    Other,
 }
 
-/// Endereço de página local: loopback, ou porta em que um processo da sessão escuta.
+/// O host de uma página http(s) e a porta dela.
+fn page_host(url: &str) -> Option<(Host, u16)> {
+    use std::net::IpAddr;
+    let (scheme, host, port, _) = parts(url)?;
+    let port = port.unwrap_or(if scheme == "http" { 80 } else { 443 });
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let ip = host.parse::<IpAddr>().map(|ip| match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4), v4 => v4 });
+    let kind = match ip {
+        Ok(ip) if ip.is_loopback() || ip.is_unspecified() => Host::Loopback,
+        // 100.64.0.0/10 é a faixa do Tailscale.
+        Ok(IpAddr::V4(v4)) if v4.is_private() || v4.is_link_local() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64) => Host::Lan,
+        Ok(IpAddr::V6(v6)) if v6.is_unique_local() || v6.is_unicast_link_local() => Host::Lan,
+        Ok(_) => Host::Other,
+        Err(_) if host == "localhost" || host.ends_with(".localhost") => Host::Loopback,
+        Err(_) if !host.contains('.') || host.ends_with(".local") || host.ends_with(".ts.net") => Host::Lan,
+        Err(_) => Host::Other,
+    };
+    Some((kind, port))
+}
+
+/// Endereço de página local: loopback, ou host da rede local numa porta em que um processo da sessão escuta. Só a
+/// porta não basta: um site de fora na mesma porta não é a página da sessão.
 pub fn local_page(url: &str, session_ports: &[u16]) -> bool {
-    page_host(url).is_some_and(|(loopback, port)| loopback || session_ports.contains(&port))
+    page_host(url).is_some_and(|(host, port)| host == Host::Loopback || (host == Host::Lan && session_ports.contains(&port)))
 }
 
 pub struct Visual {
     pub store: Arc<Store>,
-    pending: Mutex<HashMap<String, Vec<Pending>>>,
+    turns: Mutex<Turns>,
     seq: AtomicU64,
 }
 
 impl Visual {
-    pub fn new(root: std::path::PathBuf) -> Self { Self { store: Arc::new(Store::new(root)), pending: Mutex::default(), seq: AtomicU64::new(0) } }
+    pub fn new(root: std::path::PathBuf) -> Self { Self { store: Arc::new(Store::new(root)), turns: Mutex::default(), seq: AtomicU64::new(0) } }
 
-    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<Pending>>> { self.pending.lock().unwrap_or_else(PoisonError::into_inner) }
+    fn turns(&self) -> std::sync::MutexGuard<'_, Turns> { self.turns.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    pub fn has_pending(&self, name: &str) -> bool { self.pending().get(name).is_some_and(|p| !p.is_empty()) }
+    pub fn has_pending(&self, name: &str) -> bool { self.turns().pending.get(name).is_some_and(|p| !p.is_empty()) }
+
+    /// A vez atual da sessão; a primeira leitura depois de apagada abre outra.
+    fn turn(&self, name: &str) -> u64 {
+        *self.turns().turn.entry(name.to_owned()).or_insert_with(|| self.seq.fetch_add(1, Ordering::Relaxed))
+    }
 
     /// A sessão fechou: o antes pendente e os pares dela saem.
     pub fn forget(&self, name: &str) -> std::io::Result<()> {
@@ -124,14 +159,24 @@ impl Visual {
         // O pendente que sobrou no nome novo é de outra vida: sai com a pasta dela.
         self.reset(new);
         let moved = self.store.rename(old, new)?;
-        let mut pending = self.pending();
-        if let Some(left) = pending.remove(old) { pending.insert(new.to_owned(), left); }
+        let life = self.store.life(new);
+        let mut turns = self.turns();
+        // O antes em voo no nome velho não fica pendente em nenhum dos dois.
+        turns.turn.remove(old);
+        if let Some(mut left) = turns.pending.remove(old) {
+            for p in &mut left { p.life = life; }
+            turns.pending.insert(new.to_owned(), left);
+        }
         Ok(moved)
     }
 
-    /// Turno novo: o antes que sobrou de um turno interrompido sai.
+    /// Turno novo: o antes que sobrou de um turno interrompido sai, e o que ainda está em voo não fica pendente.
     pub fn reset(&self, name: &str) {
-        let left = self.pending().remove(name).unwrap_or_default();
+        let left = {
+            let mut turns = self.turns();
+            turns.turn.remove(name);
+            turns.pending.remove(name).unwrap_or_default()
+        };
         for p in left { let _ = self.store.discard(name, &p.id); }
     }
 
@@ -151,6 +196,7 @@ impl Visual {
     pub async fn before(&self, b: &dyn Browser, name: &str, origin: Origin, url: Option<&str>, abandon: Option<Arc<AtomicBool>>)
         -> Result<Option<String>, String> {
         if origin == Origin::Auto && (!self.store.enabled(name) || self.has_pending(name)) { return Ok(None) }
+        let (turn, life) = (self.turn(name), self.store.life(name));
         if let Some(url) = url { b.verb(name, "goto", &[url.to_owned()]).await?; }
         let current = match b.verb(name, "url", &[]).await {
             Ok(answer) => normal(&ok_value(&answer).unwrap_or_default()),
@@ -160,36 +206,41 @@ impl Visual {
         if origin == Origin::Auto {
             // A lista das portas só é lida quando o host não é a própria máquina.
             let local = match page_host(&current) {
-                Some((true, _)) => true,
-                Some((false, _)) => local_page(&current, &b.session_ports(name).await),
-                None => false,
+                Some((Host::Loopback, _)) => true,
+                Some((Host::Lan, _)) => local_page(&current, &b.session_ports(name).await),
+                Some((Host::Other, _)) | None => false,
             };
             if !local { return Ok(None) }
         }
-        if self.pending().get(name).is_some_and(|p| p.iter().any(|p| p.url == current)) { return Ok(Some(current)) }
-        let (x, y) = self.frozen(b, name).await?;
+        if self.turns().pending.get(name).is_some_and(|p| p.iter().any(|p| p.url == current)) { return Ok(Some(current)) }
         let id = format!("{}-{}", now_ms(), self.seq.fetch_add(1, Ordering::Relaxed));
         let path = self.store.file(name, &id, "before").map_err(|e| e.to_string())?;
+        let (x, y) = self.frozen(b, name).await?;
         let shot = self.shot(b, name, &path).await;
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
         let source = if origin == Origin::Auto { "auto" } else { "tool" };
-        // Desistência e registro sob a mesma trava: quem desistiu depois daqui já tinha o print de antes da edição.
-        let mut pending = self.pending();
-        if abandon.is_some_and(|a| a.load(Ordering::Acquire)) {
-            drop(pending);
+        // Desistência, vez e registro sob a mesma trava: quem desistiu depois daqui já tinha o print de antes da edição.
+        let mut turns = self.turns();
+        let stale = turns.turn.get(name) != Some(&turn);
+        if stale || abandon.is_some_and(|a| a.load(Ordering::Acquire)) {
+            drop(turns);
             self.store.discard(name, &id).map_err(|e| format!("print de antes abandonado ficou no disco: {e}"))?;
+            if stale {
+                self.store.drop_empty(name);
+                if origin == Origin::Tool { return Err("a sessão começou outro turno, fechou ou trocou de nome durante o print de antes".into()) }
+            }
             return Ok(None)
         }
-        pending.entry(name.to_owned()).or_default().push(Pending { id, url: current.clone(), x, y, source, created_at: now_ms() });
+        turns.pending.entry(name.to_owned()).or_default().push(Pending { id, url: current.clone(), x, y, source, created_at: now_ms(), life });
         Ok(Some(current))
     }
 
     /// Print de depois de cada antes da sessão (só o de `url`, quando dado): mesma página, mesma rolagem.
     pub async fn after(&self, b: &dyn Browser, name: &str, url: Option<&str>) -> Vec<Result<Pair, String>> {
         let taken: Vec<Pending> = {
-            let mut all = self.pending();
-            let list = all.entry(name.to_owned()).or_default();
+            let mut turns = self.turns();
+            let list = turns.pending.entry(name.to_owned()).or_default();
             let (now, keep): (Vec<_>, Vec<_>) = list.drain(..).partition(|p| url.is_none_or(|u| p.url == normal(u)));
             *list = keep;
             now
@@ -197,7 +248,7 @@ impl Visual {
         let mut out = Vec::new();
         for p in taken {
             let done = self.finish(b, name, &p).await;
-            if done.is_err() { let _ = self.store.discard(name, &p.id); }
+            if done.is_err() { let _ = self.store.discard(name, &p.id); self.store.drop_empty(name); }
             out.push(done);
         }
         if out.iter().any(Result::is_ok) { b.announce(name); }
@@ -208,14 +259,16 @@ impl Visual {
         let current = b.verb(name, "url", &[]).await.ok().and_then(|a| ok_value(&a)).map(|u| normal(&u)).unwrap_or_default();
         if current == p.url { b.verb(name, "reload", &[]).await?; } else { b.verb(name, "goto", &[p.url.clone()]).await?; }
         b.verb(name, "eval", &[SETTLE.into()]).await?;
+        let path = self.store.file(name, &p.id, "after").map_err(|e| e.to_string())?;
         // Congela antes de rolar: a rolagem suave da página levaria o print para o meio do caminho.
         self.frozen(b, name).await?;
-        b.verb(name, "eval", &[format!("scrollTo({{left:{},top:{},behavior:'instant'}})", p.x, p.y)]).await?;
-        let shot = self.shot(b, name, &self.store.file(name, &p.id, "after").map_err(|e| e.to_string())?).await;
+        // Descongela também quando a rolagem falha: a página continua sendo a da pessoa.
+        let scroll = format!("scrollTo({{left:{},top:{},behavior:'instant'}})", p.x, p.y);
+        let shot = match b.verb(name, "eval", &[scroll]).await { Ok(_) => self.shot(b, name, &path).await, Err(e) => Err(e) };
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         shot?;
         let (store, name, p) = (self.store.clone(), name.to_owned(), p.clone());
-        tokio::task::spawn_blocking(move || store.complete(&name, &p.id, &p.url, p.source, p.created_at))
+        tokio::task::spawn_blocking(move || store.complete(&name, &p.id, &p.url, p.source, p.created_at, p.life))
             .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
     }
 
@@ -251,9 +304,116 @@ mod tests {
         assert!(local_page("http://[::ffff:127.0.0.1]:3000/", &[]));
         assert!(local_page("http://192.168.0.10:5173/", &[5173]));
         assert!(!local_page("http://192.168.0.10:5173/", &[3000]));
+        assert!(local_page("http://100.64.0.2:5173/", &[5173]), "tailnet");
+        assert!(local_page("http://notebook:5173/", &[5173]));
+        assert!(local_page("http://notebook.local:5173/", &[5173]));
+        assert!(local_page("http://[fd7a:115c:a1e0::1]:5173/", &[5173]));
+        assert!(!local_page("https://example.com:5173/", &[5173]), "site de fora na porta da sessão");
+        assert!(!local_page("http://8.8.8.8:5173/", &[5173]));
         assert!(!local_page("https://github.com/", &[]));
         assert!(!local_page("file:///tmp/x.html", &[]));
         assert!(!local_page("about:blank", &[]));
+    }
+
+    const PAGE: &str = "http://localhost:5173/";
+
+    type Hook = Box<dyn Fn() + Send + Sync>;
+
+    /// Navegador de mentira: grava o print, anota os verbos e roda o gancho logo depois do verbo marcado.
+    #[derive(Default)]
+    struct Fake {
+        calls: Mutex<Vec<String>>,
+        fail_scroll: bool,
+        hook: Mutex<Option<(&'static str, Hook)>>,
+    }
+
+    impl Browser for Fake {
+        fn verb<'a>(&'a self, _name: &'a str, verb: &'a str, args: &'a [String]) -> Fut<'a, Result<String, String>> {
+            Box::pin(async move {
+                let arg = args.first().cloned().unwrap_or_default();
+                self.calls.lock().unwrap().push(if verb == "eval" { arg.clone() } else { verb.to_owned() });
+                let answer = match verb {
+                    "url" => Ok(format!("ok: {}", serde_json::to_string(PAGE).unwrap())),
+                    "shot" => {
+                        let mut png = Vec::new();
+                        image::RgbaImage::from_pixel(10, 10, image::Rgba([1, 2, 3, 255]))
+                            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+                        std::fs::write(&arg, png).unwrap();
+                        Ok("ok".into())
+                    }
+                    "eval" if self.fail_scroll && arg.starts_with("scrollTo") => Err("erro: scroll".into()),
+                    _ => Ok("ok".into()),
+                };
+                if let Some((at, hook)) = self.hook.lock().unwrap().as_ref() && *at == verb { hook(); }
+                answer
+            })
+        }
+
+        fn session_ports<'a>(&'a self, _name: &'a str) -> Fut<'a, Vec<u16>> { Box::pin(async { Vec::new() }) }
+
+        fn announce(&self, _name: &str) {}
+    }
+
+    fn setup() -> (tempfile::TempDir, Arc<Visual>, Fake) {
+        let dir = tempfile::tempdir().unwrap();
+        let visual = Arc::new(Visual::new(dir.path().to_owned()));
+        (dir, visual, Fake::default())
+    }
+
+    fn after_verb(b: &Fake, verb: &'static str, hook: impl Fn() + Send + Sync + 'static) { *b.hook.lock().unwrap() = Some((verb, Box::new(hook))); }
+
+    #[tokio::test]
+    async fn a_pending_before_follows_a_rename_and_is_published_there() {
+        let (dir, visual, b) = setup();
+        assert_eq!(visual.before(&b, "s", Origin::Auto, None, None).await, Ok(Some(PAGE.to_owned())));
+        assert!(visual.has_pending("s"));
+        visual.rename("s", "t").unwrap();
+        assert!(!visual.has_pending("s") && visual.has_pending("t"));
+        let pairs = visual.after(&b, "t", None).await;
+        assert!(matches!(pairs.as_slice(), [Ok(_)]), "{pairs:?}");
+        assert_eq!(visual.store.list("t").len(), 1);
+        assert!(!dir.path().join(crate::store::folder("s")).exists());
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_starts_during_the_before_drops_it() {
+        let (dir, visual, b) = setup();
+        let v = visual.clone();
+        after_verb(&b, "shot", move || v.reset("s"));
+        assert_eq!(visual.before(&b, "s", Origin::Auto, None, None).await, Ok(None));
+        assert!(!visual.has_pending("s"));
+        assert!(!dir.path().join(crate::store::folder("s")).exists(), "o print descartado não deixa a pasta");
+        assert!(visual.before(&b, "s", Origin::Tool, None, None).await.is_err(), "a tool diz por que não ficou");
+        assert!(b.calls.lock().unwrap().iter().filter(|c| *c == UNFREEZE).count() == 2);
+    }
+
+    #[tokio::test]
+    async fn a_session_closed_or_renamed_during_a_capture_keeps_nothing() {
+        let (dir, visual, b) = setup();
+        let v = visual.clone();
+        after_verb(&b, "shot", move || { v.rename("s", "t").unwrap(); });
+        assert_eq!(visual.before(&b, "s", Origin::Auto, None, None).await, Ok(None));
+        assert!(!visual.has_pending("s") && !visual.has_pending("t"));
+
+        *b.hook.lock().unwrap() = None;
+        assert!(visual.before(&b, "u", Origin::Auto, None, None).await.unwrap().is_some());
+        let v = visual.clone();
+        // Fechada antes do print de depois: o print não recria a pasta.
+        after_verb(&b, "reload", move || v.forget("u").unwrap());
+        let pairs = visual.after(&b, "u", None).await;
+        assert!(matches!(pairs.as_slice(), [Err(_)]), "{pairs:?}");
+        assert!(!dir.path().join(crate::store::folder("u")).exists(), "o par da sessão fechada não volta ao disco");
+    }
+
+    #[tokio::test]
+    async fn the_page_unfreezes_when_scrolling_back_fails() {
+        let (_dir, visual, mut b) = setup();
+        b.fail_scroll = true;
+        visual.before(&b, "s", Origin::Auto, None, None).await.unwrap();
+        b.calls.lock().unwrap().clear();
+        let pairs = visual.after(&b, "s", None).await;
+        assert!(matches!(pairs.as_slice(), [Err(_)]), "{pairs:?}");
+        assert_eq!(b.calls.lock().unwrap().last().map(String::as_str), Some(UNFREEZE));
     }
 
     #[test]

@@ -23,14 +23,17 @@ export const VisualThumb = memo(function VisualThumb({ source, width, ratio, dra
   drawing?: ReactNode;
 }) {
   const { theme } = useUnistyles();
-  const [broken, setBroken] = useState(false);
+  // A falha vale para a fonte que falhou: outra URL ou outro token tenta de novo.
+  const identity = `${source.uri}\n${JSON.stringify(source.headers)}`;
+  const [failed, setFailed] = useState<string | null>(null);
+  const broken = failed === identity;
   const height = Math.round(width * Math.min(ratio, THUMB_MAX_RATIO));
   return (
     <View style={[styles.thumb, { width, height }]}>
       {drawing ? <View style={{ width, height }}>{drawing}</View>
         : broken ? <Icon name="ImageOff" size={14} color={theme.tokens.text.muted} />
         : <Image source={source} recyclingKey={source.uri} contentFit="cover" contentPosition="top" transition={120}
-          onError={() => setBroken(true)} style={{ width, height }} />}
+          onError={() => setFailed(identity)} style={{ width, height }} />}
     </View>
   );
 });

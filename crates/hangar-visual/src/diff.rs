@@ -16,7 +16,8 @@ impl Rect {
     fn bottom(&self) -> u32 { self.y.saturating_add(self.h) }
 
     fn near(&self, other: &Rect, gap: u32) -> bool {
-        self.x <= other.right() + gap && other.x <= self.right() + gap && self.y <= other.bottom() + gap && other.y <= self.bottom() + gap
+        self.x <= other.right().saturating_add(gap) && other.x <= self.right().saturating_add(gap)
+            && self.y <= other.bottom().saturating_add(gap) && other.y <= self.bottom().saturating_add(gap)
     }
 
     fn union(&self, other: &Rect) -> Rect {
@@ -67,7 +68,8 @@ struct Region {
     pixels: u64,
 }
 
-/// Prints de tamanhos diferentes comparam na área maior: o que só um deles tem conta como mudado.
+/// Prints de tamanhos diferentes comparam na área maior: o que só um deles tem conta como mudado; o canto que
+/// nenhum dos dois tem, não.
 pub fn compare(before: &RgbaImage, after: &RgbaImage, masks: &[Rect], opts: &Options) -> Comparison {
     let (w, h) = (before.width().max(after.width()), before.height().max(after.height()));
     let cell = opts.cell.max(1);
@@ -82,6 +84,7 @@ pub fn compare(before: &RgbaImage, after: &RgbaImage, masks: &[Rect], opts: &Opt
             counted += 1;
             let differs = match (pixel(before, x, y), pixel(after, x, y)) {
                 (Some(a), Some(b)) => delta(a, b) > opts.threshold,
+                (None, None) => false,
                 _ => true,
             };
             if differs {
@@ -270,6 +273,23 @@ mod tests {
         let c = compare(&page(100, 50), &page(100, 60), &[], &Options::default());
         assert_eq!(c.regions, vec![Rect { x: 0, y: 50, w: 100, h: 10 }]);
         assert_eq!((c.width, c.height), (100, 60));
+    }
+
+    #[test]
+    fn the_corner_missing_from_both_screens_is_not_changed() {
+        let c = compare(&page(100, 50), &page(50, 100), &[], &Options::default());
+        assert_eq!((c.width, c.height), (100, 100));
+        assert!((c.changed - 0.5).abs() < 1e-9, "{}", c.changed);
+        assert_ne!(*c.image.get_pixel(75, 75), CHANGED);
+        assert_eq!(*c.image.get_pixel(75, 25), CHANGED);
+        assert_eq!(*c.image.get_pixel(25, 75), CHANGED);
+    }
+
+    #[test]
+    fn a_huge_gap_does_not_overflow() {
+        let (a, b) = (Rect { x: 0, y: 0, w: 1, h: 1 }, Rect { x: u32::MAX - 1, y: u32::MAX - 1, w: 1, h: 1 });
+        assert!(a.near(&b, u32::MAX) && b.near(&a, u32::MAX));
+        assert!(!a.near(&b, Options::default().gap));
     }
 
     #[test]

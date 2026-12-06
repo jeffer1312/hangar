@@ -135,7 +135,7 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
 
         <View style={styles.stage} onLayout={onLayout}>
           {content ? (
-            <ZoomStage key={`${pair.id}:${mode}`} width={width} height={height} twoFingerPan={mode === 'swipe'}>{content}</ZoomStage>
+            <ZoomStage key={`${pair.id}:${mode}:${width}x${height}`} width={width} height={height} twoFingerPan={mode === 'swipe'}>{content}</ZoomStage>
           ) : null}
         </View>
 

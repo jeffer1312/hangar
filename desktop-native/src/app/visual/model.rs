@@ -46,6 +46,11 @@ pub(in crate::app) struct Listing {
 }
 
 
+impl Listing {
+    /// A resposta do interruptor só vale para o estado dele: os pares dela podem ser mais velhos que os da lista atual.
+    pub(in crate::app) fn take_switch(&mut self, answer: &Listing) { (self.enabled, self.session) = (answer.enabled, answer.session); }
+}
+
 /// O teto de máscaras por par no servidor.
 pub(in crate::app) const MAX_MASKS: usize = 32;
 
@@ -125,10 +130,11 @@ pub(in crate::app) fn mask_rect(a: (f32, f32), b: (f32, f32), frame: (f32, f32, 
     let (sx, sy) = (image.0 as f32 / w, image.1 as f32 / h);
     let x = |v: f32| ((v - left) * sx).clamp(0., image.0 as f32);
     let y = |v: f32| ((v - top) * sy).clamp(0., image.1 as f32);
-    let (x0, x1) = (x(a.0.min(b.0)), x(a.0.max(b.0)));
-    let (y0, y1) = (y(a.1.min(b.1)), y(a.1.max(b.1)));
-    let (rw, rh) = ((x1 - x0).round(), (y1 - y0).round());
-    (rw >= 4. && rh >= 4.).then(|| Rect { x: x0.round() as u32, y: y0.round() as u32, w: rw as u32, h: rh as u32 })
+    // Largura pela diferença dos extremos já arredondados: arredondar cada um à parte passava da borda da imagem.
+    let (x0, x1) = (x(a.0.min(b.0)).round(), x(a.0.max(b.0)).round());
+    let (y0, y1) = (y(a.1.min(b.1)).round(), y(a.1.max(b.1)).round());
+    let (rw, rh) = (x1 - x0, y1 - y0);
+    (rw >= 4. && rh >= 4.).then(|| Rect { x: x0 as u32, y: y0 as u32, w: rw as u32, h: rh as u32 })
 }
 
 /// O papel de um evento da conversa para achar o turno: mensagem da pessoa que chegou ao agente, mensagem do agente
@@ -202,6 +208,16 @@ mod tests {
     }
 
     #[test]
+    fn the_switch_answer_keeps_the_pairs_of_the_current_listing() {
+        let masked = Pair { id: "2-0".into(), masks: vec![Rect { x: 1, y: 1, w: 5, h: 5 }], ..Default::default() };
+        let mut current = Listing { enabled: true, session: None, pairs: vec![masked.clone()] };
+        let answer = Listing { enabled: false, session: Some(false), pairs: vec![Pair { id: "1-0".into(), ..Default::default() }] };
+        current.take_switch(&answer);
+        assert!(!current.enabled && current.session == Some(false));
+        assert_eq!(current.pairs, vec![masked], "o retrato atrasado não troca os pares nem tira máscaras");
+    }
+
+    #[test]
     fn turning_off_is_recorded_and_turning_on_goes_back_to_the_default() {
         assert_eq!(session_choice(true), Some(false));
         assert_eq!(session_choice(false), None);
@@ -216,6 +232,14 @@ mod tests {
         assert_eq!(mask_rect((700., 400.), (900., 600.), frame, (1280, 800)), Some(Rect { x: 1200, y: 700, w: 80, h: 100 }));
         assert_eq!(mask_rect((200., 100.), (201., 101.), frame, (1280, 800)), None, "clique não é máscara");
         assert_eq!(mask_rect((0., 0.), (10., 10.), (0., 0., 0., 0.), (1280, 800)), None);
+    }
+
+    #[test]
+    fn mask_stays_inside_the_image_when_the_edges_round_apart() {
+        // Começo em 1275,5 arredonda para 1276; a largura de 4,5 arredondada sozinha (5) terminaria em 1281.
+        let rect = mask_rect((1275.5, 0.), (1300., 10.), (0., 0., 1280., 800.), (1280, 800)).unwrap();
+        assert_eq!(rect, Rect { x: 1276, y: 0, w: 4, h: 10 });
+        assert!(rect.x + rect.w <= 1280);
     }
 
     #[test]

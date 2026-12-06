@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { errorText, setVisualSession } from '@hangar/core';
@@ -27,11 +27,15 @@ export function VisualReviewSection({ serverId, name, entry, divided = true }: {
   const { theme } = useUnistyles();
   const server = useServers((s) => s.servers.find((x) => x.id === serverId && !x.invite) ?? null);
   const [saving, setSaving] = useState(false);
-  const [open, setOpen] = useState<number | null>(null);
+  // O id, não a posição: par novo entra no topo e empurraria a folha para outra tela.
+  const [openId, setOpenId] = useState<string | null>(null);
   const pairs = listing?.pairs;
   const ids = useMemo(() => pairs?.map((p) => p.id) ?? [], [pairs]);
-  const openAt = useCallback((index: number) => { haptic.selection(); setOpen(index); }, []);
-  const close = useCallback(() => setOpen(null), []);
+  const open = openId === null ? -1 : ids.indexOf(openId);
+  const openAt = useCallback((index: number) => { haptic.selection(); setOpenId(ids[index] ?? null); }, [ids]);
+  const step = useCallback((index: number) => setOpenId(ids[index] ?? null), [ids]);
+  const close = useCallback(() => setOpenId(null), []);
+  useEffect(() => { if (openId !== null && open < 0) setOpenId(null); }, [openId, open]);
 
   // Rota só do dono: convidado não tem o que mostrar aqui.
   if (!server) return null;
@@ -84,7 +88,7 @@ export function VisualReviewSection({ serverId, name, entry, divided = true }: {
         ) : null}
       </View>
       {body}
-      {open !== null ? <LazyVisualCompareSheet serverId={serverId} name={name} ids={ids} index={open} onIndex={setOpen} onClose={close} /> : null}
+      {open >= 0 ? <LazyVisualCompareSheet serverId={serverId} name={name} ids={ids} index={open} onIndex={step} onClose={close} /> : null}
     </View>
   );
 }

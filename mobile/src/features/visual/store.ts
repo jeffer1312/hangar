@@ -20,6 +20,12 @@ export const useVisualStore = create<{ entries: Record<string, VisualEntry> }>((
 const watchers = new Map<string, { count: number; server: Server }>();
 // Uma leitura por sessão; o pedido que chega com ela em voo vira uma releitura logo depois.
 const inflight = new Map<string, { again: boolean }>();
+// Sobe a cada gravação aplicada: a leitura que saiu antes dela traria o estado de antes e é descartada.
+const writes = new Map<string, number>();
+
+function noteWrite(key: string): void {
+  writes.set(key, (writes.get(key) ?? 0) + 1);
+}
 
 function patch(key: string, next: Partial<VisualEntry>): void {
   useVisualStore.setState((s) => ({ entries: { ...s.entries, [key]: { ...(s.entries[key] ?? EMPTY), ...next } } }));
@@ -33,10 +39,14 @@ function load(key: string, name: string): void {
   const run = { again: false };
   inflight.set(key, run);
   patch(key, { loading: true });
+  const gen = writes.get(key) ?? 0;
+  const stale = () => (writes.get(key) ?? 0) !== gen;
   void getVisual(watched.server, name).then((listing) => {
+    if (stale()) { patch(key, { loading: false }); return; }
     const prev = useVisualStore.getState().entries[key]?.listing;
     patch(key, { listing: { ...listing, pairs: reuseVisualPairs(prev?.pairs, listing.pairs) }, error: null, loading: false });
   }, (err: unknown) => {
+    if (stale()) { patch(key, { loading: false }); return; }
     // Servidor sem a rota: nada a mostrar, e não é falha de quem olha.
     if ((err as { status?: unknown } | null)?.status === 404) patch(key, { listing: null, error: null, loading: false });
     else patch(key, { error: errorText(err), loading: false });
@@ -69,6 +79,7 @@ export function watchVisual(server: Server, name: string): () => void {
 export function applyVisualListing(serverId: string, name: string, listing: VisualListing): void {
   const key = visualKey(serverId, name);
   const prev = useVisualStore.getState().entries[key]?.listing;
+  noteWrite(key);
   patch(key, { listing: { ...listing, pairs: reuseVisualPairs(prev?.pairs, listing.pairs) }, error: null });
 }
 
@@ -77,6 +88,7 @@ export function applyVisualPair(serverId: string, name: string, pair: VisualPair
   const key = visualKey(serverId, name);
   const listing = useVisualStore.getState().entries[key]?.listing;
   if (!listing) return;
+  noteWrite(key);
   patch(key, { listing: { ...listing, pairs: listing.pairs.map((p) => (p.id === pair.id ? pair : p)) } });
 }
 
@@ -95,5 +107,6 @@ export function useVisual(serverId: string, name: string, watch = true): VisualE
 export function _resetVisualForTests(): void {
   watchers.clear();
   inflight.clear();
+  writes.clear();
   useVisualStore.setState({ entries: {} });
 }
