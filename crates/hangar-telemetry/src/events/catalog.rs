@@ -305,7 +305,7 @@ pub const WARN_CODES: &[&str] = &[
     "login_view_close_unreachable", "login_view_no_desk", "login_view_nothing_to_close",
     "login_view_windows_unlisted", "loop_forget_failed", "loop_refine_failed", "loop_refine_limit",
     "loop_refine_quotas_failed", "loop_refine_quotas_old", "loop_refine_quotas_unread", "loop_store_unwritable",
-    "loop_turns_lagged", "mermaid_cache_unreadable", "mermaid_cache_unwritten", "mermaid_drawing",
+    "loop_turns_lagged", "machine_move_back_forced", "mermaid_cache_unreadable", "mermaid_cache_unwritten", "mermaid_drawing",
     "mermaid_requests_blocked", "migration_skipped", "mission_notice_refused", "mods_floor_wait",
     "mods_focus_band_only", "mods_focus_return_failed", "mods_focus_returned", "mods_keyboard_return",
     "mux_readonly_client", "mux_refused", "mux_stranded_gone", "native_inbox_unbound",
