@@ -284,9 +284,6 @@ fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json"))
         .and_then(|value| if value.is_object() { Ok(value) } else { Err("payload_not_object") });
     let written = value.as_ref().map_err(|code| *code).and_then(|value| {
-        if skip_ticket {
-            return Ok(());
-        }
         let home = home.as_deref().ok_or("home_unavailable")?;
         write_agy(
             host,
@@ -294,6 +291,7 @@ fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
             &marker_base(home),
             std::env::var("TMUX_PANE").ok().as_deref(),
             std::env::var("PSMUX_SESSION").ok().as_deref(),
+            !skip_ticket,
         )
     });
     if let Err(code) = written {
@@ -313,9 +311,8 @@ fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
 /// Quando o `agy` volta ao estado sem conversa (`/clear`), a statusline chega com `conversation_id` vazio:
 /// se havia conversa ligada a este pane, o bilhete `.hangar-agy/<pane>.json` é marcado como limpo.
 fn agy_statusline(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
-    if agy_ancestors_nested_or_non_interactive(host, &ancestor_argvs()) {
-        return ExitCode::SUCCESS;
-    }
+    // Status e cota valem para qualquer agy; só a limpeza do bilhete do pane fica com o agy interativo dele.
+    let skip_ticket = agy_ancestors_nested_or_non_interactive(host, &ancestor_argvs());
     let recorded: Result<bool, String> = input.map_err(str::to_owned)
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json".to_owned()))
         .and_then(|value| {
@@ -326,7 +323,7 @@ fn agy_statusline(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCo
             if let Err(error) = hangar_antigravity::status::record(&value, &account.data_dir(&home)) {
                 log_failure(host, "agy_statusline_error.log", &format!("status_write_failed:{:?}", error.kind()));
             }
-            if let Err(code) = clear_agy_ticket_if_empty(
+            if !skip_ticket && let Err(code) = clear_agy_ticket_if_empty(
                 &value,
                 &marker_base(&home),
                 std::env::var("TMUX_PANE").ok().as_deref(),
@@ -459,7 +456,8 @@ fn write_kimi(
 }
 /// Hook do `agy` (`hooks.json`): estado por conversa e o bilhete que liga o pane à conversa. O `agy acp` sem
 /// terminal também roda os hooks e herda o `CP_SESSION_KEY` de quem o lançou: sem pane, nada é gravado.
-fn write_agy(host: &dyn Host, value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>) -> Result<(), &'static str> {
+/// `ticket` falso (agy aninhado ou não interativo): grava o estado da conversa, que é dela, e deixa o bilhete do pane.
+fn write_agy(host: &dyn Host, value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>, ticket: bool) -> Result<(), &'static str> {
     let key = pane_key(pane, psmux);
     if key.is_empty() { return Ok(()); }
     let conversation = value["conversationId"].as_str().ok_or("conversation_id_missing")?;
@@ -474,6 +472,9 @@ fn write_agy(host: &dyn Host, value: &Value, base: &Path, pane: Option<&str>, ps
     };
     if let Some(state) = state {
         marker(base, ".hangar-state", conversation, &json!({"state": state, "ts": timestamp()}))?;
+    }
+    if !ticket {
+        return Ok(());
     }
     // Bilhete ausente ou limpo (`/clear`) não tem conversa vinculada; ilegível, a conferência do subagente não roda e o log diz por quê.
     let bound = match fs::read(base.join(".hangar-agy").join(format!("{key}.json"))) {

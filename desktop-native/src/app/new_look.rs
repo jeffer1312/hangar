@@ -9,8 +9,9 @@ pub(crate) fn should_offer(a: &Appearance) -> bool { a.before_themes && !a.new_l
 /// Experimentar: o visual novo na tela; o arquivo continua no anterior até a escolha.
 pub(crate) fn trying(a: Appearance) -> Appearance { Appearance { before_themes: false, ..a } }
 
-/// Voltar ao anterior: exatamente o que estava antes de experimentar, com a resposta gravada.
-pub(crate) fn reverted(before: Appearance) -> Appearance { Appearance { new_look_asked: true, ..before } }
+/// Voltar ao anterior: desfaz só o que a experiência trocou (o visual), com a resposta gravada; o que a pessoa
+/// escolheu enquanto experimentava (entrega, idioma, ajustes) fica.
+pub(crate) fn reverted(now: Appearance) -> Appearance { Appearance { before_themes: true, new_look_asked: true, ..now } }
 
 /// Ficar com o novo, a partir do que está na tela.
 pub(crate) fn kept_new(now: Appearance) -> Appearance { Appearance { before_themes: false, new_look_asked: true, ..now } }
@@ -70,16 +71,11 @@ impl Hangar {
         cx.notify();
     }
 
-    fn finish_new_look(&mut self, keep_new: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(before) = appearance::set_trial(None) else { return };
+    fn finish_new_look(&mut self, keep_new: bool, cx: &mut Context<Self>) {
+        if appearance::set_trial(None).is_none() { return; }
         let now = appearance::get();
-        let next = if keep_new { kept_new(now) } else { reverted(before) };
-        self.apply_appearance(next, true, cx);
+        self.apply_appearance(if keep_new { kept_new(now) } else { reverted(now) }, true, cx);
         self.restyle_conversation(cx);
-        // Fundo trocado durante a experiência: a imagem de antes já saiu da memória e precisa ser lida de novo.
-        if (now.background, now.wallpaper, now.background_effect) != (next.background, next.wallpaper, next.background_effect) {
-            self.refresh_backdrop(window, cx);
-        }
         cx.notify();
     }
 
@@ -89,9 +85,9 @@ impl Hangar {
         let bar = div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.))
             .child(div().text_size(px(13.)).text_color(theme::text()).child(tr("new_look_trying")))
             .child(Button::new("new-look-back").outline().small().label(tr("new_look_back"))
-                .on_click(cx.listener(|this, _, window, cx| this.finish_new_look(false, window, cx))))
+                .on_click(cx.listener(|this, _, _, cx| this.finish_new_look(false, cx))))
             .child(Button::new("new-look-stay").primary().small().label(tr("new_look_stay"))
-                .on_click(cx.listener(|this, _, window, cx| this.finish_new_look(true, window, cx))));
+                .on_click(cx.listener(|this, _, _, cx| this.finish_new_look(true, cx))));
         Some(div().absolute().top(px(topbar::height() + 12.)).left_0().right_0().flex().justify_center()
             .child(div().occlude().child(chrome::popover(bar.into_any_element(), false)))
             .into_any_element())
@@ -102,15 +98,17 @@ impl Hangar {
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui, e o `#[test]` vira recursão.
     use super::{kept_current, kept_new, reverted, should_offer, trying};
-    use crate::appearance::{Appearance, ThemeMode};
+    use crate::appearance::{Appearance, Language, ThemeMode};
 
     #[test]
     fn trying_and_going_back_restores_exactly() {
         let before = Appearance { before_themes: true, text_size: 114, theme: ThemeMode::Light, ..Appearance::default() };
         assert!(should_offer(&before));
         assert!(!trying(before).before_themes);
-        let back = reverted(before);
+        let back = reverted(trying(before));
         assert_eq!(Appearance { new_look_asked: false, ..back }, before, "voltar devolve exatamente o anterior");
+        let during = Appearance { language: Language::En, ..trying(before) };
+        assert_eq!(reverted(during).language, Language::En, "escolha feita durante a experiência fica");
         assert!(back.before_themes && !should_offer(&back));
         let kept = kept_new(trying(before));
         assert!(!kept.before_themes && !should_offer(&kept));
