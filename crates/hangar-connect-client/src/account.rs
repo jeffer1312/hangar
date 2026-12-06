@@ -89,9 +89,18 @@ pub struct MachineRegistration {
     pub host: String,
     pub guest_host: String,
     pub preview_host: String,
+    /// Ausente em serviço antigo: o chamador deriva `<máquina>--hook.<conta>.<domínio>` do `host`.
+    #[serde(default)]
+    pub hook_host: Option<String>,
     pub frps_addr: String,
     pub frps_token: String,
     pub service_public_key: String,
+}
+
+/// Deriva `<máquina>--hook.<conta>.<domínio>` a partir de `<máquina>.<conta>.<domínio>`.
+pub fn derive_hook_host(host: &str) -> Option<String> {
+    let (machine, rest) = host.split_once('.')?;
+    (!machine.is_empty() && rest.contains('.')).then(|| format!("{machine}--hook.{rest}"))
 }
 
 /// E-mail confirmado da conta e o que ainda espera o código.

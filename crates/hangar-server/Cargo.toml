@@ -59,6 +59,7 @@ hangar-placement.workspace = true
 hangar-limit-switch.workspace = true
 hangar-ext-channel.workspace = true
 hangar-org.workspace = true
+hangar-webhooks.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true
 hangar-conversation-transfer.workspace = true

@@ -55,6 +55,12 @@ pub(crate) const ORGS: GuardMessages = GuardMessages {
     check_failed_suffix: "; a sessão não acessa a empresa sem saber se é compartilhada",
 };
 
+pub(crate) const WEBHOOKS: GuardMessages = GuardMessages {
+    shared_refusal: "webhook_shared_session: esta sessão tem convidado ou par de fora e não acessa nem manipula webhooks; use uma sessão só sua",
+    check_failed_prefix: "webhook_shared_session",
+    check_failed_suffix: "; a sessão não acessa webhooks sem saber se é compartilhada",
+};
+
 /// A própria sessão e os membros do grupo dela nesta máquina; `srv::nome` é de outra máquina ou de fora.
 pub(super) fn local_members<'a>(me: &'a str, link: Option<&'a Sidecar>) -> Vec<&'a str> {
     let peers = link.into_iter().flat_map(|l| l.peers.iter().map(String::as_str)).filter(|p| !p.contains("::"));

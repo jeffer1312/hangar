@@ -2925,6 +2925,7 @@ dependencies = [
  "hangar-vault-keys",
  "hangar-visual",
  "hangar-voice",
+ "hangar-webhooks",
  "hangar-whatsapp",
  "hangar-work-review",
  "hangar-workflows",
@@ -3292,6 +3293,27 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "hangar-webhooks"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "hangar-core",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tower",
  "tracing",
 ]
 

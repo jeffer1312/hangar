@@ -58,7 +58,7 @@ fn linked_at(service: SocketAddr) -> Linked {
     Linked { service_url: format!("http://{service}"), account: "acme".into(), machine_id: "pc-a".into(), machine_key: MACHINE_KEY.into(),
         host: "pc-a.acme.hangar.dev.br".into(), guest_host: "pc-a--guest.acme.hangar.dev.br".into(), preview_host: "pc-a--preview.acme.hangar.dev.br".into(),
         frps_addr: "frps.hangar.dev.br:443".into(), frps_token: "token-do-frps-de-teste".into(),
-        service_public_key: vector()["public_key"].as_str().unwrap().to_owned(), guest_published: false, preview_published: false }
+        service_public_key: vector()["public_key"].as_str().unwrap().to_owned(), hook_host: None, guest_published: false, preview_published: false, hook_published: false }
 }
 
 struct Machine {

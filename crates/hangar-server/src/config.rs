@@ -18,3 +18,9 @@ pub fn preview_listen(listen: SocketAddr) -> Option<SocketAddr> {
     let port = crate::connect::preview::PREVIEW_PORT;
     (listen.port() != port).then(|| SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)))
 }
+
+/// Porta dos webhooks do Connect (`8770`), sempre no loopback. Com a porta principal nela, não liga.
+pub fn webhook_listen(listen: SocketAddr) -> Option<SocketAddr> {
+    let port = crate::connect::WEBHOOK_PORT;
+    (listen.port() != port).then(|| SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)))
+}

@@ -26,6 +26,7 @@ mod connect_sign_in;
 mod company_connect;
 mod company_invites_bar;
 mod pair_access_level;
+mod webhooks_connect;
 mod conversation_gallery;
 mod desktop_tool_look;
 mod dictation_pill;
@@ -179,6 +180,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "antes-e-depois-da-tela" => Some(visual_screens::render),
         "cartao-em-chips" => Some(context_chips::render),
         "temas-prontos" => Some(ready_themes::render),
+        "webhooks-connect" => Some(webhooks_connect::render),
         _ => None,
     }
 }

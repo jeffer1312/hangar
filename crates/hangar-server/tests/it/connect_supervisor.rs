@@ -39,11 +39,13 @@ pub(crate) fn linked() -> Linked {
         host: "pc1.acme.hangar.dev.br".into(),
         guest_host: "pc1--guest.acme.hangar.dev.br".into(),
         preview_host: "pc1--preview.acme.hangar.dev.br".into(),
+        hook_host: Some("pc1--hook.acme.hangar.dev.br".into()),
         frps_addr: "connect.hangar.dev.br:443".into(),
         frps_token: FRPS_TOKEN.into(),
         service_public_key: STANDARD.encode([7u8; 32]),
         guest_published: false,
         preview_published: false,
+        hook_published: false,
     }
 }
 

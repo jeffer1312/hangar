@@ -3,6 +3,7 @@ pub mod device_install;
 pub mod download;
 pub mod diary;
 pub mod orgs;
+pub mod webhooks;
 mod local;
 mod recent;
 pub use recent::RecentFailure;

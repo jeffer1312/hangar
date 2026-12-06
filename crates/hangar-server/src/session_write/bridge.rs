@@ -300,6 +300,7 @@ async fn after_close(st: &Arc<AppState>, name: &str) -> Vec<Value> {
     }
     st.list.forget(name);
     st.browser_host.forget(name);
+    st.webhooks.remove_for_session(name);
     st.list.invalidate();
     warnings
 }
@@ -397,6 +398,7 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
             crate::visual::forget(&st, &name);
             st.list.forget(&name);
             st.browser_host.forget(&name);
+            st.webhooks.remove_for_session(&name);
             st.list.invalidate();
         }
         if runtime.other_cleanup_allowed(&life).await? {

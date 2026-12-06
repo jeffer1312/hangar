@@ -54,6 +54,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('pair-access')).toEqual({ title: m.native_tour_tip_pair_access_title(), body: m.mobile_tour_tip_pair_access_body() });
   });
 
+  it('a dos webhooks aponta Configurações › Webhooks', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' });
+    expect(tourText('webhooks')).toEqual({ title: m.mobile_tour_tip_webhooks_title(), body: m.mobile_tour_tip_webhooks_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);
