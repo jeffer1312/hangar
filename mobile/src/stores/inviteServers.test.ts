@@ -8,16 +8,15 @@ vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async (key: string) => { if (boundary.readFailure) throw new Error('vault_unread'); return vault.get(key) ?? null; }),
   setItemAsync: vi.fn(async (key: string, value: string) => { vault.set(key, value); }),
 }));
-let useServers: typeof import('./servers').useServers;
+import { _resetServersForTests, useServers } from './servers';
 const KEY = 'cp_servers_v1';
 const result: InviteRedeemResult = { address: 'https://guest.ts.net:8443/', token: 'guest-token', session: 'shared', owner: 'Ana' };
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-beforeEach(async () => {
-  vi.resetModules();
+beforeEach(() => {
+  _resetServersForTests();
   vault.clear();
   boundary.readFailure = false;
-  ({ useServers } = await import('./servers'));
 });
 
 async function load(servers: Server[] = []) {

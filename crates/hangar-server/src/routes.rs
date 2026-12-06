@@ -139,6 +139,8 @@ pub struct AppState {
     /// Convites e par externo; `None` sem `HANGAR_SHARES_FILE` (sem convites nem par) ou com
     /// [`AppState::share_unavailable`].
     pub share: Option<Arc<crate::share::ShareState>>,
+    /// Vínculos `org_invite_id -> share_id` compartilhados entre todas as entradas HTTP e persistidos em disco.
+    pub org_shares: Arc<crate::orgs::LocalShareStore>,
     /// A configuração de convites existe mas não se carregou: `share` é `None` sem provar que não há convite nem par.
     pub share_unavailable: bool,
     /// A porta do convidado já está escutando; a saúde anuncia.
@@ -174,6 +176,10 @@ pub struct AppState {
     pub status: Arc<crate::status::Status>,
     /// Revisão do trabalho (`work_review/v1`) das sessões ligadas a um ticket.
     pub work_review: Arc<hangar_work_review::Engine>,
+    /// Prints de antes e depois da página aberta no navegador da sessão (`~/.hangar/visual`).
+    pub visual: Arc<crate::visual::Visual>,
+    /// Uma vez por sessão: os verbos do navegador dela não se misturam (MCP e prints automáticos).
+    pub nav_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Telemetria anônima; só a subida real (`main.rs`) liga, e `None` quando o estado não se lê.
     pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,
     /// Pasta → máquina das aberturas balanceadas dos últimos 30 s.
@@ -345,6 +351,7 @@ impl AppState {
             origins_home: std::path::PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default()),
             prewarm: Arc::new(crate::prewarm::Store::server(&hangar_dir)),
             devices: Arc::new(crate::devices::Registry::new(hangar_dir.join("devices.json"))),
+            org_shares: Arc::new(crate::orgs::LocalShareStore::open(hangar_dir.join("org_local_shares.json"))),
             connect_devices,
             connect_supervisor,
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
@@ -362,6 +369,8 @@ impl AppState {
             auto_continue: Default::default(),
             status: Arc::default(),
             work_review,
+            visual: Arc::new(crate::visual::Visual::new(hangar_dir.join("visual"))),
+            nav_locks: Default::default(),
             telemetry: None,
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),
@@ -739,12 +748,16 @@ fn pair_state(state: &Arc<AppState>) -> Option<Arc<PairState>> {
     Some(Arc::new(pair_routes::PairState { app: state.clone(), owner, remote: Arc::new(pair_routes::Direct) }))
 }
 
-/// Convites e par externo do dono na 8765; quem não é o dono recebe a recusa do Rust (401 ou 403).
+/// Convites, par externo e empresas do dono na 8765; quem não é o dono recebe a recusa do Rust (401 ou 403).
 fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
-    let Some(pair) = pair else { return Router::new() };
-    crate::share::owner_routes::owner_router(pair.owner.clone())
-        .merge(crate::share::pair_routes::owner_pair_router(pair.clone()))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
+    let orgs = crate::orgs::router(Arc::new(crate::orgs::OrgState::new(state.clone(), pair.cloned())));
+    let combined = match pair {
+        Some(pair) => crate::share::owner_routes::owner_router(pair.owner.clone())
+            .merge(crate::share::pair_routes::owner_pair_router(pair.clone()))
+            .merge(orgs),
+        None => orgs,
+    };
+    combined.layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
 
 async fn owner_only(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request,
@@ -983,6 +996,7 @@ const NAMED_SEGMENTS: &[(&[&str], usize, usize)] = &[
     (&["api", "connect", "devices"], 0, 1), (&["api", "connect", "peers"], 0, 1), (&["api", "hangar-terminals"], 0, 1),
     (&["api", "scheduled-tasks"], 0, 1), (&["api", "dream", "runs"], 0, 1), (&["api", "mission", "actions"], 0, 1),
     (&["api", "orq"], 0, 1), (&["api", "harness", "conserto"], 0, 1),
+    (&["api", "orgs"], 0, 1),
 ];
 /// Coleções dentro da sessão cujo segmento seguinte é id (`queue/{entry_id}`, `workflows/{run}/agents/{id}`).
 const SESSION_IDS: &[&str] = &["queue", "pages", "share", "subagents", "tasks", "tool-progress", "transcript-image",
@@ -999,6 +1013,16 @@ fn masked_route(path: &str) -> String {
         for flag in named.iter_mut().skip(start).take(*count) { *flag = true; }
         if **family == ["api", "sessions"] {
             for i in start + 2..parts.len() { named[i] |= SESSION_IDS.contains(&parts[i - 1]); }
+        }
+        if **family == ["api", "orgs"] {
+            if matches!(parts.as_slice(), ["api", "orgs", "profile" | "join" | "invites"]) {
+                named[2] = false;
+            } else if parts.len() >= 4 && parts[2] == "invites" && !matches!(parts[3], "members" | "join-invites") {
+                named[2] = false;
+                named[3] = true;
+            } else {
+                for i in start + 2..parts.len() { named[i] |= matches!(parts[i - 1], "members" | "join-invites"); }
+            }
         }
     }
     let masked: Vec<&str> = parts.iter().zip(named).map(|(part, named)| {
@@ -1121,6 +1145,10 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/rename-suggestion", axum::routing::post(crate::dictation::rename_suggestion::route).delete(crate::dictation::rename_suggestion::route))
         // Descrição da sessão no cabeçalho: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route).post(crate::session_description::route))
+        // Prints de antes e depois da tela: só o dono, nunca repassados (o Python não tem as rotas).
+        .route("/api/sessions/{name}/visual", get(crate::visual::session_route).put(crate::visual::session_route))
+        .route("/api/sessions/{name}/visual/{id}/masks", axum::routing::put(crate::visual::masks_route))
+        .route("/api/sessions/{name}/visual/{id}/{file}", get(crate::visual::image_route))
         // Continuar sozinho depois de queda: interruptor e Cancelar, só do dono (o Python não tem a rota).
         .route("/api/sessions/{name}/auto-continue", axum::routing::put(crate::auto_continue::route).delete(crate::auto_continue::route))
         .route("/api/peers", axum::routing::any(crate::machine_peers::handle))
@@ -1132,6 +1160,12 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
+        // Temas do app nativo (tool `theme` do MCP): só o dono, nunca repassada (o Python não tem a rota).
+        .route("/api/themes", axum::routing::get(crate::themes_routes::collection).post(crate::themes_routes::collection))
+        .route("/api/themes/schema", get(crate::themes_routes::schema))
+        .route("/api/themes/{id}", axum::routing::get(crate::themes_routes::item).delete(crate::themes_routes::item))
+        .route("/api/themes/{id}/apply", axum::routing::post(crate::themes_routes::apply))
+        .route("/api/themes/{id}/export", axum::routing::post(crate::themes_routes::export))
         // Tela Status: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/status", get(crate::status::snapshot))
         .route("/api/status/events", get(crate::status::events))
@@ -1951,19 +1985,19 @@ pub(crate) async fn events(
         cors(req.headers(), response.headers_mut());
         return response;
     };
-    // A query vence: o app recria o EventSource a cada queda, e objeto novo não manda o cabeçalho.
-    let resume = auth::query_param(req.uri().query(), "last_event_id")
-        .filter(|v| !v.is_empty())
-        .or_else(|| req.headers().get("last-event-id").and_then(|v| v.to_str().ok()).map(str::to_owned));
+    let resume = resume_cursor(auth::query_param(req.uri().query(), "last_event_id"),
+        req.headers().get("last-event-id").and_then(|v| v.to_str().ok()));
     tracing::debug!(session = %name, req = %diag_req(&req), retomada = resume.is_some(), "events: abriu");
     // O app que sabe juntar a diferença da vista dos mods anuncia; app antigo segue com a vista inteira.
     let deltas = auth::query_param(req.uri().query(), "ui_delta").as_deref() == Some("1");
-    let lease = st.side.hubs.acquire_as(&name, binding, &st.side, guest);
+    // Quem só observa (o `hangar-server history --follow`) não responde permissão: não conta como app do dono.
+    let observer = auth::query_param(req.uri().query(), "observe").as_deref() == Some("1");
+    let lease = st.side.hubs.acquire_as(&name, binding, &st.side, guest || observer);
     if let Some(info) = &info { lease.hub.learn_queue(info); }
     let hub = lease.hub.clone();
     let (tx, rx) = mpsc::channel::<Queued>(64);
     // Pedido de navegador ainda vivo: o aparelho do dono que abre a conversa agora também o recebe.
-    if !guest && let Some(frame) = crate::nav_requests::chat_frame(&st, &name) { let _ = tx.try_send(frame.into()); }
+    if !guest && !observer && let Some(frame) = crate::nav_requests::chat_frame(&st, &name) { let _ = tx.try_send(frame.into()); }
     tokio::spawn(client_loop(lease, resume, tx));
     let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, guest).map(Ok::<Bytes, Infallible>)));
     let h = resp.headers_mut();
@@ -1990,7 +2024,23 @@ fn device_stream(rx: mpsc::Receiver<Queued>, hub: Arc<Hub>, deltas: bool, guest:
     })
 }
 
-async fn client_loop(lease: Lease, resume: Option<String>, out: mpsc::Sender<Queued>) {
+/// O cabeçalho vence: é a reconexão automática do próprio EventSource, com o id mais novo, enquanto a URL
+/// guarda o cursor de quando ele nasceu. Objeto novo não manda cabeçalho, e aí vale a query.
+fn resume_cursor(query: Option<String>, header: Option<&str>) -> Option<(String, &'static str)> {
+    header.filter(|v| !v.is_empty()).map(|v| (v.to_owned(), "header"))
+        .or_else(|| query.filter(|v| !v.is_empty()).map(|v| (v, "query")))
+}
+
+/// A retomada que fugiu do normal vai ao diário (cursor ignorado, `reset` ou leitura que falhou): de onde veio o
+/// cursor, a posição que valeu e quantos quadros da conversa voltaram. A retomada comum, a cada reconexão, não.
+fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: &[Bytes], failed: bool) -> Option<serde_json::Value> {
+    let reset = resent.first().is_some_and(|frame| frame.starts_with(b"event: reset"));
+    (resumed_at.is_none() || reset || failed).then(|| serde_json::json!({"evento": "sse.resume",
+        "nivel": if failed { "erro" } else { "aviso" }, "sessao": session, "cursor_source": from, "position": resumed_at,
+        "frames": resent.len() - usize::from(reset), "reset": reset}))
+}
+
+async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: mpsc::Sender<Queued>) {
     let hub = lease.hub.clone();
     // O front dá 10 s para o primeiro quadro: o ping sai antes de qualquer leitura.
     if !push(&out, tail::ping_frame()).await {
@@ -1999,12 +2049,15 @@ async fn client_loop(lease: Lease, resume: Option<String>, out: mpsc::Sender<Que
     let start = tokio::time::Instant::now();
     let mut ping = tokio::time::interval_at(start + PING_EVERY, PING_EVERY);
     let mut comment = tokio::time::interval_at(start + COMMENT_EVERY, COMMENT_EVERY);
-    let mut resume = resume;
+    let (mut resume, mut from) = resume.map_or((None, None), |(cursor, from)| (Some(cursor), Some(from)));
     loop {
         let Some(att) = hub.attach(resume.take()).await else {
             let _ = push(&out, tail::reset_frame()).await;
             return;
         };
+        if let Some(line) = from.take().and_then(|from| resume_line(&hub.name, from, att.resumed_at, &att.frames[..att.resent], att.backfill_failed)) {
+            hub.diag().record_line(line);
+        }
         for f in att.frames {
             if !push(&out, f).await {
                 return;
@@ -2065,6 +2118,28 @@ mod tests {
         assert_eq!(socket2::SockRef::from(&listener).reuse_address().unwrap(), cfg!(unix));
     }
 
+    /// A reconexão automática do EventSource manda o id mais novo no cabeçalho e repete a URL de quando nasceu.
+    #[test]
+    fn the_last_event_id_header_wins_over_the_query_it_was_born_with() {
+        assert_eq!(resume_cursor(Some("k:10".into()), Some("k:900")), Some(("k:900".into(), "header")));
+        assert_eq!(resume_cursor(Some("k:10".into()), None), Some(("k:10".into(), "query")));
+        assert_eq!(resume_cursor(None, Some("k:7")), Some(("k:7".into(), "header")));
+        assert_eq!(resume_cursor(Some(String::new()), Some("")), None);
+    }
+
+    #[test]
+    fn the_resume_line_says_where_the_cursor_came_from_and_how_many_frames_returned() {
+        let tail = vec![tail::sse_frame("message", "{}", Some("k:1")); 3];
+        assert!(resume_line("s", "header", Some(66714), &tail, false).is_none(), "retomada comum não vai ao diário");
+        let line = resume_line("s", "query", None, &tail, false).expect("cursor ignorado: foi a cauda");
+        assert_eq!((line["evento"].as_str(), line["cursor_source"].as_str(), line["position"].as_u64(), line["frames"].as_u64(), line["reset"].as_bool()),
+            (Some("sse.resume"), Some("query"), None, Some(3), Some(false)));
+        let shrunk = [tail::reset_frame(), tail[0].clone()];
+        let line = resume_line("s", "header", None, &shrunk, false).expect("o transcript encolheu");
+        assert_eq!((line["reset"].as_bool(), line["frames"].as_u64()), (Some(true), Some(1)), "o reset não conta como quadro da conversa");
+        assert_eq!(resume_line("s", "header", Some(5), &[], true).unwrap()["nivel"].as_str(), Some("erro"), "a cauda não foi lida");
+    }
+
     /// A tela Status não se mede: o `GET` frio esperando os peers e o 503 dela não entram na lentidão
     /// nem nos 5xx que ela mesma mostra.
     #[test]
@@ -2103,6 +2178,16 @@ mod tests {
             ("/api/peers/casa/enabled", "/api/peers/*/enabled"),
             ("/api/connect/devices/celular/approve", "/api/connect/devices/*/approve"),
             ("/api/scheduled-tasks/backup/run", "/api/scheduled-tasks/*/run"),
+            ("/api/orgs/profile", "/api/orgs/profile"),
+            ("/api/orgs/join", "/api/orgs/join"),
+            ("/api/orgs/invites", "/api/orgs/invites"),
+            ("/api/orgs/invites/convite-abc/link", "/api/orgs/invites/*/link"),
+            ("/api/orgs/promedico/members", "/api/orgs/*/members"),
+            ("/api/orgs/promedico/members/waldir", "/api/orgs/*/members/*"),
+            ("/api/orgs/promedico/join-invites/inv-abc", "/api/orgs/*/join-invites/*"),
+            ("/api/orgs/profile/members/waldir", "/api/orgs/*/members/*"),
+            ("/api/orgs/join/join-invites/inv-abc", "/api/orgs/*/join-invites/*"),
+            ("/api/orgs/invites/members/waldir", "/api/orgs/*/members/*"),
             ("/api/nada/12345/xyz", "/api/nada/*/xyz"),
         ] {
             assert_eq!(masked_route(path), expected, "{path}");

@@ -141,6 +141,7 @@ mod tests {
 
     #[test]
     fn http_client_builds_with_shared_preconfigured_tls() {
+        assert_eq!(super::POOL_IDLE, std::time::Duration::from_secs(3), "conexão ociosa do pool sai em 3 s");
         let tls = super::shared_tls().expect("verificador TLS do sistema disponível");
         assert_eq!(tls.alpn_protocols, vec![b"http/1.1".to_vec()]);
         // Prova que o `reqwest::ClientBuilder::tls_backend_preconfigured` aceitou a versão do `rustls::ClientConfig`.

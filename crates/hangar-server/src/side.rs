@@ -454,6 +454,12 @@ pub struct Attach {
     pub ui: u64,
     /// O retrato levou o `plugin_ui` da versão `ui`.
     pub has_ui: bool,
+    /// Quadros da conversa lidos do transcript para este aparelho, antes do retrato.
+    pub resent: usize,
+    /// Posição do cursor que a retomada usou; `None` = sem cursor válido, foi a cauda.
+    pub resumed_at: Option<u64>,
+    /// A leitura da cauda falhou: o aparelho ficou sem os quadros que perdeu.
+    pub backfill_failed: bool,
 }
 
 /// Item da fila de envio de um aparelho: quadro pronto, ou o marcador do `plugin_ui`, resolvido pelo
@@ -1143,13 +1149,14 @@ impl Hub {
                 }
             };
             let transfer = transfer_context(&self.ctx, &self.name, &binding);
-            let mut frames = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
+            let tail::Backfill { mut frames, resumed_at, failed: backfill_failed } = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
             if self.bound.lock().unwrap().as_ref().map(|current| current.generation) != Some(b.generation) {
                 continue;
             }
+            let resent = frames.len();
             frames.extend(cached);
             frames.extend(self.ctx.hubs.recent_pages(&self.name, &b.binding.key, &b.binding.jsonl));
-            return Some(Attach { generation: b.generation, rx, frames, ui, has_ui });
+            return Some(Attach { generation: b.generation, rx, frames, ui, has_ui, resent, resumed_at, backfill_failed });
         }
     }
 }
@@ -1182,7 +1189,7 @@ async fn run_side(hub: Arc<Hub>) {
 /// Quadro que só o dono recebe: aviso de mod (texto dele), pedido de navegador (url com o token), pedido do
 /// cofre e rascunho de WhatsApp.
 pub(crate) fn owner_only(frame: &[u8]) -> bool {
-    state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox", "page"])
+    state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox", "page", "visual"])
 }
 
 /// Quadro de um dos eventos do estado dados.
@@ -2498,9 +2505,8 @@ mod tests {
 
     fn write_queue(dir: &std::path::Path, name: &str, rows: &[serde_json::Value]) {
         let path = crate::runtime::queue::projection_path(dir, name);
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        std::fs::rename(tmp, path).unwrap();
+        let body = rows.iter().map(|r| format!("{r}\n")).collect::<String>();
+        crate::runtime::queue::atomic_write(&path, body.as_bytes()).unwrap();
     }
 
     /// Espera no canal o quadro da fila com o id e o trecho dados.

@@ -4785,7 +4785,9 @@ impl BlockNode {
                 // columns are measured while rendering, so they are measured
                 // at the same size the cells are laid out with; the actions
                 // row below keeps the body size.
-                let text_size = body_font_size(node_cx, window) * (14. / 15.);
+                // Hangar: sem o deslocamento do texto, que `with_text_style` e o `text_size` da tabela somam de novo.
+                let text_size =
+                    gpui::without_text_offset(body_font_size(node_cx, window)) * (14. / 15.);
                 window.with_text_style(
                     Some(TextStyleRefinement {
                         font_size: Some(text_size.into()),

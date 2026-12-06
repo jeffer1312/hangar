@@ -2,6 +2,7 @@ import { LiveVoiceRoot } from '../voice/LiveVoiceRoot';
 import { VaultRequestSheet } from '../vault/VaultRequests';
 import { IntegrationRequestSheet } from '../integrations/IntegrationRequests';
 import { OutboxRequestSheet } from '../whatsapp/OutboxRequests';
+import { CompanyInvitesSheet } from '../company/CompanyInvites';
 import { TelemetryNoticeHost } from '../machines/TelemetryNotice';
 import { TourHost } from '../tour/TourHost';
 
@@ -16,6 +17,7 @@ export default function DeferredOverlays({ tourEnabled }: { tourEnabled: boolean
       <VaultRequestSheet />
       <IntegrationRequestSheet />
       <OutboxRequestSheet />
+      <CompanyInvitesSheet />
       <TelemetryNoticeHost />
       <TourHost enabled={tourEnabled} />
     </>

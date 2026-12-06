@@ -2,7 +2,6 @@
 //! o `hangar-send`/`hangar-preview` chama, pelo roteador deste processo e como o dono; o `html_render`
 //! publica direto na loja de páginas, os verbos do navegador vão ao app desktop e as integrações
 //! externas passam por guarda compartilhada, filtro de projeto e aprovação antes do cliente MCP.
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -119,8 +118,6 @@ pub struct Tools {
     api: Router,
     http: reqwest::Client,
     server_id: String,
-    /// Duas chamadas do mesmo turno não intercalam `click` e `snapshot` no navegador de uma sessão.
-    nav_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Índice das tools fixadas (`int__<id>__<tool>`) descobertas no último `tools/list`.
     pinned_tools: mcp_integrations::PinnedToolIndex,
 }
@@ -201,6 +198,58 @@ const VOICE_NEEDS_TARGET: &str = "a assistente de voz não é uma sessão: passe
 #[serde(deny_unknown_fields)]
 struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[serde(default)] revision: Option<u64>,
     #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String> }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThemeArgs { action: String, #[serde(default)] id: Option<String>, #[serde(default)] theme: Option<Value>,
+    #[serde(default)] fonts: Option<Map<String, Value>>, #[serde(default)] path: Option<String>, #[serde(default)] apply: Option<bool>,
+    #[serde(default)] server: Option<String> }
+
+/// A rota de cada ação do `theme`, sem efeito. Instalar aplica, salvo `apply: false`.
+fn theme_request(a: ThemeArgs) -> Result<(Method, String, Option<Value>), String> {
+    const ROOT: &str = "/api/themes";
+    let action = a.action.as_str();
+    let id = || a.id.as_deref().filter(|id| !id.is_empty()).map(segment)
+        .ok_or_else(|| format!("theme {action}: informe `id` (o de `list`)"));
+    Ok(match action {
+        "schema" => (Method::GET, format!("{ROOT}/schema"), None),
+        "list" => (Method::GET, ROOT.to_owned(), None),
+        "install" => {
+            if a.theme.is_some() == a.path.is_some() {
+                return Err("theme install: mande `theme` (o JSON do tema) ou `path` (arquivo .hangar-theme ou .json desta máquina), um dos dois".into());
+            }
+            let mut body = json!({"apply": a.apply.unwrap_or(true)});
+            if let Some(theme) = a.theme { body["theme"] = theme; }
+            if let Some(fonts) = a.fonts { body["fonts"] = Value::Object(fonts); }
+            if let Some(path) = a.path { body["path"] = json!(path); }
+            (Method::POST, ROOT.to_owned(), Some(body))
+        }
+        "apply" => (Method::POST, format!("{ROOT}/{}/apply", id()?), None),
+        "export" => match a.path.as_deref().filter(|p| !p.is_empty()) {
+            Some(path) => (Method::POST, format!("{ROOT}/{}/export", id()?), Some(json!({"path": path}))),
+            None => (Method::GET, format!("{ROOT}/{}", id()?), None),
+        },
+        "remove" => (Method::DELETE, format!("{ROOT}/{}", id()?), None),
+        other => return Err(format!("theme: ação '{other}' desconhecida; use schema, list, install, apply, export ou remove")),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrgMembersArgs {
+    #[serde(default)]
+    org: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrgPairRequestArgs {
+    member: String,
+    #[serde(default)]
+    org: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
 
 /// A rota de cada ação, sem efeito: criar sem destino agenda na própria sessão de quem chama.
 fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method, String, Option<Value>), String> {
@@ -433,6 +482,9 @@ struct HtmlRender { title: String, html: Option<String>, url: Option<String>, he
 struct Browser { verbo: String, args: Option<Value>, aba: Option<i64>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
+struct VisualCheck { state: String, url: Option<String>, #[serde(default)] sessao: String }
+
+#[derive(Deserialize)]
 struct Batch { #[serde(deserialize_with = "steps")] passos: Vec<Map<String, Value>>, #[serde(default)] sessao: String }
 
 /// `passos` em lista ou no texto JSON dela, como alguns modelos mandam.
@@ -646,7 +698,6 @@ impl Tools {
             api,
             http,
             server_id,
-            nav_locks: Mutex::default(),
             pinned_tools: mcp_integrations::PinnedToolIndex::default(),
         }
     }
@@ -697,9 +748,11 @@ impl Tools {
             "browser_batch" => match args(name, raw) { Ok(a) => self.browser_batch(headers, a).await, Err(e) => Err(e) },
             "browser_goal" => match args(name, raw) { Ok(a) => self.browser_goal(headers, a).await, Err(e) => Err(e) },
             "browser_check" => match args(name, raw) { Ok(a) => self.browser_check(headers, a).await, Err(e) => Err(e) },
+            "visual_check" => match args(name, raw) { Ok(a) => self.visual_check(headers, a).await, Err(e) => Err(e) },
             "request_secret" => match args(name, raw) { Ok(a) => self.request_secret(headers, a).await, Err(e) => Err(e) },
             "mission" => match args(name, raw) { Ok(a) => self.mission(headers, a).await, Err(e) => Err(e) },
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
+            "theme" => match args(name, raw) { Ok(a) => self.theme(headers, a).await, Err(e) => Err(e) },
             "session_description" => match args(name, raw) { Ok(a) => self.session_description(headers, a).await, Err(e) => Err(e) },
             "vault_list" => self.vault_list(headers).await,
             "vault_exec" => match args(name, raw) { Ok(a) => self.vault_exec(headers, a).await, Err(e) => Err(e) },
@@ -735,6 +788,14 @@ impl Tools {
             },
             "integration_call" => match args::<mcp_integrations::IntegrationCallArgs>(name, raw) {
                 Ok(a) => mcp_integrations::integration_call(&self.st, &self.api, &self.server_id, headers, a, external_started).await,
+                Err(e) => Err(e),
+            },
+            "org_members" => match args::<OrgMembersArgs>(name, raw) {
+                Ok(a) => self.org_members(headers, a).await,
+                Err(e) => Err(e),
+            },
+            "org_pair_request" => match args::<OrgPairRequestArgs>(name, raw) {
+                Ok(a) => self.org_pair_request(headers, a).await,
                 Err(e) => Err(e),
             },
             other if other.starts_with("int__") => {
@@ -1036,6 +1097,21 @@ impl Tools {
         let (method, path, body) = scheduled_request(a, &me, voice)
             .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
         self.answer(Some(&me), method, &path, body, coded).await.map(dict)
+    }
+
+    /// Temas do app nativo pelas rotas do dono; `server` leva a outra máquina do `peers.json`, onde o app de lá aplica.
+    async fn theme(&self, headers: &HeaderMap, mut a: ThemeArgs) -> Outcome {
+        let (me, _) = self.caller(headers).await?;
+        // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
+        let own = self.st.current_server_id();
+        let server = a.server.take().filter(|s| !s.is_empty() && *s != own);
+        let (method, path, body) = theme_request(a)
+            .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
+        match server {
+            Some(server) => self.st.peers.call(&server, method, &path, body.as_ref()).await
+                .map(|value| dict(value.unwrap_or(Value::Null))).map_err(|e| peer_failed(&e, &server)),
+            None => self.answer(Some(&me), method, &path, body, coded).await.map(dict),
+        }
     }
 
     async fn new_session(&self, headers: &HeaderMap, mut a: NewSession) -> Outcome {
@@ -1395,6 +1471,90 @@ impl Tools {
         if (200..300).contains(&status) {Ok(dict(value))} else {Err(coded(status,&value))}
     }
 
+    async fn org_members(&self, headers: &HeaderMap, a: OrgMembersArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ORGS).await?;
+        }
+        let from = (!voice).then_some(me.as_str());
+        let (p_status, profile) = self.route_from(from, Method::GET, "/api/orgs/profile", None).await;
+        if !(200..300).contains(&p_status) {
+            return Err(coded(p_status, &profile));
+        }
+        let (status, value) = self.route_from(from, Method::GET, "/api/orgs", None).await;
+        if !(200..300).contains(&status) {
+            return Err(coded(status, &value));
+        }
+        let mut orgs = value["orgs"].as_array().cloned().unwrap_or_default();
+        if let Some(org_filter) = a.org.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let target = org_filter.to_ascii_lowercase();
+            orgs.retain(|o| o["slug"].as_str() == Some(target.as_str()));
+            if orgs.is_empty() {
+                return Err(format!("erro_org_nao_encontrado: você não participa da empresa '{target}'"));
+            }
+        }
+        let mut enriched = Vec::with_capacity(orgs.len());
+        for mut org in orgs {
+            if let Some(slug) = org["slug"].as_str() {
+                let mpath = format!("/api/orgs/{}/members", segment(slug));
+                let (m_status, m_val) = self.route_from(from, Method::GET, &mpath, None).await;
+                if !(200..300).contains(&m_status) {
+                    return Err(coded(m_status, &m_val));
+                }
+                let members = m_val.get("members").cloned().unwrap_or_else(|| json!([]));
+                org["members"] = members;
+            }
+            enriched.push(org);
+        }
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ORGS).await?;
+        }
+        Ok(dict(json!({
+            "account": profile["account"],
+            "display_name": profile["display_name"],
+            "orgs": enriched,
+        })))
+    }
+
+    async fn org_pair_request(&self, headers: &HeaderMap, a: OrgPairRequestArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if voice {
+            return Err("a assistente de voz não é uma sessão: o pedido de par da empresa sai de uma sessão ativa".into());
+        }
+        super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::ORGS).await?;
+        let org_slug = match a.org.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(slug) => slug.to_ascii_lowercase(),
+            None => {
+                let (status, value) = self.route_from(Some(&me), Method::GET, "/api/orgs", None).await;
+                if !(200..300).contains(&status) {
+                    return Err(coded(status, &value));
+                }
+                let slugs: Vec<String> = value["orgs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o["slug"].as_str().map(str::to_owned))
+                    .collect();
+                hangar_org::select_org_slug(None, &slugs)
+                    .map_err(|e| format!("{}: {}", e.code(), e))?
+            }
+        };
+        let path = format!("/api/sessions/{}/org-pair-request", segment(&me));
+        let mut body = json!({
+            "org": org_slug,
+            "to_account": a.member.trim().trim_start_matches('@').to_ascii_lowercase(),
+        });
+        if let Some(note) = a.note.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            body["note"] = json!(note);
+        }
+        let (status, value) = self.route_from(Some(&me), Method::POST, &path, Some(body)).await;
+        if (200..300).contains(&status) {
+            Ok(dict(value))
+        } else {
+            Err(coded(status, &value))
+        }
+    }
+
     async fn html_render(&self, headers: &HeaderMap, a: HtmlRender) -> Outcome {
         if a.html.is_some() == a.url.is_some() {
             fail("erro_pagina_html_ou_url");
@@ -1426,7 +1586,7 @@ impl Tools {
     }
 
     fn nav_lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.nav_locks.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_owned()).or_default().clone()
+        crate::visual::nav_lock(&self.st, name)
     }
 
     async fn nav_verb(&self, name: &str, verb: &str, mut args: Vec<String>, tab: Option<i64>) -> Result<String, String> {
@@ -1551,6 +1711,47 @@ impl Tools {
         let mut result = text(output.clone());
         result.structured_content = Some(json!({"result": output}));
         Ok(result)
+    }
+
+    /// `before`: print da tela (abre `url` se o navegador ainda não existe); `after`: print, diferença e a imagem dela.
+    async fn visual_check(&self, headers: &HeaderMap, a: VisualCheck) -> Outcome {
+        let me = self.me(headers, &a.sessao).await?;
+        let url = a.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        match a.state.as_str() {
+            "before" => {
+                // Sem navegador nesta sessão, abre na `url` pelo mesmo caminho do `browser_open`.
+                let home = self.home();
+                let open = url.is_some() && !self.remote_browser(&me, &home).unwrap_or(false) && nav::url_before(&home, &me).is_none();
+                if open && let Some(url) = url {
+                    self.browser_open(headers, BrowserOpen { url: url.to_owned(), sessao: a.sessao.clone() }).await?;
+                }
+                let lock = self.nav_lock(&me);
+                let _held = lock.lock().await;
+                let page = self.st.visual.before(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, None).await?
+                    .ok_or("nenhuma página para fotografar")?;
+                let mut result = text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after."));
+                result.structured_content = Some(json!({"page": page}));
+                Ok(result)
+            }
+            "after" => {
+                let pairs = {
+                    let lock = self.nav_lock(&me);
+                    let _held = lock.lock().await;
+                    self.st.visual.after(&crate::visual::ServerBrowser(&self.st), &me, url).await
+                };
+                let report = self.st.visual.report(&me, &pairs)
+                    .ok_or("não há print de antes desta tela: chame visual_check com state before, antes da mudança")?;
+                let mut blocks = vec![ContentBlock::text(report.clone())];
+                for pair in pairs.iter().flatten() {
+                    if let Ok(path) = self.st.visual.store.file(&me, &pair.id, "diff") && let Some(shot) = image(&path) { blocks.push(shot); }
+                }
+                let ids: Vec<&str> = pairs.iter().flatten().map(|pair| pair.id.as_str()).collect();
+                let mut result = CallToolResult::success(blocks);
+                result.structured_content = Some(json!({"report": report, "pairs": ids}));
+                Ok(result)
+            }
+            _ => { fail("invalid_verb_args"); Err("state precisa ser before ou after".into()) }
+        }
     }
 
     async fn browser_check(&self, headers: &HeaderMap, a: Check) -> Outcome {
@@ -1918,9 +2119,10 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 21] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "request_secret",
+        const OWNER_ONLY: [&str; 25] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
-            "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call"];
+            "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
+            "org_members", "org_pair_request"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
         }
@@ -1965,6 +2167,28 @@ mod tests {
         let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
         let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "session_description").unwrap();
         assert_eq!(tool["inputSchema"]["required"], json!(["texto"]));
+    }
+
+    #[test]
+    fn theme_maps_each_action_to_its_owner_route() {
+        let call = |raw: Value| theme_request(args::<ThemeArgs>("theme", raw.as_object().unwrap().clone()).unwrap())
+            .map(|(method, path, body)| (method.to_string(), path, body));
+        assert_eq!(call(json!({"action": "schema"})).unwrap(), ("GET".into(), "/api/themes/schema".into(), None));
+        assert_eq!(call(json!({"action": "list"})).unwrap().1, "/api/themes");
+        let (method, path, body) = call(json!({"action": "install", "theme": {"id": "meu"}})).unwrap();
+        assert_eq!((method.as_str(), path.as_str(), body.unwrap()), ("POST", "/api/themes", json!({"theme": {"id": "meu"}, "apply": true})),
+            "instalar aplica por padrão");
+        assert_eq!(call(json!({"action": "install", "path": "/tmp/t.hangar-theme", "apply": false})).unwrap().2.unwrap(),
+            json!({"path": "/tmp/t.hangar-theme", "apply": false}));
+        assert!(call(json!({"action": "install"})).is_err(), "sem tema nem arquivo");
+        assert!(call(json!({"action": "install", "theme": {}, "path": "/x"})).is_err(), "os dois");
+        assert_eq!(call(json!({"action": "apply", "id": "fiorde"})).unwrap().1, "/api/themes/fiorde/apply");
+        assert_eq!(call(json!({"action": "export", "id": "meu"})).unwrap().0, "GET");
+        assert_eq!(call(json!({"action": "export", "id": "meu", "path": "/tmp"})).unwrap().2, Some(json!({"path": "/tmp"})));
+        assert_eq!(call(json!({"action": "remove", "id": "meu"})).unwrap().0, "DELETE");
+        assert!(call(json!({"action": "apply"})).unwrap_err().contains("`id`"));
+        assert!(call(json!({"action": "pintar"})).is_err());
+        assert!(args::<ThemeArgs>("theme", json!({"action": "list", "tema": 1}).as_object().unwrap().clone()).is_err(), "campo desconhecido");
     }
 
     #[test]
@@ -2387,6 +2611,7 @@ pub(super) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc
     caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
     let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
+    if let Some(session_name) = caller { request = request.header("x-hangar-session", session_name); }
     if guest.is_none() { request = request.header("authorization", format!("Bearer {token}")); }
     if body.is_some() { request = request.header("content-type", "application/json"); }
     let Ok(mut request) = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))) else {

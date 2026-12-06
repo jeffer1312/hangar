@@ -10,7 +10,7 @@
 // servidor tem direito de segurar por 300s (bloqueador da rodada 1). As rotas rápidas (iniciar/
 // passo/cancelar) seguem com 8s: servidor atrás de VPN não recusa conexão, pendura — sem teto o
 // login ficava "aguardando" pra sempre.
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Server } from './auth';
@@ -25,7 +25,8 @@ const store = new Map<string, string>();
   removeItem: (k: string) => store.delete(k),
 };
 
-const { iniciarLogin, confirmarLogin } = await import('./loginConta');
+const { iniciarLogin, confirmarLogin, LOGIN_TIMEOUTS } = await import('./loginConta');
+const PADRAO = { ...LOGIN_TIMEOUTS };
 
 // baseUrl montado DEPOIS do listen: porta 0 = o kernel escolhe uma livre (R1 da rodada 2) — porta
 // fixa ocupada derrubaria o arquivo com EADDRINUSE e a falha leria como "o teto quebrou".
@@ -62,30 +63,41 @@ afterAll(async () => {
   await new Promise<void>((r) => srv.close(() => r()));
 });
 
+afterEach(() => {
+  LOGIN_TIMEOUTS.fastMs = PADRAO.fastMs;
+  LOGIN_TIMEOUTS.confirmMs = PADRAO.confirmMs;
+  mudo = false;
+  atrasoCodigoMs = 0;
+});
+
 describe('loginConta — tetos do caminho explícito', () => {
-  it('confirmarLogin no alvo explícito ESPERA a resposta longa do backend (9s < 310s) e conclui',
-    { timeout: 30_000 }, async () => {
-    atrasoCodigoMs = 9_000;
+  it('prazos de produção mantêm 8s nas rotas rápidas e 310s no confirmarLogin', () => {
+    expect(PADRAO).toEqual({ fastMs: 8_000, confirmMs: 310_000 });
+  });
+
+  it('confirmarLogin no alvo explícito ESPERA além do prazo curto e conclui', async () => {
+    LOGIN_TIMEOUTS.fastMs = 150;
+    LOGIN_TIMEOUTS.confirmMs = 3_000;
+    atrasoCodigoMs = 300;
     const t0 = Date.now();
     const r = await confirmarLogin(SRV, 'testes', 'CODE-123');
     const dur = Date.now() - t0;
     expect(r).toEqual({ ok: true, email: 'u@x.com', plano: 'max' });
-    expect(dur).toBeGreaterThanOrEqual(8_500);   // esperou de verdade, não devolveu antes
-    expect(dur).toBeLessThan(20_000);            // e não estourou em 8s como o defeito fazia
+    expect(dur).toBeGreaterThanOrEqual(250);   // esperou de verdade, passando do prazo curto de 150ms
+    expect(dur).toBeLessThan(2_500);
     expect(caminhos.some((p) => p.endsWith('/login/codigo'))).toBe(true);
   });
 
-  it('rota rápida (iniciar) com servidor mudo estoura o teto de 8s e devolve a frase TRADUZIDA',
-    { timeout: 30_000 }, async () => {
-    // O servidor não responde o /login: o teto de 8s do caminho explícito corta. O erro que
+  it('rota rápida (iniciar) com servidor mudo estoura o teto curto e devolve a frase TRADUZIDA', async () => {
+    // O servidor não responde o /login: o teto do caminho explícito corta. O erro que
     // chega à tela tem de ser a frase da casa ("o login demorou demais"), nunca o 'signal
     // timed out' cru do navegador — o ramo que traduzia era código morto (checava a RESPOSTA,
     // mas o teto lança de dentro do fetch).
+    LOGIN_TIMEOUTS.fastMs = 150;
     atrasoCodigoMs = 0;
     mudo = true;
     const t0 = Date.now();
     await expect(iniciarLogin(SRV, 'testes')).rejects.toThrow(m.erro_login_timeout());
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(7_500);
-    mudo = false;
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(120);
   });
 });

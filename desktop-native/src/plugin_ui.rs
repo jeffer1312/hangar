@@ -781,7 +781,7 @@ pub fn tab_scroll_target(seen: Option<&str>, ids: &[String], active: Option<&str
 
 fn frame() -> Div {
     div().px(px(12.)).py(px(8.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed())
-        .font_family(theme::SANS).text_size(px(12.5)).line_height(px(18.)).text_color(theme::text())
+        .font_family(theme::ui_font()).text_size(px(12.5)).line_height(px(18.)).text_color(theme::text())
 }
 
 pub fn band(tree: &Value, view: &View, max_height: f32, promote_tasks: bool) -> Option<AnyElement> {
@@ -820,7 +820,7 @@ fn tabs(panes: &[Value], active: &str, view: &View) -> AnyElement {
             let on = id == active;
             let tab = div().id(SharedString::from(format!("plg-tab-{id}"))).flex_shrink_0().max_w(px(TAB_MAX_CELLS * CELL_W))
                 .flex().flex_row().items_center().gap(px(6.))
-                .font_family(theme::SANS).text_sm().px_3().py_2().border_b_2()
+                .font_family(theme::ui_font()).text_sm().px_3().py_2().border_b_2()
                 .border_color(if on { theme::accent() } else { transparent_black() })
                 .when(on, |el| el.text_color(theme::text()).font_weight(FontWeight::SEMIBOLD))
                 .when(!on, |el| el.text_color(theme::muted()).cursor_pointer().hover(|el| el.text_color(theme::text()).bg(theme::raised())))
@@ -851,7 +851,7 @@ pub fn panes(panes: &[Value], active: Option<&str>, view: &View, max_h: f32) -> 
     };
     let body = pane_body(pane, parsed_panel.as_ref(), &id, view);
     // Recorta o que passa da largura: no gpui, filho maior que a coluna desenha por cima do vizinho.
-    Some(div().font_family(theme::SANS).text_size(px(13.)).line_height(px(20.)).text_color(theme::text())
+    Some(div().font_family(theme::ui_font()).text_size(px(13.)).line_height(px(20.)).text_color(theme::text())
         .rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::inset())
         .flex().flex_col().min_h_0().h(px(max_h)).flex_shrink_0().w_full().overflow_hidden()
         .child(header)
@@ -1030,7 +1030,7 @@ fn element(v: &Value, c: &Ctx, at: &Spot) -> AnyElement {
                 return div().id(SharedString::from(format!("plg-open-{site}"))).flex_shrink_0().cursor_pointer()
                     .focusable().tab_stop(true).role(Role::Button)
                     .flex().items_center().gap(px(4.)).h(px(24.)).px(px(8.)).rounded(px(6.)).border_1()
-                    .font_family(theme::SANS).text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM)
+                    .font_family(theme::ui_font()).text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM)
                     .when(expanded, |el| el.bg(theme::accent_dim()).border_color(theme::accent().alpha(0.45)).text_color(theme::accent_text()))
                     .when(!expanded, |el| el.bg(theme::raised()).border_color(theme::border()).text_color(theme::text()))
                     .hover(|el| el.bg(theme::hover()).border_color(theme::accent()))
@@ -1056,7 +1056,7 @@ fn element(v: &Value, c: &Ctx, at: &Spot) -> AnyElement {
             } else {
                 div().child(label.clone()).into_any_element()
             };
-            let base = div().flex_shrink_0().font_family(theme::SANS).text_size(px(12.)).line_height(px(16.))
+            let base = div().flex_shrink_0().font_family(theme::ui_font()).text_size(px(12.)).line_height(px(16.))
                 .flex().items_center().justify_center()
                 .when(settings, |el| el.h(px(24.)).px(px(6.)).rounded(px(6.)).border_1().border_color(theme::border()).bg(theme::raised()))
                 .when(!is_plain && !settings, |el| el.h(px(26.)).px(px(10.)).rounded(px(7.)).font_weight(FontWeight::MEDIUM)

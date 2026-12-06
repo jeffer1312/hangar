@@ -77,6 +77,10 @@ impl<T: Transport> ConnectClient<T> {
                 Some("email_taken") => Code::ConnectEmailTaken,
                 Some("email_invalid") => Code::ConnectEmailInvalid,
                 Some("email_unavailable") => Code::ConnectEmailUnavailable,
+                Some("org_taken") => Code::ConnectOrgTaken,
+                Some("last_admin") => Code::ConnectLastAdmin,
+                Some("already_member") => Code::ConnectAlreadyMember,
+                Some("invite_expired") => Code::ConnectInviteExpired,
                 _ => Code::ConnectRequestFailed,
             };
             // O serviço responde sempre `{"error", "reason"}` (reason nulo inclusive); proxy com JSON próprio não traz o par.

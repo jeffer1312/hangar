@@ -1,8 +1,7 @@
 //! Testes de integração do hangar-server num executável só: um módulo por assunto, o suporte na raiz.
-//! Um executável por arquivo eram dezenas de links de ~180 MB cada; os que mexem em estado do processo
-//! inteiro (PATH, HOME, TZ, logger global, gancho de pânico) continuam à parte (ver o Cargo.toml).
-//! O limitador de avisos do tracing (`warn_limit`) também é do processo: teste que conta avisos vive à
-//! parte. O do diário é por servidor (o Python falso de cada um), e ali os nomes de sessão podem repetir.
+//! Um executável por arquivo eram dezenas de links de ~180 MB cada; testes que mexem em estado do
+//! processo inteiro (PATH, HOME, TZ, logger global, gancho de pânico) isolam-se via `run_in_isolated_process`.
+//! O do diário é por servidor (o Python falso de cada um), e ali os nomes de sessão podem repetir.
 
 mod common;
 mod ticket_actions;
@@ -22,7 +21,6 @@ mod connect_account_devices;
 mod connect_machine_remove;
 mod cli_probe;
 mod provider_discovery;
-mod json_body;
 mod json_scrub;
 mod json_large_input;
 mod login_guests;
@@ -190,11 +188,27 @@ pub fn write_executable(path: &std::path::Path, content: impl AsRef<[u8]>) {
     std::fs::remove_file(&source).unwrap();
 }
 
-/// Copia um executável pelo mesmo `install` à parte do `write_executable`, e pelo mesmo motivo; o Windows
-/// não tem ETXTBSY.
+/// Copia um executável sem reabrir para escrita neste processo (evita ETXTBSY no Unix).
+/// Tenta `hard_link` primeiro: O(1), zero bytes copiados e `canonicalize()` preserva o caminho novo.
 pub fn copy_executable(source: &std::path::Path, path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    if std::fs::hard_link(source, path).is_ok() {
+        return;
+    }
     if cfg!(windows) {
         std::fs::copy(source, path).unwrap();
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if std::process::Command::new("cp")
+        .args(["--reflink=auto", "-p"])
+        .arg(source)
+        .arg(path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
         return;
     }
     let status = std::process::Command::new("install").arg("-m").arg("755").arg(source).arg(path).status().unwrap();
@@ -217,6 +231,59 @@ pub fn assert_ran_one(stdout: &[u8]) {
     let stdout = String::from_utf8_lossy(stdout);
     assert!(stdout.contains("running 1 test\n"), "o filho não rodou exatamente um teste:\n{stdout}");
 }
+
+/// Reexecuta o próprio executável `it` com `--exact` num processo isolado para testes que alteram
+/// estado global do processo (PATH, HOME, TZ, assinante global do tracing, gancho de pânico).
+/// Retorna `true` no processo pai após validar o filho e `false` no processo filho.
+#[track_caller]
+pub fn run_in_isolated_process(module: &str, test: &str, env_key: &str) -> bool {
+    if std::env::var_os(env_key).is_some() {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &exact_name(module, test), "--test-threads=1", "--nocapture"])
+        .env(env_key, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "teste isolado {test} falhou:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_ran_one(&output.stdout);
+    true
+}
+
+mod auth_unavailable;
+#[cfg(unix)]
+mod contract_credenciais;
+mod contract_local_policy;
+mod contract_orq_conductor;
+mod contract_quotas_other;
+mod costs_hook;
+mod diag_client;
+mod lifecycle_agents;
+#[cfg(windows)]
+mod mux_breakaway;
+mod orq_bigint;
+mod orq_core;
+mod orq_http;
+mod orq_timeline;
+mod other_terminal;
+mod other_terminal_lifecycle;
+mod pair_archive_default;
+mod provider_hooks;
+mod runtime_diagnostics;
+#[cfg(unix)]
+mod scope_retry;
+mod shell_contracts;
+mod stats_agents;
+mod tail_agents;
+mod terminal_refusal_log;
+mod usage_cli;
+mod workspace_unavailable;
+mod worktree_fetch_process;
 
 mod accounts_catalog;
 mod accounts_claude_login;
@@ -367,7 +434,6 @@ mod agent_hooks_install;
 mod dotenv_config;
 mod value_coercion;
 mod codec_values;
-mod http_contract;
 mod http_cors;
 mod http_route_response;
 mod boot_version;
@@ -381,7 +447,6 @@ mod engines;
 mod engine_cli;
 mod engine_routes;
 mod python_repr;
-mod http_body_input;
 
 mod harness_health;
 mod guest_loops;
@@ -488,3 +553,5 @@ mod shortcut_transfer_gaps;
 mod integrations;
 
 mod mcp_integrations;
+
+mod orq_cli;

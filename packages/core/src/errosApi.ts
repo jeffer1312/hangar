@@ -63,6 +63,11 @@ export function formataErro(e: unknown): string | undefined {
   return undefined;
 }
 
+/** A frase do erro para a tela: a do código conhecido, senão a mensagem crua. */
+export function errorText(e: unknown): string {
+  return formataErro(e) ?? (e instanceof Error ? e.message : String(e));
+}
+
 const ERROS: Record<string, (params: Parametros) => string> = {
   telemetry_consent_scope_mismatch: () => m.telemetry_consent_scope_mismatch(),
   telemetry_consent_scope_required: () => m.telemetry_consent_scope_mismatch(),

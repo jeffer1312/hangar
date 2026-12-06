@@ -194,6 +194,17 @@ pub fn use_scope_prefix(prefix: Vec<std::ffi::OsString>) -> Result<(), Vec<std::
 /// Só fica gravado o que não muda com o processo vivo: escopo provado, ou sem `systemd-run`/`XDG_RUNTIME_DIR`.
 /// Recusa (a transitória esgotada ou outra) deixa esta subida sem escopo e a próxima sonda de novo.
 /// Bloqueante (processo e esperas): chamar fora do runtime.
+static SCOPE_RETRY_OVERRIDE: OnceLock<[Duration; 3]> = OnceLock::new();
+
+#[doc(hidden)]
+pub fn use_scope_retry(waits: [Duration; 3]) {
+    let _ = SCOPE_RETRY_OVERRIDE.set(waits);
+}
+
+fn scope_retry_waits() -> &'static [Duration; 3] {
+    SCOPE_RETRY_OVERRIDE.get().unwrap_or(&SCOPE_RETRY)
+}
+
 #[cfg(unix)]
 pub(crate) fn scope_prefix() -> &'static [std::ffi::OsString] {
     const ARGS: &[&str] = &["--user", "--scope", "--collect", "-q", "--"];
@@ -210,7 +221,7 @@ pub(crate) fn scope_prefix() -> &'static [std::ffi::OsString] {
     let Some(bin) = std::env::var_os("PATH")
         .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join("systemd-run")).find(|p| p.is_file()))
     else { return absent("sem systemd-run no PATH") };
-    let mut waits = SCOPE_RETRY.iter();
+    let mut waits = scope_retry_waits().iter();
     loop {
         let output = std::process::Command::new(&bin).args(ARGS).arg("true")
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
@@ -316,7 +327,7 @@ impl Drop for RelaunchGuard {
 }
 
 pub async fn spawn_recipe(spec:PreparedRecipe)->Result<Cano,ProcessError> {
-    let mut waits = SCOPE_RETRY.iter();
+    let mut waits = scope_retry_waits().iter();
     loop {
         match spawn_once(&spec).await {
             Ok(cano) => return Ok(cano),

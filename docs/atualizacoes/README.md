@@ -95,6 +95,7 @@ Passos marcados:
 | `2026-11-22-mcp-na-conta-padrao-com-config-dir` | MCP `hangar` no `.claude.json` que a conta padrão lê com `CLAUDE_CONFIG_DIR` (fora da pasta da versão; no pacote, só passo de máquina roda) |
 | `2026-11-23-wrappers-windows-agentes` | bloco dos wrappers no perfil do PowerShell (Windows) |
 | `2026-11-24-mcp-hangar-no-antigravity-posix` / `-windows` | lançador `hangar-mcp-stdio` no `~/.local/bin` e o MCP `hangar` no `~/.gemini/config/mcp_config.json` (fora da pasta da versão) |
+| `2026-12-06-native-font-licenses` | licença de cada fonte embutida ao lado do app nativo instalado |
 
 Ficam sem o campo, mesmo com comando: os que rodam `install-hangar-send.sh`,
 `install-claude-wrapper.sh`/`setup-windows-wrappers.ps1` ou `hangar-server mcp-register` (conteúdo e
@@ -112,7 +113,10 @@ fast-forward, troca o `frontend/dist` pelo build do CI, `npm ci` quando o
 `package-lock.json` mudou (e só onde já existe `node_modules`), no Linux o `install-chromium.sh`
 quando há um chrome-headless-shell baixado (ele não se atualiza como o Chrome da distro), reinício
 do serviço/tarefa e prova de vida por pid. Todo o resto só acontece quando um commit declara o passo aqui — e o pre-commit e
-o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-de-atualizacao.sh`).
+o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-de-atualizacao.sh`). No pre-commit,
+o commit de merge de uma única branch que um remoto deste clone já tem só é cobrado pelo que difere do merge
+automático do git (o que nasceu na resolução); merge de branch só local ou de várias de uma vez é cobrado inteiro.
+O CI confere o intervalo do push e pula os commits de merge, então resolução feita com `--no-verify` não é cobrada.
 
 | O que mudou | `comando` no Linux | `comando` no Windows |
 |---|---|---|

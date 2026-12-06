@@ -874,14 +874,22 @@ impl Hangar {
         let waiting = session.state == "awaiting_input";
         let view = frame.view;
         let look = (member && frame.options.group_colors).then(|| frame.look(&target, session));
+        // Na aba em pílula a borda só encosta na esquerda no meio: a faixa reta ficaria por fora da curva, então vira o
+        // arco esquerdo da própria borda.
+        let pill = radius > 10.;
+        let arc = |color: Hsla| div().absolute().inset_0().rounded(px(radius - 1.)).border_l_2().border_color(color);
         let el = match look {
             None => {
                 let bar = if waiting { theme::warning() } else { theme::accent() };
-                el.when(member, |el| el.ml(px(8.)).child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(bar)))
+                // Na pílula o destaque fica só com a aba aberta: a faixa aparece só para quem espera resposta.
+                el.when(member, |el| el.ml(px(8.)).when(!pill || waiting, |el| el.child(if pill { arc(bar) }
+                    else { div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(bar) })))
             }
             Some(look) => {
-                let strip = div().absolute().left_0().w(px(2.)).bg(look.hsla());
-                let strip = if view == View::Sidebar { strip.top(px(-1.)).bottom(px(-1.)) } else { strip.top(px(6.)).bottom(px(6.)).rounded_full() };
+                let strip = if pill { arc(look.hsla()) } else {
+                    let strip = div().absolute().left_0().w(px(2.)).bg(look.hsla());
+                    if view == View::Sidebar { strip.top(px(-1.)).bottom(px(-1.)) } else { strip.top(px(6.)).bottom(px(6.)).rounded_full() }
+                };
                 el.ml(px(8.)).child(strip)
                     .when(waiting, |el| el.child(div().absolute().left(px(-2.)).top_0().bottom_0().flex().items_center()
                         .child(div().size(px(6.)).rounded_full().bg(theme::warning()))))

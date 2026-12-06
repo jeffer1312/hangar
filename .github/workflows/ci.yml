@@ -1,13 +1,13 @@
-# CI: os mesmos gates que rodam localmente (pytest / svelte-check+tsc / vitest / build).
+# CI: provas de extensões OMP (Node), typechecks/vitest/build do frontend e statusline.
 name: CI
 
 on:
   push:
-    # beta: o package.yml só publica o pacote da branch com o `backend` verde num run de push do mesmo commit.
+    # beta: o package.yml só publica o pacote da branch com o `omp` verde num run de push do mesmo commit.
     branches: [main, beta]
   pull_request:
 
-# Push novo no PR substitui o run anterior; na main e no canal cada push tem o próprio (package.yml depende do backend).
+# Push novo no PR substitui o run anterior; na main e no canal cada push tem o próprio (package.yml depende do omp).
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -19,7 +19,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      backend: ${{ steps.areas.outputs.backend }}
+      omp: ${{ steps.areas.outputs.omp }}
       frontend: ${{ steps.areas.outputs.frontend }}
       statusline: ${{ steps.areas.outputs.statusline }}
     steps:
@@ -57,70 +57,63 @@ jobs:
           node-version-file: .node-version
       - run: node --test scripts/test-configure-statusline.cjs
 
-  backend:
+  omp:
     needs: areas
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.backend == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.omp == 'true') }}
     runs-on: ubuntu-latest
-    # Sem incremental, como no server.yml; a depuração reduzida vem do perfil dev do crates/Cargo.toml.
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/crates/target
-      CARGO_INCREMENTAL: "0"
-    # Só roda teste/build — não escreve nada no repo. Declarado explícito para não herdar
-    # o padrão do repositório, que pode ser write.
     permissions:
       contents: read
-    defaults:
-      run:
-        working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.14"
       - uses: actions/setup-node@v4
         with:
-          node-version: "24"
-      # alguns testes tocam o binario do tmux (mockado na maioria, mas presente por garantia).
-      # ripgrep NAO e opcional: a busca entre sessoes (app/search.py) chama `rg` de verdade, e sem
-      # ele os testes de busca voltavam ZERO acerto — falha que so aparecia aqui, porque a maquina
-      # de quem desenvolve tem o rg como requisito do instalador.
-      # mold acelera o link dos binários Rust sem mudar o fingerprint do cache do Cargo.
-      - run: sudo apt-get update && sudo apt-get install -y tmux ripgrep mold
-      - name: Instalar OMP oficial para provas de extensões
-        run: |
-          mkdir -p "$RUNNER_TEMP/omp"
-          cd "$RUNNER_TEMP/omp"
-          # Com retry: em 07/09/2026 o CDN do GitHub devolveu 504 no SHA256SUMS.txt (92 bytes),
-          # `curl --fail` saiu 22 e a suíte inteira do backend nem chegou a rodar — enquanto o
-          # binário de 190 MB, logo acima, tinha baixado em 2s. `--retry-all-errors` porque o
-          # `--retry` sozinho ignora conexão cortada, que é o outro jeito de o mesmo CDN falhar.
-          curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 --output omp-linux-x64 \
-            https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-linux-x64
-          curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 --output SHA256SUMS.txt \
-            https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/SHA256SUMS.txt
-          sha256sum --check --ignore-missing SHA256SUMS.txt
-          sudo install -m 755 omp-linux-x64 /usr/local/bin/omp
-      - run: uv sync
-      # Reaproveita o cache dev que o server-jobs.yml grava na main (mesmas dev-dependencies pelo `--example`),
-      # sem manter uma segunda cópia no limite de cache do repositório.
-      - uses: actions/cache/restore@v4
-        id: cache-rust
+          node-version-file: .node-version
+      - uses: actions/cache@v4
+        id: cache-omp
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/target/debug
-          key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
-          restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
-      - name: Compilar contratos Rust usados pelo pytest
-        working-directory: crates
-        # Uma invocação única evita compilar hangar-server e hangar-auth duas vezes por divergência de dev-dependencies.
+            ~/.cache/hangar-omp/v18.1.11
+            ~/.omp/natives
+          key: omp-v18.1.11-${{ runner.os }}-${{ runner.arch }}
+      - name: Instalar OMP oficial para provas de extensões
         run: |
-          mold -run cargo build --locked -p hangar-server -p hangar-auth --bin hangar-server --example orq_contract --lib
-          python3 ../scripts/pin-auth-pair.py --server target/debug/hangar-server --library target/debug/libhangar_auth.so
-      # Um arquivo inteiro por processo (há testes com nome fixo de sessão tmux), como no scripts/verificar-local.
-      # O runner tem 4 vCPUs. basetemp no RUNNER_TEMP: o omp extrai centenas de MB por caso.
-      - run: uv run pytest -q -n 4 --dist loadfile --basetemp="$RUNNER_TEMP/pytest"
+          OMP_BIN="$HOME/.cache/hangar-omp/v18.1.11/omp"
+          if [ ! -x "$OMP_BIN" ]; then
+            mkdir -p "$RUNNER_TEMP/omp" "$(dirname "$OMP_BIN")"
+            cd "$RUNNER_TEMP/omp"
+            # Com retry: o CDN do GitHub já devolveu 504 no SHA256SUMS.txt (92 bytes).
+            curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 --output omp-linux-x64 \
+              https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/omp-linux-x64
+            curl --fail --location --retry 3 --retry-all-errors --retry-delay 2 --output SHA256SUMS.txt \
+              https://github.com/can1357/oh-my-pi/releases/download/v18.1.11/SHA256SUMS.txt
+            sha256sum --check --ignore-missing SHA256SUMS.txt
+            install -m 755 omp-linux-x64 "$OMP_BIN"
+          fi
+          sudo install -m 755 "$OMP_BIN" /usr/local/bin/omp
+          if [ ! -d "$HOME/.omp/natives" ]; then
+            timeout 60 omp models --json </dev/null >/dev/null 2>&1 || true
+          fi
+          test -d "$HOME/.omp/natives" || echo "::warning::~/.omp/natives não foi pré-extraído pelo aquecimento do OMP"
+      - run: node --test scripts/test-omp-extensions.mjs
+
+  # Typechecks e suíte do @hangar/core em paralelo com as duas fatias do frontend.
+  frontend-check:
+    needs: areas
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.frontend == 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --workspace=@hangar/core --workspace=frontend
+      - run: npm run check -w @hangar/core
+      - run: npm run check -w frontend
+      - run: npm run test -w @hangar/core -- --maxWorkers=4
 
   frontend:
     needs: areas
@@ -150,14 +143,8 @@ jobs:
       # dele não estão instaladas — que é sempre o caso aqui, por causa do `npm ci` seletivo acima.
       # Aqui a lista é explícita: o CI compila front e backend, e o app é assunto do Expo.
       - run: npm ci --workspace=@hangar/core --workspace=frontend
-      - run: npm run check -w @hangar/core
-        if: matrix.shard == 1
-      - run: npm run check -w frontend
-        if: matrix.shard == 1
       # Os vitest.config limitam a 2 forks para várias suítes locais não encherem a RAM; o runner roda só
       # esta e tem 4 vCPUs, como o scripts/verificar-local.
-      - run: npm run test -w @hangar/core -- --maxWorkers=4
-        if: matrix.shard == 1
       - run: npm run test -w frontend -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
   # Build em job proprio: teste vermelho no `frontend` nao pode segurar a tela publicada, senao
@@ -256,17 +243,18 @@ jobs:
               done
 
   ci-gate:
-    needs: [areas, backend, frontend, dist, statusline]
+    needs: [areas, omp, frontend-check, frontend, dist, statusline]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - env:
           AREAS: ${{ needs.areas.result }}
-          BACKEND_ON: ${{ needs.areas.outputs.backend }}
+          OMP_ON: ${{ needs.areas.outputs.omp }}
           FRONTEND_ON: ${{ needs.areas.outputs.frontend }}
           STATUSLINE_ON: ${{ needs.areas.outputs.statusline }}
-          BACKEND: ${{ needs.backend.result }}
+          OMP: ${{ needs.omp.result }}
+          FRONTEND_CHECK: ${{ needs.frontend-check.result }}
           FRONTEND: ${{ needs.frontend.result }}
           DIST: ${{ needs.dist.result }}
           STATUSLINE: ${{ needs.statusline.result }}
@@ -281,7 +269,8 @@ jobs:
               *) echo "::error::$name: seleção $active, resultado $result"; failed=1 ;;
             esac
           }
-          check backend "$BACKEND_ON" "$BACKEND"
+          check omp "$OMP_ON" "$OMP"
+          check frontend-check "$FRONTEND_ON" "$FRONTEND_CHECK"
           check frontend "$FRONTEND_ON" "$FRONTEND"
           check dist "$FRONTEND_ON" "$DIST"
           check statusline "$STATUSLINE_ON" "$STATUSLINE"

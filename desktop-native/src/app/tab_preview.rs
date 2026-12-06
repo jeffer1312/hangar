@@ -48,6 +48,7 @@ conversation_slot! {
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
+    capsule_scrolls: HashMap<String, (ScrollHandle, usize)>,
     orq_days: HashSet<String>,
     table_column: HashMap<String, usize>,
     tables: HashMap<String, (String, std::rc::Rc<[crate::tables::Table]>)>,
@@ -111,7 +112,7 @@ impl ConversationSlot {
             history_installed: false, replace_on_history: false, replace_retry: 0, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
             list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, follow: Default::default(),
             row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(),
-            expanded: HashSet::new(), capsule_filters: HashMap::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
+            expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
             live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(),
             visible_preview: Preview::default(), pages: page_card::Pages::new(window.window_handle()), turn_seen: None,
             arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false,
@@ -584,7 +585,7 @@ impl Hangar {
                 if !self.validate_preview_binding() { cx.notify(); return; }
                 match update {
                     Update::Online=>{
-                        let installed=self.with_tab_preview_slot(cx,|this,_|{this.chat_online=true;this.history_installed}).unwrap_or(false);
+                        let installed=self.with_tab_preview_slot(cx,|this,_|{this.chat_online=true;this.chat.new_connection();this.history_installed}).unwrap_or(false);
                         if installed {if let Some(preview)=self.tab_preview.as_mut() {preview.error=None;}}
                         else {self.fetch_tab_preview(cx);}
                     }
@@ -597,7 +598,7 @@ impl Hangar {
                     Update::Frames(batch)=>{
                         let applied=self.with_tab_preview_slot(cx,|this,cx|{
                             let mut ok=true;
-                            for (event,data) in batch.frames { if !this.accept_chat_frame(&event,data,window,cx).0 {ok=false; break;} }
+                            for crate::api::sse::Wire{event,data,id} in batch.frames { if !this.accept_chat_frame(&event,data,&id,window,cx).0 {ok=false; break;} }
                             ok
                         }).unwrap_or(false);
                         let _=batch.applied.send(applied);
@@ -605,7 +606,7 @@ impl Hangar {
                     Update::Frame(frame)=>{
                         if frame.event=="reset" {self.reset_preview_history(window,cx);let _=frame.applied.send(true);}
                         else {
-                            let applied=self.with_tab_preview_slot(cx,|this,cx|this.accept_chat_frame(&frame.event,frame.data,window,cx).0).unwrap_or(false);
+                            let applied=self.with_tab_preview_slot(cx,|this,cx|this.accept_chat_frame(&frame.event,frame.data,&frame.id,window,cx).0).unwrap_or(false);
                             let _=frame.applied.send(applied);
                         }
                     }

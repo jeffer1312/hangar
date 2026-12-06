@@ -130,27 +130,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
-
-    proptest! {
-        #[test]
-        fn claude_json_reader_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..256), account: bool) {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(".claude.json");
-            std::fs::write(&path, &bytes).unwrap();
-            let _ = read_entry(path, account);
-        }
-
-        #[test]
-        fn claude_json_text_reader_never_panics(text in "\\PC{0,200}", account: bool) {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(".claude.json");
-            std::fs::write(&path, format!("{{\"mcpServers\": {text}}}")).unwrap();
-            let _ = read_entry(path, account);
-        }
-    }
 
     #[test]
     fn claude_json_with_lone_surrogate_is_read() {

@@ -44,7 +44,13 @@ pub struct Chat {
     /// Muda a cada evento trocado no lugar, inserido ou removido: quem deriva dos eventos sabe que precisa refazer
     /// mesmo quando o número e o último id continuam iguais.
     version: u64,
+    /// Maior posição do transcript já admitida (`admit`).
+    applied: Option<Applied>,
+    /// Começo de conexão: o reenvio de cursor velho vem aqui, antes de a conexão alcançar a posição aplicada.
+    catching_up: bool,
 }
+
+struct Applied { stem: String, offset: u64, reported: bool }
 
 // Global: uma conversa recriada nunca repete o valor que a anterior tinha.
 static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -114,6 +120,45 @@ impl Chat {
             if !keep && !shown.contains(&page.id) { orphans.push(page.id.clone()); }
             keep
         });
+    }
+
+    /// Quadro do transcript (`<stem>:<offset>`): o que a tela não tem, de posição anterior à maior já admitida e mais
+    /// velho que a folga da mensagem retida, é reenvio de cursor velho e não entra no fim da conversa.
+    pub fn admit(&mut self, event: &ChatEvent, wire_id: &str) -> bool {
+        // Bolha da fila e nota local não são do transcript: herdam o id do quadro anterior.
+        if event.queued() || event.id.starts_with("local-") { return true; }
+        let Some((stem, offset)) = crate::api::sse::cursor_position(wire_id) else { return true };
+        match &mut self.applied {
+            Some(applied) if applied.stem == stem => {
+                // Depois que a conexão alcança a posição aplicada, posição menor é a mensagem retida pelo servidor.
+                if offset >= applied.offset { self.catching_up = false; }
+                else if self.catching_up && !self.index.contains_key(&event.id) { return false; }
+                applied.offset = applied.offset.max(offset);
+            }
+            _ => { self.applied = Some(Applied { stem: stem.to_owned(), offset, reported: false }); self.catching_up = false; }
+        }
+        true
+    }
+
+    /// O primeiro descarte deste transcript: o reenvio traz muitos quadros seguidos, o diário recebe um aviso só.
+    pub fn first_drop(&mut self) -> Option<u64> {
+        let applied = self.applied.as_mut().filter(|applied| !applied.reported)?;
+        applied.reported = true;
+        Some(applied.offset)
+    }
+
+    /// Conexão nova do SSE: ela recomeça do cursor.
+    pub fn new_connection(&mut self) {
+        self.catching_up = true;
+    }
+
+    /// O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
+    pub fn caught_up(&mut self) {
+        self.catching_up = false;
+    }
+
+    pub fn forget_wire(&mut self) {
+        self.applied = None;
     }
 
     pub fn apply(&mut self, event: ChatEvent) {
@@ -617,6 +662,34 @@ mod tests {
 
     fn turn(id: &str, ts: f64, read: Option<u64>, ttl: Option<u64>) -> ChatEvent {
         ChatEvent { kind: "assistant_msg".into(), id: id.into(), ts: Some(ts), cache_read: read, cache_ttl_s: ttl, ..Default::default() }
+    }
+
+    /// O servidor retomou de um cursor velho e reenviou o começo do transcript: nada disso cai no fim.
+    #[test]
+    fn a_replay_from_an_old_cursor_stays_out_of_the_end_of_the_conversation() {
+        let at = |id: &str, ts: Option<f64>| ChatEvent { kind: "assistant_msg".into(), id: id.into(), text: Some(id.into()), ts, ..Default::default() };
+        let mut chat = Chat::default();
+        for (event, wire) in [(at("a2", Some(2_001.)), "stem:800"), (at("a3", Some(3_000.)), "stem:900")] {
+            assert!(chat.admit(&event, wire));
+            chat.apply(event);
+        }
+        // A conexão nova recomeça de um cursor velho e o servidor reenvia o começo do transcript.
+        chat.new_connection();
+        assert!(!chat.admit(&at("u1", None), "stem:10"), "começo da conversa sem horário");
+        assert!(!chat.admit(&at("a1", Some(1_000.)), "stem:20"), "começo da conversa com horário");
+        assert_eq!(chat.first_drop(), Some(900), "o primeiro descarte avisa com a maior posição aplicada");
+        assert_eq!(chat.first_drop(), None, "um aviso por transcript");
+        assert!(chat.admit(&at("a2", Some(2_001.)), "stem:5"), "o que já está na tela segue atualizando no lugar");
+        assert!(chat.admit(&at("a3", Some(3_000.)), "stem:900"), "a conexão alcança a posição aplicada");
+        assert!(chat.admit(&at("h", Some(1_000.)), "stem:850"), "mensagem retida, mesmo muito mais velha que a última");
+        assert!(chat.admit(&at("local-n", None), "stem:10"), "nota local herda o id do quadro anterior");
+        // Reconexão sem nada novo depois do cursor: o retrato chega, e a mensagem retida vem depois dele.
+        chat.new_connection();
+        chat.caught_up();
+        assert!(chat.admit(&at("h2", Some(1_000.)), "stem:860"), "mensagem retida depois do retrato");
+        assert!(chat.admit(&at("q", None), "outro:1"), "transcript novo começa do zero");
+        chat.forget_wire();
+        assert!(chat.admit(&at("u0", None), "outro:0"));
     }
 
     #[test]

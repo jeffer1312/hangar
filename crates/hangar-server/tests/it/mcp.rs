@@ -439,8 +439,8 @@ async fn a_login_guest_session_acts_as_the_guest() {
     let inside = mcp.call("new_session", json!({"nome": "dentro", "cwd": root.join("nao-existe")})).await;
     assert!(failed(&inside) && first_text(&inside).contains("não existe"), "abre como ela, dentro da pasta: {inside}");
     for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "scheduled_tasks", "browser_open", "browser",
-        "browser_batch", "browser_goal", "browser_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
-        "whatsapp_draft", "mission", "session_description"] {
+        "browser_batch", "browser_goal", "browser_check", "visual_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
+        "whatsapp_draft", "mission", "session_description", "theme"] {
         let result = mcp.call(tool, json!({})).await;
         assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{tool}: {result}");
     }

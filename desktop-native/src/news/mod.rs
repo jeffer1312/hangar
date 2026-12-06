@@ -23,6 +23,7 @@ mod connect_devices;
 mod connect_email;
 mod connect_remove_computer;
 mod connect_sign_in;
+mod company_connect;
 mod conversation_gallery;
 mod desktop_tool_look;
 mod dictation_pill;
@@ -37,6 +38,7 @@ mod password_vault;
 mod placement_suggest;
 mod plugins;
 mod questions_panel;
+mod ready_themes;
 mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
@@ -63,6 +65,7 @@ mod session_vault;
 mod telemetry_consent;
 mod tour;
 mod updates_manual;
+mod visual_screens;
 mod worktree_fresh;
 mod reviews;
 mod tickets;
@@ -168,7 +171,10 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
+        "empresa-connect" => Some(company_connect::render),
+        "antes-e-depois-da-tela" => Some(visual_screens::render),
         "cartao-em-chips" => Some(context_chips::render),
+        "temas-prontos" => Some(ready_themes::render),
         _ => None,
     }
 }

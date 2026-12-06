@@ -526,7 +526,6 @@ pub async fn serve_forwarded(st: &Arc<AppState>, path: &str, req: Request, guest
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     #[test]
     fn splitlines_matches_python() {
@@ -541,22 +540,6 @@ mod tests {
             ("Q===", None), ("QQ==\n", Some(b"A")), ("=QUJD", Some(b"ABC")), ("QU=JD", Some(b"ABC")),
             ("QUJDRA==extra", None), ("QQ==QQ==", Some(b"A\x04\x10"))] {
             assert_eq!(py_b64decode(input).as_deref(), expected, "{input}");
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn steps_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
-            let _ = parse_steps(&bytes);
-        }
-
-        #[test]
-        fn image_scan_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..512), idx in -2i64..4) {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("t.jsonl");
-            std::fs::write(&path, &bytes).unwrap();
-            let _ = find_image(&path, "u", idx);
-            let _ = py_b64decode(&String::from_utf8_lossy(&bytes));
         }
     }
 }

@@ -622,6 +622,7 @@ export const CLIENT_CODE_LABEL: Record<string, string> = {
   asset_failed_after_retry: "um arquivo da revisão não carregou nem na segunda tentativa",
   media_services_reset: "o sistema reiniciou o áudio do aparelho no meio da gravação",
   recording_error: "a gravação falhou",
+  company_inbox_poll_failed: "não foi possível atualizar os convites da empresa",
 };
 
 // Passos da trilha que vêm da tela dos apps (SCREEN_EVENTS de hangar-telemetry/src/diary.rs).

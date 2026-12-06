@@ -2,8 +2,8 @@
 
 Drive live Claude Code, Codex, Pi, omp, Kimi, and Antigravity sessions from your phone over LAN/VPN. Terminal
 sessions run in `tmux`; Claude and Codex can instead run as Hangar-managed headless processes.
-Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only the
-Python tools that are not the server yet (Codex launcher, orq scripts, push keys). Frontend: Svelte 5 PWA (`frontend/`).
+Single-user, LAN/VPN-only by design. Server: Rust `hangar-server` (`crates/`); `backend/` keeps only test
+fixtures (`backend/tests/fixtures/`) and `peers.json.example`; no Python runs in the server. Frontend: Svelte 5 PWA (`frontend/`).
 
 - **Architecture + full API table + run guide:** [`README.md`](README.md).
 - **End-user / setup guide** (pairing, Tailscale, install as PWA, every feature): [`docs/USAGE.md`](docs/USAGE.md).
@@ -76,7 +76,7 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
 ## Dev commands
 
 Requirements: `tmux`, `claude` (Claude Code), a current `codex` CLI with `--remote`,
-Python 3.14 + [`uv`](https://docs.astral.sh/uv/), Node 20+. Optional, one per provider you use:
+`python3` (standard library only, for `scripts/`), Node 20+. Optional, one per provider you use:
 `pi`, `omp` (oh-my-pi), `kimi`.
 Frontend uses **npm** (has `package-lock.json`).
 
@@ -87,9 +87,9 @@ caminhos de workspace no Metro e `react-dom` dos testes na versão de `react`.
 Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.md](docs/decisoes/instalacao.md#instalação-seletiva-dos-workspaces).
 
 ```bash
-# Server — binds http://127.0.0.1:8765 (set CP_LAN_BIND_IP to a LAN IP for phone access); reads backend/.env
-cd backend && CP_AUTH_TOKEN=$(openssl rand -hex 24) CP_LAN_BIND_IP=127.0.0.1 ../scripts/hangar-server-command
-cd backend && uv run pytest -v             # tests of the remaining Python tools
+# Server — binds http://127.0.0.1:8765 (set CP_LAN_BIND_IP to a LAN IP for phone access)
+CP_AUTH_TOKEN=$(openssl rand -hex 24) CP_LAN_BIND_IP=127.0.0.1 ./scripts/hangar-server-command
+node --test scripts/test-omp-extensions.mjs # provas das extensões OMP em Node (sem Python)
 
 # Frontend (run from repo root with --prefix, or cd frontend first)
 npm --prefix frontend run dev              # Vite dev server
@@ -106,17 +106,17 @@ node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subage
 ```
 
 **A verificação da tarefa é o uso real**: abrir a tela, clicar, rodar o fluxo. **Teste
-automatizado avulso (vitest, pytest, check) só roda quando o usuário pedir** — ele pede no fim, antes do
+automatizado avulso (vitest, cargo test, check) só roda quando o usuário pedir** — ele pede no fim, antes do
 push; nem entre edições, nem ao terminar a tarefa. Pedido o focado: num comando só, os testes dos
-arquivos tocados (`cd backend && uv run pytest tests/test_x.py tests/test_y.py`,
-`cd frontend && npx vitest run src/x.test.ts src/y.test.ts`); falhou → repita só o que falhou.
-Pedido o completo: `npm run check` na raiz, `vitest` e `pytest` inteiros. **Quem trava o PR é o CI, não a
+arquivos tocados (`cd frontend && npx vitest run src/x.test.ts src/y.test.ts`,
+`scripts/cargo-pinned test -p hangar-server --test it -- <filtro>`); falhou → repita só o que falhou.
+Pedido o completo: `npm run check` na raiz e `vitest` inteiro. **Quem trava o PR é o CI, não a
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
 (`scripts/check-*` e os testes de `scripts/rule-tests.py`), PR sem `## Revisão local` na descrição e o
 que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
 testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila uma vez para
-três fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
-diff do PR. As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
+cinco fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
+diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
 `gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
 `HANGAR_<REGRA>_AUTORIZADO: <motivo>` só entra num commit com a autorização dita pelo dono; decisão em
@@ -127,7 +127,7 @@ no Linux e, com arquivo de Windows no diff, na VM (`git config hangar.verificarW
 10 min), e grava pela árvore cada passo que passou; commit cujo ancestral já passou roda só o que mudou
 desde ele. De Rust o padrão confere se o workspace compila (`cargo check`) e testa os crates mudados e
 os que dependem deles, menos o `hangar-server`. No Linux os
-passos rodam em faixas paralelas e o pytest em vários processos: `git config hangar.verificarProcessos <n>`
+passos rodam em faixas paralelas: `git config hangar.verificarProcessos <n>`
 (padrão 4; `1` = tudo em fila). O Node é o do `.node-version`, o mesmo do CI: com o `fnm` instalado, o
 script e o `ci-gates.sh` trocam sozinhos; sem ele, o aviso diz que front e mobile podem falhar por isso. `npm run build` só para servir o `dist` local. Ao reportar, diga o que foi conferido no uso real e que os testes automatizados não rodaram.
 
@@ -297,6 +297,12 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
   `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
   [Decisão](docs/decisoes/frontend.md#configurações-do-nativo-painel-de-vidro-unificado-29112026).
+- **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
+  `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
+  embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
+  tool `theme` do MCP (rotas `/api/themes*`, só do dono), e o app aplica pelo `apply-request.json` que o laço da
+  Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
+  constante. [Decisão](docs/decisoes/plataforma.md#temas-do-nativo-como-dado-05122026).
 - **Configurações do Expo usam listas de ajustes agrupados.** Cada linha mostra o nome e o
   valor atual; o toque edita ou abre os detalhes. Agrupe opções relacionadas, com rótulos únicos
   e explicações curtas quando ajudarem a decidir. Ações frequentes ficam à vista; diagnóstico
@@ -437,7 +443,7 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 
 ### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
-**Antes de mexer em** `backend/app/adapters/codex/`, `codex_*.py`, `crates/hangar-server/src/harness_setup/`,
+**Antes de mexer em** `crates/hangar-server/src/harness_setup/`,
 `crates/hangar-antigravity/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
 `crates/hangar-server/src/session_write/limit_switch.rs`,
 `crates/hangar-server/src/runtime/` (atores Claude/Codex,
@@ -447,7 +453,7 @@ bug calado.
 
 ### Windows → [`docs/decisoes/windows.md`](docs/decisoes/windows.md)
 
-**Antes de mexer em** `install.ps1`, `scripts/*.ps1`, `atomico.py`, psmux, encoding de
+**Antes de mexer em** `install.ps1`, `scripts/*.ps1`, `crates/hangar-core/src/fs.rs`, psmux, encoding de
 arquivo gerado, `subprocess`/código de retorno, ou teste que simula `os.name`: **leia "Regras
 vigentes" de `docs/decisoes/windows.md`**.
 
@@ -874,6 +880,15 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   derivação só em todo caminho. Nome de convidado tem `.` ou `@`. Aparelho é liberado uma vez para a
   conta toda. `sync-vault.json` e `/api/sync/guests` ficam como estão. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
+- **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
+  mostra só pessoas (`account`, `display_name`, `role`, `online`/`offline`), nunca máquinas nem
+  sessões antes do convite. Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` ficam em
+  `crates/hangar-server/src/orgs/mod.rs` sob `owner_only` (fora da `8766`); regras puras em
+  `crates/hangar-org`. Agentes (`org_members` / `org_pair_request`, `--empresa` / `--pedir-par`)
+  são bloqueados em sessão compartilhada (`shared_guard::ORGS`), só podem pedir par em nível `view`
+  (`403 erro_org_agente_so_view`) e nunca aceitam convites; o aceite é manual no desktop nativo e
+  no mobile. Evidência em
+  [plataforma.md](docs/decisoes/plataforma.md#empresa-no-hangar-connect-05122026).
 - **Prévia de porta pelo Connect: `127.0.0.1:8769` é um listener próprio (`hangar-connect/src/preview.rs`),
   fora de `hangar_auth`.** O link de uso único abre uma página com botão, e só o `POST` dela o gasta
   e vira cookie `__Host-` por 303, com sessão de 8 h. O projeto nunca vê credencial do Hangar e guarda
@@ -952,18 +967,26 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [envio](docs/decisoes/plataforma.md#whatsapp-envio-por-rascunho-aprovado-24112026) e
   [edição](docs/decisoes/plataforma.md#whatsapp-foto-conversa-e-edição-no-cartão-26112026) e
   [atualização](docs/decisoes/plataforma.md#whatsapp-atualiza-sozinho-26112026).
+- **Prints de antes e depois da tela são do Rust (`hangar-visual` e `visual.rs`), pelo navegador da sessão.**
+  O antes sai na primeira edição do turno (plugin do Claude, `tool.call` de Edit, Write, MultiEdit e
+  NotebookEdit) só com página local aberta; sempre ligado, sem interruptor geral, e só o da conversa (no
+  Contexto) desliga. O depois sai no `classic.Stop`, recarrega, volta à rolagem, congela animações por CSS e
+  compara. Nada abre sozinho: o resultado é o cartão no fim do turno e o item no Contexto. A diferença volta
+  ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
+  `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
+  máscaras mudam; os clientes só exibem. [Decisão](docs/decisoes/plataforma.md#prints-de-antes-e-depois-da-tela-05122026).
 - **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
   SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
   incerta nunca; agentes usam a tool `scheduled_tasks` ou `hangar-send --tasks`.
   [Regras](docs/decisoes/plataforma.md#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026).
-- **Nada nasce no Python: o objetivo é tirá-lo do projeto.** Rota, ponte, poller, integração e
-  qualquer recurso novo vão para o Rust (`crates/`). Sem pedido explícito do usuário, no
-  `backend/app/` só se apaga código. Toda linha que ACRESCENTA no Python — lógica, releitura,
-  cache, ponte, rota, repasse ao Rust, condição de modo, compatibilidade — é perguntada ao usuário
-  ANTES de escrever, dizendo o que é, por que o Rust sozinho não basta e o que se perde sem ela.
-  Vale para migração, correção e subagente (que para e pergunta pela sessão). Linha nova no Python
-  sem essa autorização é defeito na revisão, mesmo que "só repasse".
+- **Nada nasce no Python: o servidor, o pacote e os instaladores não têm Python.** O `backend/app/`
+  foi apagado; rota, ponte, poller, integração e qualquer recurso novo vão para o Rust (`crates/`).
+  Python só em ferramenta do fluxo git e do CI (`scripts/`, só biblioteca padrão). Código Python que
+  volte ao servidor, ao pacote ou aos instaladores é perguntado ao usuário ANTES de escrever, dizendo
+  o que é, por que o Rust sozinho não basta e o que se perde sem ele. Vale para migração, correção e
+  subagente (que para e pergunta pela sessão); sem essa autorização é defeito na revisão. O
+  `scripts/check-rules.py` barra linha nova em `backend/app` sem `HANGAR_PYTHON_AUTORIZADO`.
 - **Módulo Rust novo nasce como crate próprio sobre o `hangar-core`.** Vale também
   para migração do Python. O `hangar-core` existe (`crates/hangar-core`): todo módulo novo nasce
   como crate próprio sobre ele, e o servidor só o liga (rota, estado). O que o módulo precisar do
@@ -972,8 +995,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#módulo-novo-nasce-como-crate-próprio-06112026).
   Exceções: `hangar-connect-client`, crate folha compartilhado com o `desktop-native`, que não pode
   depender do `hangar-core` ([motivo](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026));
-  `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`); e
-  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`.
+  `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`);
+  `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`;
+  `hangar-themes`, crate folha do formato de tema compartilhado com o `desktop-native`; e
+  `hangar-history-cli`, comando de diagnóstico que só fala HTTP com o servidor e recebe dele endereço e senha.
 - **Motores, login de convidados e peers são do Rust.** Catálogo, CLIProxy, espelhos e instalação
   ficam em `engines/`, `harness_setup/` e `codex_setup/`; identidade, permissões, raízes e lista do
   convidado em `login_guests/`; configuração, descoberta e canal dos peers em `machine_peers/`.
@@ -1048,9 +1073,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   - Partida: o `hangar-server` sobe sozinho (`crates/hangar-boot`), sem processo Python. Travada,
     limite e queda são avisados pelo Rust (`push/watch.rs`); a retomada dos loops ativos na subida
     também é só do Rust (`loops/watch.rs`). O systemd religa e vigia pelo `WatchdogSec`.
-  - O que sobra no `backend/app/`: o `atomico` que o `preview_hook.py` antigo importa (o pacote
-    ainda leva `python/` e `backend/` por uma versão) e o que os testes da orquestração importam.
-    Instaladores, passos de atualização e lançadores não chamam Python.
+  - `backend/app/`, hooks Python e a `python/` do pacote: nada; foram apagados. O `backend/` guarda
+    só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
+    atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
+    Python do pacote dela.
 - **Qual conversa é a da sessão é o Rust que decide** (`locate.rs`, a descoberta da lista), e a
   troca de transcript só vale lida duas vezes seguidas; provider, modo do Codex ou outra vida da
   sessão trocam na hora. Com o chat ao vivo aberto, o `/history` segue o transcript que o hub
@@ -1083,7 +1109,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   rodando direto no tmux é digitado com prova, só com o campo vazio e pronto (senão 409
   `codex_composer_busy` ou `codex_menu_open`, sem fila); shell ou programa desconhecido, 400 na
   hora; nome inexistente, 404. `model-effort` fora do Claude é 409 `erro_model_effort_so_claude`.
-  As outras rotas sem entrada no Rust e as de pane de sessão sem terminal seguem ao Python. Entrada doente é 503
+  As outras rotas sem entrada no Rust levam o 404 do Rust. Entrada doente é 503
   `runtime_unhealthy`, corpo fora de forma é 422 `erro_corpo_invalido`, nunca repasse. Sessão sem
   terminal religando ao mesmo cano vivo não é entrada doente: a escrita vai ao ator e espera na
   fila até religar. Cada sessão
@@ -1209,7 +1235,6 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `RuntimeRegistry`; pergunta segurada e presença do app no Claude, do `plugin::Store`. Falha
   nunca vira lista vazia nem a do Python: 503 com código no `GET`, `list_error` com código no SSE,
   `problema` interno na linha quando só os fatos caíram (a saída o tira e o registra no diário).
-  Convidado e outros métodos seguem ao Python.
   Medidas em [plataforma.md](docs/decisoes/plataforma.md#lista-do-dono-no-hangar-server).
 - **Os grupos são só do Rust; o Python não tem lógica de grupo.** Sidecars, fusão, contrato,
   texto do protocolo e a varredura de membro morto (ausência por tempo, lista sem fatos não varre)
@@ -1284,11 +1309,11 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `message`/`queue_confirmed` pelo retrato; o login de convidado lê o mesmo hub no Rust. A
   baixa da fila do Codex sem terminal é pedida pelo hub ao ator, em processo. Contrato e diferenças em
   [plataforma.md](docs/decisoes/plataforma.md#fila-durável-ao-vivo-no-hub-do-rust).
-- **O Python não lê o arquivo de estado da fila (`runtime/<chave>.json`).** No
-  Windows a leitura no meio da troca do Rust falha e faz a troca falhar. O que precisava dele é do
-  Rust (`patch_meta`/`clear_cano` do Claude, `native_message`, recibos na caixa do Rust). O sidecar do
-  Claude é gravado só pelo Rust, sob a trava `<nome>.lock`; leitura de sidecar no Python
-  passa por `atomico.read`, que no Windows compartilha a exclusão. Evidência em
+- **Só o Rust lê o arquivo de estado da fila (`runtime/<chave>.json`).** No Windows a leitura de
+  fora no meio da troca do Rust falha e faz a troca falhar. O que precisava dele é do Rust
+  (`patch_meta`/`clear_cano` do Claude, `native_message`, recibos na caixa do Rust). O sidecar do
+  Claude é gravado só pelo Rust, sob a trava `<nome>.lock`; leitura de sidecar passa por
+  `hangar_core::fs::read_replaced`, que no Windows espera a troca em andamento. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#o-python-fora-do-arquivo-de-estado-da-fila).
 
 ## tmux + Claude Code truecolor

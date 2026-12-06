@@ -4,11 +4,12 @@
 O filtro do cargo e o do vitest passam verdes com zero testes: um teste renomeado tiraria a trava do
 portão (gate.yml) sem ninguém ver. Por isso a lista é por nome, e nome que não rodou é falha.
 
-Uso: rule-tests.py <server|native|mobile|frontend|local_review>
+Uso: rule-tests.py <server|server-lib|server-crates|native|mobile|frontend|local_review>
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,7 +64,8 @@ LOCAL_REVIEW = {
 
 
 def cargo(folder: str, args: list[str], names: list[str]) -> list[str]:
-    command = ["cargo", "test", "--locked", "--no-fail-fast", *args, "--", "--exact", "--test-threads=1", *names]
+    prefix = ["mold", "-run"] if shutil.which("mold") else []
+    command = [*prefix, "cargo", "test", "--locked", "--no-fail-fast", *args, "--", "--exact", "--test-threads=1", *names]
     print("+", " ".join(command), flush=True)
     child = subprocess.Popen(command, cwd=ROOT / folder, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     ran: dict[str, str] = {}
@@ -79,12 +81,19 @@ def cargo(folder: str, args: list[str], names: list[str]) -> list[str]:
     return problems
 
 
-def server() -> list[str]:
+def server_lib() -> list[str]:
+    return cargo("crates", ["-p", "hangar-server", "--lib"], SERVER)
+
+
+def server_crates() -> list[str]:
     return (
-        cargo("crates", ["-p", "hangar-server", "--lib"], SERVER)
-        + cargo("crates", ["-p", "hangar-send", "--test", "open_fields"], ["new_says_every_open_field"])
+        cargo("crates", ["-p", "hangar-send", "--test", "open_fields"], ["new_says_every_open_field"])
         + cargo("crates", ["-p", "hangar-session-open-fields", "--lib"], ["tests::the_scheduled_launch_only_keeps_open_fields"])
     )
+
+
+def server() -> list[str]:
+    return server_lib() + server_crates()
 
 
 def local_review() -> list[str]:
@@ -130,6 +139,8 @@ def vitest(folder: str, files: dict[str, list[str]]) -> list[str]:
 
 AREAS = {
     "server": server,
+    "server-lib": server_lib,
+    "server-crates": server_crates,
     "native": lambda: cargo("desktop-native", [], NATIVE),
     "mobile": lambda: vitest("mobile", MOBILE),
     "frontend": lambda: vitest("frontend", FRONTEND) + vitest("packages/core", CORE),

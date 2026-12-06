@@ -151,7 +151,10 @@ pub fn with_keys(text: &str, pair: impl FnOnce() -> Result<(String, String), &'s
 pub fn version_root(exe: &Path) -> Option<PathBuf> {
     exe.parent()?.ancestors().find(|dir| {
         let backend = dir.join("backend");
-        dir.join("manifest.json").is_file() || backend.join(".env").is_file() || backend.join("app").is_dir()
+        dir.join("manifest.json").is_file()
+            || dir.join("crates").join("hangar-server").join("Cargo.toml").is_file()
+            || backend.join(".env").is_file()
+            || backend.join("app").is_dir()
     }).map(Path::to_path_buf)
 }
 

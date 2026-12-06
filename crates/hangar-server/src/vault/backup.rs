@@ -18,7 +18,11 @@ pub const FORMAT: u8 = 1;
 pub const SALT_LEN: usize = 16;
 /// O item do chaveiro: sal || chave derivada.
 pub const RECOVERY_LEN: usize = SALT_LEN + KEY_LEN;
-const ITERATIONS: NonZeroU32 = match NonZeroU32::new(600_000) { Some(n) => n, None => panic!("voltas do PBKDF2") };
+pub const PROD_ITERATIONS: NonZeroU32 = match NonZeroU32::new(600_000) { Some(n) => n, None => panic!("voltas do PBKDF2") };
+#[cfg(not(test))]
+const ITERATIONS: NonZeroU32 = PROD_ITERATIONS;
+#[cfg(test)]
+const ITERATIONS: NonZeroU32 = match NonZeroU32::new(1) { Some(n) => n, None => panic!("voltas do PBKDF2") };
 pub const MAX_COPY: usize = 4 * 1024 * 1024;
 pub const KEEP: usize = 7;
 const MAX_PASSWORD: usize = 1024;

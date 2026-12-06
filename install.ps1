@@ -2218,7 +2218,7 @@ $tarefas = @(
     # so MENCIONE este caminho vira alvo (um editor, um grep, o terminal de onde se chamou o instalador).
     @{ Nome = 'hangar-backend';  Exe = $(if ($lancadorPacote) { $lancadorPacote } else { $servidorCheckout })
        Args = 'launch backend'
-       Dir = "$raiz\backend"
+       Dir = $(if ($lancadorPacote) { $raiz } else { "$raiz\backend" })
        Porta = $portaBack
        # No pacote o Python roda de ~\.hangar\versions\<v> sob o lancador, fora deste checkout.
        # O `launch backend` ancorado no lancador DESTA instalacao: o de outra worktree nunca vira alvo.

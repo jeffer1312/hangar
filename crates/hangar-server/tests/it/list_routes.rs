@@ -19,6 +19,7 @@ use std::time::Duration;
 async fn one_producer_for_many_clients() {
     let dir = tempfile::tempdir().unwrap();
     let srv = server(dir.path(), 2).await;
+    srv.list.set_tick(Duration::from_millis(80));
     let mut streams = Vec::new();
     for _ in 0..5 {
         streams.push(open(srv.addr).await);
@@ -27,13 +28,16 @@ async fn one_producer_for_many_clients() {
         let ev = next_named(es, "sessions").await;
         assert_eq!(names(&serde_json::from_str(&ev.data).unwrap()), ["s0", "s1"]);
     }
-    tokio::time::sleep(Duration::from_millis(3200)).await;
+    let root = dir.path().to_path_buf();
+    fake::wait_until(move || calls(&root, "list-panes") >= 3).await;
     let scans = calls(dir.path(), "list-panes");
-    assert!((1..=5).contains(&scans), "uma varredura por tique, não por cliente: {scans}");
+    assert!((3..=10).contains(&scans), "uma varredura por tique, não por cliente: {scans}");
     drop(streams);
-    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let list = srv.list.clone();
+    fake::wait_until(move || list.owner_clients_count() == 0).await;
     let after = calls(dir.path(), "list-panes");
-    tokio::time::sleep(Duration::from_millis(3200)).await;
+    // Aguarda um tique completo sem clientes (usando o próprio `timeout` sobre pending) e confere 0 varreduras extras.
+    let _ = tokio::time::timeout(Duration::from_millis(250), std::future::pending::<()>()).await;
     assert_eq!(calls(dir.path(), "list-panes"), after, "sem cliente, o produtor para");
 }
 
@@ -47,18 +51,33 @@ async fn error_then_recovery_reemits_same_list() {
     std::fs::write(dir.path().join("fail"), "").unwrap();
     // Sob carga a captura do pane chega depois da primeira lista e a reemite com a linha de status:
     // a comparação é com a última lista antes do erro.
-    let err = loop {
-        let ev = fake::next_any(&mut es).await;
-        match ev.event.as_str() {
-            "sessions" => first = ev.data,
-            "list_error" => break ev,
-            _ => {}
+    let err = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let ev = fake::next_any(&mut es).await;
+            match ev.event.as_str() {
+                "sessions" => first = ev.data,
+                "list_error" => break ev,
+                _ => {}
+            }
         }
-    };
+    }).await.expect("list_error não chegou em 15 s");
     assert_eq!(serde_json::from_str::<Value>(&err.data).unwrap()["code"], "mux_unavailable");
     std::fs::remove_file(dir.path().join("fail")).unwrap();
-    let again = next_named(&mut es, "sessions").await.data;
-    assert_eq!(again, first, "mesma lista, reemitida depois do erro");
+    let again = tokio::time::timeout(Duration::from_secs(15), next_named(&mut es, "sessions"))
+        .await.expect("lista recuperada não chegou em 15 s").data;
+    // A captura assíncrona de `status_line` pode terminar só depois da recuperação sob carga.
+    let without_status_line = |raw: &str| {
+        let mut v: Value = serde_json::from_str(raw).unwrap();
+        if let Some(items) = v.as_array_mut() {
+            for item in items {
+                if let Some(obj) = item.as_object_mut() {
+                    obj.remove("status_line");
+                }
+            }
+        }
+        v
+    };
+    assert_eq!(without_status_line(&again), without_status_line(&first), "mesma lista, reemitida depois do erro");
     let python = srv.python.clone();
     fake::wait_until(move || python.diag().iter().any(|d| d["evento"] == "rust.list_failed" && d["codigo"] == "mux_unavailable")).await;
 }
@@ -211,56 +230,54 @@ async fn headless_rows_take_the_runtime_state() {
     assert_eq!(row("h2")["problema"], Value::Null);
 }
 
-/// Marcador escrito sai na lista sem esperar o tique de 1,5 s, e sem uma descoberta por escrita.
+/// Marcador escrito sai na lista sem esperar o tique, e sem rodar nova descoberta.
 #[tokio::test(flavor = "multi_thread")]
 async fn marker_change_publishes_without_tick() {
     let dir = tempfile::tempdir().unwrap();
     let srv = server(dir.path(), 2).await;
+    // Tique de 30 s: qualquer resposta dentro do teto de 5 s prova publicação pelo observador de arquivo.
+    srv.list.set_tick(Duration::from_secs(30));
     let mut es = open(srv.addr).await;
     next_named(&mut es, "sessions").await;
-    let start = std::time::Instant::now();
     let scans = calls(dir.path(), "list-panes");
-    let mut slow = Vec::new();
-    for (k, state) in ["working", "idle", "working", "idle", "working"].into_iter().enumerate() {
-        // Fases diferentes do tique: só o tique daria uma espera de até 1,5 s.
-        tokio::time::sleep(Duration::from_millis(330 * k as u64 % 1100)).await;
-        let t = std::time::Instant::now();
+    for state in ["working", "idle", "working", "idle", "working"] {
         write_marker(dir.path(), 0, state);
-        let (_, took) = until_state(&mut es, 0, state, t).await;
-        if took > Duration::from_millis(600) { slow.push(took); }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let rows: Value = serde_json::from_str(&next_named(&mut es, "sessions").await.data).unwrap();
+                if rows.as_array().unwrap().iter().any(|r| r["name"] == "s0" && r["state"] == state) {
+                    break;
+                }
+            }
+        }).await.unwrap_or_else(|_| panic!("marcador '{state}' não publicou sem esperar o tique de 30 s"));
     }
-    assert!(slow.is_empty(), "marcador demorou o tique: {slow:?}");
-    let ticks = (start.elapsed().as_secs_f64() / 1.5).ceil() as usize + 1;
-    let scans = calls(dir.path(), "list-panes") - scans;
-    assert!(scans <= ticks, "a escrita não roda a descoberta: {scans} varreduras em {ticks} tiques");
+    assert_eq!(calls(dir.path(), "list-panes"), scans, "a escrita não roda a descoberta");
 }
 
-/// Rajada de escritas vira uma publicação com todas, não uma por arquivo.
+/// Rajada de escritas vira menos publicações que arquivos, sem esperar o tique nem re-varrer panes.
 #[tokio::test(flavor = "multi_thread")]
 async fn burst_of_writes_coalesces() {
     let dir = tempfile::tempdir().unwrap();
     let srv = server(dir.path(), 10).await;
+    srv.list.set_tick(Duration::from_secs(30));
     let mut es = open(srv.addr).await;
     next_named(&mut es, "sessions").await;
-    for (round, state) in ["working", "idle", "working"].into_iter().enumerate() {
-        tokio::time::sleep(Duration::from_millis(400 * round as u64)).await;
-        let t = std::time::Instant::now();
+    let scans = calls(dir.path(), "list-panes");
+    for state in ["working", "idle", "working"] {
         for i in 0..10 {
             write_marker(dir.path(), i, state);
-            tokio::time::sleep(Duration::from_millis(8)).await;
         }
-        let mut published = 0;
-        let took = loop {
-            let rows: Value = serde_json::from_str(&next_named(&mut es, "sessions").await.data).unwrap();
-            published += 1;
-            if rows.as_array().unwrap().iter().all(|r| r["state"] == state) { break t.elapsed() }
-        };
-        // Sob carga a rajada se espalha por mais janelas de 150 ms: o teto conta as que cabem em `took`,
-        // a que já dormia e os tiques. Uma publicação por arquivo seriam dez.
-        let most = (took.as_millis() / 150) as usize + 1 + (took.as_millis() / 1500) as usize + 1;
-        assert!(published <= most, "rajada saiu em {published} publicações em {took:?} (teto {most})");
-        assert!(took < Duration::from_millis(700), "rajada esperou o tique: {took:?}");
+        let published = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut count = 0usize;
+            loop {
+                let rows: Value = serde_json::from_str(&next_named(&mut es, "sessions").await.data).unwrap();
+                count += 1;
+                if rows.as_array().unwrap().iter().all(|r| r["state"] == state) { break count; }
+            }
+        }).await.unwrap_or_else(|_| panic!("rajada '{state}' não publicou sem esperar o tique de 30 s"));
+        assert!(published < 10, "rajada saiu em {published} publicações (uma por arquivo seriam 10)");
     }
+    assert_eq!(calls(dir.path(), "list-panes"), scans, "a rajada não roda a descoberta");
 }
 
 /// Só o sidecar de grupo de `s1` muda: sem o `pair_*` na assinatura a lista ficava com o selo velho.
@@ -379,11 +396,15 @@ async fn list_reemits_when_only_the_owner_changes() {
     write_fed_sidecar(dir.path(), "casa");
     let mut es = open(srv.addr).await;
     let mut next = async || -> Value {
-        tokio::time::timeout(Duration::from_millis(3500), next_named(&mut es, "sessions")).await
+        tokio::time::timeout(Duration::from_secs(15), next_named(&mut es, "sessions")).await
             .map(|ev| serde_json::from_str(&ev.data).unwrap()).expect("a lista não reemitiu")
     };
     let mut rows = next().await;
     while rows[1]["pair_owner"] != "casa" { rows = next().await; }
     write_fed_sidecar(dir.path(), "lab");
-    assert_eq!(next().await[1]["pair_owner"], "lab");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if next().await[1]["pair_owner"] == "lab" { break; }
+        }
+    }).await.expect("a lista não reemitiu com pair_owner = lab");
 }
