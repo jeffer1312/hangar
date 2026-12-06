@@ -52,7 +52,7 @@ CORE = {"src/contextRefs.test.ts": []}
 DESCRIPTION = {
     "com a seção": ("Mudança.\n\n## Revisão local\n\nabc1234: nada achado.\n", 0),
     "com a seção e CRLF": ("Mudança.\r\n\r\n## Revisão local\r\nabc1234\r\n", 0),
-    "com a seção recuada": ("   ##  Revisão local\n", 0),
+    "com a seção recuada": ("\t##  Revisão local\n", 0),
     "descrição vazia": ("", 1),
     "sem a seção": ("## Resumo\n\nMudança.\n", 1),
     "só citada no meio da linha": ("Falta `## Revisão local` aqui.\n", 1),

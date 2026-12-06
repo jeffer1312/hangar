@@ -6879,7 +6879,8 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Por que no CI (06/12/2026).** A trava só existia no hook do Claude Code: PR aberto pelo Codex, pelo
   Antigravity ou à mão passava sem a seção.
 - **Seção acrescentada depois.** O `pr-descricao.yml` roda quando a descrição muda e reexecuta só o job
-  `descricao` do último run do Portão no mesmo commit; o `merge-gate` reexecuta junto, por depender dele, e os
+  `descricao` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
+  atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
   jobs pesados ficam com o resultado que tinham. Por isso o job lê o corpo pela API, não do evento: a
   reexecução repete o evento antigo. Não é o `gate.yml` rodando em `edited`: o `merge-gate` desse run, com os
   jobs pesados pulados, substituiria o verdadeiro no mesmo commit, e a proteção da branch vale pelo check mais

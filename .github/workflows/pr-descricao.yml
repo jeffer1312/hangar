@@ -13,6 +13,8 @@ concurrency:
 
 permissions:
   actions: write
+  contents: read
+  pull-requests: read
 
 jobs:
   reexecutar:
@@ -20,6 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-revisao-local.py
+          sparse-checkout-cone-mode: false
       - env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -27,27 +34,31 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          # Commit novo: o run dele lê a descrição atual, e reexecutar o antigo o cancelaria (mesmo grupo).
+          mesmo_commit() { [ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" = "$HEAD_SHA" ]; }
+          mesmo_commit || { echo "o PR ganhou commit novo; o run dele confere a descrição"; exit 0; }
+          corpo="$(gh api "repos/$REPO/pulls/$PR" --jq '.body // ""')"
+          esperado=failure
+          PR_BODY="$corpo" GITHUB_ACTIONS= python3 -I scripts/check-revisao-local.py 2>/dev/null && esperado=success
           run="$(gh api "repos/$REPO/actions/workflows/gate.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=1" \
             --jq '.workflow_runs[0].id // empty')"
-          if [ -z "$run" ]; then
-            echo "nenhum run do Portão para $HEAD_SHA; o próximo push confere a descrição"
-            exit 0
-          fi
-          # Só se reexecuta job de run terminado. Run ainda rodando também lê a descrição atual pela API.
-          while [ "$(gh api "repos/$REPO/actions/runs/$run" --jq .status)" != completed ]; do sleep 30; done
-          # Commit novo no meio: o run dele já lê a descrição atual, e reexecutar o antigo o cancelaria (mesmo grupo).
-          if [ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" != "$HEAD_SHA" ]; then
-            echo "o PR ganhou commit novo; o run dele confere a descrição"
-            exit 0
-          fi
-          job="$(gh api "repos/$REPO/actions/runs/$run/jobs?filter=latest&per_page=100" \
-            --jq '.jobs[] | select(.name == "descricao") | .id')"
-          if [ -z "$job" ]; then
-            echo "::error::o run $run do Portão não tem o job descricao"
-            exit 1
-          fi
-          if ! gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" >/dev/null; then
+          [ -n "$run" ] || { echo "nenhum run do Portão para $HEAD_SHA; o próximo push confere a descrição"; exit 0; }
+          while :; do
+            job="$(gh api "repos/$REPO/actions/runs/$run/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | select(.name == "descricao") | "\(.id) \(.status) \(.conclusion)"')"
+            read -r id status conclusao <<< "$job" || true
+            # Job que ainda não terminou lê a descrição atual pela API; o que já bate com ela não muda nada.
+            if [ -z "$id" ] || [ "$status" != completed ] || [ "$conclusao" = "$esperado" ]; then
+              echo "job descricao do run $run: ${status:-ainda não criado} ${conclusao:-}; nada a reexecutar"
+              exit 0
+            fi
+            # Só se reexecuta job de run terminado.
+            [ "$(gh api "repos/$REPO/actions/runs/$run" --jq .status)" = completed ] && break
+            sleep 30
+          done
+          mesmo_commit || { echo "o PR ganhou commit novo; o run dele confere a descrição"; exit 0; }
+          if ! gh api -X POST "repos/$REPO/actions/jobs/$id/rerun" >/dev/null; then
             echo "::error::não consegui reexecutar o job descricao do run $run (PR de fork tem token só de leitura): faça um push ou reexecute o job pela tela do PR"
             exit 1
           fi
-          echo "job descricao do run $run reexecutado"
+          echo "job descricao do run $run reexecutado (esperado: $esperado)"

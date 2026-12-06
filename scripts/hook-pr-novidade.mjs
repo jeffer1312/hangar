@@ -73,6 +73,7 @@ if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
       corpoVisto = false;
     }
   }
+  // A mesma regra do título está em scripts/check-revisao-local.py, que o portão roda.
   if (corpoVisto && !/(?:^|["']|\\n)[ \t]*##[ \t]+Revisão local\b/m.test(corpo)) {
     console.log(JSON.stringify({
       hookSpecificOutput: {

@@ -9,7 +9,8 @@ import os
 import re
 import sys
 
-HEADING = re.compile(r"^ {0,3}##[ \t]+Revisão local\b", re.M)
+# Mesmo recuo que o hook do gh pr create aceita (scripts/hook-pr-novidade.mjs).
+HEADING = re.compile(r"^[ \t]*##[ \t]+Revisão local\b", re.M)
 
 MESSAGE = (
     'A descrição do PR não tem a seção "## Revisão local". Antes de mesclar: mescle a origin/main na branch, '
