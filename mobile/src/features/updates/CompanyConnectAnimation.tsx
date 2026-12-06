@@ -137,7 +137,7 @@ export function CompanyConnectAnimation({ width }: { width: number }) {
 const styles = StyleSheet.create((theme) => ({
   stage: { height: 148, borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], justifyContent: 'space-between' },
   card: { borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[2] },
-  compactPad: { padding: 8 },
+  compactPad: { padding: theme.base.space[2] },
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
   inline: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   title: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold },
