@@ -68,7 +68,7 @@ pub(super) struct BadgeSpec {
     pub(super) tooltip: Option<String>,
 }
 
-/// Botão de ação associado a uma `key` de `Button` real da árvore ou a uma aba de painel.
+/// Botão de ação: abre uma `url`, copia um texto, dispara a `key` de um `Button` real da árvore ou troca de aba.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ActionSpec {
     pub(super) label: String,
@@ -79,6 +79,10 @@ pub(super) struct ActionSpec {
     pub(super) pane_id: Option<String>,
     pub(super) button_key: Option<String>,
     pub(super) tooltip: Option<String>,
+    /// Endereço http(s) aberto no navegador; vence `button_key` e `pane_id`.
+    pub(super) url: Option<String>,
+    /// Texto copiado para a área de transferência ao clicar.
+    pub(super) copy: Option<String>,
 }
 
 /// Banner de alerta reutilizável tanto na faixa quanto dentro de um painel.
@@ -157,6 +161,11 @@ pub(super) fn parse_action(value: &Value) -> Option<ActionSpec> {
     let label = non_empty_str(value, "label")?;
     let icon = parse_action_icon(value.get("icon").and_then(Value::as_str));
     let icon_only = value.get("icon_only").and_then(Value::as_bool).unwrap_or(false) && icon != ActionIcon::None;
+    // Endereço recusado descarta a ação inteira: um botão que não faz nada só confunde.
+    let url = match value.get("url") {
+        None | Some(Value::Null) => None,
+        Some(raw) => Some(super::safe_href(raw)?),
+    };
     Some(ActionSpec {
         label,
         variant: parse_action_variant(value.get("variant").and_then(Value::as_str)),
@@ -166,6 +175,8 @@ pub(super) fn parse_action(value: &Value) -> Option<ActionSpec> {
         pane_id: non_empty_str(value, "pane_id"),
         button_key: non_empty_str(value, "button_key"),
         tooltip: non_empty_str(value, "tooltip"),
+        url,
+        copy: non_empty_str(value, "copy"),
     })
 }
 
@@ -226,6 +237,23 @@ pub(super) fn resolve_click(
     let press = view.press.clone()?;
     let site_owned = site.to_owned();
     Some(Rc::new(move |window, cx| press(&site_owned, &control, window, cx)))
+}
+
+/// Clique de uma ação: abre a `url`, copia o `copy` ou, sem eles, segue `pane_id`/`button_key` da árvore do mod.
+pub(super) fn action_click(site: &str, act: &ActionSpec, buttons: &ButtonIndex<'_>, view: &View<'_>) -> Option<Click> {
+    if let Some(url) = &act.url {
+        return Some(url_click(url));
+    }
+    if let Some(text) = act.copy.clone() {
+        return Some(Rc::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))));
+    }
+    resolve_click(site, act.pane_id.as_deref(), act.button_key.as_deref(), buttons, view)
+}
+
+/// Abre no navegador um endereço que já passou pelo `safe_href`.
+pub(super) fn url_click(url: &str) -> Click {
+    let url = url.to_owned();
+    Rc::new(move |_, cx| cx.open_url(&url))
 }
 
 pub(super) fn render_badge(id: String, badge: &BadgeSpec, click: Option<Click>) -> AnyElement {
@@ -398,8 +426,7 @@ pub(super) fn render_alert_banner(
     let actions = (!alert.actions.is_empty()).then(|| {
         div().flex_shrink_0().max_w_full().flex().flex_row().flex_wrap().items_center().gap(px(6.))
             .children(alert.actions.iter().enumerate().map(|(i, act)| {
-                let click = resolve_click(site, act.pane_id.as_deref(), act.button_key.as_deref(), buttons, view);
-                render_action_button(format!("{id_prefix}-act-{i}"), act, false, click)
+                render_action_button(format!("{id_prefix}-act-{i}"), act, false, action_click(site, act, buttons, view))
             }))
     });
 
@@ -491,5 +518,33 @@ fn walk_buttons<'a>(
     }
     for child in children(node) {
         walk_buttons(child, expected_plugin, seen_plugin, mixed_plugins, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_action, parse_alert};
+    use serde_json::json;
+
+    #[test]
+    fn an_action_opens_a_safe_url_or_copies_text() {
+        let open = parse_action(&json!({"label": "Abrir", "url": "https://help.exemplo/PM-1"})).expect("ação com url");
+        assert_eq!((open.url.as_deref(), open.copy.as_deref()), (Some("https://help.exemplo/PM-1"), None));
+        let copy = parse_action(&json!({"label": "Copiar link", "copy": "https://help.exemplo/PM-1"})).expect("ação de copiar");
+        assert_eq!((copy.url.as_deref(), copy.copy.as_deref()), (None, Some("https://help.exemplo/PM-1")));
+        let old = parse_action(&json!({"label": "Abrir", "button_key": "abrir"})).expect("ação antiga");
+        assert_eq!((old.url, old.copy, old.button_key.as_deref()), (None, None, Some("abrir")));
+    }
+
+    #[test]
+    fn an_action_whose_url_is_not_http_is_dropped_instead_of_drawn_dead() {
+        for url in [json!("javascript:alert(1)"), json!("file:///etc/passwd"), json!(""), json!(42)] {
+            assert_eq!(parse_action(&json!({"label": "Abrir", "url": url, "button_key": "abrir"})), None, "url {url}");
+        }
+        let alert = parse_alert(&json!({"title": "Build falhou", "actions": [
+            {"label": "Ruim", "url": "javascript:alert(1)"},
+            {"label": "Abrir build", "url": "http://jenkins.exemplo/job/1"},
+        ]})).expect("alerta");
+        assert_eq!(alert.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Abrir build"]);
     }
 }

@@ -13,6 +13,8 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "ui.strip.v1",
     "ui.context_card.v1",
     "ui.panel.v1",
+    // Ações de painel (e pílulas de lista) com `url` e `copy`: o cliente que vê esta capacidade troca o link em texto por botão.
+    "ui.panel.link.v1",
     "ui.tasks.v1",
     "ui.toast",
 ];
@@ -184,6 +186,12 @@ mod tests {
         let raw = r#"{"type":"future_feature_v9","data":123}"#;
         let parsed: ClientMessage = serde_json::from_str(raw).expect("forward compat");
         assert_eq!(parsed, ClientMessage::Unknown);
+    }
+
+    #[test]
+    fn server_announces_panel_link_actions() {
+        // Contrato com os clientes: com esta capacidade, ações de painel podem levar `url` e `copy`.
+        assert!(SERVER_CAPABILITIES.contains(&"ui.panel.link.v1"));
     }
 
     #[test]
