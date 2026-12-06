@@ -274,7 +274,7 @@ pub fn decide(spec:&SessionSpec,current:&str,catalog:&Value,quotas:&[Value],spen
         let path = resolved_path(path);
         path != current && known.contains(&path) && !spent.blocks(&path,Some(row),now)
     })).cloned().collect();
-    match crate::accounts::quotas::suggestion(&rows) {
+    match crate::accounts::quotas::suggestion(&rows,now) {
         Some(best) if best["folga"].as_f64().is_some_and(|room|room > 100.0 - super::account::FULL_PCT) =>
             Decision::Switch { path:best["path"].as_str().unwrap_or_default().to_owned(),label:best["label"].as_str().unwrap_or_default().to_owned() },
         _=>Decision::Stay("limit_switch_no_room"),
@@ -295,7 +295,7 @@ fn no_room(current:&str,catalog:&Value,quotas:&[Value],logged_in:impl Fn(&str)->
         if !logged_in(path) { no_login += 1; }
         else if spent.blocks(path,row,now) { gasta += 1; }
         else { match row {
-            Some(row) if row["estado"] == "lida" => if crate::accounts::quotas::suggestion(std::slice::from_ref(row)).is_some() { full += 1 } else { no_window += 1 },
+            Some(row) if row["estado"] == "lida" => if crate::accounts::quotas::suggestion(std::slice::from_ref(row),now).is_some() { full += 1 } else { no_window += 1 },
             _ => unread += 1,
         } }
     }
@@ -620,6 +620,9 @@ impl Switcher {
                     });
                     let spent = self.spent.blocks(&cred_id, row, now);
                     let max_pct = row.and_then(quota_max_pct);
+                    // Só a conta Claude troca pela folga por hora até o reset; as outras seguem pelo uso.
+                    let priority = row.filter(|row| acc.harness == hangar_limit_switch::Harness::Claude && row["estado"] == "lida")
+                        .and_then(|row| hangar_quota_priority::claude_priority(row["janelas"].as_array()?, now));
                     hangar_limit_switch::Candidate {
                         credential_id: cred_id,
                         harness: acc.harness,
@@ -627,6 +630,7 @@ impl Switcher {
                         logged_in: acc.logged_in,
                         spent,
                         max_pct,
+                        priority,
                     }
                 })
                 .collect()
@@ -1595,7 +1599,7 @@ mod tests {
     fn telemetry_no_room_ignores_accounts_the_config_excludes() {
         use hangar_limit_switch::{Candidate,Harness,LimitSwitchConfig};
         let cand = |id:&str,harness:Harness,logged_in:bool,max_pct:Option<f64>| Candidate {
-            credential_id:id.to_owned(),harness,label:id.to_owned(),logged_in,spent:false,max_pct,
+            credential_id:id.to_owned(),harness,label:id.to_owned(),logged_in,spent:false,max_pct,priority:None,
         };
         let candidates = [cand("claude:/a",Harness::Claude,true,Some(100.0)),cand("kimi:b",Harness::Kimi,true,Some(10.0))];
         let same_only = LimitSwitchConfig { allow_cross_harness:false,..LimitSwitchConfig::default() };

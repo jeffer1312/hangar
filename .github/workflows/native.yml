@@ -19,6 +19,7 @@ on:
       - "crates/hangar-api/**"
       - "crates/hangar-workspace/**"
       - "crates/hangar-local-server/**"
+      - "crates/hangar-quota-priority/**"
       - "crates/hangar-video/**"
       # As versões do hangar-api vêm do [workspace.dependencies] daqui.
       - "crates/Cargo.toml"
