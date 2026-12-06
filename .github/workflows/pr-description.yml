@@ -51,7 +51,7 @@ jobs:
           # O mesmo commit pode estar em outro PR: o run tem de ser deste.
           run="$(gh api "repos/$REPO/actions/workflows/gate.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" \
             --jq '[.workflow_runs[] | select(any(.pull_requests[]; .number == (env.PR | tonumber)))][0].id // empty')"
-          [ -n "$run" ] || { echo "nenhum run do Portão para $HEAD_SHA; o próximo push confere a descrição"; exit 0; }
+          [ -n "$run" ] || { echo "::warning::nenhum run do Portão deste PR em $HEAD_SHA (PR de fork não aparece na busca): o próximo push confere a descrição"; exit 0; }
           while :; do
             job="$(gh api "repos/$REPO/actions/runs/$run/jobs?filter=latest&per_page=100" \
               --jq '.jobs[] | select(.name == "description") | "\(.id) \(.status) \(.conclusion)"')"
