@@ -21,6 +21,8 @@ foreach ($name in 'Nativo', 'Nativo-ComPrazo', 'Tmux-ComPrazo') {
 }
 $script:avisos = [Collections.Generic.List[string]]::new()
 function Falta($m) { $script:avisos.Add($m) }
+$script:itens = [Collections.Generic.List[string]]::new()
+function Mark-Item($id, $estado, $texto) { $script:itens.Add("$id $estado") }
 
 $ps = Join-Path $PSHOME 'powershell.exe'
 $dir = Join-Path $env:TEMP "hangar-test-prazo-$PID"
@@ -34,8 +36,9 @@ try {
 
     # O filho abre um neto e espera por ele: so o prazo solta o teste.
     $marca = Join-Path $dir 'neto.pid'
+    $marcaLiteral = $marca.Replace("'", "''")
     $trava = Join-Path $dir 'trava.ps1'
-    Set-Content -LiteralPath $trava -Value "`$n = Start-Process ping -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru; Set-Content -LiteralPath '$marca' -Value `$n.Id; `$n.WaitForExit()"
+    Set-Content -LiteralPath $trava -Value "`$n = Start-Process ping -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru; Set-Content -LiteralPath '$marcaLiteral' -Value `$n.Id; `$n.WaitForExit()"
     $r = Nativo-ComPrazo 20 $ps '-NoProfile', '-File', $trava
     Assert ($null -eq $r.Rc) 'prazo estourado devolve codigo nulo'
     $neto = if (Test-Path -LiteralPath $marca) { [int](Get-Content -LiteralPath $marca) }
@@ -51,8 +54,9 @@ try {
 
     # O filho sai e o neto fica vivo, como o servidor que o new-session deixa: o codigo do filho volta.
     $marca2 = Join-Path $dir 'neto2.pid'
+    $marca2Literal = $marca2.Replace("'", "''")
     $sai = Join-Path $dir 'sai.ps1'
-    Set-Content -LiteralPath $sai -Value "`$n = Start-Process ping -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru; Set-Content -LiteralPath '$marca2' -Value `$n.Id; exit 5"
+    Set-Content -LiteralPath $sai -Value "`$n = Start-Process ping -ArgumentList '-n','600','127.0.0.1' -NoNewWindow -PassThru; Set-Content -LiteralPath '$marca2Literal' -Value `$n.Id; exit 5"
     $r = Nativo-ComPrazo 60 $ps '-NoProfile', '-File', $sai
     Assert ($r.Rc -eq 5) 'filho que sai deixando o neto vivo devolve o codigo dele'
     if (Test-Path -LiteralPath $marca2) { Stop-Process -Id ([int](Get-Content -LiteralPath $marca2)) -Force -ErrorAction SilentlyContinue }
@@ -77,6 +81,7 @@ try {
     Assert ($null -eq $b.Rc -and $null -eq $c.Rc) 'tmux: estouro devolve codigo nulo'
     Assert ($script:chamadas.Count -eq 2) 'tmux: depois de um estouro o tmux nao e chamado de novo'
     Assert ($script:avisos.Count -eq 1 -and $script:avisos[0] -match 'new-session') 'tmux: o estouro vira um aviso so, com o comando'
+    Assert (@($script:itens) -contains 'multiplexador pendente') 'tmux: o estouro deixa o item do multiplexador pendente'
 } finally {
     Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -583,6 +583,7 @@ function Tmux-ComPrazo {
     $r = Nativo-ComPrazo 30 tmux @($args)
     if ($null -eq $r.Rc) {
         $script:tmuxTravou = $true
+        Mark-Item 'multiplexador' 'pendente' 'sessoes abrem e fecham'
         Falta "o multiplexador nao respondeu em 30s (tmux $($args -join ' ')); parei o comando e sigo sem testar sessao"
         Write-Host '##HANGAR-AVISO## o multiplexador nao respondeu em 30s na checagem final; abrir e apagar sessao pode falhar'
     }
@@ -2842,13 +2843,19 @@ else { Mark-Item 'backend-importa' 'ok' 'as ferramentas abrem' }
 # Sobra de rodada anterior: o kill pode demorar, entao limpa antes de contar de novo.
 # Sem servidor do psmux ainda (instalacao nova) o list-sessions avisa no stderr, que nao casa com o filtro.
 $antigas = (Tmux-ComPrazo list-sessions -F '#{session_name}').Saida | Where-Object { $_ -like 'cp-fumaca-*' }
-foreach ($velha in $antigas) { Tmux-ComPrazo kill-session -t "=$velha" | Out-Null }
+# A sessao que pode sobrar e a do comando que travou; travado no list-sessions, nenhuma.
+$sobra = $null
+foreach ($velha in $antigas) {
+    Tmux-ComPrazo kill-session -t "=$velha" | Out-Null
+    if ($script:tmuxTravou) { $sobra = $velha; break }
+}
 
 $sessao = "cp-fumaca-$PID"
+if (-not $script:tmuxTravou) { $sobra = $sessao }
 $rcSessao = (Tmux-ComPrazo new-session -d -s $sessao -c $env:TEMP 'cmd').Rc
 if ($script:tmuxTravou) {
-    Mark-Item 'multiplexador' 'pendente' 'sessoes abrem e fecham'
-    Nota "se sobrar a sessao de teste, limpar na mao:  tmux kill-session -t '=$sessao'"
+    # Sem o '=': o kill-session do psmux nao honra a busca exata.
+    if ($sobra) { Nota "se sobrar a sessao de teste, limpar na mao:  tmux kill-session -t $sobra" }
 } else {
     if ($rcSessao -ne 0) {
         Erro 'o psmux nao criou uma sessao de teste - o app nao vai abrir sessao'
@@ -2888,7 +2895,7 @@ if ($script:tmuxTravou) {
         # NAO aborta: tudo o que o app precisa pra FUNCIONAR ja passou. Mas tem que aparecer, porque
         # o sintoma no uso e sessao apagada que reaparece na lista.
         if (-not $script:tmuxTravou) { Falta "a sessao de teste '$sessao' nao morreu em 15s - apagar sessao pelo app pode deixar zumbi" }
-        Nota "limpar na mao:  tmux kill-session -t '=$sessao'"
+        Nota "limpar na mao:  tmux kill-session -t $sessao"
     }
 }
 

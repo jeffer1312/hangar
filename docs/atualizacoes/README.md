@@ -96,6 +96,7 @@ Passos marcados:
 | `2026-11-23-wrappers-windows-agentes` | bloco dos wrappers no perfil do PowerShell (Windows) |
 | `2026-11-24-mcp-hangar-no-antigravity-posix` / `-windows` | lançador `hangar-mcp-stdio` no `~/.local/bin` e o MCP `hangar` no `~/.gemini/config/mcp_config.json` (fora da pasta da versão) |
 | `2026-12-06-native-font-licenses` | licença de cada fonte embutida ao lado do app nativo instalado |
+| `2026-12-06-native-third-party-licenses` | avisos das bibliotecas Rust, do código do Zeron e dos ícones ao lado do app nativo instalado |
 
 Ficam sem o campo, mesmo com comando: os que rodam `install-hangar-send.sh`,
 `install-claude-wrapper.sh`/`setup-windows-wrappers.ps1` ou `hangar-server mcp-register` (conteúdo e

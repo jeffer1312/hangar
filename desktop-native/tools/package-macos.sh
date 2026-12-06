@@ -14,6 +14,7 @@ build=$(git -C "$source_dir" rev-list --count HEAD)
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/licenses/fonts"
 install -m755 "$binary" "$bundle/Contents/MacOS/hangar"
 install -m644 "$source_dir/assets/brand/icon.icns" "$bundle/Contents/Resources/Hangar.icns"
+install -m644 "$source_dir"/licenses/*.txt "$bundle/Contents/Resources/licenses/"
 install -m644 "$source_dir"/assets/fonts/LICENSES/*.txt "$bundle/Contents/Resources/licenses/fonts/"
 sed -e "s/__SHORT_VERSION__/$version/" -e "s/__BUILD_NUMBER__/$build/" \
     "$source_dir/assets/brand/Info.plist" > "$bundle/Contents/Info.plist"
