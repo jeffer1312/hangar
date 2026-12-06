@@ -330,10 +330,18 @@ mod held_routes {
         let (socket, _seen, cano) = mods_support::vitrine_cano(&[]).await;
         let _cano = Running(cano);
         // O registro de produção comprova o agente pelos processos reais: um `claude` da conversa, filho
-        // deste processo (que faz as vezes do cano).
+        // deste processo (que faz as vezes do cano). `read _` bloqueia no próprio `/bin/sh` sem fork de
+        // neto e com stdout/stderr nulos para não segurar pipes de `.output()` após `kill()`.
         let mut agent = {
             use std::os::unix::process::CommandExt;
-            std::process::Command::new("/bin/sh").arg0("claude").args(["-c", "sleep 60; :", "--session-id", "sid-1"]).spawn().unwrap()
+            std::process::Command::new("/bin/sh")
+                .arg0("claude")
+                .args(["-c", "read _", "--session-id", "sid-1"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
         };
         let mut target = mods_support::claude_target(dir.path(), socket, true);
         target.binding.pid = std::process::id();

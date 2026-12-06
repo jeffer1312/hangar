@@ -11,14 +11,32 @@ SCRIPT = Path(__file__).with_name("run-locked.py")
 
 def test_second_command_waits_for_the_first(tmp_path):
     lock, log = tmp_path / "build.lock", tmp_path / "order.txt"
-    write = ("import sys,time; open(sys.argv[1],'a').write(sys.argv[2]+'+'); print('dentro', flush=True); "
-             "time.sleep(float(sys.argv[3])); open(sys.argv[1],'a').write(sys.argv[2]+'-')")
-    first = subprocess.Popen([sys.executable, str(SCRIPT), str(lock), sys.executable, "-c", write, str(log), "a", "1.5"],
-                             stdout=subprocess.PIPE, text=True)
-    assert first.stdout.readline().strip() == "dentro", "o primeiro comando não pegou a trava"
-    second = subprocess.run([sys.executable, str(SCRIPT), str(lock), sys.executable, "-c", write, str(log), "b", "0"], timeout=60)
-    assert first.wait(timeout=60) == 0 and second.returncode == 0
-    assert log.read_text() == "a+a-b+b-"
+    first_code = ("import sys; open(sys.argv[1],'a').write('a+'); print('dentro', flush=True); "
+                  "sys.stdin.readline(); open(sys.argv[1],'a').write('a-')")
+    second_code = "import sys; open(sys.argv[1],'a').write('b+b-')"
+    first = subprocess.Popen([sys.executable, str(SCRIPT), str(lock), sys.executable, "-c", first_code, str(log)],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    second = None
+    try:
+        assert first.stdout.readline().strip() == "dentro", "o primeiro comando não pegou a trava"
+        second = subprocess.Popen([sys.executable, str(SCRIPT), str(lock), sys.executable, "-c", second_code, str(log)],
+                                  stderr=subprocess.PIPE, text=True)
+        seen_wait = False
+        for line in second.stderr:
+            if "esperando a vez" in line:
+                seen_wait = True
+                break
+        assert seen_wait, "o segundo comando não anunciou espera pela trava"
+        first.stdin.close()
+        assert first.wait(timeout=60) == 0 and second.wait(timeout=60) == 0
+        assert log.read_text() == "a+a-b+b-"
+    finally:
+        if first.stdin and not first.stdin.closed:
+            first.stdin.close()
+        for proc in (first, second):
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=15)
 
 
 def test_without_command_the_lock_is_held_until_stdin_closes(tmp_path):

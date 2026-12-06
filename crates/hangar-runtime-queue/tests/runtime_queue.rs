@@ -310,19 +310,27 @@ fn state_stays_bounded_with_100kb_replies() {
     let path = dir.path().join("state");
     let mut store = Store::open(&path,&dir.path().join("projection"),State::new("key",1,"session",vec![])).unwrap();
     let big = "x".repeat(100_000);
-    // 500 mensagens já passam a janela muitas vezes; as 2000 rodam no teste Python (debug é lento).
-    for index in 1..=500u64 {
+    // 65 mensagens × 6 ações = 390 seqs (>1,5x a janela de 256 recibos), saturando e podando >20 respostas de 100 KB.
+    // As 60 primeiras usam `exec_batch` para evitar milhares de fsyncs idênticos; as 5 finais exercitam `exec` avulso.
+    for index in 1..=65u64 {
         let (op,wire) = (format!("op-{index}"),format!("wire:op-{index}:{index}"));
         let cursor = json!({"conversation":"c","file_identity":"1:2","offset":index,"anchor":"a"});
-        for (call,action) in [
-            ("root",Action::Prepare { id:op.clone(),payload:json!({"operation_id":op,"kind":"input"}),entry_id:None }),
-            ("wire",Action::Prepare { id:wire.clone(),payload:json!({"logical_id":op,"frame":{"text":"Olá"}}),entry_id:None }),
-            ("cursor",Action::BindDispatch { id:wire.clone(),cursor }),
-            ("dispatch",Action::BeginDispatch { id:wire.clone(),wire_id:wire.clone(),staged:false }),
-            ("ack",Action::Finish { id:wire.clone(),status:Status::Accepted,result:json!({"write_outcome":"written"}) }),
-            ("reply",Action::Finish { id:op.clone(),status:Status::Accepted,
+        let actions = vec![
+            (format!("root:{index}"),Action::Prepare { id:op.clone(),payload:json!({"operation_id":op,"kind":"input"}),entry_id:None }),
+            (format!("wire:{index}"),Action::Prepare { id:wire.clone(),payload:json!({"logical_id":op,"frame":{"text":"Olá"}}),entry_id:None }),
+            (format!("cursor:{index}"),Action::BindDispatch { id:wire.clone(),cursor }),
+            (format!("dispatch:{index}"),Action::BeginDispatch { id:wire.clone(),wire_id:wire.clone(),staged:false }),
+            (format!("ack:{index}"),Action::Finish { id:wire.clone(),status:Status::Accepted,result:json!({"write_outcome":"written"}) }),
+            (format!("reply:{index}"),Action::Finish { id:op.clone(),status:Status::Accepted,
                 result:json!({"operation_id":op,"disposition":"accepted","payload":{"tool_result":big}}) }),
-        ] { store.exec(1,&format!("{call}:{index}"),clock(),action).unwrap(); }
+        ];
+        if index <= 60 {
+            store.exec_batch(1, clock(), actions).unwrap();
+        } else {
+            for (call, action) in actions {
+                store.exec(1, &call, clock(), action).unwrap();
+            }
+        }
     }
     let state = store.state();
     assert_eq!(receipts(state),256);

@@ -1,5 +1,5 @@
 // packages/core/src/theme.ts — espelho de frontend/src/app.css (blocos :root dark, [data-theme=light], estrutural, easing).
-// Mudou no app.css? Mude aqui no mesmo commit (theme.test.ts confere os pares que mais doem).
+// Mudou no app.css? Mude aqui no mesmo commit.
 export interface ThemeTokens {
   bg: { base: string; surface: string; elevated: string; hover: string };
   veuRgb: [number, number, number];

@@ -12,8 +12,8 @@ use super::pricing::{Pricing, IGNORADOS, canonizar_provedor};
 use super::rows::{UsageRow, UsoLinha};
 use super::{claude, codex, simple};
 
-const FRESHNESS: Duration = Duration::from_secs(30);
-const FRESH_WAIT: Duration = Duration::from_secs(3);
+pub const FRESHNESS: Duration = Duration::from_secs(30);
+pub const FRESH_WAIT: Duration = Duration::from_secs(3);
 // Falha que persiste (disco, escopos) não vira uma varredura por pedido.
 const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(5);
 
@@ -99,6 +99,7 @@ pub struct Collector {
     pricing: Mutex<Pricing>, areas: AreaMap,
     source: Arc<dyn ScopeSource>, progress: Progress, metadata: Mutex<Metadata>,
     scanner: Mutex<Scanner>, completed_scans: AtomicU64,
+    freshness_ms: AtomicU64, fresh_wait_ms: AtomicU64,
     /// Causa da primeira pasta ilegível da última varredura (`costs_dir_<tipo>`), para o diário.
     unread_issue: Mutex<Option<String>>,
 }
@@ -108,8 +109,14 @@ impl Collector {
             pricing: Mutex::new(Pricing::load(&pricing_dir)), areas: AreaMap::load(&area_file),
             source: scopes, progress: Progress::default(), metadata: Mutex::new(Metadata::default()),
             scanner: Mutex::new(Scanner::default()), completed_scans: AtomicU64::new(0),
+            freshness_ms: AtomicU64::new(FRESHNESS.as_millis() as u64),
+            fresh_wait_ms: AtomicU64::new(FRESH_WAIT.as_millis() as u64),
             unread_issue: Mutex::new(None) }
     }
+
+    pub fn set_freshness(&self, freshness: Duration) { self.freshness_ms.store(freshness.as_millis() as u64, Ordering::Relaxed); }
+
+    pub fn set_fresh_wait(&self, fresh_wait: Duration) { self.fresh_wait_ms.store(fresh_wait.as_millis() as u64, Ordering::Relaxed); }
 
     /// Pasta que a última varredura não leu: as linhas dela ficaram como estavam.
     pub fn unread_issue(&self) -> Option<String> { self.unread_issue.lock().unwrap().clone() }
@@ -151,7 +158,8 @@ impl Collector {
                 }
                 return Err(failure.error());
             }
-            if scanner.last_success.is_some_and(|at| at.elapsed() >= FRESHNESS) && scanner.running.is_none() {
+            let freshness = Duration::from_millis(self.freshness_ms.load(Ordering::Relaxed));
+            if scanner.last_success.is_some_and(|at| at.elapsed() >= freshness) && scanner.running.is_none() {
                 self.start_scan(&mut scanner);
             }
             return Ok(Ready::Go);
@@ -170,7 +178,8 @@ impl Collector {
             };
         }
         let result = ticket.result.lock().unwrap();
-        let (result, _) = ticket.done.wait_timeout_while(result, FRESH_WAIT, |result| result.is_none()).unwrap();
+        let fresh_wait = Duration::from_millis(self.fresh_wait_ms.load(Ordering::Relaxed));
+        let (result, _) = ticket.done.wait_timeout_while(result, fresh_wait, |result| result.is_none()).unwrap();
         match *result {
             Some(Ok(())) => Ok(Ready::Go), Some(Err(failure)) => Err(failure.error()), None => Ok(self.warming()),
         }

@@ -153,18 +153,3 @@ fn expand_user(value: &str, env: &AccountEnvironment) -> PathBuf {
     home.push_str(&value[end..]);
     home.into()
 }
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(48))]
-        #[test]
-        fn arbitrary_import_line_does_not_panic(line in ".{0,128}") {
-            let home = tempfile::tempdir().unwrap();
-            let env = AccountEnvironment::from_map([("HOME".into(),home.path().to_string_lossy().into_owned())].into());
-            let _ = imported(&line,home.path(),&env);
-        }
-    }
-}

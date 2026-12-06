@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 
+pub use list::PEER_SCAN_TIMEOUT;
+
 /// Saída de um processo ou de uma operação do servidor que o comando repassa.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Captured {

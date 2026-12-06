@@ -462,7 +462,7 @@ mod real {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device_install::job::ANISETTE_UNREACHABLE;
+    use crate::job::ANISETTE_UNREACHABLE;
 
     #[test]
     fn configured_anisette_goes_first_without_repeating() {

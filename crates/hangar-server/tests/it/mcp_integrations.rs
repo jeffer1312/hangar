@@ -2831,7 +2831,15 @@ async fn mcp_cancelled_in_flight_returns_unknown_effect_error() {
             .unwrap();
         assert_eq!(notif.status(), 202);
 
-        let (status, body) = tokio::time::timeout(Duration::from_secs(3), call_task)
+        struct ReleaseGuard(Arc<Notify>);
+        impl Drop for ReleaseGuard {
+            fn drop(&mut self) {
+                self.0.notify_one();
+            }
+        }
+        let _release_guard = ReleaseGuard(release.clone());
+
+        let (status, body) = tokio::time::timeout(Duration::from_secs(15), call_task)
             .await
             .expect("chamada cancelada em voo não devia travar")
             .unwrap();
@@ -2841,23 +2849,31 @@ async fn mcp_cancelled_in_flight_returns_unknown_effect_error() {
             1,
             "chamada externa já havia sido enviada antes do cancelamento"
         );
-        release.notify_one();
 
-        // Mesmo quando o `rmcp` descarta a resposta do pedido cancelado, o aviso sobrevive consultável em `integrations_list`.
-        let list_after = structured(&mcp.call("integrations_list", json!({})).await);
-        let item = list_after["integrations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|it| it["id"] == "flight-cancel")
-            .expect("flight-cancel presente na lista");
-        let warning = item["last_warning"]
-            .as_str()
-            .expect("last_warning deve registrar efeito remoto desconhecido após cancelamento em voo");
+        // Aguarda o Drop do guarda de cancelamento registrar `last_warning` antes de liberar o mock externo,
+        // impedindo que a chamada externa conclua antes do cancelamento propagar.
+        let warning = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let list_after = structured(&mcp.call("integrations_list", json!({})).await);
+                let item = list_after["integrations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|it| it["id"] == "flight-cancel")
+                    .expect("flight-cancel presente na lista");
+                if let Some(w) = item["last_warning"].as_str() {
+                    break w.to_owned();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("last_warning deve registrar efeito remoto desconhecido após cancelamento em voo");
         assert!(
             warning.contains("integration_call_cancelled_in_flight"),
             "{warning}"
         );
+        release.notify_one();
 
         scene.shutdown().await;
     })

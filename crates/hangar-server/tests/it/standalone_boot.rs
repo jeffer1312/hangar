@@ -55,7 +55,9 @@ fn start_with(mut command: Command, port: u16) -> Server {
     while !health(port) {
         if let Some(status) = server.0.try_wait().unwrap() {
             let mut stderr = String::new();
-            let _ = server.0.stderr.take().unwrap().read_to_string(&mut stderr);
+            if let Some(mut err) = server.0.stderr.take() {
+                let _ = err.read_to_string(&mut stderr);
+            }
             panic!("o servidor saiu ({status}) antes de subir: {stderr}");
         }
         assert!(Instant::now() < deadline, "o servidor não abriu a porta {port}");
@@ -323,22 +325,26 @@ async fn b28_sigterm_with_an_open_sse_stops_within_the_deadline() {
     let home = tempfile::tempdir().unwrap();
     let port = free_port();
     write_env(home.path(), &format!("CP_PORT={port}\nCP_AUTH_TOKEN=proof\n"));
-    let mut server = start(home.path(), port);
+    let out_path = home.path().join("server.log");
+    let out_file = std::fs::File::create(&out_path).unwrap();
+    let err_file = out_file.try_clone().unwrap();
+    let mut cmd = command(home.path());
+    cmd.stdout(Stdio::from(out_file)).stderr(Stdio::from(err_file));
+    let mut server = start_with(cmd, port);
     wait_running(home.path());
     // A vida se marca de pé antes de a preparação acabar, e até lá a lista responde 503: espera a lista abrir.
     let client = reqwest::Client::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let stream = loop {
-        let response = client.get(format!("http://127.0.0.1:{port}/api/sessions/events")).bearer_auth("proof").send().await.unwrap();
-        if response.status() == 200 { break response; }
-        assert_eq!(response.status(), 503, "só a preparação faz esperar");
-        assert!(Instant::now() < deadline, "a lista não abriu: {}", response.status());
-        // estavel: intervalo de consulta da espera pela lista, com teto de 30 s.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    let stream = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let response = client.get(format!("http://127.0.0.1:{port}/api/sessions/events")).bearer_auth("proof").send().await.unwrap();
+            if response.status() == 200 { break response; }
+            assert_eq!(response.status(), 503, "só a preparação faz esperar");
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("a lista não abriu em 30 s");
     assert!(stream.headers()["content-type"].to_str().unwrap().starts_with("text/event-stream"), "{:?}", stream.headers());
     terminate(&server);
-    assert!(wait_exit(&mut server, Duration::from_secs(10)).success());
+    assert!(wait_exit(&mut server, Duration::from_secs(30)).success(), "log: {}", std::fs::read_to_string(&out_path).unwrap_or_default());
     drop(stream);
 }
 

@@ -3891,23 +3891,32 @@ pub(crate) mod tests {
         use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
         let home=tempfile::tempdir().unwrap();
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();
+        let opened=Arc::new(tokio::sync::Notify::new());
+        let opened_srv=opened.clone();
         let server=tokio::spawn(async move {
             let (socket,_)=listener.accept().await.unwrap();let mut socket=BufReader::new(socket);let mut line=String::new();socket.read_line(&mut line).await.unwrap();
             let snapshot=json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,"pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
             socket.get_mut().write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
-            // O `/clear` chega com a sessão já aberta.
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            socket.get_mut().flush().await.unwrap();
+            // Aguarda o ator concluir a escrita inicial de boot no cano e `open_claude_headless` terminar
+            // antes de enviar o `init` do `/clear`.
+            line.clear();
+            let _ = socket.read_line(&mut line).await;
+            opened_srv.notified().await;
             let init=json!({"type":"cano_output","frame":json!({"type":"system","subtype":"init","session_id":"b"}).to_string()});
             socket.get_mut().write_all(format!("{init}\n").as_bytes()).await.unwrap();
+            socket.get_mut().flush().await.unwrap();
             loop {line.clear();if socket.read_line(&mut line).await.unwrap_or(0)==0 {break;}}
         });
+        struct AbortGuard(tokio::task::JoinHandle<()>);
+        impl Drop for AbortGuard { fn drop(&mut self) { self.0.abort(); } }
+        let _server_guard = AbortGuard(server);
         let key="cd".repeat(16);
         let meta=json!({"name":"cl-rebind","key":key,"cwd":home.path(),"session_id":"a","headless":true,
             "permission_mode":"manual","cano":{"pid":42,"escuta":format!("tcp:{address}"),"token":"fixture","versao":2}}).to_string();
-        // A troca de conversa grava o sidecar na pasta do ciclo de vida (a temporária, nos testes).
-        for dir in [home.path().join(".hangar/claude-headless"),super::super::lifecycle::claude_sidecar_dir().unwrap()] {
-            std::fs::create_dir_all(&dir).unwrap();std::fs::write(dir.join("cl-rebind.json"),&meta).unwrap();
-        }
+        let sidecar_dir = home.path().join(".hangar/claude-headless");
+        std::fs::create_dir_all(&sidecar_dir).unwrap();
+        std::fs::write(sidecar_dir.join("cl-rebind.json"), &meta).unwrap();
         let env=crate::accounts::environment::AccountEnvironment::from_map([("HOME".to_owned(),home.path().to_string_lossy().into_owned())].into());
         let plugin=Arc::new(crate::plugin::Store::new(Arc::new(crate::interactions::InteractionStore::default())));
         let registry=Arc::new(RuntimeRegistry::new("instance".into())
@@ -3915,6 +3924,7 @@ pub(crate) mod tests {
         registry.bind_lifecycle();
         let hubs=crate::side::Hubs::default();registry.bind_hubs(hubs.downgrade());
         registry.open_claude_headless("cl-rebind",false).await.expect("é dela").expect("abriu");
+        opened.notify_one();
         // Teto só contra travamento: no Windows do CI, com a bateria em paralelo, a troca passou de 5 s.
         let waited=tokio::time::timeout(Duration::from_secs(60),async {
             loop {
@@ -3928,7 +3938,7 @@ pub(crate) mod tests {
             panic!("a conversa nova não chegou à entrada: entrada {entry:?}, live {live:?}");
         };
         assert!(plugin.facts(&binding,std::time::Instant::now()).is_ok(),"a loja do plugin segue a conversa nova");
-        registry.close(&key,binding.generation).await.unwrap();server.abort();
+        registry.close(&key,binding.generation).await.unwrap();
     }
 
     /// A escrita (ou a subida) acha a sessão parada pelo sidecar: o Rust a abre sozinho, administrada, sem
