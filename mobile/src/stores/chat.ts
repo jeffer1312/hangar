@@ -269,7 +269,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   const idIndex = new Map<string, number>();
   // Maior posição do transcript (`<stem>:<offset>` do SSE) já aplicada e o horário mais novo dela: cursor velho
   // reenvia o começo da conversa, e o que a tela não tem não pode cair no fim.
-  let applied: { stem: string; offset: number; ts: number } | null = null;
+  let applied: { stem: string; offset: number; ts: number; reported?: boolean } | null = null;
   // Só mensagens com texto participam do dedup; append comum não relê o histórico.
   const queuedTexts = new Map<number, string>();
   const realTexts = new Map<number, string>();
@@ -744,8 +744,17 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         // Bolha da fila e nota local não são do transcript: herdam o id do quadro anterior.
         const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
         const pos = own ? wirePosition(e.lastEventId) : null;
-        if (replayedFromOldCursor(ev, pos)) return;
-        if (e.lastEventId) lastEventId = e.lastEventId;
+        if (replayedFromOldCursor(ev, pos)) {
+          // Um aviso por transcript: o reenvio de cursor velho traz centenas de quadros seguidos.
+          if (applied && !applied.reported && base !== undefined) {
+            applied.reported = true;
+            registrarDiag({ evento: 'chat.reenvio_descartado', nivel: 'aviso', tela: 'chat',
+              detalhe: `${pos!.offset} < ${applied.offset}` }, base);
+          }
+          return;
+        }
+        // Cursor não recua: quadro repetido de posição menor já está na tela.
+        if (e.lastEventId && !(pos && applied?.stem === pos.stem && pos.offset < applied.offset)) lastEventId = e.lastEventId;
         ingest(ev);
         noteApplied(ev, pos);
       } catch {

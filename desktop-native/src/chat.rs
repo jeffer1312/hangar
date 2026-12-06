@@ -48,7 +48,7 @@ pub struct Chat {
     applied: Option<Applied>,
 }
 
-struct Applied { stem: String, offset: u64, ts: f64 }
+struct Applied { stem: String, offset: u64, ts: f64, reported: bool }
 
 /// Quanto mais velha que o evento mais novo uma mensagem retida pelo servidor pode chegar.
 const HELD_SLACK_S: f64 = 60.;
@@ -139,9 +139,16 @@ impl Chat {
                 applied.offset = applied.offset.max(offset);
                 applied.ts = applied.ts.max(ts);
             }
-            _ => self.applied = Some(Applied { stem: stem.to_owned(), offset, ts }),
+            _ => self.applied = Some(Applied { stem: stem.to_owned(), offset, ts, reported: false }),
         }
         true
+    }
+
+    /// O primeiro descarte deste transcript: o reenvio traz centenas de quadros, o diário recebe um aviso só.
+    pub fn first_drop(&mut self) -> Option<u64> {
+        let applied = self.applied.as_mut().filter(|applied| !applied.reported)?;
+        applied.reported = true;
+        Some(applied.offset)
     }
 
     pub fn forget_wire(&mut self) {
@@ -662,6 +669,8 @@ mod tests {
         }
         assert!(!chat.admit(&at("u1", None), "stem:10"), "começo da conversa sem horário");
         assert!(!chat.admit(&at("a1", Some(1_000.)), "stem:20"), "começo da conversa com horário");
+        assert_eq!(chat.first_drop(), Some(900), "o primeiro descarte avisa com a maior posição aplicada");
+        assert_eq!(chat.first_drop(), None, "um aviso por transcript");
         assert!(chat.admit(&at("a2", Some(2_001.)), "stem:5"), "o que já está na tela segue atualizando no lugar");
         assert!(chat.admit(&at("h", Some(2_999.)), "stem:850"), "mensagem retida do turno atual");
         assert!(chat.admit(&at("local-n", None), "stem:10"), "nota local herda o id do quadro anterior");

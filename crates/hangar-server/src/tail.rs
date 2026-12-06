@@ -242,10 +242,11 @@ pub(crate) fn resume_offset(raw: &str, key: &str, size: u64) -> Option<u64> {
 /// `resume` só vale com o stem desta sessão e dentro do arquivo; senão, as últimas 200 linhas.
 fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str>, cut: u64, transfer:Option<&LiveContext>)
     -> std::io::Result<(Vec<Bytes>, LineParser, u64)> {
-    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let measured = std::fs::metadata(path).map(|m| m.len()).ok();
+    let size = measured.unwrap_or(0);
     let resumed = resume.and_then(|raw| resume_offset(raw, key, size));
     // Cursor desta conversa além do fim: o arquivo encolheu, e o que o aparelho mostra não vale mais.
-    let shrunk = resumed.is_none() && resume.and_then(|raw| raw.rsplit_once(':'))
+    let shrunk = measured.is_some() && resumed.is_none() && resume.and_then(|raw| raw.rsplit_once(':'))
         .is_some_and(|(stem, off)| stem == key && off.trim().parse::<u64>().is_ok_and(|off| off > size));
     let restart = || if shrunk { vec![reset_frame()] } else { Vec::new() };
     let start = resumed.map_or_else(|| tail_offset(path, BACKFILL_LINES), Ok)?;

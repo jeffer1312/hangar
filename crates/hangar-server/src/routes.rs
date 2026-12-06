@@ -1996,9 +1996,10 @@ fn resume_cursor(query: Option<String>, header: Option<&str>) -> Option<(String,
 }
 
 /// A retomada no diário: de onde veio o cursor, a posição que valeu (nula = cauda) e quantos quadros voltaram.
-fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: usize) -> serde_json::Value {
+fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: &[Bytes]) -> serde_json::Value {
+    let reset = resent.first().is_some_and(|frame| frame.starts_with(b"event: reset"));
     serde_json::json!({"evento": "sse.retomada", "nivel": "ok", "sessao": session, "origem_cursor": from,
-        "posicao": resumed_at, "quadros": resent})
+        "posicao": resumed_at, "quadros": resent.len(), "reset": reset})
 }
 
 async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: mpsc::Sender<Queued>) {
@@ -2016,7 +2017,7 @@ async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: 
             let _ = push(&out, tail::reset_frame()).await;
             return;
         };
-        if let Some(from) = from.take() { hub.diag().record_line(resume_line(&hub.name, from, att.resumed_at, att.resent)); }
+        if let Some(from) = from.take() { hub.diag().record_line(resume_line(&hub.name, from, att.resumed_at, &att.frames[..att.resent])); }
         for f in att.frames {
             if !push(&out, f).await {
                 return;
@@ -2088,10 +2089,13 @@ mod tests {
 
     #[test]
     fn the_resume_line_says_where_the_cursor_came_from_and_how_many_frames_returned() {
-        assert!(resume_line("s", "query", None, 200)["posicao"].is_null(), "cursor ignorado: foi a cauda");
-        let line = resume_line("s", "cabecalho", Some(66714), 3);
-        assert_eq!((line["evento"].as_str(), line["origem_cursor"].as_str(), line["posicao"].as_u64(), line["quadros"].as_u64()),
-            (Some("sse.retomada"), Some("cabecalho"), Some(66714), Some(3)));
+        let tail = vec![tail::sse_frame("message", "{}", Some("k:1")); 3];
+        assert!(resume_line("s", "query", None, &tail)["posicao"].is_null(), "cursor ignorado: foi a cauda");
+        let line = resume_line("s", "cabecalho", Some(66714), &tail);
+        assert_eq!((line["evento"].as_str(), line["origem_cursor"].as_str(), line["posicao"].as_u64(), line["quadros"].as_u64(), line["reset"].as_bool()),
+            (Some("sse.retomada"), Some("cabecalho"), Some(66714), Some(3), Some(false)));
+        let shrunk = [tail::reset_frame(), tail[0].clone()];
+        assert_eq!(resume_line("s", "cabecalho", None, &shrunk)["reset"].as_bool(), Some(true), "o transcript encolheu");
     }
 
     /// A tela Status não se mede: o `GET` frio esperando os peers e o 503 dela não entram na lentidão

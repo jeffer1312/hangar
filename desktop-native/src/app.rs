@@ -3512,7 +3512,14 @@ impl Hangar {
     fn accept_chat_frame(&mut self, event: &str, data: serde_json::Value, id: &str, window: &mut Window, cx: &mut Context<Self>) -> (bool, Changed) {
         let update = match event {
             "message" => match serde_json::from_value::<ChatEvent>(data) {
-                Ok(message) if !self.chat.admit(&message, id) => return (true, Changed::Nothing),
+                Ok(message) if !self.chat.admit(&message, id) => {
+                    if let Some(applied) = self.chat.first_drop() && let Some(api) = self.session_api() {
+                        let _runtime = self.runtime.enter();
+                        crate::api::diary::screen_line(&api, serde_json::json!({"evento": "chat.reenvio_descartado", "nivel": "aviso",
+                            "tela": "chat", "detalhe": format!("{id} < {applied}")}));
+                    }
+                    return (true, Changed::Nothing);
+                }
                 message => message.map(ChatUpdate::Message),
             },
             "queue_confirmed" => serde_json::from_value(data).map(ChatUpdate::Message),

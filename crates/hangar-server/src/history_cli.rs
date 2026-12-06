@@ -67,7 +67,7 @@ async fn run(args: Args) -> Result<(), String> {
         .map_err(|error| format!("servidor não respondeu em {base}: {}", error.without_url()))?;
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
+        let body = response.text().await.map_err(|error| format!("HTTP {status}, corpo ilegível: {}", error.without_url()))?;
         return Err(format!("HTTP {status}: {body}"));
     }
     let mut stdout = std::io::stdout().lock();
@@ -79,7 +79,8 @@ async fn run(args: Args) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
     loop {
         match tokio::time::timeout_at(deadline, response.chunk()).await {
-            Err(_) | Ok(Ok(None)) => return Ok(()),
+            Err(_) => return Ok(()),
+            Ok(Ok(None)) => return Err(format!("o servidor fechou o stream antes de {seconds} s")),
             Ok(Ok(Some(chunk))) => stdout.write_all(&chunk).and_then(|()| stdout.flush()).map_err(|error| error.to_string())?,
             Ok(Err(error)) => return Err(format!("SSE caiu: {}", error.without_url())),
         }
