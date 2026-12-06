@@ -110,7 +110,7 @@ export function registerState(on: On) {
   // o turno que corria segue `working`. O resto começa `idle`: depois do `/clear` o último é `fim`.
   on("session.start", async ($, e, next) => {
     const { value } = await $.state.get(LAST);
-    await send($, value === "working" ? "working" : "idle", { cwd: await $.session.cwd(), model: await $.session.model() });
+    await send($, value === "working" ? "working" : "idle", { cwd: await $.session.cwd(), model: await $.session.model(), turn_start: false });
     return next(e);
   });
 

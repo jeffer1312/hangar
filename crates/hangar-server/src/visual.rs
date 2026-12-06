@@ -183,9 +183,15 @@ impl Visual {
         let shot = self.shot(st, name, &path).await;
         let _ = self.verb(st, name, "eval", &[UNFREEZE.into()]).await;
         if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
-        if abandon.is_some_and(|a| a.load(Ordering::Acquire)) { let _ = self.store.discard(name, &id); return Ok(None) }
         let source = if origin == Origin::Auto { "auto" } else { "tool" };
-        self.pending().entry(name.to_owned()).or_default().push(Pending { id, url: current.clone(), x, y, source, created_at: now_ms() });
+        // Desistência e registro sob a mesma trava: quem desistiu depois daqui já tinha o print de antes da edição.
+        let mut pending = self.pending();
+        if abandon.is_some_and(|a| a.load(Ordering::Acquire)) {
+            drop(pending);
+            if let Err(error) = self.store.discard(name, &id) { tracing::warn!(session = %name, %error, "print de antes abandonado ficou no disco"); }
+            return Ok(None)
+        }
+        pending.entry(name.to_owned()).or_default().push(Pending { id, url: current.clone(), x, y, source, created_at: now_ms() });
         Ok(Some(current))
     }
 
