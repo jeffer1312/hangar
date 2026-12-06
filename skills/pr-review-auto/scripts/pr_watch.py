@@ -31,6 +31,7 @@ BOT = "coderabbitai"
 OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 RATE_LIMITED_TITLE = "Review rate limited"
+RATE_LIMITED_MARK = "rate limited by coderabbit.ai"
 # Covers the quota's own wait, the review run and one more window lost to another PR; past it, the
 # local review alone counts.
 CODERABBIT_WAIT_MAX = 3 * 3600
@@ -89,7 +90,8 @@ def summary_wait(owner, repo, number, since):
     nodes = data["data"]["repository"]["pullRequest"]["comments"]["nodes"]
     # A wait written before this head's rate-limited check ended belongs to an older head.
     waits = [rate_limit_wait(c["body"]) for c in nodes
-             if (c["author"] or {}).get("login") == BOT and epoch(c["updatedAt"]) >= since - 60]
+             if (c["author"] or {}).get("login") == BOT and RATE_LIMITED_MARK in (c["body"] or "")
+             and epoch(c["updatedAt"]) >= since - 60]
     return next((w for w in reversed(waits) if w), None)
 
 
@@ -320,7 +322,7 @@ def watch(a, owner, repo):
             st["bot_tails"] = tails
             save_state(state_file, st)
 
-        full = sig + json.dumps([s["pending"], s["mergeable"], len(s["threads"])])
+        full = sig + json.dumps([s["pending"], s["mergeable"], len(s["threads"]), s["viewer_permission"]])
         is_ready = ready(s, local_review(owner, repo, a.pr), now)
         if is_ready:
             if full != stable_sig:
