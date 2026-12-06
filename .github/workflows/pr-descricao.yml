@@ -1,0 +1,53 @@
+# Descrição do PR editada: reexecuta só o job descricao do último run do Portão (gate.yml) no mesmo commit, e com
+# ele o merge-gate, que depende dele. Os outros jobs ficam com o resultado que já tinham. Não é o gate.yml rodando em
+# `edited`: o merge-gate desse run, com os jobs pesados pulados, substituiria o verdadeiro no mesmo commit.
+name: Descrição do PR
+
+on:
+  pull_request:
+    types: [edited]
+
+concurrency:
+  group: pr-descricao-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  actions: write
+
+jobs:
+  reexecutar:
+    if: github.event.changes.body
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          run="$(gh api "repos/$REPO/actions/workflows/gate.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')"
+          if [ -z "$run" ]; then
+            echo "nenhum run do Portão para $HEAD_SHA; o próximo push confere a descrição"
+            exit 0
+          fi
+          # Só se reexecuta job de run terminado. Run ainda rodando também lê a descrição atual pela API.
+          while [ "$(gh api "repos/$REPO/actions/runs/$run" --jq .status)" != completed ]; do sleep 30; done
+          # Commit novo no meio: o run dele já lê a descrição atual, e reexecutar o antigo o cancelaria (mesmo grupo).
+          if [ "$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" != "$HEAD_SHA" ]; then
+            echo "o PR ganhou commit novo; o run dele confere a descrição"
+            exit 0
+          fi
+          job="$(gh api "repos/$REPO/actions/runs/$run/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.name == "descricao") | .id')"
+          if [ -z "$job" ]; then
+            echo "::error::o run $run do Portão não tem o job descricao"
+            exit 1
+          fi
+          if ! gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" >/dev/null; then
+            echo "::error::não consegui reexecutar o job descricao do run $run (PR de fork tem token só de leitura): faça um push ou reexecute o job pela tela do PR"
+            exit 1
+          fi
+          echo "job descricao do run $run reexecutado"

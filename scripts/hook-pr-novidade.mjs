@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Hook (PreToolUse, Bash) — antes de `gh pr create`: recusa o PR cuja descrição não tem "## Revisão local" e
+// Hook (PreToolUse, Bash) — antes de `gh pr create`: recusa o PR cuja descrição não tem "## Revisão local" (aviso
+// antecipado no Claude Code; quem barra em qualquer harness é o job `descricao` do gate.yml) e
 // lembra a novidade quando o PR muda tela do app ou traz commit feat sem arquivo em docs/novidades/ (a novidade
 // não bloqueia: quem barra é o portão).
 // O check é scripts/check-novidade.sh, o mesmo que o CI roda.

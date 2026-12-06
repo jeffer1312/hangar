@@ -4,9 +4,10 @@
 O filtro do cargo e o do vitest passam verdes com zero testes: um teste renomeado tiraria a trava do
 portão (gate.yml) sem ninguém ver. Por isso a lista é por nome, e nome que não rodou é falha.
 
-Uso: rule-tests.py <server|native|mobile|frontend>
+Uso: rule-tests.py <server|native|mobile|frontend|description>
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -47,6 +48,17 @@ MOBILE = {
 # Texto de interface vem das mensagens, e pt e en têm as mesmas chaves.
 FRONTEND = {"src/lib/i18nGuard.test.ts": []}
 CORE = {"src/contextRefs.test.ts": []}
+# PR nasce pronto para mesclar: a descrição traz "## Revisão local". Rótulo → (descrição, saída esperada).
+DESCRIPTION = {
+    "com a seção": ("Mudança.\n\n## Revisão local\n\nabc1234: nada achado.\n", 0),
+    "com a seção e CRLF": ("Mudança.\r\n\r\n## Revisão local\r\nabc1234\r\n", 0),
+    "com a seção recuada": ("   ##  Revisão local\n", 0),
+    "descrição vazia": ("", 1),
+    "sem a seção": ("## Resumo\n\nMudança.\n", 1),
+    "só citada no meio da linha": ("Falta `## Revisão local` aqui.\n", 1),
+    "título de outro nível": ("### Revisão local\n", 1),
+    "outro título parecido": ("## Revisão locale\n", 1),
+}
 
 
 def cargo(folder: str, args: list[str], names: list[str]) -> list[str]:
@@ -72,6 +84,18 @@ def server() -> list[str]:
         + cargo("crates", ["-p", "hangar-send", "--test", "open_fields"], ["new_says_every_open_field"])
         + cargo("crates", ["-p", "hangar-session-open-fields", "--lib"], ["tests::the_scheduled_launch_only_keeps_open_fields"])
     )
+
+
+def description() -> list[str]:
+    env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+    problems = []
+    for label, (body, expected) in DESCRIPTION.items():
+        code = subprocess.run([sys.executable, "-I", ROOT / "scripts" / "check-revisao-local.py"],
+                              env={**env, "PR_BODY": body}, capture_output=True).returncode
+        print(f"{'ok' if code == expected else 'FALHOU'} {label}: saiu {code}, esperado {expected}", flush=True)
+        if code != expected:
+            problems.append(f"check-revisao-local {label}: saiu {code}, esperado {expected}")
+    return problems
 
 
 def vitest(folder: str, files: dict[str, list[str]]) -> list[str]:
@@ -106,6 +130,7 @@ AREAS = {
     "native": lambda: cargo("desktop-native", [], NATIVE),
     "mobile": lambda: vitest("mobile", MOBILE),
     "frontend": lambda: vitest("frontend", FRONTEND) + vitest("packages/core", CORE),
+    "description": description,
 }
 
 

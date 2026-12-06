@@ -112,8 +112,8 @@ arquivos tocados (`cd backend && uv run pytest tests/test_x.py tests/test_y.py`,
 `cd frontend && npx vitest run src/x.test.ts src/y.test.ts`); falhou → repita só o que falhou.
 Pedido o completo: `npm run check` na raiz, `vitest` e `pytest` inteiros. **Quem trava o PR é o CI, não a
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
-(`scripts/check-*` e os testes de `scripts/rule-tests.py`) e o que não compila ou quebra teste do que o
-PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
+(`scripts/check-*` e os testes de `scripts/rule-tests.py`), PR sem `## Revisão local` na descrição e o
+que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
 testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila uma vez para
 três fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
 diff do PR. As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
@@ -608,8 +608,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `origin/main`, roda `simplify` e depois `code-review high` no diff, confere as regras deste arquivo e
   de `docs/decisoes/` que o diff toca e corrige o que achar. PR que muda uma regra muda o texto dela no
   mesmo PR e a lista em `## Regras alteradas` na descrição, com o motivo; a descrição traz
-  `## Revisão local` com o commit em que a revisão rodou (o hook do `gh pr create` recusa o PR sem
-  ela). No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
+  `## Revisão local` com o commit em que a revisão rodou. Quem barra é o portão do CI (job `descricao`,
+  `scripts/check-revisao-local.py`), qualquer que seja o agente ou a pessoa que abriu o PR; editar a
+  descrição reexecuta o check sem commit novo (`pr-descricao.yml`). No Claude Code, o hook do
+  `gh pr create` avisa antes, recusando a abertura sem a seção. No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
   até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. Quem mescla não muda o código do autor: achado
   vira comentário no PR, e ele só mescla a `origin/main` na branch quando ela andou. A CLI local do
   CodeRabbit continua fora deste repositório. [Motivo](docs/decisoes/plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).
