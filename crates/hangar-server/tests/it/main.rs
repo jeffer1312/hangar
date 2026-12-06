@@ -267,6 +267,9 @@ mod lifecycle_agents;
 #[cfg(windows)]
 mod mux_breakaway;
 mod orq_bigint;
+mod orq_core;
+mod orq_http;
+mod orq_timeline;
 mod other_terminal;
 mod other_terminal_lifecycle;
 mod pair_archive_default;
