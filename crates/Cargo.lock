@@ -2496,13 +2496,20 @@ dependencies = [
 name = "hangar-peer-store"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "bytes",
  "hangar-core",
+ "hangar-group-store",
+ "hangar-telemetry",
+ "hangar-transcript",
  "proptest",
  "reqwest",
  "ring",
  "serde_json",
  "tempfile",
+ "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
