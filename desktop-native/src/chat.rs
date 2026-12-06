@@ -152,6 +152,11 @@ impl Chat {
         self.catching_up = true;
     }
 
+    /// O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
+    pub fn caught_up(&mut self) {
+        self.catching_up = false;
+    }
+
     pub fn forget_wire(&mut self) {
         self.applied = None;
     }
@@ -678,6 +683,10 @@ mod tests {
         assert!(chat.admit(&at("a3", Some(3_000.)), "stem:900"), "a conexão alcança a posição aplicada");
         assert!(chat.admit(&at("h", Some(1_000.)), "stem:850"), "mensagem retida, mesmo muito mais velha que a última");
         assert!(chat.admit(&at("local-n", None), "stem:10"), "nota local herda o id do quadro anterior");
+        // Reconexão sem nada novo depois do cursor: o retrato chega, e a mensagem retida vem depois dele.
+        chat.new_connection();
+        chat.caught_up();
+        assert!(chat.admit(&at("h2", Some(1_000.)), "stem:860"), "mensagem retida depois do retrato");
         assert!(chat.admit(&at("q", None), "outro:1"), "transcript novo começa do zero");
         chat.forget_wire();
         assert!(chat.admit(&at("u0", None), "outro:0"));

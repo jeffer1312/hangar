@@ -3511,6 +3511,7 @@ impl Hangar {
 
     /// Aplica um quadro do SSE da conversa. Devolve se ele valeu e o que mudou na tela.
     fn accept_chat_frame(&mut self, event: &str, data: serde_json::Value, id: &str, window: &mut Window, cx: &mut Context<Self>) -> (bool, Changed) {
+        if matches!(event, "state" | "queue" | "stats") { self.chat.caught_up(); }
         let update = match event {
             "message" => match serde_json::from_value::<ChatEvent>(data) {
                 Ok(message) if !self.chat.admit(&message, id) => {

@@ -295,9 +295,13 @@ test('reenvio de cursor antigo não põe no fim da conversa o que a tela não te
     created[0].fail();
     await vi.advanceTimersByTimeAsync(3_000);
     expect(created[1].url).toContain('last_event_id=stem%3A900');
+    // Reconexão sem nada novo depois do cursor: o retrato chega, e a mensagem retida vem depois dele.
+    created[1].trigger('open', '');
+    created[1].trigger('state', JSON.stringify({ state: 'working' }));
+    created[1].trigger('message', JSON.stringify(ev({ id: 'h2', kind: 'assistant_msg', text: 'retida 2', ts: 1_000 })), 'stem:860');
     // Transcript novo (outro stem) começa do zero.
     created[1].trigger('message', JSON.stringify(ev({ id: 'n1', text: 'outra conversa', ts: null })), 'novo:5');
-    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3', 'h', 'local-n', 'n1']);
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3', 'h', 'local-n', 'h2', 'n1']);
     chat.release();
   } finally {
     vi.useRealTimers();

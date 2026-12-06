@@ -765,6 +765,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         // evento ilegível não derruba o stream
       }
     };
+    // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
+    for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = false; });
     es.addEventListener('message', onFrame(true));
     es.addEventListener('queue_confirmed', onFrame(false));
     // Nota que já existia com o total novo: só troca a que está na tela; sem ela, entraria no fim da conversa.
