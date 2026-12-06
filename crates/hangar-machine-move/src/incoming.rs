@@ -181,20 +181,35 @@ pub fn reserving(records: &[Incoming], name: &str, except: Option<&str>, at: f64
     })
 }
 
-/// Tira as ofertas vencidas e os registros antigos já fechados, com o pacote deles; devolve os que ficam.
-/// Quem chama segura a trava.
-pub fn sweep(home: &Path) -> Vec<Incoming> {
+/// O que a varredura fez sozinha e vai ao diário: `(sessão, id)` da aberta que A nunca confirmou.
+pub type Aged = Vec<(String, String)>;
+
+/// Tira as ofertas vencidas e os registros antigos já fechados, com o pacote deles; devolve os que ficam. A aberta
+/// sem o `commit` de A há mais de `KEEP_SECS` vale como concluída: o pacote, a cópia velha da conversa e o
+/// desfazer saem. Quem chama segura a trava.
+pub fn sweep(home: &Path) -> (Vec<Incoming>, Aged) {
     let store = store(home);
     let at = now();
-    let mut kept = Vec::new();
-    for record in store.list::<Incoming>().unwrap_or_default().into_iter().flatten() {
+    let (mut kept, mut aged) = (Vec::new(), Vec::new());
+    for mut record in store.list::<Incoming>().unwrap_or_default().into_iter().flatten() {
+        if record.record.phase == IncomingPhase::Opened && at - record.record.phase_at >= KEEP_SECS && advance(&mut record, IncomingPhase::Committed).is_ok() {
+            record.undo = Undo::default();
+            let id = record.record.id.clone();
+            match store.save(&id, &record) {
+                Ok(()) => {
+                    let _ = std::fs::remove_dir_all(package_dir(home, &id));
+                    aged.push((record.record.session.clone(), id));
+                }
+                Err(error) => tracing::warn!(kind = error.code(), "mudança aberta sem commit não foi dada por concluída"),
+            }
+        }
         let old = matches!(record.record.phase, IncomingPhase::Committed | IncomingPhase::Undone) && at - record.record.phase_at >= KEEP_SECS;
         if !record.record.expired(at) && !old { kept.push(record); continue; }
         let id = record.record.id;
         let _ = std::fs::remove_dir_all(package_dir(home, &id));
         if let Err(error) = store.remove(&id) { tracing::warn!(kind = error.code(), "registro de mudança vencido não saiu"); }
     }
-    kept
+    (kept, aged)
 }
 
 /// A pasta nova da sessão: `<worktrees>/<repositório>/<branch>`, a primeira livre.
@@ -258,7 +273,10 @@ fn unpack(home: &Path, record: &Incoming) -> Result<(PathBuf, Manifest), OpenErr
     }
     if let Conversation::Native { files, .. } = &manifest.conversation {
         for file in files {
-            let ok = file.path.starts_with(&format!("{}/", crate::PACKAGE_CONVERSATION)) && unpacked.join(&file.path).is_file();
+            // Só um caminho comum dentro da pasta da conversa: `..`, absoluto, `\\` e `:` sairiam dela no `place`.
+            let inside = file.path.strip_prefix(&format!("{}/", crate::PACKAGE_CONVERSATION)).and_then(archive::relative)
+                .is_some_and(|rest| !rest.as_os_str().is_empty());
+            let ok = inside && unpacked.join(&file.path).is_file();
             if !ok { return Err(OpenError::new(422, "machine_move_conversation_corrupt", format!("{} não confere com o manifesto", file.path))); }
         }
     }
@@ -436,10 +454,11 @@ async fn undo_all(host: &Arc<dyn Receiver>, home: &Path, id: &str, uncertain: bo
 pub async fn recover(host: Arc<dyn Receiver>) {
     let home = host.home();
     let h = home.clone();
-    let opening = blocking(move || {
-        let _guard = lock();
-        Ok(sweep(&h).into_iter().filter(|r| r.record.phase == IncomingPhase::Opening).collect::<Vec<_>>())
-    }).await.unwrap_or_default();
+    let (kept, aged) = blocking(move || { let _guard = lock(); Ok(sweep(&h)) }).await.unwrap_or_default();
+    for (session, _) in &aged {
+        host.report("rust.machine_move_commit_assumed", session, "machine_move_commit_assumed", "mudança aberta sem a confirmação da origem há uma semana: dada por concluída");
+    }
+    let opening = kept.into_iter().filter(|r| r.record.phase == IncomingPhase::Opening);
     for record in opening {
         let id = record.record.id;
         // Incerta só se desfaz quando a sessão de fato não existe aqui: aí nada sai debaixo dela.
@@ -458,6 +477,38 @@ pub async fn recover(host: Arc<dyn Receiver>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O caminho da conversa no manifesto que sai da pasta dela não chega ao `place`, mesmo apontando um arquivo
+    /// que existe no pacote.
+    #[test]
+    fn a_conversation_path_that_leaves_its_folder_is_refused() {
+        use crate::manifest::{ConversationFile, FORMAT, SessionManifest, SourceManifest};
+        let home = tempfile::Builder::new().prefix("t6-").tempdir().unwrap();
+        let rec = record("m1", "s", IncomingPhase::Opening, 1.0);
+        let dir = package_dir(home.path(), "m1");
+        std::fs::create_dir_all(&dir).unwrap();
+        for bad in ["conversation/../evil", "conversation//evil", "conversation/a\\..\\..\\evil", "conversation/c:evil"] {
+            let manifest = Manifest {
+                format: FORMAT, id: "m1".into(),
+                session: SessionManifest { name: "s".into(), provider: AgentProvider::Claude, surface: Surface::Terminal, model: None, effort: None,
+                    permission: None, engine: None },
+                git: crate::git::GitManifest { id: "m1".into(), branch: None, tip: "a".repeat(40), index: "a".repeat(40), worktree: "a".repeat(40),
+                    origin: "o".into(), bundle_sha256: String::new(), bytes: 0 },
+                conversation: Conversation::Native { session_id: "c".into(), files: vec![ConversationFile { path: bad.into(), sha256: String::new(), bytes: 0 }] },
+                queue: Vec::new(),
+                source: SourceManifest { machine: "a".into(), os: "linux".into(), cwd: "/x".into() },
+            };
+            let raw = dir.join("manifest.json");
+            std::fs::write(&raw, manifest.to_json()).unwrap();
+            let evil = dir.join("evil");
+            std::fs::write(&evil, b"x").unwrap();
+            // A pasta da conversa existe no pacote: `..` a partir dela acha o arquivo de fora.
+            archive::pack(&dir.join("package.tar"), &[(crate::PACKAGE_MANIFEST, raw.as_path()), ("evil", evil.as_path()),
+                ("conversation/ok.jsonl", evil.as_path())]).unwrap();
+            let error = unpack(home.path(), &rec).expect_err(bad);
+            assert_eq!(error.code, Some("machine_move_conversation_corrupt"), "{bad}");
+        }
+    }
 
     fn record(id: &str, name: &str, phase: IncomingPhase, at: f64) -> Incoming {
         let mut record = IncomingRecord::new(id, name, "casa", at);

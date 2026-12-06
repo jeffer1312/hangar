@@ -57,9 +57,11 @@ export function ChatHeader({
   // Campos soltos: a linha inteira muda de identidade a cada publicação da lista.
   const rowServerLabel = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.serverLabel);
   const cwd = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.cwd);
-  // A dica da mudança de máquina só aponta o ⋯ quando o item existe lá: sessão do dono, fora do orq, com outra máquina no app.
+  // A dica da mudança de máquina só aponta o ⋯ quando o item existe lá (as mesmas condições do MoreSheet).
   const orqRow = useSessions((s) => { const r = s.rows.find((x) => x.serverId === serverId && x.name === name); return r ? isOrq(r) : true; });
-  const canMove = useServers((s) => { const own = moveMachines(s.servers); return own.length > 1 && own.some((x) => x.id === serverId); }) && !orqRow;
+  const moving = useSessions((s) => !!s.rows.find((r) => r.serverId === serverId && r.name === name)?.handoff);
+  const canMove = useServers((s) => { const own = moveMachines(s.servers); return own.length > 1 && own.some((x) => x.id === serverId); })
+    && !orqRow && state !== 'dead' && !moving;
   const provider = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.provider);
   const engine = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.engine);
   const limited = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.limited);

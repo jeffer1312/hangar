@@ -80,13 +80,16 @@ pub struct Outgoing {
     /// Outra sessão ocupou o nome aqui depois da mudança: o registro deixa de dizer que ela foi embora.
     #[serde(default)]
     pub name_reused: bool,
+    /// A origem já fechou no `closing_source`: o repasse e o `commit` repetidos não a fecham de novo.
+    #[serde(default)]
+    pub source_closed: bool,
 }
 
 impl Outgoing {
     pub fn new(id: &str, session: &str, target: &str, origin: Origin, cwd_there: &str, now: f64) -> Self {
         Self { record: OutgoingRecord::new(id, session, target, now), origin, cwd_there: cwd_there.into(), parked: None,
             package: None, target: None, detail: None, uncertain: false, left: Vec::new(), offer: None, late: None, forwarded: 0,
-            queue_closed: false, name_reused: false }
+            queue_closed: false, name_reused: false, source_closed: false }
     }
 }
 
@@ -371,38 +374,55 @@ async fn closing(home: &Path, rec: &mut Outgoing, src: &dyn Source, dst: &dyn Ta
             persist(home, rec);
         }
     }
-    let mut left = src.close(rec).await;
+    if !rec.source_closed {
+        rec.left = src.close(rec).await;
+        rec.source_closed = true;
+        persist(home, rec);
+    }
+    // O que não chega a B fica em `closing_source`: `drive` repete o repasse e o `commit` em segundo plano.
+    let retry_later = |rec: &mut Outgoing, what: String| {
+        tracing::warn!(id = %rec.record.id, "{what}; a mudança segue fechando e tenta de novo");
+        rec.detail = Some(what);
+        persist(home, rec);
+    };
     let input = format!("/api/sessions/{}/input", rec.record.session);
     let late = rec.late.clone().unwrap_or_default();
     for text in late.iter().skip(rec.forwarded) {
         if let Err(error) = dst.call(&rec.record.target, "POST", input.clone(), Some(json!({"text": text}))).await {
-            left.push(format!("{} mensagem(ns) que chegaram depois não foram repassadas ({}): {}", late.len() - rec.forwarded, remote_code(&error), remote_text(&error)));
-            break;
+            retry_later(rec, format!("{} mensagem(ns) que chegaram depois ainda não foram repassadas ({}): {}", late.len() - rec.forwarded, remote_code(&error), remote_text(&error)));
+            return src.show(rec);
         }
         rec.forwarded += 1;
         persist(home, rec);
     }
+    // Sem o `commit`, B fica aberto com o pacote e o desfazer.
     if let Err(error) = dst.call(&rec.record.target, "POST", incoming(&rec.record.id, "commit"), None).await {
-        left.push(format!("a outra máquina não confirmou o fim ({}); a sessão segue valendo lá", remote_code(&error)));
+        retry_later(rec, format!("a outra máquina ainda não confirmou o fim ({})", remote_code(&error)));
+        return src.show(rec);
     }
-    if !left.is_empty() { tracing::warn!(id = %rec.record.id, count = left.len(), "mudança de máquina concluída com o que não fechou aqui"); }
-    rec.left = left;
+    rec.detail = None;
+    if !rec.left.is_empty() { tracing::warn!(id = %rec.record.id, count = rec.left.len(), "mudança de máquina concluída com o que não fechou aqui"); }
     step(home, rec, OutgoingPhase::Complete);
     finish(home, rec, src);
 }
 
-/// Anda a mudança da fase gravada até o fim. B mudo além do prazo no `opening` é perguntado de novo em segundo
-/// plano, com espera crescente até `retry_cap` e por `retry_for`; entre as perguntas a mudança fica solta, e o
-/// "Voltar aqui" pode correr.
+/// Anda a mudança da fase gravada até o fim. B mudo além do prazo no `opening`, e o repasse ou o `commit` que não
+/// chegou no `closing_source`, são repetidos em segundo plano, com espera crescente até `retry_cap` e por
+/// `retry_for`; entre as tentativas a mudança fica solta, e o "Voltar aqui" pode correr.
 pub async fn drive(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, timing: &Timing) {
     drive_once(home, id, src, dst, timing).await;
-    let unsure = || load(home, id).ok().flatten().is_some_and(|rec| rec.uncertain && rec.record.phase == OutgoingPhase::Opening);
+    let unsure = || load(home, id).ok().flatten().is_some_and(|rec| pending(&rec));
     let (started, mut wait) = (tokio::time::Instant::now(), timing.retry);
     while timing.retry_for.is_none_or(|limit| started.elapsed() < limit) && unsure() {
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(timing.retry_cap);
         drive_once(home, id, src, dst, timing).await;
     }
+}
+
+/// Falta B responder: a abertura incerta ou o fim que não chegou lá.
+fn pending(rec: &Outgoing) -> bool {
+    (rec.uncertain && rec.record.phase == OutgoingPhase::Opening) || rec.record.phase == OutgoingPhase::ClosingSource
 }
 
 /// Anda a mudança da fase gravada até o fim, ou até B ficar mudo no `opening`.
@@ -562,7 +582,11 @@ async fn recover_one(home: &Path, src: &dyn Source, dst: &dyn Target, item: Late
                 return Some(id);
             }
         }
-        OutgoingPhase::ClosingSource => closing(home, &mut rec, src, dst).await,
+        OutgoingPhase::ClosingSource => {
+            closing(home, &mut rec, src, dst).await;
+            // O fim que ainda não chegou a B segue sendo tentado em segundo plano.
+            if rec.record.phase == OutgoingPhase::ClosingSource { return Some(id); }
+        }
         _ => {}
     }
     None

@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { machineMoveLine, type AggSession, type MachineMovePhase } from '@hangar/core';
 import * as m from '../../paraglide/messages';
+import { useSessions } from '../../stores/sessions';
 import { cancelMove, moveBackHere, serverOfMachine, useMachineName } from './machines';
 
 /** Faixa da conversa durante a mudança de máquina: a fase, e Cancelar (na espera do turno) ou Voltar aqui (destino mudo). */
@@ -42,12 +43,23 @@ export function useFollowMachineMove(name: string, row: AggSession | null) {
     if (machine) last.current = { machine, phase };
     else if (row) last.current = null;
     const prev = last.current;
-    // A linha some daqui quando a origem fecha: com a última fase de saída, a sessão já está lá.
     if (!prev || !LEAVING.includes(prev.phase) || (machine && phase !== 'complete')) return;
-    last.current = null;
+    // Sem ver `complete`, a linha sumir daqui não basta (soluço da lista, fechamento que falhou): espera a sessão aparecer lá.
+    const done = prev.phase === 'complete';
+    let cancelled = false;
+    let unsubscribe = () => {};
     void serverOfMachine(prev.machine).then((target) => {
-      if (target) router.replace(`/s/${encodeURIComponent(target.id)}/${encodeURIComponent(name)}` as never);
+      if (cancelled || !target) return;
+      const there = (s: ReturnType<typeof useSessions.getState>) => s.rows.some((r) => r.serverId === target.id && r.name === name);
+      const go = () => {
+        unsubscribe();
+        last.current = null;
+        router.replace(`/s/${encodeURIComponent(target.id)}/${encodeURIComponent(name)}` as never);
+      };
+      if (done || there(useSessions.getState())) go();
+      else unsubscribe = useSessions.subscribe((s) => { if (there(s)) go(); });
     });
+    return () => { cancelled = true; unsubscribe(); };
   }, [machine, phase, !!row, name, router]);
 }
 

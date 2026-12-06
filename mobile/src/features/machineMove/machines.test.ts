@@ -7,7 +7,8 @@ vi.mock('../../stores/servers', () => ({ useServers: { getState: () => ({ server
 vi.mock('../../stores/sessions', () => ({ useSessions: { getState: () => ({ tags: {} }) } }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), machineMoveBack: back }));
 
-import { moveBackHere } from './machines';
+import * as m from '../../paraglide/messages';
+import { cancelMove, moveBackHere } from './machines';
 
 const refusal = (status: number | undefined, params?: Record<string, unknown>) =>
   Object.assign(new Error('recusou'), { status, code: 'machine_move_peer_unreachable', envelope: params ? { params } : undefined });
@@ -31,4 +32,12 @@ test('voltar mesmo assim só aparece quando a recusa traz params.force', async (
   }
   expect(alert).toHaveBeenCalledTimes(3);
   expect(alert.mock.calls.every((call) => call[2] === undefined)).toBe(true);
+});
+
+test('máquina que saiu do app avisa em vez de não fazer nada', async () => {
+  const alert = vi.spyOn(Alert, 'alert');
+  await moveBackHere('sumiu', 'mv1', 'Notebook');
+  await cancelMove('sumiu', 'api');
+  expect(alert.mock.calls.map((call) => call[1])).toEqual([m.chat_servidor_removido(), m.chat_servidor_removido()]);
+  expect(back).not.toHaveBeenCalled();
 });

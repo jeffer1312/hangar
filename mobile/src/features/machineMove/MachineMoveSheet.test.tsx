@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import * as m from '../../paraglide/messages';
@@ -112,3 +112,40 @@ test('máquina da sessão sem o recurso pede a atualização dela; falha em toda
   await settle();
   expect(goButton(container).disabled).toBe(false);
 });
+
+test('máquina fora do ar ao abrir volta a ser lida quando a lista a vê de novo', async () => {
+  api.preview.mockResolvedValue({ machine: 'nb', ok: true });
+  const { container, root, element } = await renderRoot();
+  expect(api.preview).not.toHaveBeenCalledWith(here, 'api', 'vm');
+  state.sessions.byServer[2] = { server: { id: 'vm-app' }, loaded: true, sessions: [] };
+  await act(async () => { root.render(element()); });
+  await settle();
+  expect(api.preview).toHaveBeenCalledWith(here, 'api', 'vm');
+  expect(container.querySelectorAll('[role="radio"]')[1].getAttribute('aria-label')).not.toContain(m.machine_move_status_offline());
+});
+
+test('todas fora do ar também oferecem tentar de novo', async () => {
+  state.sessions.byServer[1] = { server: { id: 'nb-app' }, error: 'offline', sessions: [] };
+  const { container } = await render();
+  expect(Array.from(container.querySelectorAll('button')).some((b) => b.textContent === m.machine_move_retry())).toBe(true);
+});
+
+test('no StrictMode a falha do pedido ainda aparece na folha', async () => {
+  api.preview.mockResolvedValue({ machine: 'nb', ok: true });
+  api.start.mockRejectedValue(Object.assign(new Error('409: ocupada'), { status: 409 }));
+  const { container } = await renderRoot(true);
+  await act(async () => { goButton(container).click(); });
+  expect(container.textContent).toContain('ocupada');
+});
+
+async function renderRoot(strict = false) {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  roots.push(root);
+  // Elemento novo a cada render: o mesmo objeto faria o React pular a folha.
+  const sheet = () => createElement(MachineMoveSheet, { serverId: 'pc', name: 'api', onDone: () => {} });
+  const element = () => (strict ? createElement(StrictMode, null, sheet()) : sheet());
+  await act(async () => { root.render(element()); });
+  await settle();
+  return { container, root, element };
+}

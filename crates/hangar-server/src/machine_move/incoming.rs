@@ -148,7 +148,10 @@ fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), Ope
     // A pasta é lida uma vez, e a trava segue até a gravação: duas ofertas do mesmo nome não passam juntas.
     // ponytail: a oferta de verdade segura a trava durante o plano (varredura dos repositórios); a prévia, não.
     let guard = lock();
-    let records = sweep(&home);
+    let (records, aged) = sweep(&home);
+    for (session, _) in &aged {
+        st.diag.report("rust.machine_move_commit_assumed", session, "machine_move_commit_assumed", "mudança aberta sem a confirmação da origem há uma semana: dada por concluída");
+    }
     let new = |plan| Incoming { record: IncomingRecord::new(&body.id, &body.session, &body.source, now()), plan, package: None,
         undo: Undo::default(), target: None, detail: None, uncertain: false };
     if body.dry_run {

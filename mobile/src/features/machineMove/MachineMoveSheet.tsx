@@ -37,16 +37,17 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
   const [sendError, setSendError] = useState('');
   const [retry, setRetry] = useState(0);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const targetKey = targets.map((t) => t.id).join('|');
+  const offlineKey = offline.join('|');
   useEffect(() => {
     if (!here) return;
     let active = true;
     setOldHere(false);
     const set = (id: string, c: Candidate) => { if (active) setCandidates((prev) => ({ ...prev, [id]: c })); };
     targets.forEach((t, i) => {
-      if (offline[i]) { set(t.id, { state: 'offline' }); return; }
+      if (offline[i]) return;
       set(t.id, { state: 'loading' });
       void (async () => {
         const id = await machineIdOf(t);
@@ -60,18 +61,18 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
       })();
     });
     return () => { active = false; };
-    // A prévia é refeita ao trocar a lista de máquinas ou ao pedir de novo; offline entra pelo estado de cada uma.
-  }, [here?.id, name, targetKey, retry]);
+    // Refeita ao trocar a lista de máquinas, ao pedir de novo e quando a lista vê uma máquina cair ou voltar.
+  }, [here?.id, name, targetKey, offlineKey, retry]);
 
   const rows = targets.map((t, i) => {
-    const c = candidates[t.id] ?? { state: offline[i] ? 'offline' as const : 'loading' as const };
+    const c: Candidate = offline[i] ? { state: 'offline' } : candidates[t.id] ?? { state: 'loading' };
     const status = machineMoveCandidate(c, open[i] ?? 0);
     return { server: t, label: machineLabel(t, tags[i]), color: tagHex(tags[i]?.machine?.color) ?? serverColor(t.id), c, ...status };
   });
   const chosen = rows.find((r) => r.server.id === picked && r.selectable) ?? rows.find((r) => r.selectable) ?? null;
   const preview: MachineMovePreview | null = chosen?.c.state === 'ready' ? chosen.c.preview : null;
   const settled = rows.length > 0 && rows.every((r) => r.c.state !== 'loading');
-  const allFailed = settled && rows.every((r) => r.c.state === 'failed' || r.c.state === 'offline') && rows.some((r) => r.c.state === 'failed');
+  const allFailed = settled && rows.every((r) => r.c.state === 'failed' || r.c.state === 'offline');
 
   const go = async () => {
     if (!here || !chosen?.c.id || sending) return;
@@ -100,7 +101,7 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
   if (!targets.length) return notice(m.machine_move_empty());
   if (oldHere) return notice(m.machine_move_old_here({ machine: here.label }));
   if (allFailed) {
-    const error = rows.find((r) => r.c.state === 'failed')?.text ?? '';
+    const error = (rows.find((r) => r.c.state === 'failed') ?? rows[0]!).text;
     return notice(m.machine_move_error({ error }), { label: m.machine_move_retry(), onPress: () => { setCandidates({}); setRetry((n) => n + 1); } });
   }
 

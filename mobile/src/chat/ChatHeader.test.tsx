@@ -33,7 +33,11 @@ vi.mock('react-native-reanimated', async (original) => {
     withRepeat: (...args: unknown[]) => { animation.repeat(...args); return 0; },
     cancelAnimation: (value: unknown) => animation.cancel(value) };
 });
-vi.mock('../stores/servers', () => ({ useServers: (pick: (s: { servers: never[] }) => unknown) => pick({ servers: [] }) }));
+const machines = vi.hoisted(() => ({ servers: [] as { id: string }[] }));
+vi.mock('../stores/servers', () => ({ useServers: (pick: (s: typeof machines) => unknown) => pick(machines) }));
+vi.mock('../features/machineMove/machines', () => ({ moveMachines: (list: unknown[]) => list }));
+vi.mock('../features/tour/TourAnchor', () => ({ TourAnchor: ({ id, children }: { id: string | null; children: ReactNode }) =>
+  createElement('div', { 'data-tour': id ?? '' }, children) }));
 
 const { ChatHeader } = await import('./ChatHeader');
 
@@ -42,6 +46,7 @@ let root: Root;
 beforeEach(() => {
   Platform.OS = 'ios';
   store.rows = [];
+  machines.servers = [];
   animation.reduced = true;
   vi.clearAllMocks();
   host = document.createElement('div');
@@ -236,4 +241,15 @@ it('sem a edição (convidado, só leitura) a descrição aparece mas não é bo
   render();
   expect(host.textContent).toContain('tela de login');
   expect(descriptionButton()).toBeNull();
+});
+
+it.each([
+  { live: 'idle', handoff: null, tip: true },
+  { live: 'dead', handoff: null, tip: false },
+  { live: 'idle', handoff: { machine: 'nb', move_phase: 'waiting_idle' }, tip: false },
+] as const)('a dica da mudança de máquina só aponta o ⋯ quando o menu tem o item (estado $live)', ({ live, handoff, tip }) => {
+  machines.servers = [{ id: 'casa' }, { id: 'nb' }];
+  store.rows = [{ ...session, handoff: handoff as AggSession['handoff'] }];
+  render(undefined, { state: live });
+  expect(!!host.querySelector('[data-tour="chat-machine-move"]')).toBe(tip);
 });

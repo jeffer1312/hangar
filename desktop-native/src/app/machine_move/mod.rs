@@ -280,7 +280,10 @@ impl Hangar {
 
     /// Desiste da mudança que ainda espera o turno.
     pub(super) fn cancel_machine_move(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(api) = self.machine_api(&target.server) else { return };
+        let Some(api) = self.machine_api(&target.server) else {
+            window.push_notification(Notification::error(self.machine_error(&target.server)), cx);
+            return;
+        };
         let (done, result) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move { let _ = done.send(api.act(&target.name, &["move"], None, true, 20).await); });
         cx.spawn_in(window, async move |_, cx| {

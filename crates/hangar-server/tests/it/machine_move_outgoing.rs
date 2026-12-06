@@ -37,12 +37,18 @@ enum Opens { Opened, Undone, Mute, Uncertain, Received }
 #[derive(Clone, Copy, PartialEq)]
 enum Aborts { Undone, AlreadyOpened, Opening, Mute }
 
-/// `mute_gets`: quantas consultas do estado ficam sem resposta antes de B dizer `opens`.
-struct FakeB { upload_fails: bool, offer_mute: bool, opens: Opens, aborts: Aborts, mute_gets: AtomicUsize, calls: Mutex<Vec<String>> }
+/// `mute_gets`, `mute_inputs`, `mute_commits`: quantas consultas do estado, repasses e `commit` ficam sem resposta
+/// antes de B responder.
+struct FakeB { upload_fails: bool, offer_mute: bool, opens: Opens, aborts: Aborts, mute_gets: AtomicUsize, mute_inputs: AtomicUsize,
+    mute_commits: AtomicUsize, calls: Mutex<Vec<String>> }
+
+/// Gasta uma das respostas mudas que sobram.
+fn spend(left: &AtomicUsize) -> bool { left.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() }
 
 impl FakeB {
     fn new() -> Self {
-        Self { upload_fails: false, offer_mute: false, opens: Opens::Opened, aborts: Aborts::Undone, mute_gets: AtomicUsize::new(0), calls: Mutex::default() }
+        Self { upload_fails: false, offer_mute: false, opens: Opens::Opened, aborts: Aborts::Undone, mute_gets: AtomicUsize::new(0),
+            mute_inputs: AtomicUsize::new(0), mute_commits: AtomicUsize::new(0), calls: Mutex::default() }
     }
     fn calls(&self) -> Vec<String> { self.calls.lock().unwrap().clone() }
     fn called(&self, what: &str) -> bool { self.calls().iter().any(|c| c.contains(what)) }
@@ -65,7 +71,7 @@ impl Target for FakeB {
                 };
             }
             if path.ends_with("/open") || method == "GET" {
-                if self.mute_gets.fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() { return Err(mute()); }
+                if spend(&self.mute_gets) { return Err(mute()); }
                 return match self.opens {
                     Opens::Opened => Ok(json!({"phase": "opened", "target": {"session": NAME}})),
                     Opens::Undone => Ok(json!({"phase": "undone", "error": {"stage": "git", "code": "machine_move_git_branch_diverged", "not_undone": []}})),
@@ -77,6 +83,8 @@ impl Target for FakeB {
             if path == "/api/machine-moves/incoming" {
                 return if self.offer_mute { Err(mute()) } else { Ok(json!({"phase": "offered", "cwd": "/b/renovada"})) };
             }
+            if path.ends_with("/input") && spend(&self.mute_inputs) { return Err(mute()); }
+            if path.ends_with("/commit") && spend(&self.mute_commits) { return Err(mute()); }
             Ok(json!({"phase": "committed"}))
         })
     }
@@ -499,4 +507,28 @@ async fn an_omp_whose_folder_there_changed_fails_before_parking() {
     let done = load(home.path(), "m1").unwrap().unwrap();
     assert_eq!((done.record.phase, done.record.error.map(|e| e.code)), (OutgoingPhase::Failed, Some("machine_move_folder_taken".to_owned())));
     assert_eq!(a.count("park"), 0);
+}
+
+/// Repasse do que chegou depois que não chegou a B: a mudança segue fechando e repete até entregar.
+#[tokio::test]
+async fn a_late_line_that_did_not_reach_b_is_sent_again() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    b.mute_inputs.store(2, SeqCst);
+    let done = run(home.path(), OutgoingPhase::Opening, &a, &b).await;
+    assert_eq!((done.record.phase, done.forwarded, done.left.clone()), (OutgoingPhase::Complete, 1, Vec::<String>::new()));
+    assert_eq!(b.calls().iter().filter(|c| c.contains("/input")).count(), 3, "{:?}", b.calls());
+    assert_eq!(a.count("close"), 1, "fechada uma vez só");
+}
+
+/// O `commit` que B não confirmou é repetido: B não fica aberto com o pacote e o desfazer para sempre.
+#[tokio::test]
+async fn a_commit_b_did_not_confirm_is_sent_again() {
+    let home = home();
+    let (a, b) = (FakeA::new(home.path()), FakeB::new());
+    b.mute_commits.store(1, SeqCst);
+    let done = run(home.path(), OutgoingPhase::Opening, &a, &b).await;
+    assert_eq!((done.record.phase, done.left.clone()), (OutgoingPhase::Complete, Vec::<String>::new()));
+    assert_eq!(b.calls().iter().filter(|c| c.ends_with("/commit")).count(), 2, "{:?}", b.calls());
+    assert_eq!(a.count("close"), 1);
 }

@@ -39,7 +39,7 @@ const showError = (e: unknown) => Alert.alert(m.machine_move_title(), machineMov
 /** "Voltar aqui" com o destino mudo: pede o desfazer a ele e, sem resposta, deixa a pessoa escolher voltar mesmo assim. */
 export async function moveBackHere(serverId: string, moveId: string, machine: string): Promise<void> {
   const server = serverOf(serverId);
-  if (!server) return;
+  if (!server) { showError(new Error(m.chat_servidor_removido())); return; }
   try {
     await machineMoveBack(server, moveId);
   } catch (e) {
@@ -55,6 +55,6 @@ export async function moveBackHere(serverId: string, moveId: string, machine: st
 
 export async function cancelMove(serverId: string, name: string): Promise<void> {
   const server = serverOf(serverId);
-  if (!server) return;
+  if (!server) { showError(new Error(m.chat_servidor_removido())); return; }
   await cancelMachineMove(server, name).catch(showError);
 }

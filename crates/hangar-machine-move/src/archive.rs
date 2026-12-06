@@ -30,7 +30,7 @@ fn refuse(entry: &str, reason: &'static str) -> ArchiveError { ArchiveError::Uns
 
 /// Caminho relativo só com nomes comuns; vazio é a própria raiz. `\` e `:` mudariam o
 /// sentido no Windows (separador, unidade, fluxo alternativo).
-fn relative(raw: &str) -> Option<PathBuf> {
+pub fn relative(raw: &str) -> Option<PathBuf> {
     if raw.starts_with('/') || raw.contains(['\\', ':', '\0']) { return None; }
     let mut path = PathBuf::new();
     for part in raw.split('/').filter(|part| !part.is_empty() && *part != ".") {

@@ -358,6 +358,28 @@ async fn machine_move_recovery_ends_an_uncertain_open_with_no_session() {
     assert_eq!(state["phase"].as_str(), Some("undone"), "{state}");
 }
 
+/// Aberta aqui e sem o `commit` de A há mais de 7 dias: vale como concluída, e o pacote e o desfazer saem.
+#[tokio::test(flavor = "multi_thread")]
+async fn machine_move_an_opened_move_never_committed_is_closed_after_a_week() {
+    let b = B::start().await;
+    let (a, _) = b.repos();
+    assert_eq!(b.call(reqwest::Method::POST, "", Some(b.offer_body(ID, &a))).await.0, 200);
+    let package = b.home.join(".cache/hangar/machine-moves").join(ID);
+    std::fs::create_dir_all(package.join("unpacked")).unwrap();
+    std::fs::write(package.join("package.tar"), b"x").unwrap();
+    b.edit_record(ID, |r| {
+        r["record"]["phase"] = json!("opened");
+        r["record"]["phase_at"] = json!(1.0);
+        r["undo"]["session"] = json!({"key": "ab".repeat(16), "launched": true, "life": null});
+    });
+    hangar_server::machine_move::incoming::recover(&b.state).await;
+    let (_, state) = b.call(reqwest::Method::GET, &format!("/{ID}"), None).await;
+    assert_eq!(state["phase"].as_str(), Some("committed"), "{state}");
+    assert!(!package.exists(), "o pacote saiu");
+    let record: Value = serde_json::from_slice(&std::fs::read(b.record_path(ID)).unwrap()).unwrap();
+    assert!(record["undo"]["session"].is_null(), "o desfazer saiu: {record}");
+}
+
 /// Sem a vida da sessão lançada (sem o verificador de vidas) e sem fechá-la pelo nome, a subida não desfaz a
 /// pasta nem a conversa: a abertura fica incerta, e A nunca a lê como desfeita.
 #[tokio::test(flavor = "multi_thread")]
