@@ -117,8 +117,10 @@ export function registerState(on: On) {
   on("turn.start", async ($, e, next) => {
     // Turno de subagente (o de outro plugin, os de fundo) roda com a sessão parada: o fim dele já não conta.
     if (!e.agentId) {
-      visualTurnStart();
-      await send($, "working");
+      // Turno com texto é mensagem nova; vazio é continuação (o aviso do Stop, por exemplo).
+      const fresh = e.text !== "";
+      visualTurnStart(fresh);
+      await send($, "working", { turn_start: fresh });
     }
     return next(e);
   });

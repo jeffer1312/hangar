@@ -135,6 +135,8 @@ pub struct MeasuredContext { pub used: u64, pub window: u64 }
 #[derive(Deserialize)]
 struct StateBody {
     estado: String, motivo: Option<String>, session_id: Option<String>, context: Option<MeasuredContext>,
+    /// Começo de turno aberto por mensagem; o `working` da recarga do plugin no meio do turno não traz.
+    #[serde(default)] turn_start: bool,
     // `cwd`, `model`, `tool` e `origin` já eram auxiliares ignorados pela memória Python.
 }
 #[derive(Deserialize)]
@@ -429,7 +431,7 @@ async fn state_event(State(st): State<Arc<RouteState>>, Json(body): Json<Envelop
     if body.context.as_ref().is_some_and(|c| c.used == 0 || c.window == 0) { return fail(ServiceError("plugin_body_invalid")); }
     // Todo fim de turno confere o limite: o aviso de limite semanal não chega com motivo `error`.
     let turn_end = body.estado == "idle";
-    let turn_start = body.estado == "working";
+    let turn_start = body.turn_start;
     if let Err(error) = st.store.record_state(&identity.binding, body.estado, body.motivo, Instant::now()) { return fail(error); }
     // O antes que sobrou de um turno interrompido não vale para o turno que começa.
     if turn_start && let Err(error) = st.sources.visual(&identity, VisualMoment::Start).await {

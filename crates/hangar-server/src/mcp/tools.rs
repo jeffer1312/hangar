@@ -1567,7 +1567,7 @@ impl Tools {
                 }
                 let lock = self.nav_lock(&me);
                 let _held = lock.lock().await;
-                let page = self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, if open { None } else { url }).await?
+                let page = self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, if open { None } else { url }, None).await?
                     .ok_or("nenhuma página para fotografar")?;
                 Ok(text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after.")))
             }

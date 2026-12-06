@@ -223,12 +223,22 @@ impl Sources for NativeSources {
             Ok(match moment {
                 VisualMoment::Start => { state.visual.reset(name); None }
                 VisualMoment::Before => {
-                    // O plugin desiste em 12 s e a edição segue: um antes tirado depois disso já mostraria a mudança.
-                    let taken = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                        let lock = crate::visual::nav_lock(&state, name);
-                        let _held = lock.lock().await;
-                        state.visual.before(&state, name, crate::visual::Origin::Auto, None).await
-                    }).await.unwrap_or_else(|_| Err("o print de antes passou do prazo".into()));
+                    // O plugin desiste em 12 s e a edição segue: um antes tirado depois disso já mostraria a mudança. O
+                    // print segue noutra tarefa para a página sempre descongelar; passado o prazo, ele não fica pendente.
+                    let abandon = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let task = {
+                        let (state, name, abandon) = (state.clone(), name.clone(), abandon.clone());
+                        tokio::spawn(async move {
+                            let lock = crate::visual::nav_lock(&state, &name);
+                            let _held = lock.lock().await;
+                            state.visual.before(&state, &name, crate::visual::Origin::Auto, None, Some(abandon)).await
+                        })
+                    };
+                    let taken = match tokio::time::timeout(std::time::Duration::from_secs(10), task).await {
+                        Ok(Ok(taken)) => taken,
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(_) => { abandon.store(true, std::sync::atomic::Ordering::Release); Err("o print de antes passou do prazo".into()) }
+                    };
                     // Sem print de antes o turno segue igual: a falha vai ao diário, nunca à edição.
                     if let Err(error) = taken {
                         tracing::warn!(session = %name, %error, "print de antes falhou");

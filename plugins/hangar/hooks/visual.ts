@@ -12,13 +12,15 @@ const AFTER_MS = 60_000;
 // Teto de voltas do aviso num turno: o agente que edita a cada diferença recebida não fica em laço.
 const REPORTS_PER_TURN = 3;
 
-let asked = false;
+// O antes do turno em curso: toda edição espera por ele, não só a primeira (duas edições na mesma resposta).
+let before: Promise<unknown> | null = null;
 let reports = 0;
 
-/** Chamado pelo `turn.start` do state.ts: dois arquivos não podem hookar o mesmo evento sem matcher. */
-export function visualTurnStart() {
-  asked = false;
-  reports = 0;
+/** Chamado pelo `turn.start` do state.ts (dois arquivos não podem hookar o mesmo evento sem matcher). `fresh`: turno
+ *  aberto por mensagem; a continuação depois do aviso do Stop não zera o teto de avisos. */
+export function visualTurnStart(fresh: boolean) {
+  before = null;
+  if (fresh) reports = 0;
 }
 
 async function post($: EngineInterface, moment: "before" | "after", ms: number): Promise<string | undefined> {
@@ -46,10 +48,8 @@ async function post($: EngineInterface, moment: "before" | "after", ms: number):
 export function registerVisual(on: On) {
   for (const tool of EDIT_TOOLS) {
     on("tool.call", { tool }, async ($, e, next) => {
-      if (!asked) {
-        asked = true;
-        await post($, "before", BEFORE_MS);
-      }
+      before ??= post($, "before", BEFORE_MS);
+      await before;
       return next(e);
     });
   }
@@ -57,8 +57,8 @@ export function registerVisual(on: On) {
   on("classic.Stop", async ($, e, next) => {
     const r = await next(e);
     // Só há depois a pedir com edição desde o último Stop; o Stop que volta do próprio aviso sem nova edição sai aqui.
-    if (!asked || reports >= REPORTS_PER_TURN) return r;
-    asked = false;
+    if (!before || reports >= REPORTS_PER_TURN) return r;
+    before = null;
     const report = await post($, "after", AFTER_MS);
     if (!report) return r;
     reports += 1;

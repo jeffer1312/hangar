@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -157,7 +157,9 @@ impl Visual {
     }
 
     /// Print de antes da página aberta (ou de `url`, que a tool abre antes). `Ok(None)`: nada a capturar agora.
-    pub async fn before(&self, st: &AppState, name: &str, origin: Origin, url: Option<&str>) -> Result<Option<String>, String> {
+    /// `abandon`: quem pediu já desistiu (prazo do hook); o print sai, a página descongela, mas o par não fica pendente.
+    pub async fn before(&self, st: &AppState, name: &str, origin: Origin, url: Option<&str>, abandon: Option<Arc<AtomicBool>>)
+        -> Result<Option<String>, String> {
         if origin == Origin::Auto && (!self.store.enabled(name) || self.has_pending(name)) { return Ok(None) }
         if let Some(url) = url { self.verb(st, name, "goto", &[url.to_owned()]).await?; }
         let current = match self.verb(st, name, "url", &[]).await {
@@ -181,6 +183,7 @@ impl Visual {
         let shot = self.shot(st, name, &path).await;
         let _ = self.verb(st, name, "eval", &[UNFREEZE.into()]).await;
         if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
+        if abandon.is_some_and(|a| a.load(Ordering::Acquire)) { let _ = self.store.discard(name, &id); return Ok(None) }
         let source = if origin == Origin::Auto { "auto" } else { "tool" };
         self.pending().entry(name.to_owned()).or_default().push(Pending { id, url: current.clone(), x, y, source, created_at: now_ms() });
         Ok(Some(current))

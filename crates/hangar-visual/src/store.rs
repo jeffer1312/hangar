@@ -35,10 +35,12 @@ struct Settings {
 
 pub struct Store {
     root: PathBuf,
+    /// Duas trocas de máscara ao mesmo tempo deixariam o diff.png de uma e o pair.json da outra.
+    masks: std::sync::Mutex<()>,
 }
 
 /// Pasta de print de antes sem par completo (turno que caiu, servidor que reiniciou) sai depois disso.
-const ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+const ORPHAN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
 /// O nome da sessão vira um nome de pasta que não sai da raiz. Nome que precisou de troca de caractere ganha o hash
 /// dele: "web.1" e "web-1" não dividem pasta.
@@ -69,7 +71,7 @@ fn decode(path: &Path) -> io::Result<image::RgbaImage> {
 }
 
 impl Store {
-    pub fn new(root: PathBuf) -> Self { Self { root } }
+    pub fn new(root: PathBuf) -> Self { Self { root, masks: std::sync::Mutex::new(()) } }
 
     fn session(&self, name: &str) -> PathBuf { self.root.join(folder(name)) }
 
@@ -124,6 +126,7 @@ impl Store {
     /// Troca as máscaras e refaz a diferença (o cache de diff.png vale para as máscaras gravadas). Cada máscara é
     /// recortada ao print; a que fica fora dele sai.
     pub fn set_masks(&self, name: &str, id: &str, masks: Vec<Rect>) -> io::Result<Pair> {
+        let _one = self.masks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut pair = self.pair(name, id)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "par nao encontrado"))?;
         let (w, h) = (pair.width, pair.height);
         pair.masks = masks.into_iter().filter_map(|m| {
