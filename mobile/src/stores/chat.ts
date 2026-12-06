@@ -265,6 +265,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Índice id->posição: o SSE re-emite o transcript inteiro a cada reconexão; Map = dedup O(1)
   // em vez de findIndex O(n) por evento (O(n²) por reconexão congelava a PWA em conversa longa).
   const idIndex = new Map<string, number>();
+  // Maior posição do transcript (`<stem>:<offset>` do SSE) já aplicada e o horário mais novo dela: cursor velho
+  // reenvia o começo da conversa, e o que a tela não tem não pode cair no fim.
+  let applied: { stem: string; offset: number; reported?: boolean } | null = null;
+  // Começo de conexão: o reenvio de cursor velho vem aqui, antes de a conexão alcançar a posição aplicada.
+  let catchingUp = true;
   // Só mensagens com texto participam do dedup; append comum não relê o histórico.
   const queuedTexts = new Map<number, string>();
   const realTexts = new Map<number, string>();
@@ -457,6 +462,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       const atual = useChatStore.getState().events;
       if (!r.eventos.length) {
         lastEventId = null;
+        applied = null;
         aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
         useChatStore.setState({ olderFailed: '' });
         return;
@@ -464,6 +470,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (!atual.length || !hasSeam(r.eventos, atual)) {
         // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
         lastEventId = null;
+        applied = null;
         const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
           { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
         for (const id of merged.retired) retiredQueuedIds.add(id);
@@ -519,6 +526,27 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         if (isAbortError(err) || !alive || g !== histGen) return;
         useChatStore.setState({ olderFailed: 'failed' });
       });
+  }
+
+  function wirePosition(id: string | undefined): { stem: string; offset: number } | null {
+    const at = id?.lastIndexOf(':') ?? -1;
+    if (!id || at <= 0 || !/^\d+$/.test(id.slice(at + 1))) return null;
+    const offset = Number(id.slice(at + 1));
+    return Number.isSafeInteger(offset) ? { stem: id.slice(0, at), offset } : null;
+  }
+
+  // Só o começo da conexão abaixo da posição aplicada é reenvio; depois que ela a alcança, posição menor é
+  // a mensagem que o servidor segurou até a irmã chegar, e entra.
+  function replayedFromOldCursor(ev: ChatEvent, pos: { stem: string; offset: number } | null): boolean {
+    if (!pos || !applied || pos.stem !== applied.stem) return false;
+    if (pos.offset >= applied.offset) { catchingUp = false; return false; }
+    return catchingUp && !idIndex.has(ev.id);
+  }
+
+  function noteApplied(pos: { stem: string; offset: number } | null): void {
+    if (!pos) return;
+    if (applied?.stem !== pos.stem) { applied = { stem: pos.stem, offset: pos.offset }; catchingUp = false; }
+    else applied.offset = Math.max(applied.offset, pos.offset);
   }
 
   function ingest(ev: ChatEvent): void {
@@ -646,6 +674,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es = null;
     if (!target) return;
     const attempt = ++sseAttempt;
+    catchingUp = true;
     // Sem a máquina provada a abertura lança, e a reconexão pararia ali até o app voltar do fundo.
     if (baseOf(target) === UNCONFIRMED_BASE) {
       // O fetch pode ignorar o abort: sem prazo, uma decisão presa pararia a reconexão do mesmo jeito.
@@ -709,18 +738,37 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     // não roda rearmar() e o stream saudável morre aos 25s (mesmo padrão do sessions.ts).
     es.addEventListener('ping', () => {});
 
-    const onMessage = (e: { data: string; lastEventId?: string }) => {
-      // Só o transcript carrega lastEventId ("<stem>:<offset>"); state/preview/ping vêm sem.
-      if (e.lastEventId) lastEventId = e.lastEventId;
+    const onFrame = (transcript: boolean) => (e: { data: string; lastEventId?: string }) => {
+      // O id ("<stem>:<offset>") é do transcript; quadro sem o seu herda o anterior, e a bolha da fila não conta.
       try {
-        ingest(JSON.parse(e.data as string) as ChatEvent);
+        const ev = JSON.parse(e.data as string) as ChatEvent;
+        // Bolha da fila e nota local não são do transcript: herdam o id do quadro anterior.
+        const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
+        const wire = wirePosition(e.lastEventId);
+        const pos = own ? wire : null;
+        if (replayedFromOldCursor(ev, pos)) {
+          // Um aviso por transcript: o reenvio de cursor velho traz muitos quadros seguidos.
+          if (applied && !applied.reported && base !== undefined) {
+            applied.reported = true;
+            registrarDiag({ evento: 'chat.replay_dropped', nivel: 'aviso', tela: 'chat',
+              detalhe: `${pos!.offset} < ${applied.offset}` }, base);
+          }
+          return;
+        }
+        // Cursor não recua, nem pelo id herdado: quadro de posição menor já está na tela.
+        if (e.lastEventId && !(wire && applied?.stem === wire.stem && wire.offset < applied.offset)) lastEventId = e.lastEventId;
+        ingest(ev);
+        noteApplied(pos);
       } catch {
+        if (e.lastEventId) lastEventId = e.lastEventId;
         quadroFalhou('message');
         // evento ilegível não derruba o stream
       }
     };
-    es.addEventListener('message', onMessage);
-    es.addEventListener('queue_confirmed', onMessage);
+    // O retrato (estado, fila, faixa) vem logo depois do reenvio: daí em diante a conexão está em dia.
+    for (const type of ['state', 'queue', 'stats']) es.addEventListener(type, () => { catchingUp = false; });
+    es.addEventListener('message', onFrame(true));
+    es.addEventListener('queue_confirmed', onFrame(false));
     // Nota que já existia com o total novo: só troca a que está na tela; sem ela, entraria no fim da conversa.
     es.addEventListener('notice_update', (e) => {
       try {
@@ -923,6 +971,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       useChatStore.setState({ pluginUi: null, pluginUiError: null });
       // Transcript trocado (/clear): ids do arquivo antigo não valem mais — zera e recarrega.
       lastEventId = null;
+      applied = null;
       etag = null;
       baseLoaded = false;
       replaceOnHistory = false;
@@ -970,6 +1019,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     // reset do backoff quando a conexão estabiliza (paridade com Chat.svelte:1017 noteAlive)
     es.onopen = () => {
       if (es !== source) return;
+      // Também na reconexão que o próprio EventSource faz sozinho: ela recomeça do cursor.
+      catchingUp = true;
       retryDelay = SSE_RETRY_MIN_MS;
       // O retrato chega logo depois de abrir: sem `queue` nele, o painel volta a sair das bolhas.
       clearTimeout(queueAbsentTimer);
@@ -1080,6 +1131,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     cancelPreviewDrop();
     dropQueuedPreview();
     lastEventId = null;
+    applied = null;
     etag = null;
     baseLoaded = false;
     replaceOnHistory = false;
@@ -1109,6 +1161,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     cancelPreviewDrop();
     dropQueuedPreview();
     lastEventId = null;
+    applied = null;
     etag = null;
     baseLoaded = false;
     replaceOnHistory = true;
