@@ -279,20 +279,22 @@ test('reenvio de cursor antigo não põe no fim da conversa o que a tela não te
     chat.retain();
     await vi.advanceTimersByTimeAsync(0);
     created[0].trigger('message', JSON.stringify(ev({ id: 'a3', kind: 'assistant_msg', text: 'nova', ts: 3_000 })), 'stem:900');
-    // O servidor retoma de um cursor velho e reenvia o começo do transcript.
+    // O EventSource reconecta sozinho com o cursor velho, e o servidor reenvia o começo do transcript.
+    created[0].trigger('open', '');
     created[0].trigger('message', JSON.stringify(ev({ id: 'u1', text: 'primeira', ts: null })), 'stem:10');
     created[0].trigger('message', JSON.stringify(ev({ id: 'a1', kind: 'assistant_msg', text: 'primeira resposta', ts: 1_000 })), 'stem:20');
     expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3']);
     expect(record.mock.calls.filter(([line]) => line.evento === 'chat.replay_dropped')).toHaveLength(1);
-    // O que já está na tela volta no reenvio e atualiza no lugar, sem recuar o cursor da próxima conexão.
+    // O que já está na tela volta no reenvio e atualiza no lugar, sem recuar o cursor.
     created[0].trigger('message', JSON.stringify(ev({ id: 'a2', kind: 'assistant_msg', text: 'resposta', ts: 2_001 })), 'stem:5');
+    // A conexão alcança a posição aplicada: daí em diante, posição menor é a mensagem que o servidor segurou.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a3', kind: 'assistant_msg', text: 'nova', ts: 3_000 })), 'stem:900');
+    created[0].trigger('message', JSON.stringify(ev({ id: 'h', kind: 'assistant_msg', text: 'retida', ts: 1_000 })), 'stem:850');
+    // Nota local da fila herda o id do quadro anterior: não é posição dela nem recua o cursor.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'local-n', kind: 'assistant_msg', text: 'nota', ts: null })), 'stem:850');
     created[0].fail();
     await vi.advanceTimersByTimeAsync(3_000);
     expect(created[1].url).toContain('last_event_id=stem%3A900');
-    // A mensagem retida pelo servidor chega com posição menor, mas é do turno atual: entra.
-    created[1].trigger('message', JSON.stringify(ev({ id: 'h', kind: 'assistant_msg', text: 'retida', ts: 2_999 })), 'stem:850');
-    // Nota local da fila herda o id do quadro anterior: não é posição dela.
-    created[1].trigger('message', JSON.stringify(ev({ id: 'local-n', kind: 'assistant_msg', text: 'nota', ts: null })), 'stem:10');
     // Transcript novo (outro stem) começa do zero.
     created[1].trigger('message', JSON.stringify(ev({ id: 'n1', text: 'outra conversa', ts: null })), 'novo:5');
     expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3', 'h', 'local-n', 'n1']);

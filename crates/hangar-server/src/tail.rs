@@ -316,12 +316,12 @@ pub(crate) async fn backfill_guarded_with_transfer<F:std::future::Future<Output=
         held.extend(event_frames(pending, &read_key, end)?);
         Ok::<_, std::io::Error>(held)
     }).await;
-    match reread {
-        Ok(Ok(held)) => frames.extend(held),
-        Ok(Err(error)) => tracing::warn!(key, kind = ?error.kind(), "releitura da mensagem retida falhou"),
-        Err(error) => tracing::error!(key, panic = error.is_panic(), "releitura da mensagem retida não concluiu"),
-    }
-    Backfill { frames, resumed_at: resumed, failed: false }
+    let failed = match reread {
+        Ok(Ok(held)) => { frames.extend(held); false }
+        Ok(Err(error)) => { tracing::warn!(key, kind = ?error.kind(), "releitura da mensagem retida falhou"); true }
+        Err(error) => { tracing::error!(key, panic = error.is_panic(), "releitura da mensagem retida não concluiu"); true }
+    };
+    Backfill { frames, resumed_at: resumed, failed }
 }
 
 /// A cauda de um aparelho: os quadros, a posição do cursor que valeu (`None` = cauda) e se a leitura falhou.

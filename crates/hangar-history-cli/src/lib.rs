@@ -60,7 +60,7 @@ fn url(base: &str, args: &Args) -> Result<reqwest::Url, String> {
 
 async fn run(args: Args, server: impl FnOnce() -> Result<(String, String), String>) -> Result<(), String> {
     let (base, token) = server()?;
-    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().map_err(|error| format!("cliente HTTP: {error}"))?;
+    let client = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(10)).build().map_err(|error| format!("cliente HTTP: {error}"))?;
     let mut request = client.get(url(&base, &args)?).bearer_auth(&token);
     if let Some(id) = args.last_event_id.as_deref().filter(|_| args.header) { request = request.header("last-event-id", id); }
     // Um prazo só para cabeçalhos e corpo da consulta finita (o /history de conversa longa demora); o SSE tem o do --follow.

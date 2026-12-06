@@ -581,7 +581,7 @@ impl Hangar {
                 if !self.validate_preview_binding() { cx.notify(); return; }
                 match update {
                     Update::Online=>{
-                        let installed=self.with_tab_preview_slot(cx,|this,_|{this.chat_online=true;this.history_installed}).unwrap_or(false);
+                        let installed=self.with_tab_preview_slot(cx,|this,_|{this.chat_online=true;this.chat.new_connection();this.history_installed}).unwrap_or(false);
                         if installed {if let Some(preview)=self.tab_preview.as_mut() {preview.error=None;}}
                         else {self.fetch_tab_preview(cx);}
                     }

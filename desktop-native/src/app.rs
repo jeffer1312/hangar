@@ -2573,6 +2573,7 @@ impl Hangar {
                     self.system_notifications.reset_stream();
                     self.pending_chat.retain(|(update, _)| !matches!(update, ChatUpdate::State(_)));
                     self.chat_online = true;
+                    self.chat.new_connection();
                     self.error = None;
                     if !self.history_started {
                         let keep_hidden = self.replace_on_history && (!self.chat.events.is_empty() || !self.row_ids.is_empty());

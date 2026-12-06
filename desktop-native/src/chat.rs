@@ -44,14 +44,13 @@ pub struct Chat {
     /// Muda a cada evento trocado no lugar, inserido ou removido: quem deriva dos eventos sabe que precisa refazer
     /// mesmo quando o número e o último id continuam iguais.
     version: u64,
-    /// Maior posição do transcript já admitida e o horário mais novo dela (`admit`).
+    /// Maior posição do transcript já admitida (`admit`).
     applied: Option<Applied>,
+    /// Começo de conexão: o reenvio de cursor velho vem aqui, antes de a conexão alcançar a posição aplicada.
+    catching_up: bool,
 }
 
-struct Applied { stem: String, offset: u64, ts: f64, reported: bool }
-
-/// Quanto mais velha que o evento mais novo uma mensagem retida pelo servidor pode chegar.
-const HELD_SLACK_S: f64 = 60.;
+struct Applied { stem: String, offset: u64, reported: bool }
 
 // Global: uma conversa recriada nunca repete o valor que a anterior tinha.
 static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -129,17 +128,14 @@ impl Chat {
         // Bolha da fila e nota local não são do transcript: herdam o id do quadro anterior.
         if event.queued() || event.id.starts_with("local-") { return true; }
         let Some((stem, offset)) = crate::api::sse::cursor_position(wire_id) else { return true };
-        let ts = event.ts.unwrap_or(0.);
         match &mut self.applied {
             Some(applied) if applied.stem == stem => {
-                if offset < applied.offset && !self.index.contains_key(&event.id)
-                    && event.ts.is_none_or(|ts| ts < applied.ts - HELD_SLACK_S) {
-                    return false;
-                }
+                // Depois que a conexão alcança a posição aplicada, posição menor é a mensagem retida pelo servidor.
+                if offset >= applied.offset { self.catching_up = false; }
+                else if self.catching_up && !self.index.contains_key(&event.id) { return false; }
                 applied.offset = applied.offset.max(offset);
-                applied.ts = applied.ts.max(ts);
             }
-            _ => self.applied = Some(Applied { stem: stem.to_owned(), offset, ts, reported: false }),
+            _ => { self.applied = Some(Applied { stem: stem.to_owned(), offset, reported: false }); self.catching_up = false; }
         }
         true
     }
@@ -149,6 +145,11 @@ impl Chat {
         let applied = self.applied.as_mut().filter(|applied| !applied.reported)?;
         applied.reported = true;
         Some(applied.offset)
+    }
+
+    /// Conexão nova do SSE: ela recomeça do cursor.
+    pub fn new_connection(&mut self) {
+        self.catching_up = true;
     }
 
     pub fn forget_wire(&mut self) {
@@ -667,12 +668,15 @@ mod tests {
             assert!(chat.admit(&event, wire));
             chat.apply(event);
         }
+        // A conexão nova recomeça de um cursor velho e o servidor reenvia o começo do transcript.
+        chat.new_connection();
         assert!(!chat.admit(&at("u1", None), "stem:10"), "começo da conversa sem horário");
         assert!(!chat.admit(&at("a1", Some(1_000.)), "stem:20"), "começo da conversa com horário");
         assert_eq!(chat.first_drop(), Some(900), "o primeiro descarte avisa com a maior posição aplicada");
         assert_eq!(chat.first_drop(), None, "um aviso por transcript");
         assert!(chat.admit(&at("a2", Some(2_001.)), "stem:5"), "o que já está na tela segue atualizando no lugar");
-        assert!(chat.admit(&at("h", Some(2_999.)), "stem:850"), "mensagem retida do turno atual");
+        assert!(chat.admit(&at("a3", Some(3_000.)), "stem:900"), "a conexão alcança a posição aplicada");
+        assert!(chat.admit(&at("h", Some(1_000.)), "stem:850"), "mensagem retida, mesmo muito mais velha que a última");
         assert!(chat.admit(&at("local-n", None), "stem:10"), "nota local herda o id do quadro anterior");
         assert!(chat.admit(&at("q", None), "outro:1"), "transcript novo começa do zero");
         chat.forget_wire();

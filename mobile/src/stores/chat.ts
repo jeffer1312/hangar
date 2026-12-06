@@ -80,8 +80,6 @@ let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
-// Quanto mais velha que o evento mais novo uma mensagem retida pelo servidor pode chegar.
-const HELD_SLACK_S = 60;
 // Mesmo teto da lista de sessões para esperar a decisão de rota.
 const ROUTE_WAIT_MS = 6_000;
 
@@ -269,7 +267,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   const idIndex = new Map<string, number>();
   // Maior posição do transcript (`<stem>:<offset>` do SSE) já aplicada e o horário mais novo dela: cursor velho
   // reenvia o começo da conversa, e o que a tela não tem não pode cair no fim.
-  let applied: { stem: string; offset: number; ts: number; reported?: boolean } | null = null;
+  let applied: { stem: string; offset: number; reported?: boolean } | null = null;
+  // Começo de conexão: o reenvio de cursor velho vem aqui, antes de a conexão alcançar a posição aplicada.
+  let catchingUp = true;
   // Só mensagens com texto participam do dedup; append comum não relê o histórico.
   const queuedTexts = new Map<number, string>();
   const realTexts = new Map<number, string>();
@@ -535,20 +535,18 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     return Number.isSafeInteger(offset) ? { stem: id.slice(0, at), offset } : null;
   }
 
-  // A mensagem que o servidor segura até a irmã chegar sai com posição menor, mas é do turno atual: a folga a deixa entrar.
+  // Só o começo da conexão abaixo da posição aplicada é reenvio; depois que ela a alcança, posição menor é
+  // a mensagem que o servidor segurou até a irmã chegar, e entra.
   function replayedFromOldCursor(ev: ChatEvent, pos: { stem: string; offset: number } | null): boolean {
-    if (!pos || !applied || pos.stem !== applied.stem || pos.offset >= applied.offset) return false;
-    if (idIndex.has(ev.id)) return false;
-    return ev.ts == null || ev.ts < applied.ts - HELD_SLACK_S;
+    if (!pos || !applied || pos.stem !== applied.stem) return false;
+    if (pos.offset >= applied.offset) { catchingUp = false; return false; }
+    return catchingUp && !idIndex.has(ev.id);
   }
 
-  function noteApplied(ev: ChatEvent, pos: { stem: string; offset: number } | null): void {
+  function noteApplied(pos: { stem: string; offset: number } | null): void {
     if (!pos) return;
-    if (applied?.stem !== pos.stem) applied = { stem: pos.stem, offset: pos.offset, ts: ev.ts ?? 0 };
-    else {
-      applied.offset = Math.max(applied.offset, pos.offset);
-      applied.ts = Math.max(applied.ts, ev.ts ?? 0);
-    }
+    if (applied?.stem !== pos.stem) { applied = { stem: pos.stem, offset: pos.offset }; catchingUp = false; }
+    else applied.offset = Math.max(applied.offset, pos.offset);
   }
 
   function ingest(ev: ChatEvent): void {
@@ -676,6 +674,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     es = null;
     if (!target) return;
     const attempt = ++sseAttempt;
+    catchingUp = true;
     // Sem a máquina provada a abertura lança, e a reconexão pararia ali até o app voltar do fundo.
     if (baseOf(target) === UNCONFIRMED_BASE) {
       // O fetch pode ignorar o abort: sem prazo, uma decisão presa pararia a reconexão do mesmo jeito.
@@ -745,7 +744,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const ev = JSON.parse(e.data as string) as ChatEvent;
         // Bolha da fila e nota local não são do transcript: herdam o id do quadro anterior.
         const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
-        const pos = own ? wirePosition(e.lastEventId) : null;
+        const wire = wirePosition(e.lastEventId);
+        const pos = own ? wire : null;
         if (replayedFromOldCursor(ev, pos)) {
           // Um aviso por transcript: o reenvio de cursor velho traz muitos quadros seguidos.
           if (applied && !applied.reported && base !== undefined) {
@@ -755,10 +755,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
           }
           return;
         }
-        // Cursor não recua: quadro repetido de posição menor já está na tela.
-        if (e.lastEventId && !(pos && applied?.stem === pos.stem && pos.offset < applied.offset)) lastEventId = e.lastEventId;
+        // Cursor não recua, nem pelo id herdado: quadro de posição menor já está na tela.
+        if (e.lastEventId && !(wire && applied?.stem === wire.stem && wire.offset < applied.offset)) lastEventId = e.lastEventId;
         ingest(ev);
-        noteApplied(ev, pos);
+        noteApplied(pos);
       } catch {
         if (e.lastEventId) lastEventId = e.lastEventId;
         quadroFalhou('message');
@@ -1017,6 +1017,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     // reset do backoff quando a conexão estabiliza (paridade com Chat.svelte:1017 noteAlive)
     es.onopen = () => {
       if (es !== source) return;
+      // Também na reconexão que o próprio EventSource faz sozinho: ela recomeça do cursor.
+      catchingUp = true;
       retryDelay = SSE_RETRY_MIN_MS;
       // O retrato chega logo depois de abrir: sem `queue` nele, o painel volta a sair das bolhas.
       clearTimeout(queueAbsentTimer);
