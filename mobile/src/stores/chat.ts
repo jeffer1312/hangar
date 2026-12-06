@@ -80,6 +80,8 @@ let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
+// Quanto mais velha que o evento mais novo uma mensagem retida pelo servidor pode chegar.
+const HELD_SLACK_S = 60;
 // Mesmo teto da lista de sessões para esperar a decisão de rota.
 const ROUTE_WAIT_MS = 6_000;
 
@@ -265,6 +267,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Índice id->posição: o SSE re-emite o transcript inteiro a cada reconexão; Map = dedup O(1)
   // em vez de findIndex O(n) por evento (O(n²) por reconexão congelava a PWA em conversa longa).
   const idIndex = new Map<string, number>();
+  // Maior posição do transcript (`<stem>:<offset>` do SSE) já aplicada e o horário mais novo dela: cursor velho
+  // reenvia o começo da conversa, e o que a tela não tem não pode cair no fim.
+  let applied: { stem: string; offset: number; ts: number } | null = null;
   // Só mensagens com texto participam do dedup; append comum não relê o histórico.
   const queuedTexts = new Map<number, string>();
   const realTexts = new Map<number, string>();
@@ -521,6 +526,29 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       });
   }
 
+  function wirePosition(id: string | undefined): { stem: string; offset: number } | null {
+    const at = id?.lastIndexOf(':') ?? -1;
+    if (!id || at <= 0) return null;
+    const offset = Number(id.slice(at + 1));
+    return Number.isSafeInteger(offset) ? { stem: id.slice(0, at), offset } : null;
+  }
+
+  // A mensagem que o servidor segura até a irmã chegar sai com posição menor, mas é do turno atual: a folga a deixa entrar.
+  function replayedFromOldCursor(ev: ChatEvent, pos: { stem: string; offset: number } | null): boolean {
+    if (!pos || !applied || pos.stem !== applied.stem || pos.offset >= applied.offset) return false;
+    if (idIndex.has(ev.id)) return false;
+    return ev.ts == null || ev.ts < applied.ts - HELD_SLACK_S;
+  }
+
+  function noteApplied(ev: ChatEvent, pos: { stem: string; offset: number } | null): void {
+    if (!pos) return;
+    if (applied?.stem !== pos.stem) applied = { stem: pos.stem, offset: pos.offset, ts: ev.ts ?? 0 };
+    else {
+      applied.offset = Math.max(applied.offset, pos.offset);
+      applied.ts = Math.max(applied.ts, ev.ts ?? 0);
+    }
+  }
+
   function ingest(ev: ChatEvent): void {
     let { events } = useChatStore.getState();
     let removedQueued = false;
@@ -709,18 +737,22 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     // não roda rearmar() e o stream saudável morre aos 25s (mesmo padrão do sessions.ts).
     es.addEventListener('ping', () => {});
 
-    const onMessage = (e: { data: string; lastEventId?: string }) => {
-      // Só o transcript carrega lastEventId ("<stem>:<offset>"); state/preview/ping vêm sem.
-      if (e.lastEventId) lastEventId = e.lastEventId;
+    const onFrame = (transcript: boolean) => (e: { data: string; lastEventId?: string }) => {
+      // O id ("<stem>:<offset>") é do transcript; quadro sem o seu herda o anterior, e a bolha da fila não conta.
       try {
-        ingest(JSON.parse(e.data as string) as ChatEvent);
+        const ev = JSON.parse(e.data as string) as ChatEvent;
+        const pos = transcript && !ev.id.startsWith('queued-') ? wirePosition(e.lastEventId) : null;
+        if (replayedFromOldCursor(ev, pos)) return;
+        if (e.lastEventId) lastEventId = e.lastEventId;
+        ingest(ev);
+        noteApplied(ev, pos);
       } catch {
         quadroFalhou('message');
         // evento ilegível não derruba o stream
       }
     };
-    es.addEventListener('message', onMessage);
-    es.addEventListener('queue_confirmed', onMessage);
+    es.addEventListener('message', onFrame(true));
+    es.addEventListener('queue_confirmed', onFrame(false));
     // Nota que já existia com o total novo: só troca a que está na tela; sem ela, entraria no fim da conversa.
     es.addEventListener('notice_update', (e) => {
       try {
@@ -923,6 +955,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       useChatStore.setState({ pluginUi: null, pluginUiError: null });
       // Transcript trocado (/clear): ids do arquivo antigo não valem mais — zera e recarrega.
       lastEventId = null;
+      applied = null;
       etag = null;
       baseLoaded = false;
       replaceOnHistory = false;
@@ -1080,6 +1113,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     cancelPreviewDrop();
     dropQueuedPreview();
     lastEventId = null;
+    applied = null;
     etag = null;
     baseLoaded = false;
     replaceOnHistory = false;
@@ -1109,6 +1143,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     cancelPreviewDrop();
     dropQueuedPreview();
     lastEventId = null;
+    applied = null;
     etag = null;
     baseLoaded = false;
     replaceOnHistory = true;

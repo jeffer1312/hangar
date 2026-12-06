@@ -44,7 +44,14 @@ pub struct Chat {
     /// Muda a cada evento trocado no lugar, inserido ou removido: quem deriva dos eventos sabe que precisa refazer
     /// mesmo quando o número e o último id continuam iguais.
     version: u64,
+    /// Maior posição do transcript já admitida e o horário mais novo dela (`admit`).
+    applied: Option<Applied>,
 }
+
+struct Applied { stem: String, offset: u64, ts: f64 }
+
+/// Quanto mais velha que o evento mais novo uma mensagem retida pelo servidor pode chegar.
+const HELD_SLACK_S: f64 = 60.;
 
 // Global: uma conversa recriada nunca repete o valor que a anterior tinha.
 static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -114,6 +121,30 @@ impl Chat {
             if !keep && !shown.contains(&page.id) { orphans.push(page.id.clone()); }
             keep
         });
+    }
+
+    /// Quadro do transcript (`<stem>:<offset>`): o que a tela não tem, de posição anterior à maior já admitida e mais
+    /// velho que a folga da mensagem retida, é reenvio de cursor velho e não entra no fim da conversa.
+    pub fn admit(&mut self, event: &ChatEvent, wire_id: &str) -> bool {
+        if event.queued() { return true; }
+        let Some((stem, offset)) = crate::api::sse::cursor_position(wire_id) else { return true };
+        let ts = event.ts.unwrap_or(0.);
+        match &mut self.applied {
+            Some(applied) if applied.stem == stem => {
+                if offset < applied.offset && !self.index.contains_key(&event.id)
+                    && event.ts.is_none_or(|ts| ts < applied.ts - HELD_SLACK_S) {
+                    return false;
+                }
+                applied.offset = applied.offset.max(offset);
+                applied.ts = applied.ts.max(ts);
+            }
+            _ => self.applied = Some(Applied { stem: stem.to_owned(), offset, ts }),
+        }
+        true
+    }
+
+    pub fn forget_wire(&mut self) {
+        self.applied = None;
     }
 
     pub fn apply(&mut self, event: ChatEvent) {
@@ -617,6 +648,24 @@ mod tests {
 
     fn turn(id: &str, ts: f64, read: Option<u64>, ttl: Option<u64>) -> ChatEvent {
         ChatEvent { kind: "assistant_msg".into(), id: id.into(), ts: Some(ts), cache_read: read, cache_ttl_s: ttl, ..Default::default() }
+    }
+
+    /// O servidor retomou de um cursor velho e reenviou o começo do transcript: nada disso cai no fim.
+    #[test]
+    fn a_replay_from_an_old_cursor_stays_out_of_the_end_of_the_conversation() {
+        let at = |id: &str, ts: Option<f64>| ChatEvent { kind: "assistant_msg".into(), id: id.into(), text: Some(id.into()), ts, ..Default::default() };
+        let mut chat = Chat::default();
+        for (event, wire) in [(at("a2", Some(2_001.)), "stem:800"), (at("a3", Some(3_000.)), "stem:900")] {
+            assert!(chat.admit(&event, wire));
+            chat.apply(event);
+        }
+        assert!(!chat.admit(&at("u1", None), "stem:10"), "começo da conversa sem horário");
+        assert!(!chat.admit(&at("a1", Some(1_000.)), "stem:20"), "começo da conversa com horário");
+        assert!(chat.admit(&at("a2", Some(2_001.)), "stem:5"), "o que já está na tela segue atualizando no lugar");
+        assert!(chat.admit(&at("h", Some(2_999.)), "stem:850"), "mensagem retida do turno atual");
+        assert!(chat.admit(&at("q", None), "outro:1"), "transcript novo começa do zero");
+        chat.forget_wire();
+        assert!(chat.admit(&at("u0", None), "outro:0"));
     }
 
     #[test]

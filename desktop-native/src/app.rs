@@ -2627,8 +2627,8 @@ impl Hangar {
                 let mut all_applied = true;
                 if is_chat {
                     let mut changes = Vec::with_capacity(batch.frames.len());
-                    for (event, data) in batch.frames {
-                        let (applied, changed) = self.accept_chat_frame(&event, data, window, cx);
+                    for crate::api::sse::Wire { event, data, id } in batch.frames {
+                        let (applied, changed) = self.accept_chat_frame(&event, data, &id, window, cx);
                         changes.push(changed);
                         // Como no quadro avulso: o que vem depois do quadro recusado volta na reconexão.
                         if !applied { all_applied = false; break; }
@@ -2649,7 +2649,7 @@ impl Hangar {
             Payload::Stream(Update::Frame(frame)) => {
                 let applied = if is_chat {
                     let queue_before = self.pending_count();
-                    let (applied, changed) = self.accept_chat_frame(&frame.event, frame.data, window, cx);
+                    let (applied, changed) = self.accept_chat_frame(&frame.event, frame.data, &frame.id, window, cx);
                     (rows, visible, tail) = (changed == Changed::Rows, !matches!(changed, Changed::Nothing | Changed::Bottom), changed == Changed::Tail);
                     if changed == Changed::Bottom { self.redraw(panes::Area::Bottom, cx); }
                     notify_areas = Some(if changed == Changed::Rows {
@@ -3509,9 +3509,13 @@ impl Hangar {
     }
 
     /// Aplica um quadro do SSE da conversa. Devolve se ele valeu e o que mudou na tela.
-    fn accept_chat_frame(&mut self, event: &str, data: serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> (bool, Changed) {
+    fn accept_chat_frame(&mut self, event: &str, data: serde_json::Value, id: &str, window: &mut Window, cx: &mut Context<Self>) -> (bool, Changed) {
         let update = match event {
-            "message" | "queue_confirmed" => serde_json::from_value(data).map(ChatUpdate::Message),
+            "message" => match serde_json::from_value::<ChatEvent>(data) {
+                Ok(message) if !self.chat.admit(&message, id) => return (true, Changed::Nothing),
+                message => message.map(ChatUpdate::Message),
+            },
+            "queue_confirmed" => serde_json::from_value(data).map(ChatUpdate::Message),
             "notice_update" => serde_json::from_value(data).map(ChatUpdate::NoticeUpdate),
             "preview" => serde_json::from_value(data).map(ChatUpdate::Preview),
             "state" => serde_json::from_value(data).map(ChatUpdate::State),
@@ -3839,6 +3843,7 @@ impl Hangar {
                 // Mantém a conversa visível enquanto o histórico novo vem: na troca de harness só entra o aviso,
                 // e no /clear a lista esvazia de uma vez quando o histórico vazio chega.
                 self.chat.clear_transient();
+                self.chat.forget_wire();
                 self.queue_panel_changed(window, cx);
                 self.turn_seen = None;
                 self.stats = None;

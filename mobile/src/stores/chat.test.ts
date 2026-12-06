@@ -269,6 +269,29 @@ test('(a) history inicial + message novo via SSE = N+1 com ids únicos', async (
   }
 });
 
+test('reenvio de cursor antigo não põe no fim da conversa o que a tela não tem', async () => {
+  vi.useFakeTimers();
+  try {
+    historyResponses = [[ev({ id: 'u2', ts: 2_000 }), ev({ id: 'a2', kind: 'assistant_msg', text: 'resposta', ts: 2_001 })]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a3', kind: 'assistant_msg', text: 'nova', ts: 3_000 })), 'stem:900');
+    // O servidor retoma de um cursor velho e reenvia o começo do transcript.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'u1', text: 'primeira', ts: null })), 'stem:10');
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a1', kind: 'assistant_msg', text: 'primeira resposta', ts: 1_000 })), 'stem:20');
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3']);
+    // A mensagem retida pelo servidor chega com posição menor, mas é do turno atual: entra.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'h', kind: 'assistant_msg', text: 'retida', ts: 2_999 })), 'stem:850');
+    // Transcript novo (outro stem) começa do zero.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'n1', text: 'outra conversa', ts: null })), 'novo:5');
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3', 'h', 'n1']);
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('máquina sem identidade provada não derruba o chat e o SSE abre quando ela prova', async () => {
   vi.useFakeTimers();
   const target = { id: 'srv-rota', label: 'rota', baseUrl: 'http://10.0.0.3:8765', token: 'tok3',

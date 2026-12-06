@@ -454,6 +454,10 @@ pub struct Attach {
     pub ui: u64,
     /// O retrato levou o `plugin_ui` da versão `ui`.
     pub has_ui: bool,
+    /// Quadros da conversa lidos do transcript para este aparelho, antes do retrato.
+    pub resent: usize,
+    /// Posição do cursor que a retomada usou; `None` = sem cursor válido, foi a cauda.
+    pub resumed_at: Option<u64>,
 }
 
 /// Item da fila de envio de um aparelho: quadro pronto, ou o marcador do `plugin_ui`, resolvido pelo
@@ -1128,13 +1132,16 @@ impl Hub {
             };
             let binding = b.binding.clone();
             let resume = resume.clone();
+            let (path, key, raw) = (binding.jsonl.clone(), binding.key.clone(), resume.clone());
             let done = tokio::task::spawn_blocking(move || {
                 let mut g = guard;
+                let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                let resumed_at = raw.as_deref().and_then(|raw| tail::resume_offset(raw, &key, size));
                 // Erro já registrado no `cut`: o aparelho recebe `reset` e reconecta.
-                g.cut().ok()
+                g.cut().ok().map(|cut| (cut, resumed_at))
             })
             .await;
-            let cut = match done {
+            let (cut, resumed_at) = match done {
                 Ok(cut) => cut?,
                 Err(e) => {
                     // Sem a mensagem do pânico: ela pode citar o texto da linha.
@@ -1147,9 +1154,10 @@ impl Hub {
             if self.bound.lock().unwrap().as_ref().map(|current| current.generation) != Some(b.generation) {
                 continue;
             }
+            let resent = frames.len();
             frames.extend(cached);
             frames.extend(self.ctx.hubs.recent_pages(&self.name, &b.binding.key, &b.binding.jsonl));
-            return Some(Attach { generation: b.generation, rx, frames, ui, has_ui });
+            return Some(Attach { generation: b.generation, rx, frames, ui, has_ui, resent, resumed_at });
         }
     }
 }

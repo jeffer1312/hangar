@@ -229,18 +229,21 @@ fn seed_parser(path: &Path, parser: &mut LineParser, from: u64, to: u64, key: &s
     }
 }
 
+/// A posição de retomada que vale: só com o stem desta sessão e dentro do arquivo.
+pub(crate) fn resume_offset(raw: &str, key: &str, size: u64) -> Option<u64> {
+    let (stem, off) = raw.rsplit_once(':')?;
+    if stem.is_empty() || stem != key {
+        return None;
+    }
+    off.trim().parse::<u64>().ok().filter(|o| *o <= size)
+}
+
 /// Cauda de UM aparelho, de onde ele pediu até `cut`, com parser próprio (cada leitor tem o seu).
 /// `resume` só vale com o stem desta sessão e dentro do arquivo; senão, as últimas 200 linhas.
 fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str>, cut: u64, transfer:Option<&LiveContext>)
     -> std::io::Result<(Vec<Bytes>, LineParser, u64)> {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let resumed = resume.and_then(|raw| {
-        let (stem, off) = raw.rsplit_once(':')?;
-        if stem.is_empty() || stem != key {
-            return None;
-        }
-        off.trim().parse::<u64>().ok().filter(|o| *o <= size)
-    });
+    let resumed = resume.and_then(|raw| resume_offset(raw, key, size));
     let start = resumed.map_or_else(|| tail_offset(path, BACKFILL_LINES), Ok)?;
     let mut parser = LineParser::new(provider).with_path(path).with_notices();
     if start >= cut {

@@ -1951,10 +1951,8 @@ pub(crate) async fn events(
         cors(req.headers(), response.headers_mut());
         return response;
     };
-    // A query vence: o app recria o EventSource a cada queda, e objeto novo não manda o cabeçalho.
-    let resume = auth::query_param(req.uri().query(), "last_event_id")
-        .filter(|v| !v.is_empty())
-        .or_else(|| req.headers().get("last-event-id").and_then(|v| v.to_str().ok()).map(str::to_owned));
+    let resume = resume_cursor(auth::query_param(req.uri().query(), "last_event_id"),
+        req.headers().get("last-event-id").and_then(|v| v.to_str().ok()));
     tracing::debug!(session = %name, req = %diag_req(&req), retomada = resume.is_some(), "events: abriu");
     // O app que sabe juntar a diferença da vista dos mods anuncia; app antigo segue com a vista inteira.
     let deltas = auth::query_param(req.uri().query(), "ui_delta").as_deref() == Some("1");
@@ -1990,7 +1988,20 @@ fn device_stream(rx: mpsc::Receiver<Queued>, hub: Arc<Hub>, deltas: bool, guest:
     })
 }
 
-async fn client_loop(lease: Lease, resume: Option<String>, out: mpsc::Sender<Queued>) {
+/// O cabeçalho vence: é a reconexão automática do próprio EventSource, com o id mais novo, enquanto a URL
+/// guarda o cursor de quando ele nasceu. Objeto novo não manda cabeçalho, e aí vale a query.
+fn resume_cursor(query: Option<String>, header: Option<&str>) -> Option<(String, &'static str)> {
+    header.filter(|v| !v.is_empty()).map(|v| (v.to_owned(), "cabecalho"))
+        .or_else(|| query.filter(|v| !v.is_empty()).map(|v| (v, "query")))
+}
+
+/// A retomada no diário: de onde veio o cursor, a posição que valeu (nula = cauda) e quantos quadros voltaram.
+fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: usize) -> serde_json::Value {
+    serde_json::json!({"evento": "sse.retomada", "nivel": "ok", "sessao": session, "origem_cursor": from,
+        "posicao": resumed_at, "quadros": resent})
+}
+
+async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: mpsc::Sender<Queued>) {
     let hub = lease.hub.clone();
     // O front dá 10 s para o primeiro quadro: o ping sai antes de qualquer leitura.
     if !push(&out, tail::ping_frame()).await {
@@ -1999,12 +2010,13 @@ async fn client_loop(lease: Lease, resume: Option<String>, out: mpsc::Sender<Que
     let start = tokio::time::Instant::now();
     let mut ping = tokio::time::interval_at(start + PING_EVERY, PING_EVERY);
     let mut comment = tokio::time::interval_at(start + COMMENT_EVERY, COMMENT_EVERY);
-    let mut resume = resume;
+    let (mut resume, mut from) = resume.map_or((None, None), |(cursor, from)| (Some(cursor), Some(from)));
     loop {
         let Some(att) = hub.attach(resume.take()).await else {
             let _ = push(&out, tail::reset_frame()).await;
             return;
         };
+        if let Some(from) = from.take() { hub.diag().record_line(resume_line(&hub.name, from, att.resumed_at, att.resent)); }
         for f in att.frames {
             if !push(&out, f).await {
                 return;
@@ -2063,6 +2075,23 @@ mod tests {
     async fn guest_socket_reuses_the_address_only_outside_windows() {
         let listener = guest_socket("127.0.0.1:0".parse().unwrap()).unwrap();
         assert_eq!(socket2::SockRef::from(&listener).reuse_address().unwrap(), cfg!(unix));
+    }
+
+    /// A reconexão automática do EventSource manda o id mais novo no cabeçalho e repete a URL de quando nasceu.
+    #[test]
+    fn the_last_event_id_header_wins_over_the_query_it_was_born_with() {
+        assert_eq!(resume_cursor(Some("k:10".into()), Some("k:900")), Some(("k:900".into(), "cabecalho")));
+        assert_eq!(resume_cursor(Some("k:10".into()), None), Some(("k:10".into(), "query")));
+        assert_eq!(resume_cursor(None, Some("k:7")), Some(("k:7".into(), "cabecalho")));
+        assert_eq!(resume_cursor(Some(String::new()), Some("")), None);
+    }
+
+    #[test]
+    fn the_resume_line_says_where_the_cursor_came_from_and_how_many_frames_returned() {
+        assert!(resume_line("s", "query", None, 200)["posicao"].is_null(), "cursor ignorado: foi a cauda");
+        let line = resume_line("s", "cabecalho", Some(66714), 3);
+        assert_eq!((line["evento"].as_str(), line["origem_cursor"].as_str(), line["posicao"].as_u64(), line["quadros"].as_u64()),
+            (Some("sse.retomada"), Some("cabecalho"), Some(66714), Some(3)));
     }
 
     /// A tela Status não se mede: o `GET` frio esperando os peers e o 503 dela não entram na lentidão

@@ -9,11 +9,16 @@ use super::{Api, Failure, diary, dto::{ChatEvent, ChatEventExt}};
 pub struct Frame {
     pub event: String,
     pub data: Value,
+    /// O `id:` do quadro (`<stem>:<offset>` no transcript; herdado nos quadros sem o seu).
+    pub id: String,
     pub applied: oneshot::Sender<bool>,
 }
 
+/// Um quadro do lote: tipo, dados e o `id:` (`<stem>:<offset>` no transcript; herdado nos quadros sem o seu).
+pub struct Wire { pub event: String, pub data: Value, pub id: String }
+
 pub struct FrameBatch {
-    pub frames: Vec<(String, Value)>,
+    pub frames: Vec<Wire>,
     pub applied: oneshot::Sender<bool>,
 }
 
@@ -115,7 +120,7 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                 };
                 let first_event = item.event.clone();
                 let (data, mut batch_cursor) = parse_item(&api, name.as_deref(), &item, &mut wire_id, &mut pinged, &mut started)?;
-                let mut frames = vec![(first_event.clone(), data)];
+                let mut frames = vec![Wire { event: first_event.clone(), data, id: item.id.clone() }];
                 // Na conversa, agrupa eventos já prontos no stream num único roundtrip GPUI; `reset` sempre vai só.
                 if name.is_some() && first_event != "reset" {
                     while frames.len() < BATCH_MAX {
@@ -129,7 +134,7 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                             Some(Ok(next_item)) if next_item.event != "reset" => {
                                 let (next_data, next_cursor) = parse_item(&api, name.as_deref(), &next_item, &mut wire_id, &mut pinged, &mut started)?;
                                 if next_cursor.is_some() { batch_cursor = next_cursor; }
-                                frames.push((next_item.event, next_data));
+                                frames.push(Wire { event: next_item.event, data: next_data, id: next_item.id });
                             }
                             other => {
                                 pending_next = Some(other);
@@ -140,8 +145,8 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                 }
                 let (applied, received) = oneshot::channel();
                 let update = if frames.len() == 1 {
-                    let (event, data) = frames.pop().unwrap();
-                    Update::Frame(Frame { event, data, applied })
+                    let Wire { event, data, id } = frames.pop().unwrap();
+                    Update::Frame(Frame { event, data, id, applied })
                 } else {
                     Update::Frames(FrameBatch { frames, applied })
                 };
@@ -170,8 +175,14 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
 }
 
 fn valid_cursor(id: &str) -> bool {
-    id.rsplit_once(':').is_some_and(|(stem, offset)| !stem.is_empty()
-        && !offset.is_empty() && offset.bytes().all(|byte| byte.is_ascii_digit()))
+    cursor_position(id).is_some()
+}
+
+/// `<stem>:<offset>` do transcript: stem não vazio e posição decimal.
+pub fn cursor_position(id: &str) -> Option<(&str, u64)> {
+    let (stem, offset) = id.rsplit_once(':')?;
+    if stem.is_empty() || offset.is_empty() || !offset.bytes().all(|byte| byte.is_ascii_digit()) { return None; }
+    Some((stem, offset.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -224,7 +235,7 @@ mod tests {
         let (mut wire_id, mut pinged, mut started) = (String::new(), true, true);
         let first = events.next().await.unwrap().unwrap();
         let (data, mut batch_cursor) = parse_item(&api, Some("s"), &first, &mut wire_id, &mut pinged, &mut started).unwrap();
-        let mut frames = vec![(first.event, data)];
+        let mut frames = vec![Wire { event: first.event, data, id: first.id }];
         let mut pending = None;
         while frames.len() < BATCH_MAX {
             let Some(next_res) = events.next().now_or_never() else { break };
@@ -232,7 +243,7 @@ mod tests {
                 Some(Ok(next_item)) if next_item.event != "reset" => {
                     let (next_data, next_cursor) = parse_item(&api, Some("s"), &next_item, &mut wire_id, &mut pinged, &mut started).unwrap();
                     if next_cursor.is_some() { batch_cursor = next_cursor; }
-                    frames.push((next_item.event, next_data));
+                    frames.push(Wire { event: next_item.event, data: next_data, id: next_item.id });
                 }
                 other => { pending = Some(other); break; }
             }
