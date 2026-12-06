@@ -247,6 +247,16 @@ if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   expect_line "nativo-licencas: licença ao lado do app" "$H/.local/share/doc/hangar/fonts/Teste-OFL.txt" '^texto da OFL$'
   [ -e "$H/.hangar/native/font-licenses" ] && pass "nativo-licencas: marca do passo" || flunk "nativo-licencas: marca do passo" "$ROOT/nativo-licencas/out"
   [ -e "$H/.hangar/native/release.json" ] && flunk "nativo-licencas: não reinstala o app" || pass "nativo-licencas: não reinstala o app"
+
+  # Sem app instalado: só a marca, para o passo não segurar a atualização.
+  native_box nativo-licencas-sem-app
+  mkdir -p "$N/desktop-native/assets/fonts/LICENSES"
+  printf 'texto da OFL\n' > "$N/desktop-native/assets/fonts/LICENSES/Teste-OFL.txt"
+  env -i HOME="$H" PATH=/usr/bin:/bin HANGAR_NATIVE_UPDATE_URL="file://$NREL/nada" "$N/scripts/install-native.sh" --licenses \
+    > "$ROOT/nativo-licencas-sem-app/out" 2>&1; rc=$?
+  expect_eq "nativo-licencas-sem-app: sai 0" "$rc" 0
+  [ -e "$H/.hangar/native/font-licenses" ] && pass "nativo-licencas-sem-app: marca do passo" || flunk "nativo-licencas-sem-app: marca do passo" "$ROOT/nativo-licencas-sem-app/out"
+  [ -e "$H/.local/share/doc/hangar/fonts" ] && flunk "nativo-licencas-sem-app: nada copiado" || pass "nativo-licencas-sem-app: nada copiado"
 else
   echo "pulado: install-native.sh só tem pacote de teste para Linux x86_64"
 fi

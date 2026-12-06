@@ -22,7 +22,10 @@ function Marca($texto) {
 function Copy-FontLicenses($source) {
     $target = Join-Path $destDir 'licenses\fonts'
     New-Item -ItemType Directory -Force -Path $target | Out-Null
-    Copy-Item (Join-Path $source '*.txt') $target -Force
+    # -LiteralPath: um [ no caminho do perfil viraria curinga e o Copy-Item nao copiaria nada, calado.
+    $files = @(Get-ChildItem -LiteralPath $source -Filter '*.txt' -File)
+    if ($files.Count -eq 0) { throw "nenhuma licenca em $source" }
+    $files | Copy-Item -Destination $target -Force
 }
 function Versao-De($texto) { if ("$texto" -match '"version":\s*"([0-9.]+)"') { $Matches[1] } else { '' } }
 # A libmpv do player de video, ao lado do exe. Roda tambem com o app ja em dia; falhar so avisa (o video abre

@@ -43,7 +43,7 @@ Name: hangar
 Version: $version
 Release: 1
 Summary: Hangar desktop app
-License: MIT
+License: MIT AND OFL-1.1
 URL: https://hangar.dev.br
 %description
 Native desktop client for the Hangar server.
