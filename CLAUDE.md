@@ -114,8 +114,8 @@ Pedido o completo: `npm run check` na raiz e `vitest` inteiro. **Quem trava o PR
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
 (`scripts/check-*` e os testes de `scripts/rule-tests.py`), PR sem `## Revisão local` na descrição e o
 que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
-testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila uma vez para
-cinco fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
+testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila em três binários paralelos para
+quatro fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
 diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
 `gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
