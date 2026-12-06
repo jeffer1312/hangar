@@ -21,7 +21,11 @@ case "${1:-}" in
 esac
 
 if [[ -z "${SCCACHE_BUCKET:-}" || -z "${SCCACHE_ENDPOINT:-}" || -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
-    echo "sccache: segredos ausentes; seguindo sem cache remoto."
+    if [[ "$RW_MODE" == "READ_WRITE" ]]; then
+        echo "::warning::sccache: falta segredo no modo de escrita (bucket, endpoint ou a chave do ambiente sccache-rw); seguindo sem cache remoto."
+    else
+        echo "sccache: segredos ausentes; seguindo sem cache remoto."
+    fi
     exit 0
 fi
 
