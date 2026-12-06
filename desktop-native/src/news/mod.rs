@@ -64,6 +64,7 @@ mod session_vault;
 mod telemetry_consent;
 mod tour;
 mod updates_manual;
+mod visual_screens;
 mod worktree_fresh;
 mod reviews;
 mod tickets;
@@ -170,6 +171,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
         "empresa-connect" => Some(company_connect::render),
+        "antes-e-depois-da-tela" => Some(visual_screens::render),
         "cartao-em-chips" => Some(context_chips::render),
         _ => None,
     }

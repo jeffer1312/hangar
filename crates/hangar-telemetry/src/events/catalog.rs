@@ -387,7 +387,7 @@ pub const WARN_MODULES: &[&str] = &[
     "terminal_drive", "terminal_facts", "terminal_input", "terminal_launch", "terminal_monitor", "terminal_pty",
     "terminal_shadow",
     "thumbnail", "ticket_actions", "tour_progress", "transcript", "transcription", "ui", "update", "update_arrived",
-    "update_news", "update_notes", "uploads", "usage_cli", "usage_diary", "vault", "vault_keys", "video", "voice",
+    "update_news", "update_notes", "uploads", "usage_cli", "usage_diary", "vault", "vault_keys", "video", "visual", "voice",
     "watchdog", "whatsapp", "whatsapp_outbox", "whatsapp_update", "work_review", "work_review_watch", "workflows",
     "workspace", "workspace_http", "workspace_routes", "worktree_context", "worktree_fetch", "worktree_policy",
     "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org",

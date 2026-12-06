@@ -64,13 +64,15 @@ pub const CREATE_AGY_ACCOUNT: &str = "create-agy-account";
 pub const HEALTH_ICON: &str = "hangar-health";
 /// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
 pub const COMPANY: &str = "settings-company";
+/// "Telas · N" com o interruptor dos prints de antes e depois, no painel Contexto › Repositório.
+pub const VISUAL_SCREENS: &str = "visual-screens";
 /// O primeiro cartão de mod da aba Contexto que abre a tela grande.
 pub const CONTEXT_CARD: &str = "context-card";
 
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
-    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, COMPANY, CONTEXT_CARD];
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, COMPANY, CONTEXT_CARD, VISUAL_SCREENS];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }
