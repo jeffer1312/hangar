@@ -20,7 +20,7 @@ use hangar_server::list::facts::FactsClient;
 use hangar_server::list::mux::Mux;
 use hangar_server::routes::{AppState, guest_router, router};
 use hangar_server::share::ShareState;
-use hangar_server::share::access_requests::{self, Request};
+use hangar_server::share::access_requests::Request;
 use hangar_server::share::caller::{GuestGrant, guest_allowed};
 use hangar_server::share::gate::GuestConn;
 use hangar_server::share::pair_routes::{self, Direct};
@@ -229,7 +229,7 @@ async fn guest_asks_for_full_access_and_the_owner_declines_or_grants() {
 
     let (status, body) = s.owner("POST", "/api/sessions/s1/pair-access-decline", Some(json!({"alias": "ana"}))).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(access_requests::get(&root, "s1"), Some(Request::Declined), "o colega vê a recusa");
+    assert_eq!(s.share.access_requests.get(&root, "s1"), Some(Request::Declined), "o colega vê a recusa");
     assert_eq!(owner_view(&s, "s1"), ("view".into(), false));
     let (status, _) = s.owner("POST", "/api/sessions/s1/pair-access-decline", Some(json!({"alias": "ana"}))).await;
     assert_eq!(status, 404, "sem pedido em aberto não há o que recusar");
@@ -237,13 +237,13 @@ async fn guest_asks_for_full_access_and_the_owner_declines_or_grants() {
     ask("s1").await;
     let (status, _) = s.call(s.guest, "DELETE", "/api/pair/access-request?session=s1", &token, None).await;
     assert_eq!(status, 200);
-    assert_eq!(access_requests::get(&root, "s1"), None, "o colega desistiu");
+    assert_eq!(s.share.access_requests.get(&root, "s1"), None, "o colega desistiu");
 
     ask("s1").await;
     s.owner("POST", "/api/sessions/s1/pair-access", Some(json!({"alias": "ana", "level": "full"}))).await;
     assert_eq!(s.kind(&token, "s1"), Some(Kind::Share));
     assert_eq!(owner_view(&s, "s1"), ("full".into(), false), "permitir fecha o pedido");
-    assert_eq!(access_requests::get(&root, "s1"), None);
+    assert_eq!(s.share.access_requests.get(&root, "s1"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

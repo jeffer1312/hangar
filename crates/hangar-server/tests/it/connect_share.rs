@@ -93,7 +93,7 @@ fn env_with(mode: Ts) -> Env {
     let facts = Arc::new(LifeFacts::default());
     facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
     let ts = Arc::new(FakeTs { mode, calls: AtomicUsize::new(0) });
-    let share = Arc::new(ShareState {
+    let share = Arc::new(ShareState { access_requests: Default::default(),
         store: ShareStore::open(dir.join("shares.json"), Arc::new(|| 1_000.0)),
         pairs: PairStore::open(dir.join("external_pairs.json")),
         lives: Lives::new(Arc::new(FakeLife), facts),

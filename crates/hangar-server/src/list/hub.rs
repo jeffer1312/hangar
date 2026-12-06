@@ -35,6 +35,7 @@ use crate::devices::Registry;
 use crate::diag::DiagClient;
 use crate::routes::{AppState, cors, pass, who};
 use crate::share::ShareState;
+use crate::share::access_requests::{AccessRequests, Request as AccessRequest};
 use crate::share::store::{Guest, Kind};
 use crate::tail::{comment_frame, ping_frame, sse_frame};
 
@@ -865,7 +866,7 @@ async fn client_loop(mut sub: Subscription, out: mpsc::Sender<Bytes>) {
 /// Linhas que o convidado vê (`guest_safe` do Python): só as sessões do token, com o grupo
 /// recortado ao que ele enxerga (nenhum nome de outra sessão do dono), com o tipo de acesso a cada
 /// uma. A tarefa do grupo é texto do dono: só o par, que trabalha nela, a recebe.
-fn guest_rows<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, guest: &Guest) -> Vec<SessionRow> {
+fn guest_rows<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, guest: &Guest, requests: &AccessRequests) -> Vec<SessionRow> {
     rows.into_iter().filter(|r| guest.sees(&r.name)).map(|r| {
         let mut r = r.clone();
         if let Some(peers) = r.pair_peers.as_mut() { peers.retain(|p| guest.sees(p)); }
@@ -885,15 +886,14 @@ fn guest_rows<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, guest: &Guest)
         // As portas são da máquina do dono: o túnel não atende convidado.
         r.ports = Vec::new();
         r.guest_kind = guest.kind_of(&r.name).map(|k| match k { Kind::Share => "share", Kind::Pair => "pair" }.to_owned());
-        r.access_request = guest_request(guest, &r.name).map(|q| q.wire().to_owned());
+        r.access_request = guest_request(guest, requests, &r.name).map(|q| q.wire().to_owned());
         r
     }).collect()
 }
 
 /// O pedido de acesso completo do token para `name`, pela raiz do par que a dá.
-fn guest_request(guest: &Guest, name: &str) -> Option<crate::share::access_requests::Request> {
-    let rec = guest.share_for(name)?;
-    crate::share::access_requests::get(rec.parent_id.as_deref().unwrap_or(&rec.id), name)
+fn guest_request(guest: &Guest, requests: &AccessRequests, name: &str) -> Option<AccessRequest> {
+    requests.get(guest.share_for(name)?.root_id(), name)
 }
 
 /// A lista do convidado: o registro é relido a cada volta (sessão ligada ao token ou renomeada
@@ -907,7 +907,7 @@ async fn guest_loop(mut sub: Subscription, share: Arc<ShareState>, token: String
     let mut comment = tokio::time::interval_at(start + COMMENT_EVERY, COMMENT_EVERY);
     let (mut last, mut error_seq) = (None::<String>, 0);
     // Lista publicada e recorte do token da última volta: iguais, o quadro sairia igual.
-    let mut seen: Option<(u64, Vec<(String, Option<Kind>, Option<crate::share::access_requests::Request>)>)> = None;
+    let mut seen: Option<(u64, Vec<(String, Option<Kind>, Option<AccessRequest>)>)> = None;
     loop {
         let p = sub.rx.borrow_and_update().clone();
         if let Some((_, frame)) = p.error.as_ref().filter(|_| p.error_seq != error_seq) {
@@ -916,11 +916,11 @@ async fn guest_loop(mut sub: Subscription, share: Arc<ShareState>, token: String
             (last, seen) = (None, None);
             if !push(&out, frame.clone()).await { return }
         } else if let (None, Some(produced), Some(guest)) = (&p.error, &p.rows, share.store.lookup_token(&token)) {
-            let mut view: Vec<_> = guest.sessions().into_iter().map(|n| { let (k, q) = (guest.kind_of(&n), guest_request(&guest, &n)); (n, k, q) }).collect();
+            let mut view: Vec<_> = guest.sessions().into_iter().map(|n| { let (k, q) = (guest.kind_of(&n), guest_request(&guest, &share.access_requests, &n)); (n, k, q) }).collect();
             view.sort_by(|a, b| a.0.cmp(&b.0));
             let key = (p.sessions_seq, view);
             if seen.as_ref() != Some(&key) {
-                match serde_json::to_string(&guest_rows(visible(produced), &guest)) {
+                match serde_json::to_string(&guest_rows(visible(produced), &guest, &share.access_requests)) {
                     Ok(json) if last.as_deref() != Some(json.as_str()) => {
                         if !push(&out, sse_frame("sessions", &json, None)).await { return }
                         last = Some(json);
@@ -1004,8 +1004,8 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     let login = req.extensions().get::<crate::login_guests::gate::Login>().cloned();
     let guest = match who.as_ref().and_then(|c| c.grant()).filter(|_|login.is_none()) {
         None => None,
-        Some(grant) => match st.share.as_ref().and_then(|s| s.store.lookup_token(&grant.token)) {
-            Some(guest) => Some(guest),
+        Some(grant) => match st.share.as_ref().and_then(|s| s.store.lookup_token(&grant.token).map(|g| (g, s.clone()))) {
+            Some(found) => Some(found),
             None => return pass(&st, req, &fwd).await,
         },
     };
@@ -1027,7 +1027,7 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
             rows.extend(fallen.iter());
             serde_json::to_vec(&rows)
         }
-        Some(guest) => serde_json::to_vec(&guest_rows(visible(&produced), guest)),
+        Some((guest, share)) => serde_json::to_vec(&guest_rows(visible(&produced), guest, &share.access_requests)),
     }};
     let body = match body {
         Ok(b) => b,
@@ -1216,7 +1216,7 @@ mod tests {
         let guest = Guest { token_hash: "t".into(), records: vec![share], invite: true };
         let row: SessionRow = serde_json::from_value(json!({"name": "s", "ports": [{"port": 8123, "process": "python3", "pid": 7}]})).unwrap();
         assert_eq!(row.ports.len(), 1);
-        let rows = guest_rows([&row], &guest);
+        let rows = guest_rows([&row], &guest, &AccessRequests::default());
         assert_eq!(rows.len(), 1);
         assert!(serde_json::to_value(&rows[0]).unwrap().get("ports").is_none());
     }
@@ -1230,7 +1230,7 @@ mod tests {
             "description_suggestion": "Corrige o login", "pair_task": "ABC-1 Login"})).unwrap();
         for invite in [true, false] {
             let guest = Guest { token_hash: "t".into(), records: vec![share.clone()], invite };
-            let seen = &guest_rows([&row], &guest)[0];
+            let seen = &guest_rows([&row], &guest, &AccessRequests::default())[0];
             assert_eq!(seen.description_suggestion, None, "invite={invite}");
             assert_eq!(seen.description.is_some(), !invite, "invite={invite}");
             assert_eq!(seen.description.is_some(), seen.pair_task.is_some(), "a descrição segue a tarefa do grupo");

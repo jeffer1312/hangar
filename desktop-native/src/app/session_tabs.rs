@@ -267,16 +267,10 @@ impl Hangar {
         }).collect()
     }
 
-    /// Dono da sessão de outra pessoa `target`, quando ela é de um par de fora.
-    fn outside_owner(&self, target: &Target) -> Option<String> {
-        self.outside_names_on(&target.server).filter(|names| names.contains(&target.name))
-            .and_then(|_| super::pair_access::owner_of(&self.external_pairs, &target.server, &target.name))
-    }
-
     /// A sessão de outra pessoa na janela do grupo: "dono · sessão" e o acesso que eu tenho a ela.
     fn render_outside_tab(&self, target: &Target, session: &SessionInfo, owner: &str, cx: &mut Context<Self>) -> AnyElement {
         let pick = target.clone();
-        let level = tr_shared(if session.guest_kind.as_deref() == Some("share") { "pair_level_full" } else { "pair_level_view" }, &[]);
+        let level = super::pair_access::level_text(session.guest_kind.as_deref() == Some("share"));
         let label = format!("{owner} · {}", session.name);
         let below = tr_shared("pair_tab_outside_level", &[("dono", owner), ("nivel", &level)]);
         div().id(SharedString::from(format!("tab-outside-{}", target.id()))).flex_shrink_0().w(px(260.)).h(px(tab_height())).px(px(8.))
@@ -685,7 +679,7 @@ impl Hangar {
         let mut chips = kids.iter().take(KID_CHIPS).map(|(target, kid, text)| {
             let pick = target.clone();
             let kid_on = selected.as_ref() == Some(target);
-            let outside = self.outside_owner(target);
+            let outside = self.outside_owner(&target.server, &target.name);
             // O avatar animado é o mesmo da aba: pintado fora da faixa guardada, o giro não a redesenha.
             let mark = match &outside {
                 Some(_) => chrome::small_icon(IconName::Link, 9., theme::accent()).into_any_element(),
@@ -762,7 +756,7 @@ impl Hangar {
                 .children(below).into_any_element()
         }, cx);
         let window_tabs = was_open.then(|| {
-            let tabs = kids.iter().enumerate().filter_map(|(i, (t, s, _))| match self.outside_owner(t) {
+            let tabs = kids.iter().enumerate().filter_map(|(i, (t, s, _))| match self.outside_owner(&t.server, &t.name) {
                 Some(owner) => Some(self.render_outside_tab(t, s, &owner, cx)),
                 None => self.render_session_tab(t, None, None, true, tab_index + 1 + i, machines, window, cx),
             }).collect::<Vec<_>>();

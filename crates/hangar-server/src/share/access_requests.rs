@@ -1,8 +1,8 @@
-//! Pedido de acesso completo de quem está do outro lado de um par de fora, por (raiz do par, sessão).
+//! Pedido de acesso completo de quem está do outro lado de um par de fora, por raiz do par e sessão.
 //! Só na memória do processo: reiniciar esquece o pedido para o dono e para o colega ao mesmo tempo,
-//! e o colega pode pedir de novo.
+//! e o colega pode pedir de novo. O par acabar apaga os pedidos dele.
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -16,24 +16,34 @@ impl Request {
     }
 }
 
-// ponytail: mapa do processo sem poda; uma entrada por (par, sessão), que o dono ou o colega apagam.
-fn requests() -> MutexGuard<'static, HashMap<(String, String), Request>> {
-    static REQUESTS: LazyLock<Mutex<HashMap<(String, String), Request>>> = LazyLock::new(Mutex::default);
-    REQUESTS.lock().unwrap_or_else(|e| e.into_inner())
-}
+/// raiz do par → sessão → pedido.
+#[derive(Default)]
+pub struct AccessRequests(Mutex<HashMap<String, HashMap<String, Request>>>);
 
-fn key(root: &str, session: &str) -> (String, String) { (root.to_owned(), session.to_owned()) }
+impl AccessRequests {
+    fn map(&self) -> MutexGuard<'_, HashMap<String, HashMap<String, Request>>> { self.0.lock().unwrap_or_else(|e| e.into_inner()) }
 
-pub fn get(root: &str, session: &str) -> Option<Request> { requests().get(&key(root, session)).copied() }
+    pub fn get(&self, root: &str, session: &str) -> Option<Request> { self.map().get(root)?.get(session).copied() }
 
-pub fn set(root: &str, session: &str, request: Request) { requests().insert(key(root, session), request); }
-
-pub fn clear(root: &str, session: &str) { requests().remove(&key(root, session)); }
-
-/// O dono recusou: só o pedido em aberto vira recusa; `false` = não havia pedido.
-pub fn decline(root: &str, session: &str) -> bool {
-    match requests().get_mut(&key(root, session)) {
-        Some(r @ Request::Pending) => { *r = Request::Declined; true }
-        _ => false,
+    pub fn set(&self, root: &str, session: &str, request: Request) {
+        self.map().entry(root.to_owned()).or_default().insert(session.to_owned(), request);
     }
+
+    pub fn clear(&self, root: &str, session: &str) {
+        let mut map = self.map();
+        if let Some(sessions) = map.get_mut(root) {
+            sessions.remove(session);
+            if sessions.is_empty() { map.remove(root); }
+        }
+    }
+
+    /// O dono recusou: só o pedido em aberto vira recusa; `false` = não havia pedido.
+    pub fn decline(&self, root: &str, session: &str) -> bool {
+        match self.map().get_mut(root).and_then(|s| s.get_mut(session)) {
+            Some(r @ Request::Pending) => { *r = Request::Declined; true }
+            _ => false,
+        }
+    }
+
+    pub fn forget_root(&self, root: &str) { self.map().remove(root); }
 }

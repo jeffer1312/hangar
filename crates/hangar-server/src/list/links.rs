@@ -139,7 +139,7 @@ pub fn mark_pair_levels<'a>(rows: impl IntoIterator<Item = &'a mut SessionRow>, 
             let mine = full.contains(&row.name);
             e.level = if mine { "full" } else { "view" }.into();
             e.pending = !mine && full.contains(local);
-            e.requested = !mine && crate::share::access_requests::get(root, &row.name) == Some(crate::share::access_requests::Request::Pending);
+            e.requested = !mine && share.access_requests.get(root, &row.name) == Some(crate::share::access_requests::Request::Pending);
         }
     }
 }

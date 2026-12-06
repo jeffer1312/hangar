@@ -13,14 +13,11 @@ pub(in crate::app) struct PairAccess {
     requests_seen: Option<HashSet<(String, String, String)>>,
     /// Nível e pedido de cada sessão de outra pessoa (máquina, sessão) na última volta, para avisar a troca.
     guest_seen: Option<HashMap<(String, String), (String, Option<String>)>>,
+    /// Chegou lista nova desde a última comparação.
+    pub(super) dirty: bool,
 }
 
-/// Quem deu a sessão de fora: o dono do par cujo endereço é `key`.
-pub(super) fn owner_of(pairs: &[(String, api::ExternalPairDto)], key: &str, session: &str) -> Option<String> {
-    pairs.iter().find(|(_, p)| servers::norm(&p.address) == key && p.session == session).map(|(_, p)| p.owner.clone())
-}
-
-fn level_text(full: bool) -> String { tr_shared(if full { "pair_level_full" } else { "pair_level_view" }, &[]) }
+pub(super) fn level_text(full: bool) -> String { tr_shared(if full { "pair_level_full" } else { "pair_level_view" }, &[]) }
 
 // Partes sem ação do selo, da escolha de nível e da faixa do pedido: a tela e a animação da novidade desenham as mesmas.
 
@@ -91,21 +88,22 @@ fn guest_change(before: &(String, Option<String>), now: &(String, Option<String>
 }
 
 impl Hangar {
-    fn own_keys(&self) -> Vec<String> {
-        self.servers.iter().filter(|s| !s.invite && !s.disabled).map(|s| servers::norm(&s.address)).collect()
+    /// Quem deu a sessão de fora `name` da máquina `key`.
+    pub(super) fn outside_owner(&self, key: &str, name: &str) -> Option<String> {
+        self.outside_of(&super::sidebar::Target::new(key, name)).map(|m| m.owner)
     }
 
     /// Avisa pedido novo (dono) e troca de nível ou recusa (colega). A primeira volta só guarda o que viu.
     pub(in crate::app) fn announce_pair_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // ponytail: varre as listas a cada desenho; são poucas linhas com par de fora.
-        let mut requests = HashSet::new();
-        let mut labels = HashMap::new();
-        for key in self.own_keys() {
+        // Só depois de uma lista nova: o desenho não refaz a comparação.
+        if !std::mem::take(&mut self.pair_access.dirty) { return }
+        // (máquina, sessão, alias) → quem pediu.
+        let mut requests = HashMap::new();
+        let own: Vec<String> = self.servers.iter().filter(|s| super::external::is_own(s)).map(|s| servers::norm(&s.address)).collect();
+        for key in own {
             for s in self.sessions_of(&key) {
                 for p in s.outside_pairs().iter().filter(|p| p.requested) {
-                    let id = (key.clone(), s.name.clone(), p.alias.clone());
-                    labels.insert(id.clone(), p.owner.clone());
-                    requests.insert(id);
+                    requests.insert((key.clone(), s.name.clone(), p.alias.clone()), p.owner.clone());
                 }
             }
         }
@@ -117,7 +115,7 @@ impl Hangar {
         }
         let mut fresh = Vec::new();
         if let Some(seen) = &self.pair_access.requests_seen {
-            fresh.extend(requests.iter().filter(|id| !seen.contains(*id)).cloned());
+            fresh.extend(requests.iter().filter(|(id, _)| !seen.contains(*id)).map(|(id, owner)| (id.clone(), owner.clone())));
         }
         let mut changes = Vec::new();
         if let Some(seen) = &self.pair_access.guest_seen {
@@ -125,25 +123,22 @@ impl Hangar {
                 if let Some(change) = seen.get(id).and_then(|before| guest_change(before, now)) { changes.push((id.clone(), change)); }
             }
         }
-        self.pair_access.requests_seen = Some(requests);
+        self.pair_access.requests_seen = Some(requests.into_keys().collect());
         self.pair_access.guest_seen = Some(guests);
         if fresh.is_empty() && changes.is_empty() { return }
-        let active = window.is_window_active();
-        let push = |notice: Notification, window: &mut Window, cx: &mut Context<Self>|
-            window.push_notification(if active { notice } else { notice.in_app_and_system() }, cx);
-        for id in &fresh {
-            let owner = labels.get(id).cloned().unwrap_or_default();
+        let mut notices = Vec::new();
+        for (id, owner) in &fresh {
             let target = super::sidebar::Target::new(&id.0, &id.1);
             let this = cx.entity().downgrade();
             let body = format!("{} · {}", tr_shared("pair_access_request_title", &[("dono", &owner)]), id.1);
-            push(Notification::new().message(body).title(tr_shared("pair_access_request_toast", &[])).icon(IconName::KeyRound)
-                .on_click(move |_, window, cx| { let _ = this.update(cx, |this, cx| this.open_target(&target, window, cx)); }), window, cx);
+            notices.push(Notification::new().message(body).title(tr_shared("pair_access_request_toast", &[])).icon(IconName::KeyRound)
+                .on_click(move |_, window, cx| { let _ = this.update(cx, |this, cx| this.open_target(&target, window, cx)); }));
         }
         for ((key, name), (title, body)) in &changes {
-            let owner = owner_of(&self.external_pairs, key, name).unwrap_or_default();
-            push(Notification::info(tr_shared(body, &[("sessao", name)])).title(tr_shared(title, &[("dono", &owner)])), window, cx);
+            let owner = self.outside_owner(key, name).unwrap_or_default();
+            notices.push(Notification::info(tr_shared(body, &[("sessao", name)])).title(tr_shared(title, &[("dono", &owner)])));
         }
-        super::chime::play();
+        super::chime::alert(notices, window, cx);
     }
 
     /// Selos do cabeçalho: com quem a conversa aberta está pareada e o nível que cada lado tem.
@@ -151,7 +146,7 @@ impl Hangar {
         let (Some(session), Some(target)) = (self.selected.clone(), self.selected_target()) else { return Vec::new() };
         if let Some(kind) = session.guest_kind.as_deref() {
             let full = kind == "share";
-            let owner = owner_of(&self.external_pairs, &target.server, &session.name);
+            let owner = self.outside_owner(&target.server, &session.name);
             return owner.map(|owner| tr_shared("pair_from_owner", &[("dono", &owner)])).into_iter()
                 .map(|text| badge(text, theme::accent()).into_any_element())
                 .chain(std::iter::once(div().flex_shrink_0().flex().items_center().gap(px(4.)).px(px(8.)).h(px(22.)).rounded_full()
@@ -198,53 +193,43 @@ impl Hangar {
             .child(div().pt(px(30.)).child(chrome::popover(body.into_any_element(), false))))).into_any_element()
     }
 
-    fn set_pair_level(&mut self, target: super::sidebar::Target, alias: String, level: PairLevel, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(api) = self.machine_api(&target.server) else {
-            window.push_notification(Notification::error(self.machine_error(&target.server)), cx);
+    /// Chama a máquina `server` e avisa a falha; o resultado chega pela lista.
+    fn pair_call<F>(&mut self, server: &str, call: impl FnOnce(Api) -> F + Send + 'static, window: &mut Window, cx: &mut Context<Self>)
+    where F: std::future::Future<Output = Result<(), Failure>> + Send + 'static {
+        let Some(api) = self.machine_api(server) else {
+            window.push_notification(Notification::error(self.machine_error(server)), cx);
             return;
         };
-        let task = self.runtime.spawn(async move { api.pair_access(&target.name, &alias, level).await });
+        let task = self.runtime.spawn(call(api));
         cx.spawn_in(window, async move |_, cx| {
-            let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
-            if let Err(error) = result {
+            if let Err(error) = task.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) {
                 let text = tr_shared("pair_access_failed", &[("erro", &Self::fetch_failure(&error))]);
                 let _ = cx.update(|window, cx| window.push_notification(Notification::error(text), cx));
             }
         }).detach();
     }
 
+    fn set_pair_level(&mut self, target: super::sidebar::Target, alias: String, level: PairLevel, window: &mut Window, cx: &mut Context<Self>) {
+        let server = target.server.clone();
+        self.pair_call(&server, move |api| async move { api.pair_access(&target.name, &alias, level).await }, window, cx);
+    }
+
     fn decline_pair_access(&mut self, target: super::sidebar::Target, alias: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(api) = self.machine_api(&target.server) else { return };
-        let task = self.runtime.spawn(async move { api.pair_access_decline(&target.name, &alias).await });
-        cx.spawn_in(window, async move |_, cx| {
-            if let Ok(Err(error)) = task.await {
-                let text = tr_shared("pair_access_failed", &[("erro", &Self::fetch_failure(&error))]);
-                let _ = cx.update(|window, cx| window.push_notification(Notification::error(text), cx));
-            }
-        }).detach();
+        let server = target.server.clone();
+        self.pair_call(&server, move |api| async move { api.pair_access_decline(&target.name, &alias).await }, window, cx);
     }
 
     /// Colega: pede acesso completo à sessão aberta (`ask`) ou desiste do pedido.
     fn request_pair_access(&mut self, ask: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.selected_target() else { return };
-        let Some(api) = self.machine_api(&target.server) else { return };
-        let task = self.runtime.spawn(async move {
-            if ask { api.server_send(reqwest::Method::POST, &["pair", "access-request"], Some(json!({"session": target.name})), 30).await }
-            else { api.server_send_query(reqwest::Method::DELETE, &["pair", "access-request"], &[("session", &target.name)], None, 30).await }
-        });
-        cx.spawn_in(window, async move |_, cx| {
-            if let Ok(Err(error)) = task.await {
-                let text = tr_shared("pair_access_failed", &[("erro", &Self::fetch_failure(&error))]);
-                let _ = cx.update(|window, cx| window.push_notification(Notification::error(text), cx));
-            }
-        }).detach();
+        self.pair_call(&target.server.clone(), move |api| async move { api.pair_access_request(&target.name, ask).await }, window, cx);
     }
 
     /// Faixa acima do campo de mensagem: o pedido em aberto (dono) ou o pedido de acesso completo (colega).
     pub(in crate::app) fn render_pair_access_band(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (session, target) = (self.selected.clone()?, self.selected_target()?);
         if session.guest_kind.as_deref() == Some("pair") {
-            let owner = owner_of(&self.external_pairs, &target.server, &session.name).unwrap_or_default();
+            let owner = self.outside_owner(&target.server, &session.name).unwrap_or_default();
             let pending = session.access_request.as_deref() == Some("pending");
             let (icon, title, body, label, ask) = if pending {
                 (IconName::Clock, tr_shared("pair_access_waiting_title", &[("dono", &owner)]), tr_shared("pair_access_waiting_body", &[("dono", &owner)]),

@@ -2764,6 +2764,7 @@ impl Hangar {
                                     let gone = servers::left_list(&self.sessions, &sessions);
                                     self.window_tray.closed_sessions.extend(gone);
                                     self.sessions = sessions;
+        self.pair_access.dirty = true;
                                     self.migrate_opening_sessions();
                                     self.window_tray.list_dirty = true;
                                 }
@@ -3339,6 +3340,7 @@ impl Hangar {
         let gone = servers::left_list(&self.sessions, &sessions);
         let closed = !gone.is_empty();
         self.sessions = sessions;
+        self.pair_access.dirty = true;
         self.migrate_opening_sessions();
         self.recents_sessions_changed(closed, cx);
         self.resolve_local_dirs(cx);

@@ -25,7 +25,7 @@ pub(super) fn reconcile_pair_entries(list: &mut Vec<servers::ServerEntry>, pairs
 }
 
 /// Servidor próprio ligado: só ele tem pares lidos e entradas de par.
-fn is_own(s: &servers::ServerEntry) -> bool { !s.invite && !s.disabled }
+pub(super) fn is_own(s: &servers::ServerEntry) -> bool { !s.invite && !s.disabled }
 
 /// Donos dos pares que existiam e sumiram entre duas leituras: a outra pessoa saiu (ou o par acabou do lado dela).
 pub(super) fn left_owners(before: &[(String, api::ExternalPairDto)], after: &[(String, api::ExternalPairDto)]) -> Vec<String> {

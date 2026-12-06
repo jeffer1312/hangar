@@ -45,7 +45,7 @@ let currentPollKey = '';
 let lastReceived: { key: string; ids: string[] } | null = null;
 
 function announceInvite(inv: OrgSessionInvite): void {
-  const who = inv.from_display_name || inv.from_account;
+  const who = formatMemberLabel(inv.from_account, inv.from_display_name);
   const body = inv.kind === 'pair'
     ? m.company_invite_toast_pair({ who, sessao: inv.session_name })
     : m.company_invite_toast_share({ who, sessao: inv.session_name });

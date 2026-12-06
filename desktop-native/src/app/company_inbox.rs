@@ -1199,19 +1199,14 @@ impl Hangar {
 
     /// Pop-up de cada convite novo (com a notificação do sistema quando a janela está em segundo plano) e um toque.
     pub(in crate::app) fn announce_company_invites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.company_inbox.announce.is_empty() { return }
-        let invites = std::mem::take(&mut self.company_inbox.announce);
-        let active = window.is_window_active();
-        for invite in invites {
-            let who = invite.from_display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| invite.from_account.clone());
+        let notices = std::mem::take(&mut self.company_inbox.announce).into_iter().map(|invite| {
             let key = if invite.kind == "pair" { "company_invite_toast_pair" } else { "company_invite_toast_share" };
-            let body = tr_shared(key, &[("who", &who), ("sessao", &invite.session_name)]);
+            let body = tr_shared(key, &[("who", &invite.from_label()), ("sessao", &invite.session_name)]);
             let owner = cx.entity().downgrade();
-            let notice = Notification::new().message(body).title(tr_shared("company_invite_toast_title", &[])).icon(IconName::Users)
-                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| this.open_company_inbox_dialog(window, cx)); });
-            window.push_notification(if active { notice } else { notice.in_app_and_system() }, cx);
-        }
-        super::chime::play();
+            Notification::new().message(body).title(tr_shared("company_invite_toast_title", &[])).icon(IconName::Users)
+                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| this.open_company_inbox_dialog(window, cx)); })
+        }).collect();
+        super::chime::alert(notices, window, cx);
     }
 
     fn open_company_inbox_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
