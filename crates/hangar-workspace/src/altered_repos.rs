@@ -28,7 +28,7 @@ pub struct Repo {
     /// Arquivos mudados ou novos na working tree.
     pub files: u64,
     pub ahead: u64,
-    /// O da worktree do agente (`git_cwd`), que a janela de Git da sessão abre.
+    /// O da worktree do agente (`git_cwd`), que a janela de Git da sessão abre; o do cwd, quando ela não existe, fica sem.
     pub primary: bool,
     pub dim: bool,
 }
@@ -62,10 +62,13 @@ pub fn written_roots(marker: &Path) -> Vec<String> {
 }
 
 /// Os repositórios da pasta da sessão e das escritas, sem repetir, em ordem estável. A pasta da sessão é a primeira de
-/// `dirs` que está num repositório (a worktree do agente, senão o cwd): o checkout de abertura, com o agente numa
+/// `dirs` que existe e está num repositório (a worktree do agente, senão o cwd): o checkout de abertura, com o agente numa
 /// worktree, só entra se a sessão escreveu nele. `primary` é o dela, mesmo limpo: sem nada alterado, o painel mostra ele.
 pub fn altered(dirs: &[String], jsonl: Option<&str>) -> Result<Value> {
-    let own = dirs.iter().filter(|d| !d.is_empty()).find_map(|d| git_root(&real(Path::new(d))));
+    // A pasta apagada sairia no repositório que a continha; só a primeira (a da janela de Git da sessão) a abre.
+    let found = dirs.iter().enumerate().filter(|(_, d)| !d.is_empty() && Path::new(d).exists())
+        .find_map(|(n, d)| git_root(&real(Path::new(d))).map(|root| (root, n == 0)));
+    let (own, opens) = (found.as_ref().map(|(root, _)| root.clone()), found.is_some_and(|(_, first)| first));
     // Escrita numa pasta que já não existe (worktree apagada) sai: subir dela acharia o repositório que a continha.
     let written: Vec<PathBuf> = jsonl.and_then(|j| marker_of(Path::new(j))).map(|m| written_roots(&m)).unwrap_or_default()
         .iter().map(Path::new).filter(|w| w.exists()).filter_map(|w| git_root(&real(w))).collect();
@@ -93,8 +96,8 @@ pub fn altered(dirs: &[String], jsonl: Option<&str>) -> Result<Value> {
             Some(Err(e)) if is_own && !was_written => return Err(e),
             _ => continue,
         };
-        repo.primary = is_own;
-        if repo.primary { primary = json!(repo); }
+        repo.primary = is_own && opens;
+        if is_own { primary = json!(repo); }
         if let Some(dim) = shown(repo.files, repo.ahead, *was_written) {
             repo.dim = dim;
             out.push(json!(repo));
@@ -104,7 +107,7 @@ pub fn altered(dirs: &[String], jsonl: Option<&str>) -> Result<Value> {
 }
 
 fn read(root: &Path) -> Result<Repo> {
-    let status = folder_state::status(root)?;
+    let status = folder_state::status(root, true)?;
     let root_text = root.to_string_lossy().into_owned();
     // A mesma conta da linha da lista, com o cache dela.
     let diff = git::summary(Some(&root_text), true);
@@ -118,12 +121,14 @@ fn read(root: &Path) -> Result<Repo> {
     })
 }
 
-/// Os commits que a base não tem: a gravada na criação da branch, depois as principais do remoto e as
-/// locais (a própria branch não é base dela).
+/// Os commits que a base não tem: a gravada na criação da branch (a local, senão a do remoto, como na criação), depois
+/// as principais do remoto e as locais (a própria branch não é base dela).
 fn ahead_of_base(root: &Path, branch: Option<&str>) -> u64 {
     let recorded = branch.and_then(|b| run(root, &["config", "--get", &format!("branch.{b}.hangar-base")], TIMEOUT).ok())
         .filter(|out| out.code == 0).map(|out| out.stdout.trim().to_owned()).filter(|base| !base.is_empty());
-    recorded.into_iter().chain(git::MAINLINES.iter().chain(LOCAL_BASES).map(|base| (*base).to_owned()))
+    let recorded = recorded.into_iter()
+        .flat_map(move |base| std::iter::once(base.clone()).chain(std::iter::once_with(move || git::remote_ref(root, &base).ok()).flatten()));
+    recorded.chain(git::MAINLINES.iter().chain(LOCAL_BASES).map(|base| (*base).to_owned()))
         .filter(|base| branch.is_none_or(|b| b != base))
         .find_map(|base| {
             let out = run(root, &["rev-list", "--count", &format!("{base}..HEAD")], TIMEOUT).ok()?;
@@ -178,6 +183,57 @@ mod tests {
         assert_eq!(read(&dir).unwrap().ahead, 2, "sem base gravada, conta da main");
         git(&dir, &["config", "branch.nova.hangar-base", "feature"]);
         assert_eq!(read(&dir).unwrap().ahead, 1, "a base gravada na criação vence a main");
+    }
+
+    #[test]
+    fn a_recorded_base_that_only_exists_on_the_remote_is_read_from_the_remote() {
+        let base = tempfile::tempdir().unwrap();
+        let path = real(base.path());
+        let dir = repo(&path, "r");
+        let remote = path.join("remote.git");
+        git(&path, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&dir, &["push", "-q", "origin", "main"]);
+        git(&dir, &["switch", "-qc", "base"]);
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git(&dir, &["add", "b.txt"]);
+        git(&dir, &["commit", "-qm", "b"]);
+        git(&dir, &["push", "-q", "origin", "base"]);
+        git(&dir, &["switch", "-q", "--no-track", "-c", "nova", "origin/base"]);
+        git(&dir, &["branch", "-qD", "base"]);
+        git(&dir, &["config", "branch.nova.hangar-base", "base"]);
+        assert_eq!(read(&dir).unwrap().ahead, 0, "a base gravada pelo nome curto é a do remoto, não a main");
+        std::fs::write(dir.join("c.txt"), "c\n").unwrap();
+        git(&dir, &["add", "c.txt"]);
+        git(&dir, &["commit", "-qm", "c"]);
+        assert_eq!(read(&dir).unwrap().ahead, 1);
+    }
+
+    #[test]
+    fn files_count_each_new_file_and_skip_line_ending_only_changes() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = repo(&real(base.path()), "r");
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git(&dir, &["add", "b.txt"]);
+        git(&dir, &["commit", "-qm", "b"]);
+        std::fs::write(dir.join("a.txt"), "a\r\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "mudou\n").unwrap();
+        std::fs::create_dir_all(dir.join("nova")).unwrap();
+        for n in 1..=3 { std::fs::write(dir.join(format!("nova/{n}.txt")), "x\n").unwrap(); }
+        assert_eq!(read(&dir).unwrap().files, 4, "três arquivos da pasta nova e o b.txt; o a.txt só mudou o fim de linha");
+    }
+
+    #[test]
+    fn the_cwd_repo_shown_when_the_agent_worktree_is_gone_does_not_open_the_session_git() {
+        let base = tempfile::tempdir().unwrap();
+        let path = real(base.path());
+        let own = repo(&path, "own");
+        let gone = path.join("worktree-apagada").to_string_lossy().into_owned();
+        let got = altered(&[gone, own.to_string_lossy().into_owned()], None).unwrap();
+        assert_eq!(got["primary"]["name"], "own");
+        assert_eq!(got["primary"]["primary"], false, "a janela de Git da sessão abriria a pasta apagada");
+        let own_text = own.to_string_lossy().into_owned();
+        assert_eq!(altered(&[own_text.clone(), own_text], None).unwrap()["primary"]["primary"], true);
     }
 
     #[test]

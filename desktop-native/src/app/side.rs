@@ -138,6 +138,30 @@ pub(super) fn merge_repos(own: Vec<RepoRow>, children: Vec<(String, Vec<RepoRow>
     out
 }
 
+/// As linhas de cada filha: as lidas agora e, da filha ainda em leitura (`children` ausente) ou que falhou, as da leitura
+/// anterior. Devolve também o motivo da primeira filha que falhou.
+pub(super) fn child_rows(value: &Value, previous: &[RepoRow], here: bool) -> (Vec<(String, Vec<RepoRow>)>, Option<String>) {
+    let kept = |name: &str| previous.iter().filter(|row| row.child.as_deref() == Some(name)).cloned().collect::<Vec<_>>();
+    let Some(reads) = value.get("children").and_then(Value::as_array) else {
+        let mut names: Vec<&str> = Vec::new();
+        for name in previous.iter().filter_map(|row| row.child.as_deref()) { if !names.contains(&name) { names.push(name); } }
+        return (names.into_iter().map(|name| (name.to_owned(), kept(name))).collect(), None);
+    };
+    let mut failure = None;
+    let rows = reads.iter().filter_map(|pair| {
+        let name = pair.get(0)?.as_str()?;
+        let rows = match pair.get(1).filter(|read| !read.is_null()) {
+            Some(read) => parse_repos(read, here),
+            None => {
+                failure.get_or_insert_with(|| format!("{name}: {}", pair.get(2).and_then(Value::as_str).unwrap_or_default()));
+                kept(name)
+            }
+        };
+        Some((name.to_owned(), rows))
+    }).collect();
+    (rows, failure)
+}
+
 #[derive(Clone, Debug)]
 struct Cost { usd: Option<f64>, has_usage: bool, missing: Vec<String> }
 
@@ -474,10 +498,10 @@ impl Hangar {
         kids
     }
 
-    /// O clique numa linha de repositório: o da sessão abre a janela de Git dela; outro, a de pasta, quando ele está
-    /// neste disco.
-    fn open_repo(&mut self, row: &RepoRow, window: &mut Window, cx: &mut Context<Self>) {
-        if row.primary && row.child.is_none() { self.open_git_panel(window, cx); return; }
+    /// O clique numa linha de repositório: o da janela de Git da sessão (`panel`) abre ela; outro, a de pasta, quando ele
+    /// está neste disco.
+    fn open_repo(&mut self, row: &RepoRow, panel: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if panel { self.open_git_panel(window, cx); return; }
         if !row.local { return; }
         super::git::open_folder_git(row.root.clone().into(), row.name.clone(), self.runtime.clone(), |_, _| {}, window, cx);
     }
@@ -496,17 +520,19 @@ impl Hangar {
         let children: Vec<String> = self.linked_children(&key).into_iter().map(|s| s.name.clone()).collect();
         let here = api.is_loopback();
         self.runtime.spawn(async move {
-            // A filha que não respondeu só fica de fora: a lista da sessão não espera nem falha por ela.
-            let result = match api.read(&key.name, &["git", "repos"], &[], 30).await {
-                Ok(own) => {
-                    let reads = children.iter().map(|name| api.read(name, &["git", "repos"], &[], 30));
-                    let kids: Vec<Value> = children.iter().zip(futures::future::join_all(reads).await)
-                        .filter_map(|(name, read)| read.ok().map(|value| json!([name, value]))).collect();
-                    Ok(json!({"own": own, "children": kids, "here": here}))
-                }
-                Err(error) => Err(error),
+            let reply = |result| Envelope { connection, selection: None, payload: Payload::Reply(key.clone(), Reply::GitFiles(generation), result) };
+            let own = match api.read(&key.name, &["git", "repos"], &[], 30).await {
+                Ok(own) => own,
+                Err(error) => { let _ = tx.send(reply(Err(error))).await; return; }
             };
-            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::GitFiles(generation), result) }).await;
+            // A lista da sessão não espera a filha mais lenta: sai já, com as linhas anteriores das filhas.
+            if !children.is_empty() { let _ = tx.send(reply(Ok(json!({"own": own, "here": here})))).await; }
+            let reads = children.iter().map(|name| api.read(name, &["git", "repos"], &[], 30));
+            let kids: Vec<Value> = children.iter().zip(futures::future::join_all(reads).await).map(|(name, read)| match read {
+                Ok(value) => json!([name, value]),
+                Err(error) => json!([name, null, format!("{:?} {}", error.status, error.detail)]),
+            }).collect();
+            let _ = tx.send(reply(Ok(json!({"own": own, "children": kids, "here": here})))).await;
         });
         cx.notify();
         true
@@ -689,6 +715,8 @@ impl Hangar {
                 let older = matches!(&result, Err(error) if error.status == Some(404));
                 let fallback = older.then(|| self.sessions_of(&key.server).iter().find(|s| s.name == key.name).and_then(repo_of_session)).flatten();
                 let result = if older { Ok(Value::Null) } else { result };
+                let previous = self.side.beta_files_last.as_ref().filter(|(owner, _)| *owner == key).map(|(_, list)| list.rows.clone()).unwrap_or_default();
+                let mut child_failure = None;
                 let Some((owner, slot)) = self.side.files.as_mut() else { return; };
                 if owner != &key { return; }
                 *slot = Some(result.map_err(|error| Self::failure(&error)).map(|value| {
@@ -697,22 +725,27 @@ impl Hangar {
                         return RepoList { rows: fallback.clone().filter(|_| changed).into_iter().collect(), primary: fallback };
                     }
                     let here = value["here"].as_bool().unwrap_or(false);
-                    let children = value["children"].as_array().into_iter().flatten().filter_map(|pair| {
-                        Some((pair.get(0)?.as_str()?.to_owned(), parse_repos(pair.get(1)?, here)))
-                    }).collect();
+                    let (children, failure) = child_rows(&value, &previous, here);
+                    child_failure = failure;
                     RepoList { rows: merge_repos(parse_repos(&value["own"], here), children), primary: value["own"].get("primary").and_then(|row| parse_repo(row, here)) }
                 }));
                 // A lista boa fica guardada para a conversa nova mostrar enquanto relê; a falha da leitura automática não
                 // é ação da pessoa: vai ao log, e a lista anterior continua à vista (sem lista, a falha aparece).
-                match slot.clone() {
+                // A filha que falhou fica com as linhas anteriores e relê no prazo, sem aviso: a lista boa está à vista.
+                let failure = match slot.clone() {
                     Some(Ok(files)) => {
-                        self.side.beta_files_failed = None;
                         self.side.beta_files_last = Some((key.clone(), files));
+                        child_failure
                     }
-                    Some(Err(reason)) if self.side.files_auto => {
+                    Some(Err(reason)) if self.side.files_auto => Some(reason),
+                    _ => None,
+                };
+                match failure {
+                    None => self.side.beta_files_failed = None,
+                    Some(reason) => {
                         // Uma linha por motivo: a nova tentativa a cada prazo não enche o log.
                         if self.side.beta_files_failed.as_ref().is_none_or(|(owner, _, old)| *owner != key || *old != reason) {
-                            crate::log_line(&format!("painel: leitura automática dos arquivos alterados falhou: {reason}"));
+                            crate::log_line(&format!("painel: leitura automática dos repositórios alterados falhou: {reason}"));
                         }
                         self.side.beta_files_failed = Some((key.clone(), std::time::Instant::now(), reason));
                         // Sem nada mudando na sessão não haveria outro desenho para tentar de novo.
@@ -721,7 +754,6 @@ impl Hangar {
                             let _ = this.update(cx, |_, cx| cx.notify());
                         }).detach();
                     }
-                    _ => {}
                 }
             }
             Reply::ShellStopped(label, id) => {
@@ -949,8 +981,10 @@ impl Hangar {
         let session = self.selected.clone()?;
         let key = self.selected_key()?;
         let repo = status.and_then(|s| s.repo.clone());
-        if repo.is_none() && session.git_dirty.is_none() && session.git_added.is_none() { return None; }
-        if appearance::conversation_beta() { return Some(self.render_beta_project(&session, key, cx)); }
+        let no_repo = repo.is_none() && session.git_dirty.is_none() && session.git_added.is_none();
+        // Fora de repositório a sessão ainda pode ter escrito num, ou ter filhas que escreveram: a conversa nova lê.
+        if appearance::conversation_beta() { return self.render_beta_project(&session, key, no_repo, cx); }
+        if no_repo { return None; }
         // Desligada a conversa nova, a lista que ela leu sozinha não vira a lista aberta pelo botão.
         if self.side.beta_files_sig.take().is_some() { self.side.files = None; }
         let mut body = div().flex().flex_col().gap_2().child(chrome::section_label(tr("side_repository")));
@@ -1001,7 +1035,7 @@ impl Hangar {
 
     /// Conversa nova: os repositórios que a sessão e as filhas ligadas alteraram, relidos sozinhos quando as contagens
     /// mudam; o clique abre a janela de Git do repositório.
-    fn render_beta_project(&mut self, session: &SessionInfo, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
+    fn render_beta_project(&mut self, session: &SessionInfo, key: SessionKey, no_repo: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let sig = self.repos_sig(session, &key);
         let failed = self.side.beta_files_failed.as_ref().filter(|(owner, ..)| *owner == key);
         let stale = self.side.beta_files_sig.as_ref().is_none_or(|(owner, old)| *owner != key || *old != sig)
@@ -1012,6 +1046,8 @@ impl Hangar {
         // A assinatura só vale quando a leitura começou: sem conexão agora, a próxima vez tenta de novo.
         if stale && !in_flight && self.read_files(true, cx) { self.side.beta_files_sig = Some((key.clone(), sig)); }
         let list = self.side.beta_files_last.as_ref().filter(|(owner, _)| owner == &key).map(|(_, list)| list.clone());
+        // Sem pasta em repositório a seção só existe com repositório alterado; leitura e falha ficam fora da vista.
+        if no_repo && list.as_ref().is_none_or(|list| list.rows.is_empty()) { return None; }
         let slot = self.side.files.as_ref().filter(|(owner, _)| owner == &key).map(|(_, slot)| slot);
         // A falha da pedida pela pessoa aparece sempre; a da automática só sem lista boa à vista, e continua à vista
         // enquanto ela relê, para não piscar.
@@ -1028,12 +1064,12 @@ impl Hangar {
             .child(div().flex_1().min_w_0().child(reason))
             .child(Button::new("side-files-retry").xsmall().outline().label(tr("beta_retry")).on_click(cx.listener(|this, _, _, cx| this.load_files(cx)))));
         let rows = list.map(|list| self.repo_rows(&list, cx));
-        div().flex().flex_col()
+        Some(div().flex().flex_col()
             .child(div().flex().items_center().justify_between().child(beta_title(tr("side_repository")).mb_0()).child(reload))
             .children(rows)
             .children(loading)
             .children(failure)
-            .into_any_element()
+            .into_any_element())
     }
 
     /// Uma linha por repositório: nome e branch em cima, com +N −M à direita; embaixo os arquivos da working tree, os
@@ -1041,8 +1077,11 @@ impl Hangar {
     fn repo_rows(&self, list: &RepoList, cx: &mut Context<Self>) -> Div {
         let clean = list.rows.is_empty();
         let rows: Vec<RepoRow> = if clean { list.primary.iter().cloned().collect() } else { list.rows.clone() };
+        // Pela raiz: a pasta da sessão também abre a janela de Git dela quando a linha veio de uma filha.
+        let panel_root = list.primary.as_ref().filter(|own| own.primary).map(|own| own.root.clone());
         div().mt(px(6.)).flex().flex_col().gap(px(2.)).children(rows.into_iter().enumerate().map(|(n, row)| {
-            let opens = (row.primary && row.child.is_none()) || row.local;
+            let panel = panel_root.as_deref() == Some(row.root.as_str());
+            let opens = panel || row.local;
             let count = |one: &str, many: &str, value: u64| tr(if value == 1 { one } else { many }).replace("{n}", &value.to_string());
             let mut detail = Vec::new();
             if row.files > 0 { detail.push(count("beta_side_repo_files_one", "beta_side_repo_files", row.files)); }
@@ -1066,7 +1105,7 @@ impl Hangar {
                         .child(div().flex_1().min_w_0().truncate().child(detail.join(" · ")))
                         .when_some(row.child.clone(), |el, child| el.child(div().flex_shrink_0().max_w(px(150.)).truncate()
                             .text_size(px(11.)).text_color(theme::faint()).child(child)))))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_repo(&target, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_repo(&target, panel, window, cx)))
         }))
     }
 
@@ -1620,7 +1659,7 @@ fn external_command(_name: &str) -> Option<std::process::Command> { None }
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
-    use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, PANEL_EDGE, RepoRow, SHORTCUT_GAP, SIDE_PAD, Shortcut, Side, duration, merge_repos, merged_tiles, parse_shortcuts, reload_ready, shortcut_grid, tokens};
+    use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, PANEL_EDGE, RepoRow, SHORTCUT_GAP, SIDE_PAD, Shortcut, Side, child_rows, duration, merge_repos, merged_tiles, parse_shortcuts, reload_ready, shortcut_grid, tokens};
     use crate::appearance;
 
     #[test]
@@ -1642,6 +1681,20 @@ mod tests {
             ("/site", Some("filha-b"), false, true),
         ]);
         assert!(merge_repos(Vec::new(), Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_child_still_reading_or_failed_keeps_its_previous_rows() {
+        let row = |root: &str, child: &str| RepoRow { root: root.into(), name: root.trim_start_matches('/').into(), child: Some(child.into()), ..Default::default() };
+        let previous = vec![row("/a", "filha-a"), row("/b", "filha-b"), row("/b2", "filha-b")];
+        let shape = |rows: Vec<(String, Vec<RepoRow>)>| rows.into_iter().map(|(name, rows)| (name, rows.into_iter().map(|r| r.root).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let (pending, failure) = child_rows(&serde_json::json!({"own": {}}), &previous, true);
+        assert_eq!(shape(pending), vec![("filha-a".to_owned(), vec!["/a".to_owned()]), ("filha-b".to_owned(), vec!["/b".to_owned(), "/b2".to_owned()])]);
+        assert_eq!(failure, None, "ainda lendo não é falha");
+        let read = serde_json::json!({"children": [["filha-a", {"repos": [{"root": "/novo", "name": "novo"}]}], ["filha-b", null, "Some(503) fora"]]});
+        let (rows, failure) = child_rows(&read, &previous, true);
+        assert_eq!(shape(rows), vec![("filha-a".to_owned(), vec!["/novo".to_owned()]), ("filha-b".to_owned(), vec!["/b".to_owned(), "/b2".to_owned()])]);
+        assert_eq!(failure.as_deref(), Some("filha-b: Some(503) fora"));
     }
 
     #[test]

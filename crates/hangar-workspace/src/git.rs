@@ -363,7 +363,7 @@ pub fn switch(cwd: &Path, branch: &str) -> Result<Value> {
     invalidate(cwd);
     Ok(json!({"current":branch,"output":out.both()}))
 }
-fn remote_ref(cwd: &Path, branch: &str) -> Result<String> {
+pub(crate) fn remote_ref(cwd: &Path, branch: &str) -> Result<String> {
     let out = checked(
         cwd,
         &["for-each-ref", "--format=%(refname:short)", "refs/remotes"],

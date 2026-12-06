@@ -95,7 +95,9 @@ fn written_root(event: &Map<String, Value>) -> Option<String> {
     if !path.is_absolute() {
         return None;
     }
-    path.ancestors().find(|dir| dir.join(".git").exists()).map(|root| root.to_string_lossy().into_owned())
+    // A parte que existe sai resolvida antes de subir: a escrita por um link mora no repositório do destino dele.
+    let dir = path.ancestors().find_map(|dir| std::fs::canonicalize(dir).ok())?;
+    dir.ancestors().find(|dir| dir.join(".git").exists()).map(|root| root.to_string_lossy().into_owned())
 }
 
 /// `roots` com `root` no fim; `None` quando já estava (nada a regravar).
@@ -147,7 +149,7 @@ mod tests {
         std::fs::create_dir_all(repo.join("src")).unwrap();
         let event = |tool: &str, field: &str, path: &str| json!({"tool_name": tool, "tool_input": {field: path}});
         let file = repo.join("src/novo.rs").to_string_lossy().into_owned();
-        let root = Some(repo.to_string_lossy().into_owned());
+        let root = Some(std::fs::canonicalize(&repo).unwrap().to_string_lossy().into_owned());
         assert_eq!(written_root(event("Write", "file_path", &file).as_object().unwrap()), root, "arquivo novo também");
         assert_eq!(written_root(event("NotebookEdit", "notebook_path", &file).as_object().unwrap()), root);
         assert_eq!(written_root(event("Read", "file_path", &file).as_object().unwrap()), None, "leitura não altera");
@@ -160,5 +162,18 @@ mod tests {
         let full: Vec<Value> = (0..WRITES_KEPT).map(|n| json!(format!("/r{n}"))).collect();
         let kept = with_root(full, "/novo").unwrap();
         assert_eq!((kept.len(), kept[0].clone(), kept.last().cloned()), (WRITES_KEPT, json!("/r1"), Some(json!("/novo"))));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_link_records_the_repo_the_file_lands_in() {
+        let base = tempfile::tempdir().unwrap();
+        let (outer, inner) = (base.path().join("outer"), base.path().join("inner"));
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        std::fs::create_dir_all(inner.join(".git")).unwrap();
+        std::fs::create_dir_all(inner.join("src")).unwrap();
+        std::os::unix::fs::symlink(inner.join("src"), outer.join("link")).unwrap();
+        let file = outer.join("link/novo.rs").to_string_lossy().into_owned();
+        let event = json!({"tool_name": "Write", "tool_input": {"file_path": file}});
+        assert_eq!(written_root(event.as_object().unwrap()), Some(std::fs::canonicalize(&inner).unwrap().to_string_lossy().into_owned()));
     }
 }

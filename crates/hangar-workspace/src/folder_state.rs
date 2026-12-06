@@ -48,7 +48,7 @@ fn normalize(text: &str, windows: bool) -> String {
 
 /// O estado de `root`, uma raiz de [`git_root`]. Falha do git é erro, nunca "limpo".
 pub fn read(root: &Path) -> Result<GitFolder> {
-    let parsed = status(root)?;
+    let parsed = status(root, false)?;
     let dirty = parsed.untracked > 0 || parsed.changed_beyond_eol(root)? > 0;
     let pending = if dirty {
         Some(Pending::Dirty)
@@ -64,23 +64,25 @@ pub fn read(root: &Path) -> Result<GitFolder> {
     Ok(GitFolder { root: root.to_path_buf(), origin, branch: parsed.branch, pending })
 }
 
-/// O `git status` de `root`, uma raiz de [`git_root`]. Falha do git é erro, nunca "limpo".
-pub(crate) fn status(root: &Path) -> Result<Status> {
-    let out = run(root, &["status", "--porcelain=v2", "--branch", "--untracked-files=normal"], TIMEOUT)?;
+/// O `git status` de `root`, uma raiz de [`git_root`]. Falha do git é erro, nunca "limpo". `each_untracked` conta cada
+/// arquivo de uma pasta nova, não a pasta.
+pub(crate) fn status(root: &Path, each_untracked: bool) -> Result<Status> {
+    let untracked = if each_untracked { "--untracked-files=all" } else { "--untracked-files=normal" };
+    let out = run(root, &["status", "--porcelain=v2", "--branch", untracked], TIMEOUT)?;
     if out.code != 0 {
         return Err(unavailable(out.reason("git status falhou")));
     }
     Ok(Status::parse(&out.stdout))
 }
 
-/// `core.autocrlf` no Windows marca arquivo como mudado só pelo `\r`; isso não é trabalho a perder.
-fn differs_beyond_eol(root: &Path) -> Result<bool> {
-    let out = run(root, &["diff", "HEAD", "--ignore-cr-at-eol", "--quiet"], TIMEOUT)?;
-    match out.code {
-        0 => Ok(false),
-        1 => Ok(true),
-        _ => Err(unavailable(out.reason("git diff falhou"))),
+/// Os arquivos que mudam além do fim de linha: `core.autocrlf` no Windows marca arquivo como mudado só pelo `\r`, e isso
+/// não é trabalho a perder.
+fn changed_beyond_eol(root: &Path) -> Result<u64> {
+    let out = run(root, &["diff", "HEAD", "--ignore-cr-at-eol", "--numstat"], TIMEOUT)?;
+    if out.code != 0 {
+        return Err(unavailable(out.reason("git diff falhou")));
     }
+    Ok(out.stdout.lines().filter(|line| !line.trim().is_empty() && !line.starts_with("0\t0\t")).count() as u64)
 }
 
 #[derive(Default)]
@@ -97,9 +99,14 @@ pub(crate) struct Status {
 }
 
 impl Status {
-    /// Os rastreados mudados, sem contar os que só diferem no fim de linha: aí nenhum conta.
+    /// Os rastreados mudados, sem os que só diferem no fim de linha; sem commit não há `HEAD` a comparar, e contam todos.
     pub(crate) fn changed_beyond_eol(&self, root: &Path) -> Result<u64> {
-        Ok(if self.changed > 0 && (self.initial || differs_beyond_eol(root)?) { self.changed } else { 0 })
+        // ponytail: o arquivo em conflito também sai no diff; o teto em `changed` evita contá-lo duas vezes.
+        Ok(match self.changed {
+            0 => 0,
+            n if self.initial => n,
+            n => changed_beyond_eol(root)?.min(n),
+        })
     }
 
     fn parse(out: &str) -> Self {
