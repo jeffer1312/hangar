@@ -39,7 +39,7 @@ WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 WAIT_PART = re.compile(r"(\d+)\s*(" + "|".join(WAIT_UNITS) + ")")
 SUMMARY_QUERY = """
 query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
-  comments(first:5){nodes{author{login} body}}}}}
+  comments(first:20){nodes{author{login} body}}}}}
 """
 TAKEOVER = re.compile(r"^pr-review-auto: assumido por \S+", re.M)
 
@@ -286,11 +286,11 @@ def watch(a, owner, repo):
         rate_limited = s["coderabbit"] == "NEUTRAL" and s["_rate_limited_at"] is not None
         if rate_limited and (st.get("review_due") or {}).get("head") != s["head"]:
             try:
-                wait = summary_wait(owner, repo, a.pr)
+                wait, read = summary_wait(owner, repo, a.pr), True
             except Exception:  # retried on the next poll; the rest of the watch goes on
-                wait = None
+                wait, read = None, False
             # The wait is edited into the summary just after the check ends: keep asking for a while.
-            if wait or now - s["_rate_limited_at"] > 600:
+            if wait or (read and now - s["_rate_limited_at"] > 600):
                 st["review_due"] = {"head": s["head"], "at": s["_rate_limited_at"] + wait if wait else None}
                 save_state(state_file, st)
         due = st.get("review_due") or {}
