@@ -49,8 +49,8 @@ case "${1:-}" in
                   auto_merge="$(git merge-tree --write-tree --no-messages HEAD MERGE_HEAD)"
                   (( $? > 1 )) && merge_read_failed
                   resolved="$(git diff --cached --name-only "${auto_merge%%$'\n'*}")" || merge_read_failed
-                  arquivos="$(keep_listed "$resolved" "$arquivos")"
-                  novos="$(keep_listed "$resolved" "$novos")"
+                  arquivos="$(keep_listed "$resolved" "$arquivos")" || merge_read_failed
+                  novos="$(keep_listed "$resolved" "$novos")" || merge_read_failed
               fi ;;
     *..*)     git rev-list "$1" >/dev/null || { echo "intervalo inválido: $1" >&2; exit 2; }
               arquivos="$(arquivos_sem_marca "$1"; git diff --name-only --diff-filter=ACMR "$1" | grep -E '^docs/atualizacoes/')"
