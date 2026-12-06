@@ -326,7 +326,18 @@ export interface SessionHandoff {
   account: string;
   /** Código do motivo, só em `failed`. */
   code?: string | null;
+  /** Presente = mudança de máquina (id que a máquina de destino informa), não troca de agente. */
+  machine?: string | null;
+  move_id?: string | null;
+  move_phase?: MachineMovePhase | null;
+  /** O que a falha não conseguiu desfazer. */
+  not_undone?: string[];
+  /** A máquina de destino não responde durante a abertura: a sessão fica parada aqui. */
+  uncertain?: boolean;
 }
+
+export type MachineMovePhase = 'checking' | 'waiting_idle' | 'parked' | 'packed' | 'sent' | 'opening'
+  | 'closing_source' | 'complete' | 'restoring' | 'rolled_back' | 'failed';
 
 export interface CodexCommand {
   id: string;

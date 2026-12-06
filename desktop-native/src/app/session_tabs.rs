@@ -583,6 +583,11 @@ impl Hangar {
         let below = lines.iter().position(|l| l.slot == Slot::Below).map(|at| lines.remove(at))
             .map(|line| div().min_w_0().overflow_hidden().flex().items_center().gap(px(8.)).text_size(px(10.)).line_height(px(12.))
                 .text_color(theme::faint()).children(line.elements));
+        // A fase da mudança de máquina toma a linha de baixo, também na aba compacta.
+        let below = match self.move_phase(session) {
+            Some(phase) => Some(div().min_w_0().overflow_hidden().flex().items_center().line_height(px(12.)).child(self.move_phase_line(target, phase, 10., cx))),
+            None => below,
+        };
         let Some(mut main) = lines.into_iter().find(|l| l.slot == Slot::Main) else { return vec![title(below)] };
         match main.name_at { Some(at) => main.elements[at] = title(below), None => main.elements.insert(0, title(below)) }
         main.elements

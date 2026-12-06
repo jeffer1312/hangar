@@ -210,6 +210,10 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
     let Some(fallen) = get(&dirs.home, &name) else {
         return answer(&headers, StatusCode::NOT_FOUND, detail_body("session_not_fallen", "a sessão não está caída", json!({"name": name})));
     };
+    if crate::machine_move::guard::blocks(&dirs.home, &name) {
+        let refusal = crate::machine_move::guard::refusal(&name);
+        return answer(&headers, StatusCode::CONFLICT, detail_body(crate::machine_move::guard::BUSY, &refusal.msg, json!({"name": name})));
+    }
     let lifecycle = crate::auth::query_param(req.uri().query(), "lifecycle_id");
     if !super::orphans::accepts_action(&fallen, lifecycle.as_deref()) {
         let (code, message) = if lifecycle.is_none() {

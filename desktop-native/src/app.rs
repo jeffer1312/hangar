@@ -43,6 +43,7 @@ mod git;
 mod grouping;
 mod group_sheet;
 mod group_tag;
+mod machine_move;
 mod hangar_live;
 mod harness;
 mod keyring;
@@ -1185,6 +1186,7 @@ pub struct Hangar {
     whatsapp: whatsapp::WhatsApp,
     new_session: Option<Entity<create::NewSession>>,
     sidebar: sidebar::Sidebar,
+    machine_moves: machine_move::Moves,
     machines_tray: machines_tray::Tray,
     terminal: Option<terminal::Panel>,
     terminal_serial: u64,
@@ -1455,6 +1457,7 @@ impl Hangar {
                         "update-confirm" => crate::update::confirm::open_preview(false, window, cx),
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
+                        "machine-move" => this.machine_move_preview(window, cx),
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
@@ -1543,7 +1546,7 @@ impl Hangar {
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
             new_chat_folders: Default::default(), landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
-            servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
+            machine_moves: Default::default(), servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
             voice: voice_ui::VoiceUi { a11y_dump: Self::watch_a11y_dump(window, cx), ..Default::default() },
@@ -3293,6 +3296,7 @@ impl Hangar {
         self.forget_closed(&server, &gone, cx);
         self.forget_closed_questions(&server, &gone);
         self.sidebar_sessions_changed(window, cx);
+        self.machine_move_follow(window, cx);
         self.tour_planner.list_read();
         self.tour_dirty = true;
     }
@@ -8122,7 +8126,7 @@ impl Hangar {
         let worktree = !compact && !session.worktree_gone && worktree_label(session).is_some();
         let worktree_gone = !compact && session.worktree_gone;
         let orphan = session.orphaned_from.is_some();
-        server || branch || worktree || worktree_gone || orphan
+        server || branch || worktree || worktree_gone || orphan || self.move_phase(session).is_some()
     }
 
     /// Assinatura leve dos campos que podem alterar a altura do item na barra lateral (evita `remeasure_items` durante rolagem pura).
@@ -8172,6 +8176,7 @@ impl Hangar {
                     session.question.is_some().hash(&mut h);
                     session.pending_questions.hash(&mut h);
                     session.queue_waiting.hash(&mut h);
+                    self.move_phase(session).map(|p| p.text).hash(&mut h);
                 }
             }
             SidebarItem::ExternalPair { alias, session, .. } => {
@@ -8781,6 +8786,10 @@ impl Hangar {
         // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
         let orphan = session.orphaned_from.as_deref().map(orphan_label);
         let second_line = self.conversation_row_has_second_line(&session, &target.server, show_server, frame.here.as_ref(), compact);
+        // A fase da mudança de máquina toma a segunda linha inteira, no lugar da máquina.
+        let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
+        let (server, orphan, branch, worktree, worktree_gone) =
+            if move_line.is_some() { (None, None, None, None, false) } else { (server, orphan, branch, worktree, worktree_gone) };
         let worktree_target = session.worktree_path.clone().or_else(|| session.cwd.clone()).unwrap_or_default();
         let worktree_server = target.server.clone();
         let merged = self.worktrees.status(&target.server, &worktree_target).is_some_and(|s| s.merged);
@@ -8842,6 +8851,7 @@ impl Hangar {
             // Recuo do avatar mais o vão: a branch começa embaixo do nome.
             .when(second_line, |el| el.child(div().w_full().min_w_0().h(px(14.)).pl(px(22.)).flex().items_center().gap(px(4.))
                 .text_size(px(11.)).line_height(px(14.)).text_color(theme::muted())
+                .children(move_line)
                 .when_some(server, |el, machine| el
                     .child(div().flex_shrink_0().max_w(px(112.)).flex().items_center().gap(px(4.))
                         .child(chrome::small_icon(machine.icon, 12., machine.color.unwrap_or_else(theme::muted)))
@@ -8909,6 +8919,7 @@ impl Hangar {
         let look = frame.member_look(&target, &session);
         let trim = row_pieces::GroupTrim::of(options.group_rows_trim, !outside_block, look.as_deref());
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
+        let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
         let mark_size = layout.mark.side(30., 22.);
         let avatar = mark_size.map(|size| {
             let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
@@ -9027,6 +9038,14 @@ impl Hangar {
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
         // Lista compacta: a linha do nome só; os detalhes ficam na selecionada.
         if options.row_compact && !selected { lines.truncate(1); }
+        // A fase da mudança de máquina toma a linha inteira da máquina; sem ela à vista (layout ou compacta), entra sob o nome.
+        if let Some(line) = move_line {
+            let slot = layout.find(ItemKind::Machine).map(|(slot, _)| slot);
+            match lines.iter().position(|l| Some(l.slot) == slot).filter(|at| *at > 0) {
+                Some(at) => lines[at].elements = vec![line],
+                None => lines.insert(1.min(lines.len()), row_pieces::Line { slot: crate::row_layout::Slot::Line2, elements: vec![line], name_at: None }),
+            }
+        }
         if let Some((end, first)) = state_end.zip(lines.first_mut()) { first.elements.push(end); }
         // O ⋯ fica por cima do fim da primeira linha: ela cede o espaço dele.
         let text = session_row_text().children(lines.into_iter().enumerate().map(|(at, line)| sidebar_line(line.slot, at == 0 && show_menu).children(line.elements)));
@@ -11303,7 +11322,8 @@ impl Render for Hangar {
 
 /// Troca de agente em andamento (seletor, modal ou limite): mantém a conversa na tela até ela concluir.
 fn in_active_handoff(session: &SessionInfo) -> bool {
-    session.handoff.as_ref().is_some_and(|h| h.state == hangar_api::session::HandoffState::Running)
+    // A mudança de máquina não troca a conversa de agente: não é a troca que este vigia.
+    session.handoff.as_ref().is_some_and(|h| h.machine.is_none() && h.state == hangar_api::session::HandoffState::Running)
         || matches!(session.transfer_phase.as_deref(), Some("preparing" | "source_stopped" | "imported" | "publishing"))
 }
 
@@ -11987,6 +12007,7 @@ mod tests {
             effort: None,
             account: "codex:/home/u/.codex".into(),
             code: Some("session_transfer_context_budget_exceeded".into()),
+            ..Default::default()
         });
         assert!(!is_seamless_rebind(&failed_handoff, &cleared_claude), "handoff falhado não transforma /clear em rebind");
 
@@ -12002,6 +12023,7 @@ mod tests {
             effort: Some("high".into()),
             account: "codex:/home/u/.codex".into(),
             code: None,
+            ..Default::default()
         });
         assert!(in_active_handoff(&running));
         assert!(!in_active_handoff(&claude));

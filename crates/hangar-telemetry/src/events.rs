@@ -225,7 +225,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.whatsapp",
     "config.worktrees", "connect", "convite", "costs", "create", "home", "importar", "login", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
-    "s.files", "s.git", "s.loop", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
+    "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
     "s.terminal", "s.work-review", "search", "search-point", "startup", "stats", "update-confirm", "whats-new",
 ];
 

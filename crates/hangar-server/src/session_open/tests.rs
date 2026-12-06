@@ -1570,6 +1570,13 @@ fn pi_omp_and_kimi_resume_with_their_own_verb() {
     assert_eq!(pi, words(&["pi", "--session-id", ID, "--model", "anthropic/claude-sonnet-4", "--thinking", "low"]));
     assert!(env.contains(&("CP_PI_SESSION".into(), ID.into())));
     assert_eq!(command(&base, agents::Conversation::Resume("x; rm -rf /")).unwrap_err().msg, "session_id invalido");
+    // Pi vindo de outra pasta (mudança de máquina): fork do arquivo posto, com o id novo escolhido pelo Hangar.
+    let placed = home.path().join("2026-12-06T10-00-00-000Z_old.jsonl").to_string_lossy().into_owned();
+    let (fork, env) = command(&base, agents::Conversation::Fork { from: &placed, id: ID }).unwrap();
+    assert_eq!(fork, words(&["pi", "--fork", &placed, "--session-id", ID, "--model", "anthropic/claude-sonnet-4", "--thinking", "low"]));
+    assert!(env.contains(&("CP_PI_SESSION".into(), ID.into())), "a sessão segue o id novo");
+    assert_eq!(command(&base, agents::Conversation::Fork { from: "relativo.jsonl", id: ID }).unwrap_err().cause, Some("resume_transcript_missing"));
+    assert_eq!(command(&base, agents::Conversation::Fork { from: &placed, id: "x" }).unwrap_err().msg, "session_id invalido");
 
     let omp = SessionSpec { provider: AgentProvider::Omp, cwd: "/w".into(), model: None, effort: None,
         account: Account::Omp { profile: "trabalho".into(), config_dir: None }, ..base.clone() };
@@ -1583,6 +1590,7 @@ fn pi_omp_and_kimi_resume_with_their_own_verb() {
     assert_eq!(resumed, words(&["omp", "-r", &file.to_string_lossy()]));
     assert!(env.contains(&("CP_PI_SESSION".into(), ID.into())) && env.contains(&("OMP_PROFILE".into(), "trabalho".into())));
     let bare = SessionSpec { account: Account::Default, ..omp.clone() };
+    assert_eq!(command(&omp, agents::Conversation::Fork { from: &placed, id: ID }).unwrap_err().cause, Some("provider_not_here"), "só o Pi faz fork");
     assert_eq!(command(&bare, agents::Conversation::Resume(ID)).unwrap_err().msg, "transcript do omp nao encontrado para retomar");
     // O omp grava o principal em `sessions/-/`: o mesmo nome em outra pasta da raiz também vale.
     let elsewhere = agents::omp_agent_dir(home.path(), &Default::default(), None).join("sessions").join("-");

@@ -277,6 +277,7 @@ mod groups_routes;
 mod groups_sweep;
 mod machine_move_groups;
 mod machine_move_incoming;
+mod machine_move_outgoing;
 mod group_tag;
 mod group_tag_fed;
 #[cfg(unix)]

@@ -499,6 +499,56 @@ impl PeerClient {
         }).await.map_err(|(e, _)| e)
     }
 
+    /// Arquivo grande para outra máquina, lido do disco em fluxo (o pacote da mudança de máquina): prazo total
+    /// pelo tamanho, sem prazo por leitura (lá grava em disco enquanto lê), sem redirect. O endereço salvo
+    /// (rede local) vem antes do Connect, como no pedido com senha; o Connect só se o salvo não conectar.
+    pub async fn upload(&self, server: &str, path: &str, file: &std::path::Path, headers: &[(&'static str, String)])
+        -> Result<(u16, Option<Value>), PeerError> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten().ok_or(PeerError::Unknown)?;
+        let bytes = tokio::fs::metadata(file).await.map_err(|e| transport(server, &e))?.len();
+        let http = crate::http_client().redirect(reqwest::redirect::Policy::none()).connect_timeout(READ_TIMEOUT)
+            .timeout(upload_timeout(bytes)).build().map_err(|e| transport(server, &e))?;
+        self.over_routes(server, &cfg, true, |_, _, base, token| {
+            let (url, http) = (format!("{base}{path}"), &http);
+            async move {
+                // Cada caminho lê o arquivo de novo: o corpo em fluxo não volta ao começo.
+                let opened = tokio::fs::File::open(file).await.map_err(|e| Failed::sent(transport(server, &e)))?;
+                let mut req = http.put(url).bearer_auth(token).header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                    .header(reqwest::header::CONTENT_LENGTH, bytes).body(reqwest::Body::from(opened));
+                for (name, value) in headers { req = req.header(*name, value); }
+                let mut resp = req.send().await.map_err(|e| Failed::from_send(server, &e))?;
+                let status = resp.status();
+                let mut raw = Vec::new();
+                let complete = loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) if raw.len() + chunk.len() <= MAX_BODY => raw.extend_from_slice(&chunk),
+                        Ok(Some(_)) => break false,
+                        Ok(None) => break true,
+                        Err(e) if status.is_success() => return Err(Failed::lost(transport(server, &e))),
+                        Err(_) => break false,
+                    }
+                };
+                if !status.is_success() { return Err(Failed::refused(status, &raw, complete)); }
+                Ok((status.as_u16(), serde_json::from_slice(&raw).ok()))
+            }
+        }).await.map_err(|(e, _)| e)
+    }
+
+    /// Por onde o `upload` vai começar agora: `connect`, `lan` ou `saved`. `None`: máquina desconhecida.
+    pub async fn upload_route(&self, server: &str) -> Option<&'static str> {
+        let book = self.book.clone();
+        let key = server.to_owned();
+        let cfg = tokio::task::spawn_blocking(move || book.get(&key)).await.ok().flatten()?;
+        let (route, base, _) = *self.attempts(server, &cfg, true).first()?;
+        Some(match route {
+            Route::Connect => "connect",
+            Route::Saved if crate::telemetry_routes::classify(base) == Some(hangar_telemetry::events::PeerKind::Lan) => "lan",
+            Route::Saved => "saved",
+        })
+    }
+
     /// `call_group` de um pedido à dona que espera outras máquinas (`op: join`, `op: message`), com
     /// `OWNER_WAIT_TIMEOUT`.
     pub async fn call_group_waiting(&self, server: &str, path: &str, body: &Value) -> Result<Value, PeerError> {
@@ -590,6 +640,9 @@ async fn secret_once(http: &reqwest::Client, server: &str, url: &str, token: &st
     Ok((status.as_u16(), raw))
 }
 
+/// Prazo do envio de um arquivo: um minuto mais o tempo a 256 KiB/s, para rede lenta não cortar o pacote no meio.
+pub(crate) fn upload_timeout(bytes: u64) -> Duration { Duration::from_secs(60 + bytes / (256 * 1024)) }
+
 pub(crate) fn json_body(body: Option<&Value>) -> Option<(Vec<u8>, &'static str)> { body.map(|b| (b.to_string().into_bytes(), "application/json")) }
 
 /// O cliente com os prazos do `peers.call`: 8 s por leitura e 16 s no total.
@@ -667,6 +720,13 @@ pub(crate) fn chain(e: &dyn std::error::Error) -> String {
 #[cfg(test)]
 mod connect_route_tests {
     use super::*;
+
+    #[test]
+    fn the_upload_deadline_grows_with_the_package() {
+        assert_eq!(upload_timeout(0), Duration::from_secs(60));
+        // 100 MiB a 256 KiB/s: 400 s, mais o minuto.
+        assert_eq!(upload_timeout(100 * 1024 * 1024), Duration::from_secs(460));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn connect_comes_before_a_saved_address_outside_the_local_network() {

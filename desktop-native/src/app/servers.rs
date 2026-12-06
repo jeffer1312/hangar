@@ -372,6 +372,7 @@ impl Hangar {
                 self.notify_all(cx);
             }
         }
+        self.machine_move_follow(window, cx);
         // Lista lida sem a sessão esperada: desiste, em vez de esperar a próxima para sempre.
         if waiting && let Some((_, name)) = self.pending_remote.take() {
             match list.into_iter().find(|s| s.name == name) {

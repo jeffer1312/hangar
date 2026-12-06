@@ -30,86 +30,92 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         },
     };
     if let Some(response) = super::orchestration_guard(&st, &name, req.headers()).await { return response; }
+    close_session(&st, &name, owner, req.headers(), peer).await
+}
+
+/// O fechamento inteiro pelo nome, depois das conferências de quem pede: também o da mudança de máquina.
+pub(crate) async fn close_session(st: &Arc<AppState>, name: &str, owner: bool, headers: &axum::http::HeaderMap, peer: SocketAddr) -> Response {
     let Some(runtime) = st.state.runtime.get().cloned() else {
         let mut response = super::detail(StatusCode::SERVICE_UNAVAILABLE, "runtime_watcher", "o servidor ainda não abriu as sessões", json!({}));
-        crate::routes::cors(req.headers(), response.headers_mut());
+        crate::routes::cors(headers, response.headers_mut());
         return response;
     };
     // Lidas antes do fechamento: o do Pi/omp/Kimi sai do grupo por dentro, e a saída apaga o `linked_by` delas.
-    let (children, unchecked) = children_to_stop(&st, &name, owner).await;
+    let (children, unchecked) = children_to_stop(st, name, owner).await;
     // A chave antes do kill (depois dele o pane não a diz mais); os arquivos do cofre saem só no sucesso.
-    let vault_files = crate::vault::files::before_close(&st, &name).await;
-    if let Some(closed) = runtime.close_other(&name).await {
+    let vault_files = crate::vault::files::before_close(st, name).await;
+    if let Some(closed) = runtime.close_other(name).await {
         match closed {
             Ok(body) => {
                 if let Some(files) = vault_files { files.done(); }
-                forget_session_indexes(&st, &name);
-                closed_line(&st, &name, owner, req.headers(), peer);
+                forget_session_indexes(st, name);
+                closed_line(st, name, owner, headers, peer);
                 let mut stopped = unchecked;
-                stopped.extend(stop_children(&st, children).await);
+                stopped.extend(stop_children(st, children).await);
                 let mut response = super::json_response(StatusCode::OK, body);
-                crate::routes::cors(req.headers(), response.headers_mut());
+                crate::routes::cors(headers, response.headers_mut());
                 // No `warning`, que os clientes leem, como no fechamento pelo Rust.
-                return with_warnings(&name, response, stopped, Vec::new()).await;
+                return with_warnings(name, response, stopped, Vec::new()).await;
             },
             // A sessão já acabou: fecha pelo nome, como qualquer outra que acabou (D17).
             Err(error) if error.code == "other_terminal_dead" => {},
-            Err(error) => return close_failed(&st, &name, &error, req.headers()),
+            Err(error) => return close_failed(st, name, &error, headers),
         }
     }
     // Na janela da subida, a vigia é quem lê o sidecar do Codex: sem ela o fechamento pelo nome deixaria o
     // cano de um Codex sem terminal vivo. Subida que não liga vigia segue pelo nome.
-    if let Err(error) = runtime.wait_watcher().await { return close_failed(&st, &name, &error, req.headers()); }
+    if let Err(error) = runtime.wait_watcher().await { return close_failed(st, name, &error, headers); }
     // O nome e a porta de entrada antes de qualquer encerramento: abertura e escrita do mesmo nome esperam.
-    let closing = match runtime.begin_close(st.list.env().dirs.as_ref().map(|dirs| dirs.home.clone()), &name).await {
+    let closing = match runtime.begin_close(st.list.env().dirs.as_ref().map(|dirs| dirs.home.clone()), name).await {
         Ok(closing) => closing,
-        Err(error) => return close_failed(&st, &name, &error, req.headers()),
+        Err(error) => return close_failed(st, name, &error, headers),
     };
     // Claude aberto aqui (com ou sem terminal) também fecha aqui: só matar pelo nome deixava a entrada da
     // vida morta presa ao nome, e a próxima sessão com ele herdava a conversa dela.
-    let closed = match runtime.kill_codex_terminal(&name).await {
+    let closed = match runtime.kill_codex_terminal(name).await {
         Some(codex) => codex,
         None => {
             // A conversa da vida guardada, lida antes de a entrada sair do registro.
-            let known = runtime.context_transcript(&name).await.ok().map(|(_, path)| path);
-            match runtime.kill_claude(&name).await {
+            let known = runtime.context_transcript(name).await.ok().map(|(_, path)| path);
+            match runtime.kill_claude(name).await {
                 Some(claude) => claude,
-                None => match runtime.kill_antigravity(name_env(&st), &name).await {
+                None => match runtime.kill_antigravity(name_env(st), name).await {
                     Some(antigravity) => antigravity,
-                    None => runtime.close_by_name(name_env(&st), &name, known, listed_transcript(&st, &name)).await,
+                    None => runtime.close_by_name(name_env(st), name, known, listed_transcript(st, name)).await,
                 },
             }
         }
     };
     // Ainda com o nome reservado: atalho de uma sessão nova com o mesmo nome não pode ser alcançado.
-    let mut cleanup = if closed.is_ok() { close_shortcuts(&st, &name).await } else { Vec::new() };
+    let mut cleanup = if closed.is_ok() { close_shortcuts(st, name).await } else { Vec::new() };
     // Também com o nome reservado: depois dele, as páginas seriam as de uma sessão nova com o mesmo nome.
-    if closed.is_ok() { forget_session_indexes(&st, &name); }
+    if closed.is_ok() { forget_session_indexes(st, name); }
     drop(closing);
     let closed = match closed {
         Ok(closed) => closed,
-        Err(error) => return close_failed(&st, &name, &error, req.headers()),
+        Err(error) => return close_failed(st, name, &error, headers),
     };
     // A espera e os tetos da continuação saem com ela: outra sessão com o nome nasce sem eles.
-    crate::auto_continue::forget(&st, &name);
+    crate::auto_continue::forget(st, name);
     // Fechada de propósito não volta no próximo reboot, de qualquer agente; recusada, segue voltando.
-    if let Some(dirs) = st.list.env().dirs.as_ref() { crate::session_open::restore::forget(&dirs.home, &name); }
-    closed_line(&st, &name, owner, req.headers(), peer);
+    if let Some(dirs) = st.list.env().dirs.as_ref() { crate::session_open::restore::forget(&dirs.home, name); }
+    closed_line(st, name, owner, headers, peer);
     if let Some(files) = vault_files { files.done(); }
     // O `then` da vida que acabou não dispara na próxima sessão com o nome (o Claude e o Codex abertos
     // aqui não passam pela limpeza do nome).
-    if let Err(error) = crate::loops::store(&st).clear_chain(&name) {
+    if let Err(error) = crate::loops::store(st).clear_chain(name) {
         tracing::error!(session = %name, code = "close_chain_failed", kind = ?error.kind(), "vínculo then da sessão encerrada não saiu");
-        cleanup.push(cleanup_failed(&st, &name, "close_chain_failed", "o vínculo then da sessão encerrada não saiu"));
+        cleanup.push(cleanup_failed(st, name, "close_chain_failed", "o vínculo then da sessão encerrada não saiu"));
     }
-    record_closed_name(&st, &name, closed["transcript"].as_str()).await;
-    let mut leave = match st.groups.clone() { Some(groups) => leave_stopping_children(&st, &groups, &name, "session_closed", children).await, None => Vec::new() };
+    record_closed_name(st, name, closed["transcript"].as_str()).await;
+    let mut leave = match st.groups.clone() { Some(groups) => leave_stopping_children(st, &groups, name, "session_closed", children).await, None => Vec::new() };
     leave.extend(unchecked);
-    crate::groups::link_orphans::closed(&st, &name).await;
-    cleanup.extend(after_close(&st, &name).await);
+    crate::groups::link_orphans::closed(st, name).await;
+    cleanup.extend(after_close(st, name).await);
     let mut response = super::json_response(StatusCode::OK, json!({"ok": true, "warning": null}));
-    crate::routes::cors(req.headers(), response.headers_mut());
-    with_warnings(&name, response, leave, cleanup).await
+    crate::routes::cors(headers, response.headers_mut());
+    with_warnings(name, response, leave, cleanup).await
+
 }
 
 /// Limpeza que não terminou depois de a sessão fechar: vai ao diário e volta no `warning`, com o código.

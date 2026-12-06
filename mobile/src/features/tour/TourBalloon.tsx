@@ -31,6 +31,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'agy-account': return { title: m.mobile_tour_tip_agy_account_title(), body: m.mobile_tour_tip_agy_account_body() };
     case 'health-icon': return { title: m.status_tip_health_title(), body: m.status_tip_health_body() };
     case 'company': return { title: m.mobile_tour_tip_company_title(), body: m.mobile_tour_tip_company_body() };
+    case 'session-machine-move': return { title: m.machine_move_tip_title(), body: m.machine_move_tip_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }

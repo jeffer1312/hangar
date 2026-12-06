@@ -37,6 +37,11 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a da mudança de máquina aponta o ⋯ da conversa e fala de levar a sessão para outra máquina', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' });
+    expect(tourText('session-machine-move')).toEqual({ title: m.machine_move_tip_title(), body: m.machine_move_tip_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

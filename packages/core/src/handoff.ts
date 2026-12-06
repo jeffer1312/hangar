@@ -4,7 +4,7 @@ import * as m from './paraglide/messages';
 import { mensagemDeErro } from './errosApi';
 import { providerName } from './format';
 import { rotuloModelo } from './statusline';
-import type { SessionHandoff, SessionInfo } from './types';
+import type { MachineMovePhase, SessionHandoff, SessionInfo } from './types';
 
 const capitalized = (word: string): string => (word ? word[0]!.toUpperCase() + word.slice(1) : word);
 
@@ -26,4 +26,38 @@ export function handoffTitle(handoff: SessionHandoff, sessionState: string | nul
     return m.handoff_failed({ reason: (code && mensagemDeErro(code)) || code });
   }
   return sessionState === 'working' ? m.handoff_waiting_turn() : m.handoff_waiting();
+}
+
+export type MachineMoveTone = 'progress' | 'failed' | 'uncertain' | 'done';
+/** A fase da mudança de máquina como a linha da sessão mostra; `canCancel` e `canBack` dizem o que a pessoa pode fazer. */
+export interface MachineMoveLine { text: string; tone: MachineMoveTone; canCancel: boolean; canBack: boolean; moveId: string | null }
+
+const MOVE_PHASE_TEXT: Partial<Record<MachineMovePhase, () => string>> = {
+  checking: m.machine_move_phase_checking,
+  waiting_idle: m.machine_move_phase_waiting,
+  parked: m.machine_move_phase_packing,
+  packed: m.machine_move_phase_packing,
+  sent: m.machine_move_phase_sending,
+  opening: m.machine_move_phase_opening,
+  closing_source: m.machine_move_phase_closing,
+};
+
+/** `null` quando o `handoff` é troca de agente; `machine` é o nome da máquina de destino que a pessoa conhece. */
+export function machineMoveLine(handoff: SessionHandoff | null | undefined, machine: string): MachineMoveLine | null {
+  if (!handoff?.machine) return null;
+  const phase = handoff.move_phase ?? null;
+  const line = (text: string, tone: MachineMoveTone, canCancel = false, canBack = false): MachineMoveLine =>
+    ({ text, tone, canCancel, canBack, moveId: handoff.move_id ?? null });
+  if (handoff.uncertain) return line(m.machine_move_uncertain({ machine }), 'uncertain', false, !!handoff.move_id);
+  if (phase === 'failed' || phase === 'rolled_back' || handoff.state === 'failed') {
+    const code = handoff.code ?? '';
+    const failed = m.machine_move_failed({ reason: (code && mensagemDeErro(code)) || code || m.machine_move_failed_unknown() });
+    const lost = handoff.not_undone?.filter(Boolean) ?? [];
+    return line(lost.length ? `${failed} · ${m.machine_move_not_undone({ items: lost.join(', ') })}` : failed, 'failed');
+  }
+  if (phase === 'restoring') return line(m.machine_move_restoring(), 'progress');
+  if (phase === 'complete') return line(m.machine_move_done({ machine }), 'done');
+  const waiting = phase === 'waiting_idle' || (!phase && handoff.state === 'waiting');
+  const text = (phase && MOVE_PHASE_TEXT[phase]?.()) || (waiting ? m.machine_move_phase_waiting() : m.machine_move_phase_checking());
+  return line(m.machine_move_line({ machine, phase: text }), 'progress', waiting);
 }

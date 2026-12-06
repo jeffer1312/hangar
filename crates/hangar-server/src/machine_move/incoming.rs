@@ -634,7 +634,7 @@ async fn open_steps(st: &Arc<AppState>, home: &Path, id: &str) -> Result<Value, 
     let (h, i, k) = (home.to_owned(), id.to_owned(), key.clone());
     blocking(move || note(&h, &i, |record| record.undo.session = Some(Launch { key: k, launched: false, life: None }))).await.map_err(at("resolve"))?;
 
-    let session_id = match &manifest.conversation {
+    let placed = match &manifest.conversation {
         Conversation::Native { files, .. } => {
             let (env, spec, h, i, cw) = (st.accounts.env.clone(), resolved.spec.clone(), home.to_owned(), id.to_owned(), cwd_text.clone());
             let names: Vec<String> = files.iter().filter_map(|f| f.path.strip_prefix(&format!("{}/", super::PACKAGE_CONVERSATION)).map(str::to_owned)).collect();
@@ -645,19 +645,23 @@ async fn open_steps(st: &Arc<AppState>, home: &Path, id: &str) -> Result<Value, 
                 note(&h, &i, |record| record.undo.conversation = Some(placed.undo.clone()))?;
                 Ok(placed)
             }).await.map_err(at("conversation"))?;
-            if placed.fork {
-                // O lançador único ainda não abre `pi --fork`: a conversa em outra pasta não retoma.
-                return Err(Failed { stage: "conversation", error: refuse(409, "machine_move_pi_fork_unsupported",
-                    "o Pi em outra pasta precisa do --fork, que a abertura ainda não faz") });
-            }
-            Some(placed.session_id)
+            Some(placed)
         }
         Conversation::Summary { .. } => None,
     };
-    resolved.resume = session_id.clone();
+    let (resume, fork) = placed.as_ref().map(|placed| how_to_resume(placed, || {
+        crate::session_open::open::uuid4(&crate::mods::state::random_hex(16))
+    })).unwrap_or_default();
+    // A sessão segue o id novo do fork do Pi; nos outros, o da conversa posta.
+    let session_id = fork.as_ref().map(|(_, id)| id.clone()).or_else(|| resume.clone());
+    resolved.resume = resume;
 
     let host = crate::session_open::server::ServerHost::new(st.clone()).await;
-    let opened = crate::session_open::open::open_session(&host, resolved, &OpenCaller::Owner).await.map_err(at("open"))?;
+    let opening = crate::session_open::open::open_session(&host, resolved, &OpenCaller::Owner);
+    let opened = match fork {
+        Some(fork) => crate::session_open::open::PI_FORK.scope(fork, opening).await,
+        None => opening.await,
+    }.map_err(at("open"))?;
     let (h, i, life) = (home.to_owned(), id.to_owned(), opened.life.clone());
     blocking(move || note(&h, &i, |record| if let Some(session) = record.undo.session.as_mut() { session.launched = true; session.life = life; })).await.map_err(at("open"))?;
 
@@ -684,6 +688,11 @@ async fn open_steps(st: &Arc<AppState>, home: &Path, id: &str) -> Result<Value, 
 
     Ok(json!({"session": name, "key": opened.key, "cwd": cwd_text, "conversation": if native { "native" } else { "summary" },
         "session_id": session_id}))
+}
+
+/// Retomada pelo id da conversa posta, ou (Pi noutra pasta) o fork dela num id novo: `(resume, (arquivo, id))`.
+fn how_to_resume(placed: &portable::Placed, new_id: impl FnOnce() -> String) -> (Option<String>, Option<(String, String)>) {
+    if placed.fork { (None, Some((placed.transcript.to_string_lossy().into_owned(), new_id()))) } else { (Some(placed.session_id.clone()), None) }
 }
 
 /// Desfaz na ordem inversa e devolve o que não voltou. Com a abertura incerta, nada sai debaixo da sessão.
@@ -783,6 +792,15 @@ mod tests {
         assert!(facts().name_in_use("s").unwrap(), "a abertura em curso reserva sem prazo");
         store(home.path()).save("m1", &record("m1", "s", IncomingPhase::Undone, now())).unwrap();
         assert!(!facts().name_in_use("s").unwrap());
+    }
+
+    /// Pi noutra pasta abre pelo fork do arquivo posto, com id novo; os outros retomam o id da conversa.
+    #[test]
+    fn the_pi_from_another_folder_forks_into_a_new_id() {
+        let placed = |fork| portable::Placed { session_id: "old".into(), transcript: PathBuf::from("/s/--a--/t_old.jsonl"), fork,
+            undo: portable::Undo::default() };
+        assert_eq!(how_to_resume(&placed(true), || "new".into()), (None, Some(("/s/--a--/t_old.jsonl".into(), "new".into()))));
+        assert_eq!(how_to_resume(&placed(false), || unreachable!()), (Some("old".into()), None));
     }
 
     #[test]

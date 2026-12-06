@@ -583,6 +583,11 @@ fn wire_provider(provider: &str) -> hangar_telemetry::events::Provider {
 }
 
 tokio::task_local! {
+    /// O Pi que chega de outra máquina noutra pasta: (arquivo da conversa posto aqui, id novo da conversa).
+    pub(crate) static PI_FORK: (String, String);
+}
+
+tokio::task_local! {
     /// A abertura que uma tarefa agendada pediu (`scheduled_tasks`): `opened_by` sai `scheduled`.
     pub(crate) static SCHEDULED_OPEN: ();
 }
@@ -1072,7 +1077,13 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
     name_still_free(host, spec, diary).await?;
     let mut warnings = if restore { Vec::new() } else { host.leave_old_group(&spec.name).await? };
     diary.step("preparar_comando");
-    let sid = resume.map_or_else(|| host.new_session_id(), str::to_owned);
+    // A mudança de máquina pede o fork do Pi só para a conversa nova: retomada e restauração seguem o id gravado.
+    let fork = (spec.provider == AgentProvider::Pi && resume.is_none()).then(|| PI_FORK.try_with(Clone::clone).ok()).flatten();
+    let sid = match (resume, &fork) {
+        (Some(id), _) => id.to_owned(),
+        (None, Some((_, id))) => id.clone(),
+        (None, None) => host.new_session_id(),
+    };
     if claude && restore && spec.service_tier.is_some() {
         // A restauração não passa pela resolução: a velocidade salva que perdeu o suporte cai aqui.
         let (env, saved, handle) = (host.env().clone(), spec.clone(), tokio::runtime::Handle::current());
@@ -1096,7 +1107,11 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
     } else {
         let ctx = agents::AgentContext { home: host.home(), server_env: host.env(), runtime_config: runtime, read_only,
             windows: host.terminal().windows };
-        let conversation = resume.map_or(Conversation::New(&sid), Conversation::Resume);
+        let conversation = match (resume, &fork) {
+            (Some(id), _) => Conversation::Resume(id),
+            (None, Some((from, _))) => Conversation::Fork { from, id: &sid },
+            (None, None) => Conversation::New(&sid),
+        };
         // O transcript nasce no 1º turno, num layout próprio: nada a semear.
         (agents::pane(spec, conversation, &ctx)?, None, None)
     };

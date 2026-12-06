@@ -591,6 +591,13 @@ impl RuntimeRegistry {
     pub fn handoff_view(&self,name:&str) -> Option<hangar_api::session::Handoff> {
         self.handoffs.lock().unwrap_or_else(|e|e.into_inner()).get(name).map(|p|p.view.clone())
     }
+    /// A vista inteira da linha desta geração: a mudança de máquina a reescreve a cada fase.
+    pub fn handoff_update(&self,name:&str,generation:u64,view:hangar_api::session::Handoff) -> bool {
+        let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
+        let Some(pending)=all.get_mut(name).filter(|p|p.generation==generation) else { return false };
+        pending.view=view;
+        true
+    }
     /// Fim da troca (feita ou não): a fila volta a entregar, a começar pelo recado de continuar.
     /// A drenagem corre à parte: ela só responde quando a entrega termina, e a troca não espera o turno.
     pub fn release_limit(&self,name:&str) {
@@ -598,6 +605,7 @@ impl RuntimeRegistry {
         self.drain_later(name,"fila solta depois do limite não drenou agora");
     }
     pub fn request_reopen(&self,name:&str) {
+        if self.moving_away(name) { return; }
         let Some(registry) = self.self_ref.get().and_then(std::sync::Weak::upgrade) else { return };
         if !self.reopening.lock().unwrap_or_else(|e|e.into_inner()).insert(name.to_owned()) { return; }
         let name = name.to_owned();
@@ -739,6 +747,12 @@ impl RuntimeRegistry {
         self.rewake.lock().unwrap_or_else(|e|e.into_inner()).insert(name.to_owned());
         Some(key)
     }
+    /// A sessão pode estar viva na outra máquina (#788): nada a revive aqui.
+    pub(crate) fn moving_away(&self,name:&str) -> bool {
+        let moving = crate::machine_move::guard::blocks(&self.policy.codex_environment().home,name);
+        if moving { tracing::warn!(session=%name,code=crate::machine_move::guard::BUSY,"a sessão está mudando de máquina; não revive aqui"); }
+        moving
+    }
     /// Acorda a sessão adormecida numa tarefa própria e volta na hora: quem escreveu pode desistir sem
     /// interromper. Um acordar por sessão; o segundo pedido no meio dele não faz nada.
     pub fn wake(&self,name:&str,key:&str) {
@@ -747,6 +761,8 @@ impl RuntimeRegistry {
             self.diag.report("runtime.wake_failed",name,"runtime_unbound","a sessão adormecida não pôde acordar");
             return;
         };
+        // O texto fica na fila e vai junto para a outra máquina.
+        if self.moving_away(name) { return; }
         if !self.claim_waking(name,key) { return; }
         let (name,key) = (name.to_owned(),key.to_owned());
         tokio::spawn(async move {
@@ -3764,7 +3780,7 @@ pub(crate) mod tests {
 
     fn handoff_view() -> hangar_api::session::Handoff {
         hangar_api::session::Handoff { state: HandoffState::Waiting, provider: "codex".into(), model: Some("gpt-6.2-sol".into()),
-            effort: Some("low".into()), account: "codex:a".into(), code: None }
+            effort: Some("low".into()), account: "codex:a".into(), code: None, ..Default::default() }
     }
 
     #[test]

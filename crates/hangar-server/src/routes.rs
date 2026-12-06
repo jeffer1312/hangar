@@ -492,6 +492,8 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let restoration=crate::startup::Readiness::pending();
     // Antes do restore: a sessão que abria aqui vinda de outra máquina não volta pelo spec.
     crate::machine_move::incoming::recover(&state).await;
+    // A que saía daqui: nada revive a sessão que pode estar viva na outra máquina.
+    crate::machine_move::outgoing::recover_at_start(&state).await;
     let _session_restore = crate::session_open::restore::spawn(state.clone(),restoration.clone()).map(crate::AbortOnDrop);
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
@@ -1126,6 +1128,11 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/machine-moves/incoming/{id}/open", axum::routing::post(crate::machine_move::incoming::open))
         .route("/api/machine-moves/incoming/{id}/commit", axum::routing::post(crate::machine_move::incoming::commit))
         .route("/api/machine-moves/incoming/{id}/abort", axum::routing::post(crate::machine_move::incoming::abort))
+        // A sessão que sai daqui para outra máquina do dono: só o dono, nunca na 8766 nem repassada.
+        .route("/api/sessions/{name}/move", axum::routing::post(crate::machine_move::outgoing::start_route).delete(crate::machine_move::outgoing::cancel_route))
+        .route("/api/sessions/{name}/move/preview", get(crate::machine_move::preview::route))
+        .route("/api/machine-moves/{id}", get(crate::machine_move::outgoing::state_route))
+        .route("/api/machine-moves/{id}/back", axum::routing::post(crate::machine_move::outgoing::back_route))
         // O que já foi visto do tour do nativo: só o dono, nunca repassado (o Python não tem a rota).
         .merge(crate::scheduled_tasks::router())
         .route("/api/tour-progress", axum::routing::get(crate::tour_progress::handle).put(crate::tour_progress::handle))

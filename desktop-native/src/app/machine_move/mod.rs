@@ -1,0 +1,479 @@
+//! Continuar a sessão em outra máquina: a janela que escolhe a máquina e mostra a prévia, a fase da mudança nas linhas de
+//! todas as listas e a seleção que acompanha a sessão até a outra máquina.
+use super::*;
+use super::sidebar::Target;
+use hangar_api::session::{Handoff, HandoffState};
+
+mod dialog;
+
+/// O que o app guarda das mudanças: o tamanho do pacote das que pediu (para o "enviando 1,8 MB") e a sessão aberta que
+/// segue para a outra máquina quando chegar lá.
+#[derive(Default)]
+pub(super) struct Moves { sizes: HashMap<String, u64>, follow: Option<Follow> }
+
+#[derive(Clone, Debug, PartialEq)]
+struct Follow { from: Target, to: Target }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tone { Busy, Failed, Silent }
+
+/// A fase na linha: o texto, o tom e, com a outra máquina muda, o id da mudança para o "Voltar aqui".
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RowPhase { pub(super) text: String, pub(super) tone: Tone, pub(super) back: Option<String> }
+
+fn failed(h: &Handoff) -> bool {
+    match h.move_phase.as_deref() {
+        Some(phase) => matches!(phase, "failed" | "rolled_back"),
+        None => h.state == HandoffState::Failed,
+    }
+}
+
+/// A mudança ainda anda: nem falhou, nem terminou.
+pub(super) fn moving(h: &Handoff) -> bool { h.machine.is_some() && !failed(h) && h.move_phase.as_deref() != Some("complete") }
+
+/// Ainda dá para desistir: a sessão não parou.
+pub(super) fn cancellable(h: &Handoff) -> bool { moving(h) && matches!(h.move_phase.as_deref(), None | Some("checking" | "waiting_idle")) }
+
+fn phase_text(phase: &str, bytes: Option<u64>) -> String {
+    match phase {
+        "checking" => tr("machine_move_phase_checking"),
+        "waiting_idle" => tr("machine_move_phase_waiting_idle"),
+        "parked" => tr("machine_move_phase_parked"),
+        "packed" => tr("machine_move_phase_packed"),
+        "sent" => match bytes {
+            Some(bytes) => tr("machine_move_phase_sent_size").replace("{size}", &super::device::size_text(bytes)),
+            None => tr("machine_move_phase_sent"),
+        },
+        "opening" => tr("machine_move_phase_opening"),
+        "closing_source" => tr("machine_move_phase_closing_source"),
+        "complete" => tr("machine_move_phase_complete"),
+        "restoring" => tr("machine_move_phase_restoring"),
+        _ => tr("machine_move_phase_other"),
+    }
+}
+
+/// A frase de um código do servidor; código sem frase aparece cru, nunca some.
+pub(super) fn code_text(code: &str) -> String {
+    crate::i18n::tr_web(code, &HashMap::new()).unwrap_or_else(|| tr("machine_move_failed_code").replace("{code}", code))
+}
+
+/// A fase da mudança de máquina na linha; `None` sem mudança (a troca de agente não tem `machine`). `machine` é o nome da
+/// máquina de destino; `bytes`, o tamanho do pacote quando este app pediu a mudança.
+pub(super) fn row_phase(h: &Handoff, machine: &str, bytes: Option<u64>) -> Option<RowPhase> {
+    h.machine.as_ref()?;
+    if failed(h) {
+        let reason = h.code.as_deref().filter(|c| !c.is_empty()).map_or_else(|| tr("machine_move_failed_unknown"), code_text);
+        let mut text = tr("machine_move_row_failed").replace("{reason}", &reason);
+        if !h.not_undone.is_empty() {
+            text = format!("{text} · {}", tr("machine_move_not_undone").replace("{items}", &h.not_undone.join(", ")));
+        }
+        return Some(RowPhase { text, tone: Tone::Failed, back: None });
+    }
+    if h.uncertain {
+        return Some(RowPhase { text: tr("machine_move_row_silent").replace("{machine}", machine), tone: Tone::Silent, back: h.move_id.clone() });
+    }
+    let phase = h.move_phase.as_deref().unwrap_or("checking");
+    let text = if phase == "restoring" { tr("machine_move_row_back").replace("{phase}", &phase_text(phase, bytes)) }
+        else { tr("machine_move_row_busy").replace("{phase}", &phase_text(phase, bytes)).replace("{machine}", machine) };
+    Some(RowPhase { text, tone: Tone::Busy, back: None })
+}
+
+/// Recusa ou aviso da prévia: `{code, detail}`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Notice { pub(super) code: String, pub(super) detail: Option<String> }
+
+impl Notice {
+    /// A frase do código; sem ela, o detalhe que o servidor mandou; sem os dois, o código cru.
+    pub(super) fn text(&self) -> String {
+        crate::i18n::tr_web(&self.code, &HashMap::new())
+            .or_else(|| self.detail.clone().filter(|d| !d.trim().is_empty()))
+            .unwrap_or_else(|| code_text(&self.code))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Conversation { pub(super) mode: String, pub(super) reason: Option<String> }
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Left { pub(super) path: String, pub(super) bytes: Option<u64> }
+
+/// `GET /api/sessions/{name}/move/preview?machine=`. Campo que falta vale o padrão e campo novo é ignorado: servidor de outra
+/// versão não derruba a janela.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Preview {
+    pub(super) ok: bool,
+    pub(super) refusal: Option<Notice>,
+    pub(super) branch: Option<String>,
+    pub(super) local_commits: u64,
+    pub(super) changed: u64,
+    pub(super) staged: u64,
+    pub(super) untracked: u64,
+    pub(super) bytes: u64,
+    pub(super) conversation: Option<Conversation>,
+    pub(super) route: Option<String>,
+    pub(super) clone: bool,
+    pub(super) ignored_deleted: Vec<String>,
+    pub(super) ignored_left: Vec<Left>,
+    pub(super) warnings: Vec<Notice>,
+}
+
+impl Preview {
+    pub(super) fn usable(&self) -> bool { self.ok && self.refusal.is_none() }
+
+    /// "5 arquivos alterados (2 em stage) e 2 novos · 1,8 MB".
+    pub(super) fn files_line(&self) -> String {
+        tr("machine_move_files").replace("{changed}", &self.changed.to_string()).replace("{staged}", &self.staged.to_string())
+            .replace("{untracked}", &self.untracked.to_string()).replace("{size}", &super::device::size_text(self.bytes))
+    }
+
+    /// Como a conversa vai: inteira, ou só o resumo com o motivo; clone novo lembra das dependências.
+    pub(super) fn conversation_line(&self) -> String {
+        let conversation = self.conversation.clone().unwrap_or_default();
+        let mut text = if conversation.mode == "summary" {
+            match conversation.reason.as_deref().map(code_text) {
+                Some(reason) => format!("{}: {reason}", tr("machine_move_conv_summary")),
+                None => tr("machine_move_conv_summary"),
+            }
+        } else { tr("machine_move_conv_native") };
+        if self.clone { text = format!("{text} ({})", tr("machine_move_clone_note")); }
+        text
+    }
+
+    pub(super) fn route_line(&self) -> Option<String> {
+        match self.route.as_deref()? {
+            "lan" => Some(tr("machine_move_route_lan")),
+            "saved" => Some(tr("machine_move_route_saved")),
+            "connect" => Some(tr("machine_move_route_connect")),
+            _ => None,
+        }
+    }
+
+    /// Os ignorados que somem com a pasta (`.env`, banco local): a linha em vermelho.
+    pub(super) fn deleted_line(&self) -> Option<String> {
+        (!self.ignored_deleted.is_empty()).then(|| tr("machine_move_deleted").replace("{files}", &self.ignored_deleted.join(", ")))
+    }
+
+    /// Os ignorados que não vão e se refazem lá (`node_modules`), com o tamanho.
+    pub(super) fn left_line(&self) -> Option<String> {
+        if self.ignored_left.is_empty() { return None; }
+        let files: Vec<String> = self.ignored_left.iter().map(|l| match l.bytes {
+            Some(bytes) => format!("{} ({})", l.path, super::device::size_text(bytes)),
+            None => l.path.clone(),
+        }).collect();
+        Some(tr("machine_move_left").replace("{files}", &files.join(", ")))
+    }
+}
+
+/// O estado de uma máquina na janela.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Offer { Loading, Offline, Outdated, Failed(String), Ready(Box<Preview>) }
+
+impl Offer {
+    /// O texto cinza à direita e se a máquina pode ser escolhida.
+    pub(super) fn status(&self, sessions: usize) -> (String, bool) {
+        match self {
+            Offer::Loading => (tr("machine_move_checking"), false),
+            Offer::Offline => (tr("machine_move_offline"), false),
+            Offer::Outdated => (tr("machine_move_outdated"), false),
+            Offer::Failed(text) => (text.clone(), false),
+            Offer::Ready(p) if !p.usable() => (p.refusal.as_ref().map_or_else(|| tr("machine_move_failed_unknown"), Notice::text), false),
+            Offer::Ready(p) => {
+                let repo = tr(if p.clone { "machine_move_will_clone" } else { "machine_move_has_repo" });
+                (format!("{repo} · {}", tr("machine_move_sessions").replace("{n}", &sessions.to_string())), true)
+            }
+        }
+    }
+}
+
+/// O que a leitura da prévia vira: rota que esta máquina não conhece pede atualizar esta máquina.
+pub(super) fn offer_of(result: Result<Value, Failure>) -> Offer {
+    match result {
+        Ok(value) => serde_json::from_value::<Preview>(value).map_or_else(|_| Offer::Failed(tr("invalid_response")), |p| Offer::Ready(Box::new(p))),
+        Err(error) if api::route_missing(&error) => Offer::Failed(tr("machine_move_here_outdated")),
+        Err(error) => Offer::Failed(Hangar::fetch_failure(&error)),
+    }
+}
+
+impl Hangar {
+    /// Chave (`servers::norm`) da máquina pelo id que o servidor dela publica no evento `tags` (o mesmo dos peers).
+    pub(super) fn machine_key_of_id(&self, id: &str) -> Option<String> {
+        self.servers.iter().filter(|s| !s.disabled).map(|s| servers::norm(&s.address))
+            .find(|key| self.tags.get(key).and_then(|t| t.machine_id.as_deref()) == Some(id))
+    }
+
+    /// O nome da máquina de id `id` como a lista o mostra; máquina que este app não conhece fica com o id.
+    fn machine_name_of_id(&self, id: &str) -> String {
+        self.machine_key_of_id(id).map_or_else(|| id.to_owned(), |key| self.machine_tag_of(&key).name)
+    }
+
+    /// A fase da mudança da linha, com o nome da máquina de destino.
+    pub(super) fn move_phase(&self, session: &SessionInfo) -> Option<RowPhase> {
+        let h = session.handoff.as_ref()?;
+        let name = self.machine_name_of_id(h.machine.as_deref()?);
+        let bytes = h.move_id.as_ref().and_then(|m| self.machine_moves.sizes.get(m).copied());
+        row_phase(h, &name, bytes)
+    }
+
+    /// O item do menu da sessão: abrir a janela; com a mudança esperando o turno, desistir dela; depois disso, só o aviso.
+    /// Sem outra máquina ligada, ou em sessão que não é do dono (`orq`, só leitura, de fora), não há item.
+    pub(super) fn machine_move_item(&self, hangar: &WeakEntity<Hangar>, target: &Target, session: &SessionInfo) -> Option<PopupMenuItem> {
+        if session.orq() || session.read_only() || session.outside.is_some() || !self.server_choices().iter().any(|c| c.key != target.server) {
+            return None;
+        }
+        let (hangar, target) = (hangar.clone(), target.clone());
+        Some(match session.handoff.as_ref().filter(|h| moving(h)) {
+            None => PopupMenuItem::new(format!("{}…", tr("machine_move_menu")))
+                .on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| this.open_machine_move(target.clone(), window, cx)); }),
+            Some(h) if cancellable(h) => PopupMenuItem::new(tr("machine_move_cancel").replace("{machine}", &self.machine_name_of_id(h.machine.as_deref().unwrap_or_default())))
+                .on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| this.cancel_machine_move(target.clone(), window, cx)); }),
+            Some(_) => PopupMenuItem::new(tr("machine_move_menu_busy")).disabled(true),
+        })
+    }
+
+    /// A fase como elemento da linha (`size`: o corpo do texto da lista), com o "Voltar aqui" quando a outra máquina não responde.
+    pub(super) fn move_phase_line(&self, target: &Target, phase: RowPhase, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        let color = match phase.tone { Tone::Busy => theme::accent_text(), Tone::Failed => theme::danger(), Tone::Silent => theme::warning() };
+        let line = div().id(SharedString::from(format!("machine-move-{}", target.id()))).min_w_0().flex().items_center().gap(px(4.))
+            .text_size(px(size)).text_color(color).role(Role::Status)
+            .child(div().min_w_0().truncate().child(phase.text))
+            .when_some(phase.back, |el, id| {
+                let server = target.server.clone();
+                el.child(div().flex_shrink_0().child("·"))
+                    .child(div().id(SharedString::from(format!("machine-move-back-{}", target.id()))).flex_shrink_0().underline().cursor_pointer()
+                    .role(Role::Button).child(tr("machine_move_back"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.machine_move_back(server.clone(), id.clone(), false, window, cx);
+                    })))
+            });
+        popup::anchor(line, crate::tour::anchors::MACHINE_MOVE).into_any_element()
+    }
+
+    /// Abre a janela para a sessão `target`: as outras máquinas ligadas, cada uma com a prévia lida pela máquina da sessão.
+    pub(super) fn open_machine_move(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(api) = self.machine_api(&target.server) else {
+            window.push_notification(Notification::error(self.machine_error(&target.server)), cx);
+            return;
+        };
+        let machines = self.server_choices().into_iter().filter(|c| c.key != target.server).map(|c| {
+            let id = self.tags.get(&c.key).and_then(|t| t.machine_id.clone());
+            let tag = self.machine_tag_of(&c.key);
+            let offer = if c.offline { Offer::Offline } else if id.is_none() { Offer::Outdated } else { Offer::Loading };
+            dialog::Choice { color: tag.color.unwrap_or_else(|| theme::server_color(&c.id)), name: tag.name, sessions: self.sessions_of(&c.key).len(),
+                key: c.key, id, offer }
+        }).collect();
+        let (hangar, runtime) = (cx.entity().downgrade(), self.runtime.clone());
+        let view = cx.new(|cx| dialog::MoveDialog::new(hangar, Some(api), runtime, target, machines, window, cx));
+        dialog::show(view, window, cx);
+    }
+
+    /// Desiste da mudança que ainda espera o turno.
+    pub(super) fn cancel_machine_move(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(api) = self.machine_api(&target.server) else { return };
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move { let _ = done.send(api.act(&target.name, &["move"], None, true, 20).await); });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(error) = result.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) {
+                let _ = cx.update(|window, cx| window.push_notification(Notification::error(Self::fetch_failure(&error)), cx));
+            }
+        }).detach();
+    }
+
+    /// "Voltar aqui": pede à outra máquina que desfaça; sem a confirmação dela, só com a escolha explícita de ficar com duas
+    /// cópias (`force`).
+    fn machine_move_back(&mut self, server: String, id: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(api) = self.machine_api(&server) else {
+            window.push_notification(Notification::error(self.machine_error(&server)), cx);
+            return;
+        };
+        let (done, result) = tokio::sync::oneshot::channel();
+        let path_id = id.clone();
+        self.runtime.spawn(async move {
+            let _ = done.send(api.server_send(reqwest::Method::POST, &["machine-moves", &path_id, "back"], Some(json!({"force": force})), 30).await);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(error) = result.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let text = Self::fetch_failure(&error);
+                if force { window.push_notification(Notification::error(text), cx); return; }
+                let weak = cx.entity().downgrade();
+                chrome::confirm_alert(window, cx, tr("machine_move_back_title"),
+                    tr("machine_move_back_force").replace("{error}", &text).replace("{machine}", &this.machine_move_target_name(&server, &id)),
+                    tr("machine_move_back_force_ok"), ButtonVariant::Danger, move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.machine_move_back(server.clone(), id.clone(), true, window, cx));
+                        true
+                    });
+            });
+        }).detach();
+    }
+
+    /// O nome da máquina de destino da mudança `id` da máquina `server`, lido da linha.
+    fn machine_move_target_name(&self, server: &str, id: &str) -> String {
+        self.sessions_of(server).iter().filter_map(|s| s.handoff.as_ref()).find(|h| h.move_id.as_deref() == Some(id))
+            .and_then(|h| h.machine.as_deref()).map(|m| self.machine_name_of_id(m)).unwrap_or_default()
+    }
+
+    /// O pedido saiu (202): guarda o tamanho para a fase "enviando" e passa a seguir a sessão.
+    pub(super) fn machine_move_started(&mut self, from: Target, to_key: String, id: Option<String>, bytes: u64) {
+        if let Some(id) = id { self.machine_moves.sizes.insert(id, bytes); }
+        let to = Target::new(&to_key, &from.name);
+        self.machine_moves.follow = Some(Follow { from, to });
+    }
+
+    /// A cada lista: a sessão aberta que está mudando de máquina passa a ser seguida, e quando ela sai daqui e aparece lá, a
+    /// seleção vai para `máquina::nome`. Falhou ou a pessoa abriu outra, para de seguir.
+    pub(super) fn machine_move_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected_target();
+        if let Some(target) = &selected
+            && let Some(h) = self.target_session(target).and_then(|s| s.handoff.as_ref()).filter(|h| moving(h))
+            && let Some(key) = h.machine.as_deref().and_then(|id| self.machine_key_of_id(id)) {
+            let to = Target::new(&key, &target.name);
+            self.machine_moves.follow = Some(Follow { from: target.clone(), to });
+        }
+        let Some(follow) = self.machine_moves.follow.clone() else { return };
+        if selected.as_ref().is_some_and(|s| *s != follow.from) { self.machine_moves.follow = None; return; }
+        match self.target_session(&follow.from).and_then(|s| s.handoff.as_ref()) {
+            Some(h) if h.machine.is_some() && failed(h) => { self.machine_moves.follow = None; return; }
+            Some(h) if moving(h) => return,
+            _ => {}
+        }
+        if self.target_session(&follow.to).is_none() { return; }
+        self.machine_moves.follow = None;
+        self.open_target(&follow.to, window, cx);
+    }
+
+    /// `HANGAR_NATIVE_PREVIEW=machine-move` (build de debug): a janela com máquinas de amostra em cada estado e a lista com
+    /// uma linha em cada fase, sem servidor.
+    #[cfg(debug_assertions)]
+    pub(super) fn machine_move_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sample: Preview = serde_json::from_value(json!({"ok": true, "branch": "feat/tela-nova", "local_commits": 3, "changed": 5, "staged": 2,
+            "untracked": 2, "bytes": 1_887_437, "conversation": {"mode": "native"}, "route": "lan", "clone": false,
+            "ignored_deleted": [".env", "dados-locais.sqlite"], "ignored_left": [{"path": "node_modules", "bytes": 440_401_920u64}], "warnings": []}))
+            .expect("amostra");
+        let cloning = Preview { clone: true, ..sample.clone() };
+        let machine = |name: &str, color: Hsla, sessions: usize, offer: Offer| dialog::Choice { key: name.into(), id: Some(name.into()),
+            name: name.into(), color, sessions, offer };
+        let machines = vec![
+            machine("notebook", theme::server_color("notebook"), 7, Offer::Ready(Box::new(sample))),
+            machine("desktop-sala", theme::server_color("desktop-sala"), 2, Offer::Ready(Box::new(cloning))),
+            machine("servidor", theme::faint(), 0, Offer::Offline),
+            machine("vm-teste", theme::faint(), 0, Offer::Outdated),
+        ];
+        let session = |name: &str, phase: &str, extra: Value| -> SessionInfo {
+            let mut handoff = json!({"state": "running", "provider": "claude", "account": "", "machine": "notebook", "move_id": format!("m-{name}"),
+                "move_phase": phase});
+            if let (Some(base), Some(more)) = (handoff.as_object_mut(), extra.as_object()) { base.extend(more.clone()); }
+            serde_json::from_value(json!({"name": name, "state": "working", "provider": "claude", "cwd": "/tmp/projeto", "branch": "feat/tela-nova",
+                "handoff": handoff})).expect("amostra")
+        };
+        self.machine_moves.sizes.insert("m-enviando".into(), 1_887_437);
+        let sessions = vec![
+            session("esperando", "waiting_idle", json!({})),
+            session("enviando", "sent", json!({})),
+            session("abrindo", "opening", json!({})),
+            session("falhou", "rolled_back", json!({"state": "failed", "code": "machine_move_git_branch_diverged"})),
+            session("sem-resposta", "opening", json!({"uncertain": true})),
+        ];
+        self.replace_sessions(sessions, window, cx);
+        self.list_online = true;
+        let target = Target::new(&self.active_key(), "enviando");
+        let (hangar, runtime) = (cx.entity().downgrade(), self.runtime.clone());
+        let view = cx.new(|cx| dialog::MoveDialog::new(hangar, None, runtime, target, machines, window, cx));
+        dialog::show(view, window, cx);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn row(handoff: Value) -> SessionInfo {
+        serde_json::from_value(json!({"name": "s", "state": "working", "provider": "claude", "handoff": handoff})).unwrap()
+    }
+
+    fn phase_of(handoff: Value, bytes: Option<u64>) -> Option<RowPhase> {
+        crate::i18n::english_in_this_thread(false);
+        row_phase(row(handoff).handoff.as_ref().unwrap(), "notebook", bytes)
+    }
+
+    #[test]
+    fn machine_move_row_shows_the_phase_with_the_destination() {
+        let sending = phase_of(json!({"state": "running", "provider": "claude", "account": "", "machine": "b", "move_id": "m1", "move_phase": "sent"}),
+            Some(1_887_437)).unwrap();
+        assert_eq!(sending.text, "⇢ notebook · enviando 1,8 MB");
+        assert_eq!(sending.tone, Tone::Busy);
+        let waiting = phase_of(json!({"state": "waiting", "provider": "claude", "account": "", "machine": "b", "move_phase": "waiting_idle"}), None).unwrap();
+        assert_eq!(waiting.text, "⇢ notebook · esperando o turno terminar");
+        // Fase que este app não conhece (servidor mais novo) ainda mostra que a sessão está mudando.
+        let newer = phase_of(json!({"state": "running", "provider": "claude", "account": "", "machine": "b", "move_phase": "teleporting"}), None).unwrap();
+        assert_eq!(newer.text, "⇢ notebook · mudando");
+    }
+
+    #[test]
+    fn machine_move_row_ignores_the_agent_switch() {
+        assert_eq!(phase_of(json!({"state": "running", "provider": "codex", "account": "c"}), None), None, "troca de agente não tem máquina");
+    }
+
+    #[test]
+    fn machine_move_row_failure_says_why_and_what_did_not_come_back() {
+        let failed = phase_of(json!({"state": "failed", "provider": "claude", "account": "", "machine": "b", "move_phase": "rolled_back",
+            "code": "erro_sem_codigo_conhecido_x", "not_undone": ["worktree", "fila"]}), None).unwrap();
+        assert_eq!(failed.tone, Tone::Failed);
+        assert_eq!(failed.text, "✕ não foi: falha (erro_sem_codigo_conhecido_x) · continua aqui · não voltou: worktree, fila");
+        assert_eq!(failed.back, None);
+    }
+
+    #[test]
+    fn machine_move_row_silent_destination_offers_back() {
+        let silent = phase_of(json!({"state": "running", "provider": "claude", "account": "", "machine": "b", "move_id": "m9", "move_phase": "opening",
+            "uncertain": true}), None).unwrap();
+        assert_eq!(silent.tone, Tone::Silent);
+        assert_eq!(silent.text, "? notebook não responde");
+        assert_eq!(silent.back.as_deref(), Some("m9"));
+    }
+
+    #[test]
+    fn machine_move_cancel_only_before_the_session_stops() {
+        let h = |phase: &str| row(json!({"state": "running", "provider": "claude", "account": "", "machine": "b", "move_phase": phase})).handoff.unwrap();
+        assert!(cancellable(&h("waiting_idle")) && cancellable(&h("checking")));
+        assert!(!cancellable(&h("parked")) && !cancellable(&h("opening")));
+        assert!(moving(&h("opening")) && !moving(&h("complete")) && !moving(&h("rolled_back")));
+    }
+
+    #[test]
+    fn machine_move_preview_is_tolerant_and_says_where_it_goes() {
+        crate::i18n::english_in_this_thread(false);
+        let offer = offer_of(Ok(json!({"machine": "b", "ok": true, "branch": "main", "clone": true, "future_field": [1, 2]})));
+        let Offer::Ready(preview) = &offer else { panic!("{offer:?}") };
+        assert_eq!(preview.local_commits, 0, "campo ausente vale zero");
+        assert_eq!(offer.status(2), ("vai clonar o repositório · 2 sessões abertas".to_owned(), true));
+        let has = offer_of(Ok(json!({"ok": true, "clone": false})));
+        assert_eq!(has.status(7), ("tem o repositório · 7 sessões abertas".to_owned(), true));
+        let refused = offer_of(Ok(json!({"ok": false, "refusal": {"code": "codigo_sem_frase_y", "detail": "a branch divergiu lá"}})));
+        assert_eq!(refused.status(1), ("a branch divergiu lá".to_owned(), false));
+        assert!(!Offer::Offline.status(0).1 && !Offer::Outdated.status(0).1 && !Offer::Loading.status(0).1);
+        assert_eq!(offer_of(Ok(json!({"ok": "sim"}))), Offer::Failed(tr("invalid_response")), "tipo errado é erro, não prévia vazia");
+        let missing = Failure { status: Some(404), detail: "Not Found".into(), retry_after: None, uncertain: false, code: None };
+        assert_eq!(offer_of(Err(missing)).status(0).0, "atualize esta máquina para usar");
+    }
+
+    #[test]
+    fn machine_move_preview_lines_follow_the_mock() {
+        crate::i18n::english_in_this_thread(false);
+        let p: Preview = serde_json::from_value(json!({"ok": true, "changed": 5, "staged": 2, "untracked": 2, "bytes": 1_887_437,
+            "conversation": {"mode": "native"}, "ignored_deleted": [".env", "dados.sqlite"], "ignored_left": [{"path": "node_modules", "bytes": 440_401_920u64}]}))
+            .unwrap();
+        assert_eq!(p.files_line(), "5 arquivos alterados (2 em stage) e 2 novos · 1,8 MB");
+        assert_eq!(p.conversation_line(), "Conversa inteira: o agente continua de onde parou");
+        assert_eq!(p.deleted_line().as_deref(), Some("Somem desta máquina junto com a pasta: .env, dados.sqlite"));
+        assert_eq!(p.left_line().as_deref(), Some("Não vão: node_modules (420,0 MB)"));
+        let summary = Preview { conversation: Some(Conversation { mode: "summary".into(), reason: None }), clone: true, ..p };
+        assert_eq!(summary.conversation_line(), "Só um resumo da conversa vai junto (clone novo: instale as dependências lá)");
+    }
+}

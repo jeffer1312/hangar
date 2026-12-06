@@ -6,6 +6,8 @@
 //! código. O modo vem do spec e do que o Rust observou da sessão, nunca de uma leitura do rodapé feita na
 //! hora: sem modo conhecido, recusa.
 pub(crate) mod transfer;
+mod machine_move;
+pub(crate) use machine_move::MoveStop;
 
 use super::gateway::RuntimeRegistry;
 use super::protocol::RuntimeError;
@@ -937,7 +939,9 @@ impl RuntimeRegistry {
         let transfer=|| {
             // A troca de agente à espera também conta: a vida nova do Claude levaria a fila que ela segurou para o Codex.
             let open=self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home,name,None,None);
-            if open {Err(ReopenFailure::refused(RuntimeError::new("session_transfer_busy","a sessão está trocando de agente")))} else {Ok(())}
+            if open {return Err(ReopenFailure::refused(RuntimeError::new("session_transfer_busy","a sessão está trocando de agente")));}
+            if self.moving_away(name) {return Err(ReopenFailure::refused(RuntimeError::new(crate::machine_move::guard::BUSY,"a sessão está mudando de máquina")));}
+            Ok(())
         };
         transfer()?;
         let _ingress = if provider_source.is_some() {

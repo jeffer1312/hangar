@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { handoffTitle, modelDisplay } from './handoff';
+import * as m from './paraglide/messages';
+import { handoffTitle, machineMoveLine, modelDisplay } from './handoff';
 import type { SessionHandoff } from './types';
 
 describe('modelDisplay', () => {
@@ -32,5 +33,41 @@ describe('handoffTitle', () => {
   it('a falha traz o motivo traduzido, ou o código quando ele não tem frase', () => {
     expect(handoffTitle(handoff('failed', 'codigo_sem_frase_xyz'), 'idle')).toContain('codigo_sem_frase_xyz');
     expect(handoffTitle(handoff('failed', 'session_transfer_busy'), 'idle')).not.toContain('session_transfer_busy');
+  });
+});
+
+describe('machineMoveLine', () => {
+  const move = (extra: Partial<SessionHandoff>): SessionHandoff =>
+    ({ state: 'running', provider: 'claude', account: '', machine: 'nb', move_id: 'mv1', ...extra });
+
+  it('troca de agente não é mudança de máquina', () => {
+    expect(machineMoveLine({ state: 'waiting', provider: 'codex', account: 'codex:a' }, 'Notebook')).toBeNull();
+    expect(machineMoveLine(null, 'Notebook')).toBeNull();
+  });
+
+  it('cada fase em curso diz a máquina e o que está acontecendo; só a espera do turno cancela', () => {
+    const waiting = machineMoveLine(move({ state: 'waiting', move_phase: 'waiting_idle' }), 'Notebook')!;
+    expect(waiting).toEqual({ text: m.machine_move_line({ machine: 'Notebook', phase: m.machine_move_phase_waiting() }), tone: 'progress',
+      canCancel: true, canBack: false, moveId: 'mv1' });
+    const phases = (['checking', 'parked', 'packed', 'sent', 'opening', 'closing_source'] as const)
+      .map((p) => machineMoveLine(move({ move_phase: p }), 'Notebook')!);
+    expect(phases.every((l) => l.tone === 'progress' && !l.canCancel && l.text.includes('Notebook'))).toBe(true);
+    expect(phases[4].text).toBe(m.machine_move_line({ machine: 'Notebook', phase: m.machine_move_phase_opening() }));
+  });
+
+  it('destino sem resposta na abertura oferece voltar aqui', () => {
+    expect(machineMoveLine(move({ move_phase: 'opening', uncertain: true }), 'Notebook')).toEqual({
+      text: m.machine_move_uncertain({ machine: 'Notebook' }), tone: 'uncertain', canCancel: false, canBack: true, moveId: 'mv1' });
+  });
+
+  it('a falha diz o motivo e o que não voltou', () => {
+    const failed = machineMoveLine(move({ state: 'failed', move_phase: 'rolled_back', code: 'codigo_sem_frase_xyz', not_undone: ['worktree lá', 'branch lá'] }), 'Notebook')!;
+    expect(failed.tone).toBe('failed');
+    expect(failed.text).toBe(`${m.machine_move_failed({ reason: 'codigo_sem_frase_xyz' })} · ${m.machine_move_not_undone({ items: 'worktree lá, branch lá' })}`);
+    expect(machineMoveLine(move({ move_phase: 'failed' }), 'Notebook')!.text).toBe(m.machine_move_failed({ reason: m.machine_move_failed_unknown() }));
+  });
+
+  it('concluída diz onde a sessão continua', () => {
+    expect(machineMoveLine(move({ move_phase: 'complete' }), 'Notebook')).toMatchObject({ tone: 'done', text: m.machine_move_done({ machine: 'Notebook' }) });
   });
 });
