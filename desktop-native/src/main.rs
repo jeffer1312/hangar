@@ -67,6 +67,9 @@ pub const HANGAR_ICON: &str = "brand/icon.svg";
 pub const CONNECT_MARK_ARCS: [&str; 3] = ["brand/connect-mark-outer.svg", "brand/connect-mark-middle.svg", "brand/connect-mark-inner.svg"];
 pub const GROUP_GLYPH: &str = "brand/group-glyph.svg";
 pub const MACHINES_GLYPH: &str = "brand/machines.svg";
+/// O robô do Lucide em duas peças, para a antena balançar sozinha. A antena tem o centro na base dela.
+pub const BOT_BODY: &str = "signals/bot-body.svg";
+pub const BOT_ANTENNA: &str = "signals/bot-antenna.svg";
 pub const NO_TERMINAL: &str = "signals/no-terminal.svg";
 /// Logo de quem patrocina o Hangar (`assets/brand/sponsor.svg` da raiz), numa cor só, tingido pelo tema.
 pub const SPONSOR_LOGO: &str = "brand/sponsor.svg";
@@ -119,6 +122,8 @@ impl AssetSource for AppAssets {
         if path == CONNECT_MARK_ARCS[2] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-inner.svg")))); }
         if path == GROUP_GLYPH { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/group-glyph.svg")))); }
         if path == MACHINES_GLYPH { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/machines.svg")))); }
+        if path == BOT_BODY { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/signals/bot-body.svg")))); }
+        if path == BOT_ANTENNA { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/signals/bot-antenna.svg")))); }
         if path == SPONSOR_LOGO { return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/brand/sponsor.svg")))); }
         if path == NO_TERMINAL { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/signals/no-terminal.svg")))); }
         match path {

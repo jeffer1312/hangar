@@ -201,6 +201,290 @@
           ]
         }
       ]
+    },
+    {
+      "name": "em dash options",
+      "text": "Qual?\n\n**A — Manter**\nsem mudança\n\n**B — Trocar**\nrefaz\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dot options",
+      "text": "Qual?\n**A.** Manter\n**B.** Trocar\n**C.** Apagar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bold closed before the em dash",
+      "text": "Qual?\n**A** — Manter\n**B** — Trocar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dot options with CRLF and nothing after",
+      "text": "Qual?\r\n**A.**\r\n**B.**\r\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "colon options in a list",
+      "text": "Qual?\n- **A:** manter\n- **B:** trocar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "letters on the numbered question line",
+      "text": "1. **Tour:** A) continuar; B) mostrar tudo.\n2. **Formato:** A) um só; B) vários.\n",
+      "expected": [
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 2,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "numbered steps under an option of a single question",
+      "text": "Qual?\n\n**A) Você faz** ➡️\n1. Arraste o zip.\n2. Compartilhe.\n\n**B) Eu faço**\nReabra a sessão.\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a numbered question right after the previous option stays a question",
+      "text": "1. **Um:**\n   - **A)** x\n   - **B)** y\n2. **Dois:**\n   - **A)** z\n   - **B)** w\n",
+      "expected": [
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 2,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "indented steps under a numbered question do not take the next one",
+      "text": "1. **Um:**\n- **A)** x\n- **B)** y:\n  1. passo\n  2. passo\n2. **Dois:**\n- **A)** z\n- **B)** w\n",
+      "expected": [
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 2,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a letter quoted in the label gives way to the options below",
+      "text": "2. **Prazo** (vale se A) na 1):\n- **A)** um\n- **B)** dois\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a numbered report with letters is not a question",
+      "text": "1. Testei A) login e B) logout.\n2. Passou.\n",
+      "expected": []
+    },
+    {
+      "name": "letters inside a plain sentence stay plain",
+      "text": "Sigo até o PR (A) ou paro aqui (B)?",
+      "expected": []
+    },
+    {
+      "name": "a single em dash option is ignored",
+      "text": "Antes:\n**A — só esta**\nE depois nada.\n",
+      "expected": []
+    },
+    {
+      "name": "a numbered question right after the options of an unnumbered one stays a question",
+      "text": "Qual caminho?\n- A) Um\n- B) Dois\n1. Prazo?\n- A) hoje\n- B) amanhã\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a numbered step right before the next option continues the option",
+      "text": "Qual?\n**A) Você faz**\n1. Arraste.\n2. Compartilhe.\n**B) Eu faço**\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a numbered report with a colon is not a question",
+      "text": "1. Testei os dois: A) login e B) logout.\n2. Passou.\n",
+      "expected": []
+    },
+    {
+      "name": "inline options joined by \"ou\"",
+      "text": "1. **Reproduzir:** A) usuário de teste ➡️, B) o Hangar da VM, ou C) só o teste.\n2. **Compilar:** posso?\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "the first option on the question line joins the ones below",
+      "text": "1. Qual? A) manter\nB) trocar\nC) apagar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "bold opened before the number closes at the label",
+      "text": "**1. Escolha** A) manter; B) trocar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a blank line between a numbered question and its options keeps the question",
+      "text": "Qual caminho?\n- A) Um\n- B) Dois\n1. Prazo?\n\n- A) hoje\n- B) amanhã\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "plain colon lines are a dialogue, not options",
+      "text": "Exemplo:\nA: oi\nB: tudo bem?\n",
+      "expected": []
+    },
+    {
+      "name": "a continuation line after inline options keeps them",
+      "text": "1. Qual? A) manter; B) trocar\ncontinuação da opção B\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
     }
   ],
   "merges": [

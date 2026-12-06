@@ -8,6 +8,7 @@ mod antigravity;
 mod auto_continue;
 mod auto_report;
 mod browser_downloads;
+mod browser_use;
 mod browser_tabs;
 mod claude_notices;
 mod cliproxy_wizard;
@@ -100,6 +101,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "navegador-da-sessao" => Some(browser_use::render),
         "codex-atividade" => Some(codex_activity::render),
         "etiquetas-maquina-conta" => Some(account_tags::render),
         "sugestao-de-nome" => Some(rename_suggestion::render),

@@ -1267,9 +1267,14 @@ impl Tools {
     /// O navegador fica no app que mostrou a sessão por último: o de outra máquina quando ele a mostrou depois do app
     /// desta (ou este não existe). Se o de lá desligou, a `browser-cmd` recusa em vez de cair num navegador daqui.
     fn remote_browser(&self, name: &str, home: &std::path::Path) -> Result<bool, String> {
-        let host = &self.st.browser_host;
-        nav::browser_is_remote(host.last_seen(name), host.has_host(name), || nav::local_focus(home, name), || nav::local_app(home),
+        let (seen, attached) = self.st.browser_host.route(name);
+        nav::browser_is_remote(seen, attached, || nav::local_focus(home, name), || nav::local_app(home),
             || nav::local_app_dead(home)).map_err(unavailable)
+    }
+
+    /// A troca de navegador que o agente ainda não soube, numa linha `aviso:` a juntar à resposta.
+    fn moved_notice(&self, name: &str) -> Option<String> {
+        self.st.browser_host.take_moved(name).map(|moved| format!("aviso: {}", moved.message()))
     }
 
     /// O verbo vai pela `browser-cmd` ao app de quem usa a sessão em outra máquina.
@@ -1283,16 +1288,23 @@ impl Tools {
         note_browser_verb("open");
         let me = self.me(headers, &a.sessao).await?;
         let (since, home) = (now_ms(), self.home());
-        if self.remote_browser(&me, &home)? {
-            // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
-            let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(unavailable)?;
-            let Some(url) = nav::ok_value(&text) else { return Err(text) };
-            return Ok(dict(json!({"ok": true, "url": url})));
-        }
-        let before = nav::url_before(&home, &me);
-        self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(&me)), Some(json!({"url": a.url}))).await?;
-        let ready = nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(unavailable)?;
-        Ok(dict(json!({"ok": true, "url": ready})))
+        let remote = self.remote_browser(&me, &home);
+        let notice = self.moved_notice(&me);
+        let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
+        let opened = async {
+            if remote {
+                // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
+                let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(unavailable)?;
+                return nav::ok_value(&text).ok_or(text);
+            }
+            let before = nav::url_before(&home, &me);
+            self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(&me)), Some(json!({"url": a.url}))).await?;
+            nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(unavailable)
+        }.await;
+        let url = opened.map_err(|e| noted(e, notice.as_deref()))?;
+        let mut out = json!({"ok": true, "url": url});
+        if let Some(notice) = notice { out["avisos"] = json!([notice]); }
+        Ok(dict(out))
     }
 
     /// Sem nada a informar, lê; com etapa, nota ou evidências, relata. As duas pelas rotas de Tickets.
@@ -1430,10 +1442,13 @@ impl Tools {
             args = vec![dir.join(format!("{}.png", now_ms())).to_string_lossy().into_owned()];
         }
         let timeout = if verb == "login" { LOGIN_TIMEOUT } else { nav::VERB_TIMEOUT };
-        let answer = if self.remote_browser(name, &home)? { self.host_verb(name, verb, &args, tab, timeout).await }
+        let remote = self.remote_browser(name, &home);
+        let notice = self.moved_notice(name);
+        let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
+        let answer = if remote { self.host_verb(name, verb, &args, tab, timeout).await }
             else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await.map(answered) };
-        let answer = answer.map_err(unavailable)?;
-        if answer.starts_with("erro:") { Err(answer) } else { Ok(answer) }
+        let answer = match answer.map_err(unavailable) { Ok(a) if !a.starts_with("erro:") => Ok(a), Ok(a) | Err(a) => Err(a) };
+        with_notice(answer, notice.as_deref())
     }
 
     async fn browser(&self, headers: &HeaderMap, a: Browser) -> Outcome {
@@ -1446,7 +1461,8 @@ impl Tools {
             self.nav_verb(&me, &a.verbo, args, a.aba).await?
         };
         // O print volta na resposta: o agente vê sem outra ida ao disco.
-        let shot = (a.verbo == "shot").then(|| PathBuf::from(answer.strip_prefix("ok: shot ").unwrap_or(&answer).trim()))
+        let first = answer.lines().next().unwrap_or_default();
+        let shot = (a.verbo == "shot").then(|| PathBuf::from(first.strip_prefix("ok: shot ").unwrap_or(first).trim()))
             .filter(|p| p.is_file()).and_then(|p| image(&p));
         Ok(match shot {
             Some(shot) => CallToolResult::success(vec![ContentBlock::text(answer), shot]),
@@ -1711,6 +1727,8 @@ impl Tools {
     /// comparar com a entrada. A página que conta é a do app que a pessoa usa, o mesmo que recebe o valor.
     async fn fill_host(&self, home: &Path, name: &str) -> Result<(String, bool), String> {
         let remote = self.remote_browser(name, home)?;
+        // A ref veio do navegador de antes da troca: digitar no novo seria às cegas.
+        if let Some(notice) = self.moved_notice(name) { return Err(format!("erro_cofre_sem_navegador: {notice}")); }
         let url = if remote {
             let text = self.host_verb(name, "url", &[], None, nav::VERB_TIMEOUT).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", unavailable(e)))?;
             nav::ok_value(&text).ok_or_else(|| format!("erro_cofre_sem_navegador: {text}"))?
@@ -1782,6 +1800,15 @@ where F: std::future::Future<Output = Result<Zeroizing<String>, String>> {
 fn fill_failure(answer: &str) -> String {
     let detail = answer.strip_prefix("erro:").map_or(answer, str::trim);
     if detail.starts_with("erro_cofre_") { detail.to_owned() } else { format!("erro_cofre_preenchimento: {detail}") }
+}
+
+/// A troca de navegador depois da resposta: a primeira linha segue sendo a do verbo (o `shot` lê o caminho dela).
+fn noted(text: String, notice: Option<&str>) -> String {
+    match notice { Some(notice) => format!("{text}\n{notice}"), None => text }
+}
+
+fn with_notice(answer: Result<String, String>, notice: Option<&str>) -> Result<String, String> {
+    answer.map(|a| noted(a, notice)).map_err(|e| noted(e, notice))
 }
 
 /// Resposta do app ao `fill-secret`. Só texto diz o que houve: outra coisa chegou depois de o quadro com o valor sair,
