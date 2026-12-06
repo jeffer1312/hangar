@@ -33,10 +33,17 @@ jobs:
     permissions:
       contents: read
       actions: write
+    # A chave de escrita do sccache só existe no ambiente sccache-rw, que aceita só a main. Fora do push da main o
+    # nome fica vazio e o job lê o cache com a chave do repositório; sem deployment para não registrar deploy a cada push.
+    # O SCCACHE_RW do env repete a mesma condição: o nome do ambiente não lê o contexto env.
+    environment:
+      name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && 'sccache-rw' || '' }}
+      deployment: false
     # Perfil do cargo: a main publica o binário do usuário com o `dist` (LTO completo, uma unidade de código);
     # a pré-release de branch, com o `release` comum, que sai em minutos.
     env:
       CARGO_INCREMENTAL: "0"
+      SCCACHE_RW: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' }}
       PERFIL: ${{ inputs.branch == 'main' && 'dist' || 'release' }}
     defaults:
       run:
@@ -81,11 +88,11 @@ jobs:
         env:
           SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
           SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
-          AWS_ACCESS_KEY_ID: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ env.SCCACHE_RW == 'true' && secrets.SCCACHE_R2_RW_ACCESS_KEY_ID || env.SCCACHE_RW != 'true' && secrets.SCCACHE_R2_RO_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ env.SCCACHE_RW == 'true' && secrets.SCCACHE_R2_RW_SECRET_ACCESS_KEY || env.SCCACHE_RW != 'true' && secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY || '' }}
         run: |
           if [ -f "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ]; then
-            bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main' || inputs.branch != 'main') && '--read-only' || '' }}
+            bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" ${{ env.SCCACHE_RW != 'true' && '--read-only' || '' }}
           fi
       - run: |
           if [ "$RUNNER_OS" = Linux ]; then
