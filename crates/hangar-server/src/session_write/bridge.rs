@@ -177,6 +177,7 @@ async fn listed_transcript(st: &AppState, name: &str) -> Option<std::path::PathB
 /// O spec da sessão fechada fica no disco (retomada): descrição e sugestão saem só com ele, em `record::remove`.
 fn forget_session_indexes(st: &AppState, name: &str) {
     st.side.hubs.forget_pages(name);
+    crate::visual::forget(st, name);
     crate::dictation::rename_suggestion::forget_pane_key(name);
 }
 
@@ -378,6 +379,7 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
         if runtime.other_cleanup_allowed(&life).await? {if crate::loops::store(&st).forget(&name).is_err(){warnings.push(json!({"code":"other_loop_cleanup_failed"}));}}
         if runtime.other_cleanup_allowed(&life).await? {
             st.side.hubs.forget_pages(&name);
+            crate::visual::forget(&st, &name);
             st.list.forget(&name);
             st.browser_host.forget(&name);
             st.list.invalidate();

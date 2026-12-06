@@ -37,6 +37,11 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a do antes e depois aponta o cartão do fim do turno e fala do toque que abre a comparação', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'visual-card', anchor: 'visual-card', need: 'none', screen: 'chat' });
+    expect(tourText('visual-card')).toEqual({ title: m.mobile_tour_tip_visual_title(), body: m.mobile_tour_tip_visual_body() });
+  });
+
   it('a da mudança de máquina aponta o ⋯ da conversa e fala de levar a sessão para outra máquina', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' });
     expect(tourText('session-machine-move')).toEqual({ title: m.machine_move_tip_title(), body: m.machine_move_tip_body() });

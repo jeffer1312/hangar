@@ -1300,7 +1300,7 @@ impl ActivityPanel {
                 // Como o `Spinner` que o web põe sob a conversa do subagente enquanto ele roda.
                 // O "Carregar anteriores" da conversa principal, no mesmo lugar: acima da lista.
                 let older = opened.has_older.then(|| div().flex_shrink_0().px_4().py_2().flex().gap_2().items_center()
-                    .child(Button::new("sub-older").small().outline().label(tr("older")).disabled(opened.loading_older)
+                    .child(super::older_button("sub-older", opened.loading_older, cx)
                         .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))))
                     .when(opened.loading_older, |el| el.child(div().text_sm().text_color(theme::muted()).child(tr("loading")))));
                 div().size_full().flex().flex_col().children(older).child(div().flex_1().min_h_0().child(conversation))
@@ -1933,7 +1933,7 @@ pub(crate) fn side_tab_button(id: &'static str, label: String, selected: bool, e
         None => text.into_any_element(),
     };
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black())
-            .foreground(if selected { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
+            .foreground(if selected { theme::text() } else if theme::before_themes() { theme::muted() } else { theme::faint() }).hover(theme::hover()).active(theme::hover()))
         // O Button não encolhe sozinho (flex_shrink_0 interno): acompanha a aba, que encolhe, e o rótulo
         // corta com reticências. O tamanho do texto vai no rótulo porque o do Button é sobrescrito.
         .w_full().h(px(28.)).px(px(8.)).rounded(px(6.))

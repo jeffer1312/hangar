@@ -12,6 +12,8 @@ use std::{
 pub trait Host {
     fn log_base(&self) -> Option<PathBuf>;
     fn group_protocol(&self, pair_dir: &Path) -> Option<String>;
+    /// O agente que um argv roda (`antigravity`, `claude`…), com a mesma leitura da lista de sessões.
+    fn provider_from_argv(&self, argv: &[String]) -> Option<&'static str>;
 }
 
 fn log_failure(host: &dyn Host, file: &str, code: &str) {
@@ -228,7 +230,55 @@ fn agy_output(steps: Vec<String>) -> Value {
     json!({"injectSteps": steps})
 }
 
+fn agy_argv_is_non_interactive(argv: &[String]) -> bool {
+    for arg in argv.iter().skip(1) {
+        if arg == "--" {
+            break;
+        }
+        if matches!(arg.as_str(), "-p" | "--print" | "--prompt" | "acp" | "--output-format")
+            || arg.starts_with("--prompt=")
+            || arg.starts_with("--output-format=")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Um `agy` em modo não-interativo (`-p`, `--print`, `acp`) ou lançado como subprocesso dentro de outro
+/// agente no mesmo pane herda `TMUX_PANE` e `CLAUDE_CONFIG_DIR`; deixar o hook gravar o bilhete
+/// `.hangar-agy/<pane>.json` sequestra a conversa do pane real.
+fn agy_ancestors_nested_or_non_interactive(host: &dyn Host, ancestors: &[Vec<String>]) -> bool {
+    let Some(first_agy) = ancestors.iter().position(|argv| host.provider_from_argv(argv) == Some("antigravity")) else {
+        return false;
+    };
+    if agy_argv_is_non_interactive(&ancestors[first_agy]) {
+        return true;
+    }
+    ancestors[first_agy + 1..].iter().any(|argv| host.provider_from_argv(argv).is_some())
+}
+
+fn ancestor_argvs() -> Vec<Vec<String>> {
+    use hangar_agent_hooks::tree::{MAX_HOPS, Processes, System, parent_pid};
+    let mut out = Vec::new();
+    let mut cur = parent_pid();
+    for _ in 0..MAX_HOPS {
+        let Some(pid) = cur.filter(|pid| *pid > 1) else { break };
+        if let Some(argv) = System.argv(pid) {
+            out.push(argv.into_iter().filter(|arg| !arg.is_empty()).collect());
+        }
+        let next = System.parent(pid);
+        if next == Some(pid) {
+            break;
+        }
+        cur = next;
+    }
+    out
+}
+
 fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
+    // Fora do agy interativo do pane só o bilhete fica de fora: o `agy acp` sem terminal do Hangar precisa do texto.
+    let skip_ticket = agy_ancestors_nested_or_non_interactive(host, &ancestor_argvs());
     let home = std::env::home_dir();
     let value = input
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json"))
@@ -241,6 +291,7 @@ fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
             &marker_base(home),
             std::env::var("TMUX_PANE").ok().as_deref(),
             std::env::var("PSMUX_SESSION").ok().as_deref(),
+            !skip_ticket,
         )
     });
     if let Err(code) = written {
@@ -260,6 +311,8 @@ fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
 /// Quando o `agy` volta ao estado sem conversa (`/clear`), a statusline chega com `conversation_id` vazio:
 /// se havia conversa ligada a este pane, o bilhete `.hangar-agy/<pane>.json` é marcado como limpo.
 fn agy_statusline(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
+    // Status e cota valem para qualquer agy; só a limpeza do bilhete do pane fica com o agy interativo dele.
+    let skip_ticket = agy_ancestors_nested_or_non_interactive(host, &ancestor_argvs());
     let recorded: Result<bool, String> = input.map_err(str::to_owned)
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json".to_owned()))
         .and_then(|value| {
@@ -270,7 +323,7 @@ fn agy_statusline(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCo
             if let Err(error) = hangar_antigravity::status::record(&value, &account.data_dir(&home)) {
                 log_failure(host, "agy_statusline_error.log", &format!("status_write_failed:{:?}", error.kind()));
             }
-            if let Err(code) = clear_agy_ticket_if_empty(
+            if !skip_ticket && let Err(code) = clear_agy_ticket_if_empty(
                 &value,
                 &marker_base(&home),
                 std::env::var("TMUX_PANE").ok().as_deref(),
@@ -403,7 +456,8 @@ fn write_kimi(
 }
 /// Hook do `agy` (`hooks.json`): estado por conversa e o bilhete que liga o pane à conversa. O `agy acp` sem
 /// terminal também roda os hooks e herda o `CP_SESSION_KEY` de quem o lançou: sem pane, nada é gravado.
-fn write_agy(host: &dyn Host, value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>) -> Result<(), &'static str> {
+/// `ticket` falso (agy aninhado ou não interativo): grava o estado da conversa, que é dela, e deixa o bilhete do pane.
+fn write_agy(host: &dyn Host, value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>, ticket: bool) -> Result<(), &'static str> {
     let key = pane_key(pane, psmux);
     if key.is_empty() { return Ok(()); }
     let conversation = value["conversationId"].as_str().ok_or("conversation_id_missing")?;
@@ -418,6 +472,9 @@ fn write_agy(host: &dyn Host, value: &Value, base: &Path, pane: Option<&str>, ps
     };
     if let Some(state) = state {
         marker(base, ".hangar-state", conversation, &json!({"state": state, "ts": timestamp()}))?;
+    }
+    if !ticket {
+        return Ok(());
     }
     // Bilhete ausente ou limpo (`/clear`) não tem conversa vinculada; ilegível, a conferência do subagente não roda e o log diz por quê.
     let bound = match fs::read(base.join(".hangar-agy").join(format!("{key}.json"))) {
@@ -1829,5 +1886,25 @@ mod tests {
         assert_eq!(super::clear_agy_ticket_after(&path, 300.0), Ok(true));
         assert_eq!(read()["cleared"], true);
         assert!(read()["session_id"].is_null());
+    }
+
+    struct Fake;
+    impl super::Host for Fake {
+        fn log_base(&self) -> Option<std::path::PathBuf> { None }
+        fn group_protocol(&self, _: &std::path::Path) -> Option<String> { None }
+        fn provider_from_argv(&self, argv: &[String]) -> Option<&'static str> {
+            match argv.first()?.as_str() { "agy" => Some("antigravity"), "claude" => Some("claude"), _ => None }
+        }
+    }
+
+    #[test]
+    fn agy_ancestors_skip_non_interactive_and_nested_agent_subprocesses() {
+        let v = |parts: &[&str]| parts.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+        let nested = |ancestors: &[Vec<String>]| super::agy_ancestors_nested_or_non_interactive(&Fake, ancestors);
+        assert!(nested(&[v(&["sh", "-c", "hangar-server agy-state"]), v(&["agy", "-p", "avalie esta tela"]), v(&["zsh"])]));
+        assert!(nested(&[v(&["agy", "acp"]), v(&["tmux"])]));
+        assert!(nested(&[v(&["agy", "--model", "pro"]), v(&["bash", "-c", "rodar"]), v(&["agy", "--resume", "9d7daac2"])]));
+        assert!(nested(&[v(&["agy"]), v(&["zsh", "-c", "agy"]), v(&["claude"])]));
+        assert!(!nested(&[v(&["sh", "-c", "hangar-server agy-state"]), v(&["agy", "--resume", "9d7daac2"]), v(&["zsh"]), v(&["tmux"])]));
     }
 }

@@ -58,6 +58,7 @@ import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
 import { CompanyConnectAnimation } from './CompanyConnectAnimation';
+import { VisualScreensAnimation } from './VisualScreensAnimation';
 import { MachineMoveAnimation } from './MachineMoveAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
@@ -121,6 +122,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'letras-clicaveis': LetteredAnswersAnimation,
   'ordem-manual': SessionOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
+  'antes-e-depois-da-tela': VisualScreensAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
 };
 

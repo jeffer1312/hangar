@@ -81,6 +81,9 @@ jobs:
       - run: python3 -I scripts/test_check_rules.py
       - run: python3 -I scripts/test_ci_areas.py
       - run: python3 -I scripts/test_rust_pr_tests.py
+      - run: python3 -I scripts/test_cargo_pinned.py
+      - run: python3 -I scripts/test_run_locked.py
+      - run: python3 -I scripts/test_montar_pacote.py
       - run: python3 -I scripts/rule-tests.py local_review
       - name: Regras do diff
         if: always() && steps.base.outputs.sha != ''
@@ -104,6 +107,10 @@ jobs:
       - name: pre-commit
         if: always()
         run: bash scripts/test-pre-commit.sh
+      # Passo de atualização do pre-commit no commit de merge: só cobra o que nasceu na resolução.
+      - name: passo de atualização no merge
+        if: always()
+        run: bash scripts/test-check-passo-de-atualizacao.sh
       - uses: actions/setup-node@v4
         if: always()
         with:
@@ -142,11 +149,13 @@ jobs:
 
   server:
     needs: areas
-    if: needs.areas.outputs.server == 'true' && needs.areas.outputs.pr_checks == 'true'
+    if: needs.areas.outputs.rust_server == 'true' && needs.areas.outputs.pr_checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      # Sem DWARF nos crates do workspace no Portão (dependências já usam debug=false no Cargo.toml, preservando o cache).
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -158,8 +167,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      # Mesma versão do server-jobs.yml.
-      - run: npm install --global @openai/codex@0.161.0
+      # Mesma versão do server-jobs.yml, lida do cache que a main grava, sem gravar cópia por PR.
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
       - run: tmux -V
       # Só lê o cache dos testes, que o server-jobs.yml grava na main: mesmos caminhos e mesma chave de lá.
       - uses: actions/cache/restore@v4
@@ -171,16 +189,55 @@ jobs:
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
       # A biblioteca de teste compila em paralelo com a normal usada pela integração em server-prepare.
-      - if: needs.areas.outputs.rust_server == 'true'
-        run: sudo apt-get update && sudo apt-get install -y mold
+      - run: sudo apt-get update && sudo apt-get install -y mold
       - id: server-lib-build
-        if: needs.areas.outputs.rust_server == 'true'
         working-directory: crates
         run: mold -run cargo test --locked -p hangar-server --lib --no-run
-      - run: python3 -I scripts/rule-tests.py server
+      - run: python3 -I scripts/rule-tests.py server-lib
       - if: ${{ !cancelled() && steps.server-lib-build.outcome == 'success' }}
         working-directory: crates
         run: cargo test --locked -p hangar-server --lib --no-fail-fast
+
+  # Os demais crates do workspace rodam em paralelo com o hangar-server, com mold e sem doctests vazios.
+  server-crates:
+    needs: areas
+    if: needs.areas.outputs.server == 'true' && needs.areas.outputs.pr_checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
+      - run: tmux -V
+      - run: sudo apt-get update && sudo apt-get install -y mold
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target/debug
+          key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
+          restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
+      - run: python3 -I scripts/rule-tests.py server-crates
       - name: Testes dos crates mudados e dos que dependem deles
         if: ${{ !cancelled() }}
         env:
@@ -195,6 +252,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -222,11 +280,11 @@ jobs:
 
   server-tests:
     needs: server-prepare
-    name: server-tests (${{ matrix.fatia }}/3)
+    name: server-tests (${{ matrix.fatia }}/4)
     strategy:
       fail-fast: false
       matrix:
-        fatia: [0, 1, 2]
+        fatia: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -240,7 +298,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: npm install --global @openai/codex@0.161.0
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
       - run: tmux -V
       # Fixtures chamam rustc durante os testes. Instale o toolchain antes de o libtest abrir threads.
       - working-directory: crates
@@ -250,8 +317,8 @@ jobs:
           name: server-tests
           path: ${{ runner.temp }}
       - run: |
-          tar -I zstd -xf "$RUNNER_TEMP/server-tests.tar.zst" -C crates
-          python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 3
+          tar -I "zstd -T0" -xf "$RUNNER_TEMP/server-tests.tar.zst" -C crates
+          python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 4
 
   native:
     needs: areas
@@ -289,9 +356,37 @@ jobs:
         run: git ls-files -z vendor | xargs -0 touch -t 200001010000
       - run: mold -run cargo test --locked --no-run
       - run: python3 -I ../scripts/rule-tests.py native
+      # Os avisos das dependências que vão nos pacotes (licenses/rust-crates.txt) são os que o Cargo.lock gera.
+      - if: ${{ !cancelled() }}
+        run: ../scripts/third-party-notices.sh --check
       # A suíte do desktop inteira: os testes já foram compilados acima com mold.
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
+
+  # Typecheck e regras do app rodam em paralelo com as fatias do Vitest para não atrasar mobile (1).
+  mobile-check:
+    needs: areas
+    if: needs.areas.outputs.mobile == 'true' && needs.areas.outputs.pr_checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - run: npm ci --workspace=@hangar/core --workspace=frontend
+      - run: npm ci --prefix mobile
+      - run: npm run i18n:compile -w @hangar/core
+      - run: npm run i18n:compile --prefix mobile
+      - run: python3 -I scripts/rule-tests.py mobile
+      - if: ${{ !cancelled() }}
+        run: npm run check:app
 
   mobile:
     needs: areas
@@ -317,15 +412,10 @@ jobs:
       # O app lê o @hangar/core pelos caminhos do workspace; as dependências dele vêm do lockfile próprio.
       - run: npm ci --workspace=@hangar/core --workspace=frontend
       - run: npm ci --prefix mobile
-      # As mensagens compiladas não vêm no repositório: sem elas o typecheck do app não acha as chaves.
+      # As mensagens compiladas não vêm no repositório: sem elas os testes não acham as chaves.
       - run: npm run i18n:compile -w @hangar/core
       - run: npm run i18n:compile --prefix mobile
-        if: matrix.shard != 2
-      - run: python3 -I scripts/rule-tests.py mobile
-        if: matrix.shard != 2
-      - run: npm run check:app
-        if: ${{ !cancelled() && matrix.shard != 2 }}
-      - run: npm run test:app -- --shard=${{ matrix.shard }}/2
+      - run: npm run test:app -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
         if: ${{ !cancelled() && matrix.shard != 0 }}
       # Os testes ligados aos arquivos do app que o PR muda. Dependência, configuração, core ou mensagens
       # mudados valem para o app inteiro: não há "relacionado" a eles.
@@ -348,7 +438,7 @@ jobs:
             esac
           done < "$RUNNER_TEMP/mudados"
           if (( ${#app[@]} )); then
-            cd mobile && npx vitest related --run --passWithNoTests "${app[@]}"
+            cd mobile && npx vitest related --run --maxWorkers=4 --passWithNoTests "${app[@]}"
           else
             echo "nenhum arquivo do app mudou"
           fi
@@ -383,10 +473,10 @@ jobs:
       - run: npm run i18n:compile --prefix mobile
       - run: npm run check:app
         if: matrix.shard == 1
-      - run: npm run test:app -- --shard=${{ matrix.shard }}/2
+      - run: npm run test:app -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
   merge-gate:
-    needs: [areas, regras, description, server, server-prepare, server-tests, native, mobile, mobile-suite]
+    needs: [areas, regras, description, server, server-crates, server-prepare, server-tests, native, mobile-check, mobile, mobile-suite]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -401,10 +491,12 @@ jobs:
           NATIVE_ON: ${{ needs.areas.outputs.native }}
           MOBILE_ON: ${{ needs.areas.outputs.mobile }}
           SERVER: ${{ needs.server.result }}
+          SERVER_CRATES: ${{ needs.server-crates.result }}
           SERVER_TESTS_ON: ${{ needs.areas.outputs.rust_server }}
           SERVER_PREPARE: ${{ needs.server-prepare.result }}
           SERVER_TESTS: ${{ needs.server-tests.result }}
           NATIVE: ${{ needs.native.result }}
+          MOBILE_CHECK: ${{ needs.mobile-check.result }}
           MOBILE: ${{ needs.mobile.result }}
           SUITE: ${{ needs.mobile-suite.result }}
         run: |
@@ -426,10 +518,12 @@ jobs:
           }
           confere regras true "$REGRAS"
           confere descricao "$IS_PR" "$DESCRIPTION"
-          confere servidor "$SERVER_ON" "$SERVER"
-          confere build-e-doctests-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
+          confere servidor "$SERVER_TESTS_ON" "$SERVER"
+          confere crates-do-servidor "$SERVER_ON" "$SERVER_CRATES"
+          confere build-de-testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
           confere testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_TESTS"
           confere desktop "$NATIVE_ON" "$NATIVE"
+          confere check-expo "$MOBILE_ON" "$MOBILE_CHECK"
           confere expo "$MOBILE_ON" "$MOBILE"
           confere suite-expo "$SUITE_ON" "$SUITE"
           exit $falhou

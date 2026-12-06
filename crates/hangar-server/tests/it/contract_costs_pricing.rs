@@ -292,8 +292,13 @@ mod refresh {
     fn ua() -> Option<String> { Some("hangar/pricing".into()) }
     fn jan_1() -> Option<String> { Some("Thu, 01 Jan 2026 00:00:00 GMT".into()) }
 
+    /// Quem confere o log roda sozinho num processo: no executável compartilhado, os outros assinantes
+    /// de log das demais threads às vezes fazem o evento não chegar ao desta.
+    fn isolated(test: &str) -> bool { crate::run_in_isolated_process(module_path!(), test, "HANGAR_ISOLATED_PRICING_LOG") }
+
     #[tokio::test]
     async fn first_download_writes_the_slim_catalog_like_python() {
+        if isolated("first_download_writes_the_slim_catalog_like_python") { return; }
         let r = run(Mode::Strict, None, 1).await;
         assert_eq!(r.requests(), [(ua(), None)]);
         assert_eq!(r.text().unwrap(), python_cache(), "mesmo arquivo, byte a byte");
@@ -338,6 +343,7 @@ mod refresh {
 
     #[tokio::test]
     async fn broken_or_unknown_answers_keep_the_cache() {
+        if isolated("broken_or_unknown_answers_keep_the_cache") { return; }
         let cases = [
             (Mode::Body("{garbage"), "falha ao baixar models.dev"),
             (Mode::Body("[1, 2]"), "formato do models.dev não reconhecido"),
@@ -359,6 +365,7 @@ mod refresh {
     /// o Python gravava um catálogo vazio por cima.
     #[tokio::test]
     async fn valid_answer_without_known_models_keeps_the_previous_table() {
+        if isolated("valid_answer_without_known_models_keeps_the_previous_table") { return; }
         for body in ["{}", r#"{"anthropic": 5}"#] {
             let r = run(Mode::Body(body), Some(true), 1).await;
             assert_eq!(r.text().as_deref(), Some(SEEDED), "{body}");
@@ -370,6 +377,7 @@ mod refresh {
 
     #[tokio::test]
     async fn connection_refused_warns_and_writes_nothing() {
+        if isolated("connection_refused_warns_and_writes_nothing") { return; }
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/api.json", closed.local_addr().unwrap());
         drop(closed);
@@ -479,7 +487,7 @@ mod refresh {
         let expected = String::from_utf8(recorte()).unwrap().replace("\r\n", "\n");
         assert_eq!(String::from_utf8(written).unwrap(), expected, "o recorte do recorte sai byte a byte igual");
         assert_eq!(lines[0], format!("80 entradas -> {}", root.path().join(SNAPSHOT_PATH).display()));
-        assert_eq!(SNAPSHOT_PATH, "crates/hangar-server/data/pricing_data.json", "o snapshot mora no crate, fora do backend/");
+        assert_eq!(SNAPSHOT_PATH, "crates/hangar-costs/data/pricing_data.json", "o snapshot mora no crate, fora do backend/");
         assert!(!root.path().join("backend").exists(), "nada é gravado na backend/");
         // A versão do Python vira o mesmo texto pelo leitor do snapshot.
         assert_eq!(versioned_text(&serde_json::from_str(&python).unwrap()), python);
@@ -492,7 +500,7 @@ mod refresh {
             let fake = fake(mode).await;
             let root = repo_root();
             assert!(write_snapshot(root.path(), &fake.url).await.is_err());
-            assert_eq!(files_under(root.path()), ["crates/hangar-server/data", "crates/hangar-server/tests/it/fixtures/pricing"].map(String::from));
+            assert_eq!(files_under(root.path()), ["crates/hangar-costs/data", "crates/hangar-server/tests/it/fixtures/pricing"].map(String::from));
         }
     }
 
@@ -502,7 +510,7 @@ mod refresh {
         let fake = fake(Mode::Strict).await;
         let root = tempfile::tempdir().unwrap();
         let error = write_snapshot(root.path(), &fake.url).await.unwrap_err();
-        assert!(error.contains("hangar-server/data"), "{error}");
+        assert!(error.contains("hangar-costs/data"), "{error}");
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none(), "nenhuma pasta criada");
         assert!(fake.seen.lock().unwrap().is_empty(), "nada baixado");
     }
@@ -510,6 +518,7 @@ mod refresh {
     /// Resposta acima do teto é recusada antes de ser juntada, e o cache fica.
     #[tokio::test]
     async fn oversized_answer_keeps_the_cache() {
+        if isolated("oversized_answer_keeps_the_cache") { return; }
         let fake = fake(Mode::Strict).await;
         let dir = tempfile::tempdir().unwrap();
         let log = Log::default();
@@ -537,7 +546,7 @@ mod refresh {
     /// Raiz com as duas pastas que o snapshot regrava, vazias.
     fn repo_root() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        for dir in ["crates/hangar-server/data", "crates/hangar-server/tests/it/fixtures/pricing"] { std::fs::create_dir_all(root.path().join(dir)).unwrap(); }
+        for dir in ["crates/hangar-costs/data", "crates/hangar-server/tests/it/fixtures/pricing"] { std::fs::create_dir_all(root.path().join(dir)).unwrap(); }
         root
     }
 

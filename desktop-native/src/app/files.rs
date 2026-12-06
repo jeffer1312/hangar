@@ -1,4 +1,4 @@
-//! Arquivos sobre a conversa, no molde do visor do Zeron (`files/preview.rs`, MIT, ver `LICENSE-ZERON`): abas com o
+//! Arquivos sobre a conversa, no molde do visor do Zeron (`files/preview.rs`, MIT, ver `licenses/Zeron-MIT.txt`): abas com o
 //! ícone do tipo, trilha do caminho, Markdown com o estilo da conversa, código com cores e imagem. Cada aba conserva
 //! seu rascunho e seu pedido.
 use super::*;

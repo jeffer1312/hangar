@@ -62,10 +62,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      - uses: actions/cache/restore@v4
+        if: runner.os == 'Linux'
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
       - name: Preparar CLI Codex para os contratos de contas
         run: |
-          npm install --global @openai/codex@0.161.0
-          codex --version
+          if [ "$RUNNER_OS" = Linux ]; then
+            if [ "${{ steps.codex-cache.outputs.cache-hit }}" != "true" ]; then
+              npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+            fi
+            echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+            "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
+          else
+            npm install --global @openai/codex@0.161.0
+            codex --version
+          fi
+      - uses: actions/cache/save@v4
+        if: runner.os == 'Linux' && inputs.branch == 'main' && steps.codex-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
       - name: Preparar terminal no macOS
         if: runner.os == 'macOS'
         run: |

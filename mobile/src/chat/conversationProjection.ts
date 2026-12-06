@@ -1,6 +1,6 @@
 import {
-  agruparConversa, entraNoPensamento, foldTasks, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
-  isHtmlRenderTool, type ChatEvent, type PensamentoTools, type QueuePanel,
+  agruparConversa, entraNoPensamento, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
+  isHtmlRenderTool, type ChatEvent, type PensamentoTools, type QueuePanel, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
@@ -9,6 +9,10 @@ export type MessageRow = ConversationRow & {
   summary?: FoldSummary;
   resultOf?: (ev: ChatEvent) => ChatEvent | null;
 };
+/** Cartão dos prints de antes e depois de um turno, depois da última fala do agente nele. */
+export type VisualRow = { type: 'visual'; id: string; pairs: VisualPair[] };
+export type ListRow = MessageRow | VisualRow;
+
 export interface ProjectionInput {
   events: ChatEvent[];
   eventsRevision?: number;
@@ -288,4 +292,71 @@ export function projectConversation(before: ConversationProjection | null, input
     next.data.splice(index, 0, taskRow);
   }
   return next;
+}
+
+
+const opensTurn = (ev: ChatEvent) => ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:');
+
+// A mensagem digitada do Claude vem sem hora: o turno começa na primeira fala datada dele; sem nenhuma, não conta.
+function turnStart(rows: MessageRow[], i: number): number | null {
+  for (let j = i; j < rows.length; j++) {
+    const row = rows[j];
+    if (row.type !== 'event' || row.ev.id.startsWith('queued-') || row.ev.id.startsWith('held:')) continue;
+    if (j > i && opensTurn(row.ev)) return null;
+    if (row.ev.ts != null) return row.ev.ts * 1000;
+  }
+  return null;
+}
+
+/**
+ * Põe o cartão de antes e depois de cada turno depois da última fala do agente nele; turno sem fala ainda
+ * fica no fim da conversa. Par de antes da primeira mensagem carregada fica de fora até o histórico antigo
+ * chegar (aparece na aba Revisão). `previous` devolve a mesma linha quando os pares não mudaram.
+ */
+export function placeVisualRows(rows: MessageRow[], pairs: readonly VisualPair[], previous?: readonly ListRow[]): ListRow[] {
+  if (!pairs.length) return rows;
+  const starts: number[] = [];
+  const opener: string[] = [];
+  const lastAgent: number[] = [];
+  const lastRow: number[] = [];
+  rows.forEach((row, i) => {
+    const start = row.type === 'event' && opensTurn(row.ev) ? turnStart(rows, i) : null;
+    if (start !== null && row.type === 'event') {
+      starts.push(start);
+      opener.push(row.ev.id);
+      lastAgent.push(-1);
+      lastRow.push(i);
+      return;
+    }
+    const turn = starts.length - 1;
+    if (turn < 0) return;
+    lastRow[turn] = i;
+    if (row.type === 'event' && row.ev.kind === 'assistant_msg') lastAgent[turn] = i;
+  });
+  const groups = groupVisualPairsByTurn(pairs, starts);
+  const old = new Map((previous ?? []).flatMap((r) => (r.type === 'visual' ? [[r.id, r] as const] : [])));
+  const after = new Map<number, VisualRow[]>();
+  const tail: VisualRow[] = [];
+  for (const group of groups) {
+    // Sem mensagem carregada nenhuma, a conversa é só o fim.
+    if (group.turn < 0 && starts.length) continue;
+    const id = group.turn < 0 ? 'visual-start' : `visual-${opener[group.turn]}`;
+    const kept = old.get(id);
+    const row: VisualRow = kept && kept.pairs.length === group.pairs.length && kept.pairs.every((p, i) => p === group.pairs[i])
+      ? kept : { type: 'visual', id, pairs: group.pairs };
+    const last = group.turn < 0 ? -1 : lastAgent[group.turn];
+    // Turno antigo sem fala do agente: fecha o trecho dele, antes da mensagem seguinte.
+    const at = last >= 0 ? last : group.turn >= 0 && group.turn < starts.length - 1 ? lastRow[group.turn] : -1;
+    if (at < 0) tail.push(row);
+    else after.set(at, [...(after.get(at) ?? []), row]);
+  }
+  if (!after.size && !tail.length) return rows;
+  const out: ListRow[] = [];
+  rows.forEach((row, i) => {
+    out.push(row);
+    const cards = after.get(i);
+    if (cards) out.push(...cards);
+  });
+  out.push(...tail);
+  return out;
 }

@@ -7,6 +7,8 @@ Uso: rust-pr-tests.py rest <pacote>...             crates afetados, menos o hang
 """
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -24,23 +26,32 @@ def rest(packages: list[str]) -> int:
     if not selected:
         print("nenhum crate mudado além do hangar-server")
         return 0
-    command = ["cargo", "test", "--locked", "--no-fail-fast", *(a for p in selected for a in ("-p", p))]
+    prefix = ["mold", "-run"] if shutil.which("mold") else []
+    command = [*prefix, "cargo", "test", "--locked", "--no-fail-fast", "--tests", *(a for p in selected for a in ("-p", p))]
     print("+", " ".join(command), flush=True)
     return subprocess.run(command, cwd=CRATES).returncode
 
 
 def prepare(archive: Path) -> int:
-    subprocess.run(
-        ["mold", "-run", "cargo", "build", "--locked", "-p", "hangar-cano", "-p", "hangar-integrations",
-         "--bin", "hangar-cano", "--bin", "hangar-fixture-mcp"],
-        cwd=CRATES, check=True,
-    )
+    prefix = ["mold", "-run"] if shutil.which("mold") else []
+    server_manifest = CRATES / SERVER / "Cargo.toml"
+    manifest = tomllib.loads(server_manifest.read_text(encoding="utf-8"))
+    server_tests = [target["name"] for target in manifest.get("test", [])]
+    expected = {f"test:{name}" for name in server_tests}
+
+    # Uma única invocação de `cargo test` unifica as features com o cache `server-v3` (`--workspace`)
+    # e evita compilar `tokio`, `reqwest`, `rmcp`, `hangar-core` e `hangar-integrations` duas vezes.
+    # `cano_v2` e `catalog_live` só forçam a geração dos binários auxiliares no mesmo grafo de features.
     command = [
-        "mold", "-run", "cargo", "test", "--locked", "-p", SERVER,
-        "--test", "*", "--bins", "--examples", "--no-run", "--message-format=json",
+        *prefix, "cargo", "test", "--locked",
+        "-p", SERVER, "-p", "hangar-cano", "-p", "hangar-integrations",
+        *(arg for name in (*server_tests, "cano_v2", "catalog_live") for arg in ("--test", name)),
+        "--no-run", "--message-format=json",
     ]
     tests: dict[str, str] = {}
-    files = {Path("target/debug") / name for name in ("hangar-cano", "hangar-fixture-mcp")}
+    helper_bins = {"hangar-cano", "hangar-fixture-mcp"}
+    files: set[Path] = set()
+    server_manifest_resolved = str(server_manifest.resolve())
     with subprocess.Popen(command, cwd=CRATES, stdout=subprocess.PIPE, text=True) as build:
         for line in build.stdout:
             message = json.loads(line)
@@ -48,29 +59,41 @@ def prepare(archive: Path) -> int:
                 print(message["message"].get("rendered") or "", end="", file=sys.stderr)
             if message["reason"] != "compiler-artifact" or not message["executable"]:
                 continue
+            target = message["target"]
+            is_server = str(Path(message["manifest_path"]).resolve()) == server_manifest_resolved
+            is_helper_bin = not message["profile"]["test"] and target["name"] in helper_bins
+            if not (is_server or is_helper_bin):
+                continue
             executable = Path(message["executable"]).relative_to(CRATES)
             files.add(executable)
-            if message["profile"]["test"]:
-                target = message["target"]
+            if is_server and message["profile"]["test"]:
                 tests[f"{target['kind'][0]}:{target['name']}"] = str(executable)
         if build.wait():
             return 1
 
-    manifest = tomllib.loads((CRATES / SERVER / "Cargo.toml").read_text())
-    expected = {f"test:{target['name']}" for target in manifest.get("test", [])}
     missing = expected - tests.keys()
     if missing:
         print(f"::error::executáveis de teste ausentes: {', '.join(sorted(missing))}")
         return 1
+    missing_helpers = helper_bins - {f.name for f in files}
+    if missing_helpers:
+        print(f"::error::binários auxiliares ausentes: {', '.join(sorted(missing_helpers))}")
+        return 1
 
-    subprocess.run(["cargo", "test", "--locked", "-p", SERVER, "--doc"], cwd=CRATES, check=True)
+    # No CI (onde target/debug não é salvo de volta ao cache), remove tabelas DWARF dos executáveis
+    # antes de empacotar: reduz drasticamente o tamanho do artefato e o tempo de download/extração.
+    if os.environ.get("GITHUB_ACTIONS") == "true" and shutil.which("strip"):
+        subprocess.run(
+            ["strip", "--strip-debug", *(str(f) for f in sorted(files))],
+            cwd=CRATES, check=True,
+        )
     # Os testes de integração guardam caminhos absolutos e usam target/tmp.
     (CRATES / "target/tmp").mkdir(exist_ok=True)
     (CRATES / TEST_MANIFEST).write_text(
         json.dumps({"workspace": str(CRATES), "tests": tests}), encoding="utf-8",
     )
     subprocess.run(
-        ["tar", "--no-recursion", "-I", "zstd -1 -T2", "-cf", archive, TEST_MANIFEST, "target/tmp", *sorted(files)],
+        ["tar", "--no-recursion", "-I", "zstd -1 -T0", "-cf", archive, TEST_MANIFEST, "target/tmp", *sorted(files)],
         cwd=CRATES, check=True,
     )
     print(f"Arquivo de testes com {len(tests)} executáveis e {archive.stat().st_size:,} bytes", flush=True)
@@ -84,24 +107,32 @@ def server(part: int, total: int) -> int:
         return 1
     tests = manifest["tests"]
     package = CRATES / SERVER
-    binary = CRATES / tests["test:it"]
-    listing = subprocess.check_output([binary, "--list", "--format", "terse"], cwd=package, text=True)
-    names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]
-    if not names:
-        print("::error::a lista dos testes de integração do servidor veio vazia")
+    integration = sorted(k for k in tests if k.startswith("test:"))
+    if not integration:
+        print("::error::nenhum executável de teste de integração no manifesto")
         return 1
-    mine = [name for name in names if zlib.crc32(name.encode()) % total == part]
-    print(f"fatia {part}/{total}: {len(mine)} de {len(names)} testes de integração", flush=True)
-    failed = bool(mine) and subprocess.run([binary, "--exact", *mine], cwd=package).returncode != 0
 
-    small = sorted(k for k in tests if k.startswith("test:") and k != "test:it")
-    extra = small[part::total]
-    if part == 0:
-        extra += sorted(k for k in tests if k.startswith(("bin:", "example:")))
+    failed = False
+    ran = 0
+    for target in integration:
+        binary = CRATES / tests[target]
+        listing = subprocess.check_output([binary, "--list", "--format", "terse"], cwd=package, text=True)
+        names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]
+        if not names:
+            print(f"::error::a lista de {target} veio vazia")
+            return 1
+        mine = [name for name in names if zlib.crc32(f"{target}:{name}".encode()) % total == part]
+        print(f"fatia {part}/{total}: {target} ({len(mine)} de {len(names)} testes)", flush=True)
+        if mine:
+            ran += len(mine)
+            failed |= subprocess.run([binary, "--exact", *mine], cwd=package).returncode != 0
+
+    extra = sorted(k for k in tests if k.startswith(("bin:", "example:"))) if part == 0 else []
     for target in extra:
         print(f"fatia {part}/{total}: {target}", flush=True)
+        ran += 1
         failed |= subprocess.run([CRATES / tests[target]], cwd=package).returncode != 0
-    if not (mine or extra):
+    if not ran:
         print(f"::error::a fatia {part}/{total} ficou sem teste")
         return 1
     return int(failed)

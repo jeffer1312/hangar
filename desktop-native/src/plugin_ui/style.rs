@@ -246,7 +246,7 @@ fn badge_element(id: String, badge: &BadgeSpec, click: Option<Click>, wrap: bool
         // No chip estreito cada pixel conta: menos recuo e letra um pouco menor, para a palavra caber inteira.
         .when(wrap, |d| d.w_full().min_w_0().min_h(px(20.)).px(px(3.)).py(px(2.)).gap(px(2.)).rounded(px(8.)).text_size(px(10.)))
         .when(badge.mono, |d| d.font_family(theme::CODE_MONO))
-        .when(!badge.mono, |d| d.font_family(theme::SANS))
+        .when(!badge.mono, |d| d.font_family(theme::ui_font()))
         .children(icon_el)
         .child(div().when(wrap, |d| d.flex_1().min_w_0().whitespace_normal()).child(badge.text.clone()));
 
@@ -313,7 +313,7 @@ pub(super) fn render_action_button(
     let icon_el = render_action_icon(action.icon, icon_color);
     let base = div().flex_shrink_0().flex().flex_row().items_center().justify_center().gap(px(5.))
         .h(height).rounded(radius).border_1().border_color(border).bg(bg)
-        .font_family(theme::SANS).text_size(px(if compact { 11.5 } else { 12. })).line_height(px(16.))
+        .font_family(theme::ui_font()).text_size(px(if compact { 11.5 } else { 12. })).line_height(px(16.))
         .font_weight(if action.variant == ActionVariant::Primary { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(fg)
         .when(action.icon_only, |d| d.w(height))

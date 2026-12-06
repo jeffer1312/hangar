@@ -1,6 +1,7 @@
 import type { EngineInterface, On } from "claude-code";
 import { agentDone, bridge, setLastState } from "./bridge";
 import { parseNotifications } from "./verificarParse";
+import { visualTurnStart } from "./visual";
 
 const MEASURE_TIMEOUT_MS = 2_000;
 
@@ -109,13 +110,18 @@ export function registerState(on: On) {
   // o turno que corria segue `working`. O resto começa `idle`: depois do `/clear` o último é `fim`.
   on("session.start", async ($, e, next) => {
     const { value } = await $.state.get(LAST);
-    await send($, value === "working" ? "working" : "idle", { cwd: await $.session.cwd(), model: await $.session.model() });
+    await send($, value === "working" ? "working" : "idle", { cwd: await $.session.cwd(), model: await $.session.model(), turn_start: false });
     return next(e);
   });
 
   on("turn.start", async ($, e, next) => {
     // Turno de subagente (o de outro plugin, os de fundo) roda com a sessão parada: o fim dele já não conta.
-    if (!e.agentId) await send($, "working");
+    if (!e.agentId) {
+      // Turno com texto é mensagem nova; vazio é continuação (o aviso do Stop, por exemplo).
+      const fresh = e.text !== "";
+      visualTurnStart(fresh);
+      await send($, "working", { turn_start: fresh });
+    }
     return next(e);
   });
 

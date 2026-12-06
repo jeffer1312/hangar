@@ -19,6 +19,7 @@ import { GroupGlyph } from '../pair/GroupGlyph';
 import { problemLabel } from '../../chat/SessionProblem';
 import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
+import { useVisualStore, visualKey } from '../visual/entries';
 import * as m from '../../paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -120,6 +121,11 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
   const reviewBadge = fora ? null : reviewSummary?.badge ?? null;
   const canReview = !!reviewBadge && !!onWorkReview;
+  // Sem revisão do conector, as telas guardadas (e o interruptor desligado) ainda abrem a folha pelo menu.
+  const visualShown = useVisualStore((st) => {
+    const listing = st.entries[visualKey(s.serverId, s.name)]?.listing;
+    return !!listing && (listing.pairs.length > 0 || listing.enabled === false);
+  }) && !reviewBadge && !fora && !!onWorkReview;
   const parAtivo = !!onPair && !orq && !fora;
   const wtPath = s.worktree_path ?? (s.worktree ? s.cwd ?? null : null);
   const wtNome = worktreeLabel(s);
@@ -149,6 +155,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       ] : []),
       ...(onGit && s.cwd && !s.serverInvite ? [{ id: 'git', title: m.sessao_git(), image: Platform.select({ ios: 'arrow.triangle.branch' }) }] : []),
       ...(wtAcao ? [{ id: 'worktree', title: m.sessao_worktree_abrir(), image: Platform.select({ ios: 'folder' }) }] : []),
+      ...(visualShown ? [{ id: 'visual', title: m.visual_section(), image: Platform.select({ ios: 'photo.on.rectangle' }) }] : []),
       ...(canMachineMove ? [{ id: 'machine-move', title: m.machine_move_menu(), image: Platform.select({ ios: 'arrow.right.circle' }) }] : []),
       ...(parAtivo ? [
         { id: 'pair-invite', title: m.native_par_convidar(), image: Platform.select({ ios: 'link' }) },
@@ -176,7 +183,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         attributes: { destructive: true },
       }]),
     ],
-    [s.cwd, s.serverInvite, s.hidden_from_list, waiting, orq, fora, parAtivo, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown],
+    [s.cwd, s.serverInvite, s.hidden_from_list, waiting, orq, fora, parAtivo, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown],
   );
   const acao = (nome: string) => {
     if (nome === 'rename') onRenomear?.(s);
@@ -193,6 +200,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     else if (nome === 'pair-accept') onPair?.(s, { kind: 'accept' });
     else if (nome === 'group') onPair?.(s, { kind: 'group' });
     else if (nome === 'work-review' && canReview) onWorkReview?.(s);
+    else if (nome === 'visual' && visualShown) onWorkReview?.(s);
     else if (nome === 'reopen') onReopen?.(s);
     else if (nome === 'reopen-continue') onReopen?.(s, { continue: true });
     else if (nome === 'auto-continue' && autoContinue) onAutoContinue?.(s, !autoContinueOn);

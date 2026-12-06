@@ -5,7 +5,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use gpui_kit::component::{progress::ProgressCircle, tooltip::Tooltip};
+use gpui_kit::component::tooltip::Tooltip;
 
 use crate::conversation::{Task, TaskStatus};
 
@@ -266,13 +266,13 @@ impl Hangar {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(
-                ProgressCircle::new(SharedString::from(format!("footer-drawer-ring-{idx}")))
-                    .size(px(15.))
-                    .color(ring_color)
-                    .value(100. * done as f32 / list.tasks.len().max(1) as f32)
-                    .accessibility_label(format!("{done}/{}", list.tasks.len())),
-            )
+            .child(rows::steps_progress_ring(
+                format!("footer-drawer-ring-{idx}"),
+                15.,
+                ring_color,
+                done,
+                list.tasks.len(),
+            ))
             .child(heading)
             .into_any_element()
     }
@@ -513,7 +513,7 @@ impl Hangar {
             .border_1()
             .border_color(theme::border())
             .bg(theme::boxed())
-            .font_family(theme::SANS)
+            .font_family(theme::ui_font())
             .text_size(px(12.5))
             .line_height(px(18.))
             .text_color(theme::text())
@@ -614,12 +614,13 @@ impl Hangar {
                     .items_center()
                     .gap(px(5.))
                     .min_w_0()
-                    .child(
-                        ProgressCircle::new("footer-bar-steps-ring")
-                            .size(px(13.))
-                            .color(ring_color)
-                            .value(100. * summary.done as f32 / summary.total.max(1) as f32),
-                    )
+                    .child(rows::steps_progress_ring(
+                        "footer-bar-steps-ring",
+                        13.,
+                        ring_color,
+                        summary.done,
+                        summary.total,
+                    ))
                     .child(div().flex_1().min_w_0().truncate().text_left().child(text))
                     .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 11., chevron_color)),
             )

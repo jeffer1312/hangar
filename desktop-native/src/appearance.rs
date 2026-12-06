@@ -14,7 +14,7 @@ pub enum Font { System, Mono, Named(FontName) }
 
 impl Font {
     pub fn family(self) -> &'static str {
-        match self { Self::System => crate::theme::SANS, Self::Mono => crate::theme::MONO, Self::Named(name) => name.0 }
+        match self { Self::System => crate::theme::ui_font(), Self::Mono => crate::theme::MONO, Self::Named(name) => name.0 }
     }
 
     /// A fonte de uma das escolhas antigas volta a ser ela: o "Estilo compacto" compara por igualdade.
@@ -55,6 +55,22 @@ impl Serialize for FontName {
 }
 
 impl<'de> Deserialize<'de> for FontName {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> { Ok(Self::intern(&String::deserialize(d)?)) }
+}
+
+/// Id do tema em uso (`hangar-themes`). `&'static` pelo mesmo motivo do `FontName`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemeId(pub &'static str);
+
+impl ThemeId {
+    pub fn intern(id: &str) -> Self { Self(FontName::intern(id).0) }
+}
+
+impl Serialize for ThemeId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(self.0) }
+}
+
+impl<'de> Deserialize<'de> for ThemeId {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> { Ok(Self::intern(&String::deserialize(d)?)) }
 }
 
@@ -149,6 +165,16 @@ pub enum AskHighlight { Accent, Amber }
 #[serde(rename_all = "snake_case")]
 pub enum AnswerButtons { Subtle, Prominent }
 
+/// Estilo dos seletores internos do compositor (Ditado, modelo, modo): com borda ou fantasma (só hover).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerPills { Bordered, Ghost }
+
+/// Formato do botão Enviar/Parar do compositor: acompanha a conversa, pílula com rótulo ou círculo de 30 px.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComposerButton { Auto, Pill, Circle }
+
 /// Idioma da interface: Sistema segue `HANGAR_NATIVE_LANG`/`LANG`; os outros vencem as variáveis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +234,9 @@ pub struct Appearance {
     pub panels: Panels,
     pub theme: ThemeMode,
     pub palette: Palette,
+    /// Tema pronto ou do usuário em uso; ausente, vale a `palette` (Clássico ou Neutro), como antes dos temas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme_id: Option<ThemeId>,
     pub desktop_text: DesktopText,
     /// Cores do modo escuro. Achatadas: o arquivo da versão anterior guardava `accent`/`tint` no topo.
     #[serde(flatten)]
@@ -231,6 +260,15 @@ pub struct Appearance {
     /// Tamanho, entrelinha e largura da coluna da conversa, em % do padrão (50–150).
     /// `u16` para que um valor fora da escala no arquivo seja limitado, não recusado na leitura.
     pub text_size: u16,
+    /// Instalação de antes dos temas que ainda não escolheu o visual novo: o app desenha como antes (conversa em
+    /// 17/16 px, títulos, links, contornos, cartões de pergunta). Ausente no arquivo = arquivo de antes dos temas.
+    #[serde(default = "before_themes_file")]
+    pub before_themes: bool,
+    /// Respondeu ao aviso do visual novo (`app::new_look`); só quem tem `before_themes` o vê.
+    #[serde(default)]
+    pub new_look_asked: bool,
+    /// Pixels somados a todo texto do app, interface e conversa (0–4).
+    pub ui_text_offset: u8,
     pub line_height: u16,
     pub column: u16,
     pub sidebar_height: SidebarHeight,
@@ -278,6 +316,8 @@ pub struct Appearance {
     pub claude_code_mode: bool,
     pub ask_highlight: AskHighlight,
     pub answer_buttons: AnswerButtons,
+    pub composer_pills: ComposerPills,
+    pub composer_button: ComposerButton,
     /// Geral: também deste computador, no mesmo arquivo; o "Voltar ao padrão" da Aparência não mexe nelas.
     pub language: Language,
     pub currency: Currency,
@@ -312,13 +352,13 @@ pub struct Appearance {
     pub full_chrome: bool,
 }
 
-const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeMode::Dark, palette: Palette::Classic,
+const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeMode::Dark, palette: Palette::Classic, theme_id: None,
     desktop_text: DesktopText::Desktop, dark: MODE_COLORS, light: MODE_COLORS, transparency: 40, surface_material: SurfaceMaterial::Glass, solidity: 70,
     background: Background::Plain, background_effect: crate::effects::BackgroundEffect::None, background_scope: BackgroundScope::Everywhere, wallpaper: Wallpaper::Window, reading: Reading::Auto, sheet_solidity: 60, text_contrast: 30,
-    font: Font::System, text_size: 100, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
+    font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, sidebar_compact: false, tabs_full: false, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
-    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent,
+    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
     terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false };
 
@@ -352,7 +392,7 @@ impl Appearance {
 
     /// "Voltar ao padrão" do web: não mexe em tema, fonte, fundo, painéis nem no jeito da conversa.
     pub fn reset_keeping_choices(self) -> Self {
-        Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, desktop_text: self.desktop_text,
+        Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, theme_id: self.theme_id, before_themes: self.before_themes, new_look_asked: self.new_look_asked, desktop_text: self.desktop_text,
             surface_material: self.surface_material,
             background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list, task_list_default_on: self.task_list_default_on,
             thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
@@ -410,6 +450,7 @@ impl Appearance {
         for colors in [&mut self.dark, &mut self.light] { colors.tint_strength = colors.tint_strength.clamp(5, 100); }
         for v in [&mut self.text_size, &mut self.line_height, &mut self.column] { *v = (*v).clamp(50, 150); }
         self.code_size = self.code_size.clamp(16, 48);
+        self.ui_text_offset = self.ui_text_offset.min(4);
         self.terminal_size = self.terminal_size.clamp(8, 24);
         // O limite de cima depende da janela e é aplicado ao desenhar; aqui só o que nunca vale.
         for v in &mut self.live_corner { *v = if v.is_finite() { v.max(0.) } else { 16. }; }
@@ -444,16 +485,15 @@ pub fn with_test_appearance<T>(value: Appearance, build: impl FnOnce() -> T) -> 
     result
 }
 
-pub fn set(value: Appearance) { *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = value.clamped(); }
+pub fn set(value: Appearance) {
+    let value = value.clamped();
+    gpui_kit::set_text_offset(f32::from(value.ui_text_offset));
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = value;
+}
 
 /// Pasta das configurações deste app. No Windows não há `HOME`: sem o `APPDATA`, nada era gravado.
-pub(crate) fn dir() -> Option<PathBuf> {
-    let base = if cfg!(windows) { std::env::var_os("APPDATA").map(PathBuf::from) } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-    }?;
-    Some(base.join("hangar-native"))
-}
+/// A mesma do servidor (`hangar_themes::store`), que grava ali os temas instalados pelo agente.
+pub(crate) fn dir() -> Option<PathBuf> { hangar_themes::store::native_dir() }
 
 fn path() -> Option<PathBuf> { Some(dir()?.join("appearance.json")) }
 
@@ -641,11 +681,44 @@ pub fn load() -> Result<Appearance, String> {
     let Some(path) = path() else { return Ok(Appearance::default()) };
     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = stamp(&path);
     match std::fs::read(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Appearance::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let first = first_appearance(path.parent().is_some_and(has_state));
+            // Gravado já: na próxima abertura a pasta tem arquivos e a instalação nova pareceria antiga.
+            if let Err(e) = write(&path, &first) { crate::log_line(&format!("appearance first write ({}): {e}", path.display())); }
+            Ok(first)
+        }
         Err(e) => Err(e.to_string()),
         Ok(bytes) => parse(&bytes),
     }
 }
+
+fn before_themes_file() -> bool { true }
+
+/// Aparência de antes de experimentar o visual novo; enquanto houver, o arquivo guarda o visual anterior.
+static TRIAL: RwLock<Option<Appearance>> = RwLock::new(None);
+
+pub fn trial() -> Option<Appearance> { *TRIAL.read().unwrap_or_else(|e| e.into_inner()) }
+
+/// Começa (`Some`) ou termina (`None`) a experiência; devolve a que estava.
+pub fn set_trial(value: Option<Appearance>) -> Option<Appearance> {
+    std::mem::replace(&mut *TRIAL.write().unwrap_or_else(|e| e.into_inner()), value)
+}
+
+/// O que vai ao arquivo: experimentando, o visual anterior, para fechar o app no meio voltar a ele.
+fn on_disk(value: Appearance, trying: bool) -> Appearance {
+    if trying { Appearance { before_themes: true, ..value } } else { value }
+}
+
+/// A pasta do app já tem o que só uma versão anterior usada grava (conexão, aparelho, tour…). A trava de instância
+/// única e o registro de queda nascem antes desta leitura e não contam.
+fn has_state(dir: &std::path::Path) -> bool {
+    const USED: [&str; 10] = ["connection.json", "device-id", "tour.json", "row-layout.json", "costs.json", "sidebar-collapsed.json",
+        "last-models.json", "harness-defaults.json", "keyboard.json", "voice.json"];
+    USED.iter().any(|name| dir.join(name).exists())
+}
+
+/// Aparência de quem ainda não gravou nenhuma: instalação existente fica no visual de antes; a nova, no padrão novo.
+fn first_appearance(existing: bool) -> Appearance { Appearance { before_themes: existing, ..DEFAULT } }
 
 /// Lê o arquivo gravado: corta os valores fora da faixa e liga a lista de tarefas uma vez para quem a tinha desligada
 /// antes de ela nascer ligada.
@@ -663,14 +736,20 @@ fn parse(bytes: &[u8]) -> Result<Appearance, String> {
 pub fn save() -> std::io::Result<()> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _guard = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let value = get();
+    let value = on_disk(get(), trial().is_some());
     let path = path().ok_or_else(|| std::io::Error::other("sem pasta de configuração"))?;
     let dir = path.parent().ok_or_else(|| std::io::Error::other("caminho sem pasta"))?;
     std::fs::create_dir_all(dir)?;
+    write(&path, &value)
+}
+
+fn write(path: &std::path::Path, value: &Appearance) -> std::io::Result<()> {
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("caminho sem pasta"))?;
+    std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&value).map_err(std::io::Error::other)?)?;
-    std::fs::rename(&tmp, &path)?;
-    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = stamp(&path);
+    std::fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?)?;
+    std::fs::rename(&tmp, path)?;
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = stamp(path);
     Ok(())
 }
 
@@ -692,6 +771,44 @@ pub fn changed_on_disk() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_existing_installation_keeps_the_look_from_before_the_themes() {
+        // Arquivo de antes dos temas, com escolhas gravadas: tudo igual e o visual de antes.
+        let chosen = Appearance { theme: ThemeMode::Light, text_size: 114, font: Font::Mono, light: ModeColors { accent: Swatch::Preset(3), ..MODE_COLORS }, ..DEFAULT };
+        let mut file = serde_json::to_value(chosen).unwrap();
+        for key in ["before_themes", "theme_id", "ui_text_offset", "composer_pills", "composer_button"] { file.as_object_mut().unwrap().remove(key); }
+        let read = parse(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(read, Appearance { before_themes: true, ..chosen });
+
+        // Instalação existente que nunca gravou a Aparência: o padrão de antes, no visual de antes.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("connection.json"), "{}").unwrap();
+        assert!(has_state(dir.path()));
+        assert_eq!(first_appearance(true), Appearance { before_themes: true, ..DEFAULT });
+
+        // Instalação nova: pasta vazia ou só com o que esta versão cria; vale o padrão novo.
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(!has_state(fresh.path()));
+        // A trava de instância única é criada antes da leitura, também na primeira abertura.
+        for name in ["instance", "applied.json", "native-crash.txt"] { std::fs::write(fresh.path().join(name), "").unwrap(); }
+        std::fs::create_dir(fresh.path().join("themes")).unwrap();
+        assert!(!has_state(fresh.path()));
+        assert!(!first_appearance(false).before_themes);
+        assert!(!has_state(&fresh.path().join("nao-existe")));
+
+        // Experimentando, o arquivo guarda o visual anterior: fechar o app no meio volta a ele e o aviso reaparece.
+        let trying = Appearance { before_themes: false, text_size: 120, ..DEFAULT };
+        assert_eq!(on_disk(trying, true), Appearance { before_themes: true, ..trying });
+        assert!(!on_disk(trying, true).new_look_asked);
+        assert_eq!(on_disk(trying, false), trying);
+
+        // Gravado e lido de novo, a marca não muda; "Voltar ao padrão" também não a tira.
+        let saved = Appearance { before_themes: true, ..DEFAULT };
+        assert!(parse(&serde_json::to_vec(&saved).unwrap()).unwrap().before_themes);
+        assert!(!parse(&serde_json::to_vec(&DEFAULT).unwrap()).unwrap().before_themes);
+        assert!(saved.reset_keeping_choices().before_themes);
+    }
 
     #[test]
     fn delivery_mode_migrates_from_the_old_booleans_and_writes_them_back() {

@@ -1,0 +1,80 @@
+{
+  "format": 1,
+  "id": "claro",
+  "name": "Claro",
+  "description": "Claro minimalista acromático com 3 planos tonais limpos, destaque grafite, bordas >= 3:1, seletores limpos e botão redondo único.",
+  "author": "Hangar",
+  "light": {
+    "background": "#f8f8f7",
+    "sidebar": "#f1f1ef",
+    "surface": "#ffffff",
+    "inset": "#e6e6e2",
+    "hover": "#e7e7e3",
+    "user_bubble": "#eeeeea",
+    "selected": "#dfdfdb",
+    "popover": "#ffffff",
+    "raised": "#f4f4f2",
+    "text": "#1d1d1b",
+    "text_muted": "#4f4f4b",
+    "text_faint": "#63635e",
+    "accent": "#1d1d1b",
+    "on_accent": "#ffffff",
+    "line": "#1d1d1b",
+    "border": "#e0e0dc",
+    "border_strong": "#888884",
+    "accent_soft": "#1d1d1b14",
+    "accent_text": "#1d1d1b",
+    "tab_text": "#4f4f4b",
+    "tab_active_background": "#ffffff",
+    "tab_active_border": "#1d1d1b",
+    "tab_background": "#ecece8",
+    "tab_border": "#8c8c88",
+    "composer_background": "#ffffff",
+    "composer_border": "#8c8c88",
+    "link": "#1d1d1b",
+    "code_background": "#ecece8",
+    "code_text": "#262624",
+    "success": {
+      "color": "#105b38",
+      "background": "#e8f5ee"
+    },
+    "warning": {
+      "color": "#8f5100",
+      "background": "#fcf3e4"
+    },
+    "danger": {
+      "color": "#b42318",
+      "background": "#fcebec"
+    },
+    "info": {
+      "color": "#3a3a36",
+      "background": "#ededeb"
+    },
+    "syntax": {
+      "keyword": "#141412",
+      "function": "#262624",
+      "type": "#7c4d12",
+      "string": "#14633a",
+      "comment": "#5f5f5a"
+    }
+  },
+  "fonts": {
+    "ui": "Inter",
+    "mono": "JetBrains Mono"
+  },
+  "radii": {
+    "panel": 12,
+    "control": 8
+  },
+  "accent_source": "fixed",
+  "settings": {
+    "background": "plain",
+    "column": 100,
+    "composer_button": "circle",
+    "composer_pills": "ghost",
+    "navigation": "bottom_tabs",
+    "panels": "attached",
+    "text_size": 108,
+    "tool_look": "terminal"
+  }
+}

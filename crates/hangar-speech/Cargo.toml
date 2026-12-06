@@ -10,6 +10,7 @@ test-support = []
 [dependencies]
 bytes.workspace = true
 hangar-core.workspace = true
+hangar-transcript.workspace = true
 num-bigint.workspace = true
 percent-encoding.workspace = true
 regex.workspace = true
@@ -22,6 +23,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["matched-path"] }
+base64.workspace = true
 futures-util.workspace = true
 hangar-terminal-launch.workspace = true
 proptest.workspace = true

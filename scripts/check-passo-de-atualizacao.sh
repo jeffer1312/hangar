@@ -32,9 +32,26 @@ arquivos_sem_marca() {
     done | sort -u
 }
 
+merge_read_failed() { echo "passo de atualização: a leitura do merge falhou — commit recusado." >&2; exit 2; }
+# Linhas de $2 que também estão em $1.
+keep_listed() { awk 'NR == FNR { keep[$0]; next } $0 in keep' <(printf '%s\n' "$1") <(printf '%s\n' "$2"); }
+
 case "${1:-}" in
     --staged) arquivos="$(git diff --cached --name-only --diff-filter=ACMR)"
-              novos="$(git diff --cached --name-only --diff-filter=A)" ;;
+              novos="$(git diff --cached --name-only --diff-filter=A)"
+              # No commit de merge o stage traz tudo o que veio do outro lado. Se esse lado já está num
+              # remoto, só conta o que difere do merge automático do git: o que nasceu na resolução,
+              # conflito resolvido inclusive. Branch só local pode trazer commit que não passou por aqui
+              # (--no-verify, rebase) e é cobrada inteira, como o merge de várias branches de uma vez.
+              merge_head="$(git rev-parse --git-path MERGE_HEAD)"
+              if [[ -f "$merge_head" && "$(wc -l <"$merge_head")" -eq 1 &&
+                    -n "$(git for-each-ref --contains MERGE_HEAD --count=1 refs/remotes)" ]]; then
+                  auto_merge="$(git merge-tree --write-tree --no-messages HEAD MERGE_HEAD)"
+                  (( $? > 1 )) && merge_read_failed
+                  resolved="$(git diff --cached --name-only "${auto_merge%%$'\n'*}")" || merge_read_failed
+                  arquivos="$(keep_listed "$resolved" "$arquivos")" || merge_read_failed
+                  novos="$(keep_listed "$resolved" "$novos")" || merge_read_failed
+              fi ;;
     *..*)     git rev-list "$1" >/dev/null || { echo "intervalo inválido: $1" >&2; exit 2; }
               arquivos="$(arquivos_sem_marca "$1"; git diff --name-only --diff-filter=ACMR "$1" | grep -E '^docs/atualizacoes/')"
               novos="$(arquivos_sem_marca "$1" A)" ;;
@@ -45,7 +62,7 @@ esac
 # O que muda a MÁQUINA, não o código que o backend serve. Testes e o próprio hook ficam de fora:
 # os hooks entram pelo core.hooksPath (mudança vale no próprio checkout, sem instalar nada).
 relevantes="$(printf '%s\n' "$arquivos" | grep -E \
-    '^(install\.(sh|ps1)|scripts/[^/]+\.(sh|ps1|py|mjs|cjs|js|fish)|hooks/.*|backend/app/[a-z_]*installer\.py)$' \
+    '^(install\.(sh|ps1)|scripts/[^/]+\.(sh|ps1|py|mjs|cjs|js|fish)|hooks/.*)$' \
     | grep -Ev '^scripts/(hooks/|test-|check-passo-de-atualizacao\.sh)' \
     | grep -Ev '\.test\.(mjs|cjs|js)$' || true)"
 # Skill nova só chega a quem atualiza pelo link que o instalador cria; editar uma existente não precisa.

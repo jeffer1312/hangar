@@ -13,7 +13,7 @@ allowed-tools: Bash(hangar-preview:*)
 
 Com o MCP `hangar` na sessão, prefira as tools (sem Bash; `erro:` volta como erro da tool e `shot`
 retorna imagem + caminho): `browser_open`=`open`, `browser`=`<verbo>`, `browser_batch`=`batch`,
-`browser_goal`=`objetivo`, `browser_check`=`confere`.
+`browser_goal`=`objetivo`, `browser_check`=`confere`. Prints de antes e depois de uma mudança de front, com a diferença: tool `visual_check` (`state` `before`, depois `after`); em sessão Claude o par sai sozinho no turno que edita com página local aberta, salvo com o interruptor da conversa desligado.
 
 No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transporte); `snapshot`,
 `text`, `console` e `network` vêm em várias linhas.
@@ -40,7 +40,8 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 1. O CLI acha o navegador da sua sessão sozinho (sidecar sem terminal, tmux com terminal).
    `open <url>` (nasce em 1280×800 mesmo fora da tela; passa ao tamanho do painel quando o usuário
    abre a sessão) → agir/ler → `close` (**feche ao terminar**; deixe aberto só se continuar usando
-   ou se o usuário for testar, informando isso).
+   ou se o usuário for testar, informando isso). Num turno que editou arquivo com página local aberta,
+   não feche antes de o turno acabar: o print de depois sai dessa página no fim do turno.
 2. Com navegador já aberto, prefira `goto <url>`, `back` (`Alt+ArrowLeft` não volta) ou `reload`
    (`open` traz o painel à frente se a sessão estiver na tela).
 3. O painel só aparece na tela do usuário quando ele abre a sessão: diga sempre que a página está

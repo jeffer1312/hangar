@@ -16,6 +16,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::session_tools::owns_path(path)
         || crate::costs_routes::usage_path(path) || crate::diag::owns_path(path)
         || crate::plugins::matches(path) || workflow || hangar_desktop_theme::owns_path(path)
+        || crate::themes_routes::owns_path(path)
         || hangar_shortcut_transfer::owns_path(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
@@ -172,6 +173,11 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     if tail.is_some_and(|t| crate::session_write::control::queue_route(method, t).is_some()) {
         return true;
+    }
+    // Prints de antes e depois (`visual.rs`).
+    if let Some(rest) = tail.and_then(|t| t.strip_prefix("visual")).filter(|r| r.is_empty() || r.starts_with('/')) {
+        let parts: Vec<&str> = rest.split('/').skip(1).collect();
+        return matches!((method.as_str(), parts.as_slice()), ("GET" | "PUT", []) | ("PUT", [_, "masks"]) | ("GET", [_, _]));
     }
     // Grupos (`groups::routes`): o convidado é recusado pelo porteiro, antes da rota.
     if matches!((method.as_str(), tail), ("POST", Some("pair" | "group-message" | "pair-remote" | "unpair-remote"))

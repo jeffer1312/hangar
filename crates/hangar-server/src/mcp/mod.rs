@@ -36,10 +36,12 @@ tela desconhecida com várias ações: browser_goal, quando a sessão tem o Jev.
 Falar com outra sessão: sessions, send, group, pair; abrir ou fechar: new_session, close_session; parar o turno de uma filha ligada: interrupt; \
 estado e resposta inteira dela: child_status; responder a pergunta dela: child_answer; \
 ler ou gravar o contrato do grupo: contract. \
+Conferir se uma mudança de front alterou a tela só onde devia (prints de antes e depois, com a diferença): visual_check. \
 Senha nunca no chat: request_secret ou vault_* (vault_list, vault_fill, vault_exec, vault_file). \
 Sessão ligada a um ticket: mission (etapa do trabalho, nota e evidências de validação, como prints e vídeos). \
 Pedido numa hora marcada (lembrete, rodada periódica), para esta sessão ou uma conversa nova: scheduled_tasks. \
 O que esta sessão faz, em uma frase, no cabeçalho da conversa no app: session_description. \
+Tema do app nativo (criar, instalar, aplicar, exportar): theme, começando por action=schema. \
 Continuar esta sessão noutra máquina do dono (conversa, branch e mudanças vão juntas, quando o turno terminar): continue_on_machine. \
 Empresa no Hangar Connect: listar colegas com org_members; pedir pareamento em modo só leitura (quem aceita é o colega no app) com org_pair_request. ";
 

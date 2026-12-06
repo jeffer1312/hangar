@@ -60,6 +60,7 @@ import { openingChat } from '../net/chatOpen';
 import { clearDraft, deliveredDraft, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
 import { forgetLetteredPicks, parkLetteredPicks, restoreLetteredPicks } from './letteredPicks';
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
+import { reloadVisual } from '../features/visual/store';
 
 // Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
 // para zustand. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
@@ -965,6 +966,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (livePages !== s.livePages) useChatStore.setState({ livePages });
     });
 
+    // Par novo, máscara ou interruptor mudou: quem mostra os prints relê a lista (o evento só traz a hora).
+    es.addEventListener('visual', () => reloadVisual(serverId, name));
+
     es.addEventListener('reset', () => {
       convGen++;
       pluginUiRaw = null;
@@ -1022,6 +1026,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       // Também na reconexão que o próprio EventSource faz sozinho: ela recomeça do cursor.
       catchingUp = true;
       retryDelay = SSE_RETRY_MIN_MS;
+      // O evento `visual` perdido com a conexão caída não volta no retrato: a reconexão relê.
+      reloadVisual(serverId, name);
       // O retrato chega logo depois de abrir: sem `queue` nele, o painel volta a sair das bolhas.
       clearTimeout(queueAbsentTimer);
       queueAbsentTimer = setTimeout(() => {

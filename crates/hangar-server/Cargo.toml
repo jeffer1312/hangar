@@ -3,12 +3,9 @@ name = "hangar-server"
 version.workspace = true
 edition.workspace = true
 publish = false
-# Os testes de integração são um executável só (tests/it/) mais os que precisam de processo próprio.
+# Os testes de integração são divididos em 3 executáveis balanceados (tests/it/) para compilar em paralelo;
+# casos com estado global reexecutam em processo isolado.
 autotests = false
-
-[[test]]
-name = "usage_cli"
-path = "tests/usage_cli.rs"
 
 [[bin]]
 name = "hangar-dictation-fixture"
@@ -29,16 +26,12 @@ path = "tests/fixtures/codex_cli.rs"
 test = false
 bench = false
 
-[[test]]
-name = "diag_client"
-path = "tests/diag_client.rs"
-
-[[test]]
-name = "other_terminal_lifecycle"
-path = "tests/other_terminal_lifecycle.rs"
-
 [dependencies]
 hangar-connect-client.workspace = true
+hangar-costs.workspace = true
+hangar-voice.workspace = true
+hangar-orq-panel.workspace = true
+hangar-mods.workspace = true
 hangar-peer-store.workspace = true
 hangar-account-catalog.workspace = true
 hangar-search-hits.workspace = true
@@ -122,6 +115,7 @@ hangar-auto-continue.workspace = true
 hangar-telemetry.workspace = true
 hangar-ticket-actions.workspace = true
 hangar-work-review.workspace = true
+hangar-visual.workspace = true
 hangar-workflows.workspace = true
 hangar-http-file.workspace = true
 hangar-desktop-theme.workspace = true
@@ -150,6 +144,7 @@ hangar-package = { path = "../hangar-package" }
 # O que cada atualização trouxe e o que cada aparelho já viu (`update_arrived`).
 hangar-update-news = { path = "../hangar-update-news" }
 hangar-notice-ignores = { path = "../hangar-notice-ignores" }
+hangar-themes.workspace = true
 hangar-quota-history = { path = "../hangar-quota-history" }
 # Contas de convidado que esta máquina guarda e entrega no login (`login_guests/`).
 hangar-guest-accounts.workspace = true
@@ -246,79 +241,10 @@ tokio = { workspace = true, features = ["test-util"] }
 name = "it"
 path = "tests/it/main.rs"
 
-# Processo próprio: cada um mexe em estado do processo inteiro, que vazaria para os outros testes.
 [[test]]
-name = "workspace_unavailable"   # esvazia o PATH
-path = "tests/workspace_unavailable.rs"
+name = "it_surface"
+path = "tests/it/surface.rs"
 
 [[test]]
-name = "worktree_fetch_process"
-path = "tests/worktree_fetch_process.rs"
-
-[[test]]
-name = "runtime_diagnostics"   # logger global do tracing e contagem exata de avisos
-path = "tests/runtime_diagnostics.rs"
-
-[[test]]
-name = "terminal_refusal_log"   # assinante global do tracing para o aviso do bloqueio (T-06)
-path = "tests/terminal_refusal_log.rs"
-
-[[test]]
-name = "contract_local_policy"   # troca HOME, USERPROFILE e TZ
-path = "tests/contract_local_policy.rs"
-
-[[test]]
-name = "contract_quotas_other"   # troca TZ
-path = "tests/contract_quotas_other.rs"
-
-[[test]]
-name = "contract_credenciais"   # fixa HANGAR_RUNTIME_INSTANCE
-path = "tests/contract_credenciais.rs"
-
-[[test]]
-name = "auth_unavailable"   # liga HANGAR_AUTH_CONTEXT inválido no processo
-path = "tests/auth_unavailable.rs"
-
-[[test]]
-name = "scope_retry"   # troca o PATH e o logger global
-path = "tests/scope_retry.rs"
-
-[[test]]
-name = "costs_hook"   # gancho de pânico global (install_panic_hook)
-path = "tests/costs_hook/main.rs"
-
-[[test]]
-name = "pair_archive_default"   # tira HANGAR_PAIR_ARCHIVE do processo
-path = "tests/pair_archive_default.rs"
-
-[[test]]
-name = "mux_breakaway"   # põe o processo num Job do Windows
-path = "tests/mux_breakaway.rs"
-
-[[test]]
-name = "contract_orq_conductor"
-path = "tests/contract_orq_conductor.rs"
-
-[[test]]
-name = "orq_bigint"
-path = "tests/orq_bigint.rs"
-
-[[test]]
-name = "other_terminal"
-path = "tests/other_terminal.rs"
-
-[[test]]
-name = "stats_agents"
-path = "tests/stats_agents.rs"
-
-[[test]]
-name = "tail_agents"
-path = "tests/tail_agents.rs"
-
-[[test]]
-name = "lifecycle_agents"
-path = "tests/lifecycle_agents.rs"
-
-[[test]]
-name = "provider_hooks"
-path = "tests/provider_hooks.rs"
+name = "it_domain"
+path = "tests/it/domain.rs"
