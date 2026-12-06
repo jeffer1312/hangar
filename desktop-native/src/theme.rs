@@ -1059,14 +1059,14 @@ mod tests {
         use crate::appearance::{Appearance, with_test_appearance};
         let claude = crate::themes::applied(hangar_themes::builtin::get("claude").unwrap(), Appearance::default());
         with_test_appearance(claude, || {
-            assert_eq!(super::colors().bg, 0xfaf9f5);
+            assert_eq!(super::colors().bg, 0xf2efe6);
             assert!(!super::is_dark());
             assert_eq!(super::ui_font(), "Instrument Sans");
             assert_eq!(super::answer_font(), "Source Serif 4");
             assert_eq!((super::panel_radius(), super::control_radius(), super::tab_radius(6., 30.)), (16., Some(10.), 15.));
-            assert_eq!(super::success(), gpui_kit::rgb(0x497534).into());
-            assert_eq!(super::on_accent(), gpui_kit::rgb(0xffffff).into());
-            assert_eq!(super::border(), gpui_kit::rgba(0xdcd8cbff).into());
+            assert_eq!(super::success(), gpui_kit::rgb(0x3b6329).into());
+            assert_eq!(super::on_accent(), gpui_kit::rgb(0xfdfbf7).into());
+            assert_eq!(super::border(), gpui_kit::rgba(0xcfc9b8ff).into());
         });
         // Amostra trocada: o texto em destaque fixo da paleta sai, o calculado entra; o texto sobre ele segue o contraste.
         let mut yellow = claude;
@@ -1074,7 +1074,7 @@ mod tests {
         with_test_appearance(yellow, || {
             assert_eq!(super::accent_hex(), 0xe9b93f);
             assert_eq!(super::on_accent(), gpui_kit::rgb(hangar_themes::color::DARK_ON_ACCENT).into());
-            assert_ne!(super::accent_text(), gpui_kit::rgb(0x9e4630).into());
+            assert_ne!(super::accent_text(), gpui_kit::rgb(0x8f3d26).into());
         });
     }
 

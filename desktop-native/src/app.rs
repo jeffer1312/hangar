@@ -332,13 +332,28 @@ pub(crate) fn menu_pill(id: impl Into<ElementId>, text: String, accent: bool, cx
 fn turn_stop_button(stopping: bool, cx: &App) -> Button {
     let solid_circle = appearance::get().composer_button == appearance::ComposerButton::Circle;
     let (fill, hover, square) = if solid_circle {
-        (theme::danger(), theme::danger().opacity(0.86), theme::on_press())
+        (theme::danger(), theme::danger().opacity(0.86), theme::on_accent())
     } else {
         (theme::elevated(), theme::raised(), theme::danger())
     };
     Button::new("stop").custom(ButtonCustomVariant::new(cx).color(fill).foreground(square).hover(hover).active(hover))
         .bg(fill).child(div().size(px(10.)).rounded(px(2.)).bg(square)).size(px(30.)).rounded_full()
         .tooltip(tr("stop_hint")).accessibility_label(tr("stop")).disabled(stopping)
+}
+
+/// Botão "Carregar anteriores" acima da conversa e dos subagentes: segue a superfície do tema em vez do branco do kit.
+pub(crate) fn older_button(id: &'static str, disabled: bool, cx: &App) -> Button {
+    let fill = theme::raised();
+    let hover = theme::hover();
+    Button::new(id)
+        .small()
+        .custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text()).hover(hover).active(hover))
+        .bg(fill)
+        .text_color(theme::text())
+        .border_1()
+        .border_color(theme::control_border())
+        .label(tr("older"))
+        .disabled(disabled)
 }
 
 /// Tecla mostrada dentro de um botão da conversa nova, na cor do texto dele.
@@ -9935,7 +9950,7 @@ impl Hangar {
                     content = content.child(render_history_skeleton());
                 } else if self.has_older || self.loading {
                     content = content.child(in_column(div().py_2().flex().gap_2().items_center()
-                        .when(self.has_older, |el| el.child(Button::new("older").small().outline().label(tr("older")).disabled(self.loading || self.replace_on_history)
+                        .when(self.has_older, |el| el.child(older_button("older", self.loading || self.replace_on_history, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))))
                         .when(self.has_older, |el| el.child(div().text_xs().text_color(theme::muted()).child(format!("{} {}", tr("history_window"), self.history_limit))))
                         .when(self.loading, |el| el.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))))));

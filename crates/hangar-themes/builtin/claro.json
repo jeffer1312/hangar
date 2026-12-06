@@ -2,53 +2,60 @@
   "format": 1,
   "id": "claro",
   "name": "Claro",
-  "description": "Claro limpo, superfícies brancas, destaque azul, Inter e JetBrains Mono.",
+  "description": "Claro frio suave para leitura prolongada sem branco puro ofuscante, destaque azul, Inter e JetBrains Mono.",
   "author": "Hangar",
   "light": {
-    "background": "#f6f7f9",
-    "sidebar": "#f9fafb",
-    "surface": "#ffffff",
-    "inset": "#eceff4",
-    "hover": "#f0f2f5",
-    "user_bubble": "#eaf0fd",
-    "selected": "#eef3fe",
-    "popover": "#ffffff",
-    "raised": "#ffffff",
-    "text": "#12141a",
-    "text_muted": "#3e4350",
-    "text_faint": "#596070",
-    "accent": "#235fd8",
-    "on_accent": "#ffffff",
-    "line": "#12141a",
-    "border": "#dadde5",
-    "border_strong": "#bfc4d0",
-    "accent_soft": "#235fd81a",
-    "accent_text": "#184cb8",
-    "link": "#184cb8",
-    "code_background": "#e8ecf2",
-    "code_text": "#872c4e",
+    "background": "#eef0f4",
+    "sidebar": "#e6e9ef",
+    "surface": "#f4f6f9",
+    "inset": "#dce1ea",
+    "hover": "#dfe4ed",
+    "user_bubble": "#dde5f4",
+    "selected": "#d9e4f8",
+    "popover": "#f7f8fa",
+    "raised": "#e2e6ee",
+    "text": "#14171f",
+    "text_muted": "#3a404d",
+    "text_faint": "#4e5566",
+    "accent": "#1f57c7",
+    "on_accent": "#f7f9fc",
+    "line": "#14171f",
+    "border": "#c8cedb",
+    "border_strong": "#7c8494",
+    "accent_soft": "#1f57c71c",
+    "accent_text": "#1745a6",
+    "tab_text": "#3a404d",
+    "tab_active_background": "#d9e4f8",
+    "tab_active_border": "#1f57c7",
+    "tab_background": "#f4f6f9",
+    "tab_border": "#7c8494",
+    "composer_background": "#f4f6f9",
+    "composer_border": "#5b7bb8",
+    "link": "#1745a6",
+    "code_background": "#dce1ea",
+    "code_text": "#7d2546",
     "success": {
-      "color": "#117b48",
-      "background": "#e5f5ec"
+      "color": "#0e6b3e",
+      "background": "#d9eee2"
     },
     "warning": {
-      "color": "#9c5b00",
-      "background": "#fff3dd"
+      "color": "#8a4f00",
+      "background": "#f3e6cc"
     },
     "danger": {
-      "color": "#cb233c",
-      "background": "#fcebee"
+      "color": "#b81e35",
+      "background": "#f5dde2"
     },
     "info": {
-      "color": "#1c66ca",
-      "background": "#e7f0fd"
+      "color": "#185ab5",
+      "background": "#dce7f8"
     },
     "syntax": {
-      "keyword": "#8a3fd1",
-      "function": "#184cb8",
-      "type": "#944a00",
-      "string": "#0e6e3e",
-      "comment": "#555c6b"
+      "keyword": "#7733ba",
+      "function": "#1745a6",
+      "type": "#844200",
+      "string": "#0c6236",
+      "comment": "#4e5566"
     }
   },
   "fonts": {
@@ -59,11 +66,12 @@
     "panel": 12,
     "control": 8
   },
+  "accent_source": "fixed",
   "settings": {
-    "panels": "attached",
-    "navigation": "bottom_tabs",
     "background": "plain",
-    "tool_look": "terminal",
-    "column": 100
+    "column": 100,
+    "navigation": "bottom_tabs",
+    "panels": "attached",
+    "tool_look": "terminal"
   }
 }

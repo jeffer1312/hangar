@@ -2,53 +2,60 @@
   "format": 1,
   "id": "claude",
   "name": "Claude",
-  "description": "Papel creme, destaque terracota, Instrument Sans na interface e Source Serif 4 nas respostas.",
+  "description": "Papel creme quente anti-ofuscante, destaque terracota, Instrument Sans na interface e Source Serif 4 nas respostas.",
   "author": "Hangar",
   "light": {
-    "background": "#faf9f5",
-    "sidebar": "#ffffff",
-    "surface": "#ffffff",
-    "inset": "#ebe7dc",
-    "hover": "#efede5",
-    "user_bubble": "#efece3",
-    "selected": "#f1e7df",
-    "popover": "#ffffff",
-    "raised": "#f4f2eb",
-    "text": "#2a2824",
-    "text_muted": "#55514a",
-    "text_faint": "#646055",
-    "accent": "#b55233",
-    "on_accent": "#ffffff",
-    "line": "#2a2824",
-    "border": "#dcd8cb",
-    "border_strong": "#c7c2b2",
-    "accent_soft": "#b552331f",
-    "accent_text": "#9e4630",
-    "link": "#a84c33",
-    "code_background": "#ebe7dc",
-    "code_text": "#8a3d27",
+    "background": "#f2efe6",
+    "sidebar": "#ede9de",
+    "surface": "#f7f4ec",
+    "inset": "#e4ded0",
+    "hover": "#e7e2d5",
+    "user_bubble": "#e8e3d6",
+    "selected": "#ebd9cc",
+    "popover": "#f9f7f0",
+    "raised": "#e9e4d7",
+    "text": "#1f1d1a",
+    "text_muted": "#46423b",
+    "text_faint": "#575249",
+    "accent": "#aa492b",
+    "on_accent": "#fdfbf7",
+    "line": "#1f1d1a",
+    "border": "#cfc9b8",
+    "border_strong": "#81796b",
+    "accent_soft": "#aa492b22",
+    "accent_text": "#8f3d26",
+    "tab_text": "#46423b",
+    "tab_active_background": "#ebd9cc",
+    "tab_active_border": "#aa492b",
+    "tab_background": "#f7f4ec",
+    "tab_border": "#847b6d",
+    "composer_background": "#f7f4ec",
+    "composer_border": "#9e6b58",
+    "link": "#964028",
+    "code_background": "#e4ded0",
+    "code_text": "#7c331e",
     "success": {
-      "color": "#497534",
-      "background": "#ebf1e3"
+      "color": "#3b6329",
+      "background": "#e0ead6"
     },
     "warning": {
-      "color": "#905d11",
-      "background": "#f6ecd8"
+      "color": "#7e500d",
+      "background": "#efe3c9"
     },
     "danger": {
-      "color": "#b2392c",
-      "background": "#f7e7e2"
+      "color": "#9f2f23",
+      "background": "#f1ddd7"
     },
     "info": {
-      "color": "#4a6a9a",
-      "background": "#e8edf4"
+      "color": "#3c5b87",
+      "background": "#dde4ee"
     },
     "syntax": {
-      "keyword": "#9b422a",
-      "function": "#395c87",
-      "type": "#785812",
-      "string": "#3c6828",
-      "comment": "#646055"
+      "keyword": "#8c3721",
+      "function": "#2f4f77",
+      "type": "#6c4e0e",
+      "string": "#325b21",
+      "comment": "#575249"
     }
   },
   "fonts": {
@@ -61,11 +68,15 @@
     "control": 10,
     "pill": true
   },
+  "accent_source": "fixed",
   "settings": {
-    "panels": "attached",
-    "navigation": "bottom_tabs",
     "background": "plain",
-    "tool_look": "claude_desktop",
-    "column": 100
+    "column": 100,
+    "composer_button": "circle",
+    "line_height": 105,
+    "navigation": "bottom_tabs",
+    "panels": "attached",
+    "text_size": 112,
+    "tool_look": "claude_desktop"
   }
 }
