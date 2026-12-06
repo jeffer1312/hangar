@@ -323,12 +323,15 @@ impl AppState {
         let integrations = Arc::new(crate::integrations::IntegrationsService::system(&hangar_dir));
         let accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::capture());
         let search = crate::search::Index::server(accounts.clone());
+        let nav_home = accounts.env.home.clone();
         AppState { scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, connect_previews: Arc::default(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
             workspace_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             login_browser: Arc::default(),
             interactions, plugin,
             remote_browser: Arc::default(),
-            browser_host: Arc::default(),
+            // O navegador passa ao app desta máquina só com ele aberto: o `_srv.json` com o pid vivo.
+            browser_host: Arc::new(hangar_browser_host::Registry::with_local(move |session| hangar_browser_host::Local {
+                open: matches!(hangar_nav_client::local_app(&nav_home), Ok(true)), focus: hangar_nav_client::local_focus(&nav_home, session) })),
             transcription: Arc::default(),
             config_sync_context: None,
             omp_sync: Arc::default(),
