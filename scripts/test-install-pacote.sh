@@ -236,12 +236,12 @@ if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   expect_line "nativo-sem-senha: aviso visível" "$ROOT/nativo-sem-senha/out" 'sem a senha do backend'
   [ -e "$H/.config/hangar-native/connection.json" ] && flunk "nativo-sem-senha: sem conexão gravada" || pass "nativo-sem-senha: sem conexão gravada"
 
-  # --licencas: o passo copia as licenças das fontes desta versão para o app instalado, sem baixar a release.
+  # --licenses: o passo copia as licenças das fontes desta versão para o app instalado, sem baixar a release.
   native_box nativo-licencas
   mkdir -p "$N/desktop-native/assets/fonts/LICENSES" "$H/.local/bin"
   printf 'texto da OFL\n' > "$N/desktop-native/assets/fonts/LICENSES/Teste-OFL.txt"
   : > "$H/.local/bin/hangar-native"
-  env -i HOME="$H" PATH=/usr/bin:/bin HANGAR_NATIVE_UPDATE_URL="file://$NREL/nada" "$N/scripts/install-native.sh" --licencas \
+  env -i HOME="$H" PATH=/usr/bin:/bin HANGAR_NATIVE_UPDATE_URL="file://$NREL/nada" "$N/scripts/install-native.sh" --licenses \
     > "$ROOT/nativo-licencas/out" 2>&1; rc=$?
   expect_eq "nativo-licencas: sai 0" "$rc" 0
   expect_line "nativo-licencas: licença ao lado do app" "$H/.local/share/doc/hangar/fonts/Teste-OFL.txt" '^texto da OFL$'

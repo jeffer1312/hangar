@@ -3,8 +3,8 @@
 # aviso: a maquina fica com o Electron que ja tinha, ou com o navegador. Tambem poe a libmpv do player de video ao
 # lado do exe (scripts/install-libmpv.ps1). Arquivo so em ASCII: o PowerShell 5.1 le sem BOM como cp1252.
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/install-native.ps1 [-Forcar]
-#      -Licencas: so copia as licencas das fontes desta versao para o app instalado.
-param([switch]$Forcar, [switch]$Licencas)
+#      -Licenses: so copia as licencas das fontes desta versao para o app instalado.
+param([switch]$Forcar, [switch]$Licenses)
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
 
@@ -19,10 +19,10 @@ function Marca($texto) {
     [IO.File]::WriteAllText($marca, $texto)
 }
 # Licenca de cada fonte embutida no app, ao lado do exe. Copia o conteudo: copiar a pasta sobre uma que ja existe aninharia.
-function Copia-Licencas($origem) {
-    $dest = Join-Path $destDir 'licenses\fonts'
-    New-Item -ItemType Directory -Force -Path $dest | Out-Null
-    Copy-Item (Join-Path $origem '*.txt') $dest -Force
+function Copy-FontLicenses($source) {
+    $target = Join-Path $destDir 'licenses\fonts'
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Copy-Item (Join-Path $source '*.txt') $target -Force
 }
 function Versao-De($texto) { if ("$texto" -match '"version":\s*"([0-9.]+)"') { $Matches[1] } else { '' } }
 # A libmpv do player de video, ao lado do exe. Roda tambem com o app ja em dia; falhar so avisa (o video abre
@@ -45,11 +45,12 @@ function Instala-Libmpv {
 }
 
 # Passo de atualizacao: as licencas saem desta versao (checkout ou pacote), sem depender da release nativa,
-# que sai depois e as vezes sem algum sistema. Sem app instalado so fica a marca.
-if ($Licencas) {
-    $lic = Join-Path $raiz 'desktop-native\assets\fonts\LICENSES'
-    if (-not (Test-Path -LiteralPath $lic)) { Write-Host "licencas das fontes: $lic nao esta nesta versao"; exit 1 }
-    if (Test-Path -LiteralPath $app) { Copia-Licencas $lic }
+# que sai depois e as vezes sem algum sistema. Sem app instalado so fica a marca: passo de maquina sem prova
+# desfaz a atualizacao, e a instalacao futura do app ja traz as licencas no pacote.
+if ($Licenses) {
+    $licenseSource = Join-Path $raiz 'desktop-native\assets\fonts\LICENSES'
+    if (-not (Test-Path -LiteralPath $licenseSource)) { Write-Host "licencas das fontes: $licenseSource nao esta nesta versao"; exit 1 }
+    if (Test-Path -LiteralPath $app) { Copy-FontLicenses $licenseSource }
     New-Item -ItemType Directory -Force -Path $marcaDir | Out-Null
     [IO.File]::WriteAllText((Join-Path $marcaDir 'font-licenses'), '')
     exit 0
@@ -109,9 +110,9 @@ try {
     catch { if (Test-Path $velho) { Rename-Item $velho $app -Force }; throw }
     if (-not (Test-Path $app)) { Write-Host "app nativo: $app nao ficou no lugar; nada foi marcado"; exit 1 }
     # Pacote antigo sem a pasta segue sem ela. Falha aqui so avisa: o exe novo ja esta no lugar e os atalhos vem a seguir.
-    $licencas = Join-Path $tmp 'app\licenses\fonts'
-    if (Test-Path -LiteralPath $licencas) {
-        try { Copia-Licencas $licencas }
+    $packageLicenses = Join-Path $tmp 'app\licenses\fonts'
+    if (Test-Path -LiteralPath $packageLicenses) {
+        try { Copy-FontLicenses $packageLicenses }
         catch { Write-Host "app nativo: aviso - licencas das fontes nao copiadas ($($_.Exception.Message))" }
     }
 

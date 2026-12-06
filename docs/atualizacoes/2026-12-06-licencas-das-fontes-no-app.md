@@ -1,8 +1,8 @@
 ---
 id: 2026-12-06-licencas-das-fontes-no-app
 titulo: O app nativo passa a trazer a licença de cada fonte que usa
-comando_posix: ./scripts/install-native.sh --licencas
-comando_windows: powershell -ExecutionPolicy Bypass -File scripts/install-native.ps1 -Licencas
+comando_posix: ./scripts/install-native.sh --licenses
+comando_windows: powershell -ExecutionPolicy Bypass -File scripts/install-native.ps1 -Licenses
 prova: ~/.hangar/native/font-licenses
 destrutivo: false
 tipo: maquina

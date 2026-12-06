@@ -5,7 +5,7 @@
 # No Linux também garante o Chromium do navegador do painel (scripts/install-chromium.sh), e nos dois a libmpv do
 # player de vídeo (scripts/install-libmpv.sh).
 # Uso: scripts/install-native.sh [--forcar]   (sem --forcar, pula quando a versão instalada já é a da release)
-#      scripts/install-native.sh --licencas  (só copia as licenças das fontes desta versão para o app instalado)
+#      scripts/install-native.sh --licenses  (só copia as licenças das fontes desta versão para o app instalado)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -13,7 +13,7 @@ RELEASE=${HANGAR_NATIVE_UPDATE_URL:-https://github.com/jeffer1312/hangar/release
 MARCA_DIR="$HOME/.hangar/native"
 MARCA="$MARCA_DIR/release.json"
 FORCAR=0; [ "${1:-}" = --forcar ] && FORCAR=1
-LICENCAS=0; [ "${1:-}" = --licencas ] && LICENCAS=1
+LICENSES_ONLY=0; [ "${1:-}" = --licenses ] && LICENSES_ONLY=1
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) PACOTE=Hangar-linux-x86_64.tar.gz; APP="$HOME/.local/bin/hangar-native" ;;
@@ -28,16 +28,23 @@ marca_esquema() { mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/scheme-hangar"; }
 versao_de() { grep -o '"version": *"[^"]*"' "$1" 2>/dev/null | grep -o '[0-9][0-9.]*' || true; }
 
 # Passo de atualização: as licenças saem desta versão (checkout ou pacote), sem depender da release nativa,
-# que sai depois e às vezes sem algum sistema. Sem app instalado só fica a marca.
-if [ "$LICENCAS" = 1 ]; then
-  LIC=desktop-native/assets/fonts/LICENSES
-  [ -d "$LIC" ] || { echo "licenças das fontes: $LIC não está nesta versão" >&2; exit 1; }
+# que sai depois e às vezes sem algum sistema. Sem app instalado só fica a marca: passo de máquina sem prova
+# desfaz a atualização, e a instalação futura do app já traz as licenças no pacote.
+if [ "$LICENSES_ONLY" = 1 ]; then
+  SOURCE=desktop-native/assets/fonts/LICENSES
+  [ -d "$SOURCE" ] || { echo "licenças das fontes: $SOURCE não está nesta versão" >&2; exit 1; }
+  INSTALLED=0
   case "$PACOTE" in
-    *.tar.gz) DESTINO="${XDG_DATA_HOME:-$HOME/.local/share}/doc/hangar/fonts" ;;
-    *.zip) DESTINO="$APP/Contents/Resources/licenses/fonts" ;;
-    *) DESTINO= ;;
+    # O .deb e o .rpm põem o app em /usr/bin; o texto vai para a pasta do usuário, sem tocar em /usr.
+    *.tar.gz) TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/doc/hangar/fonts"
+              { [ -e "$APP" ] || [ -e /usr/bin/hangar-native ]; } && INSTALLED=1 ;;
+    *.zip) TARGET="$APP/Contents/Resources/licenses/fonts"; [ -e "$APP" ] && INSTALLED=1 ;;
+    *) TARGET= ;;
   esac
-  if [ -n "$DESTINO" ] && [ -e "$APP" ]; then mkdir -p "$DESTINO" && cp "$LIC"/*.txt "$DESTINO"/; fi
+  if [ "$INSTALLED" = 1 ]; then
+    mkdir -p "$TARGET"
+    cp "$SOURCE"/*.txt "$TARGET"/
+  fi
   mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/font-licenses"
   exit 0
 fi
