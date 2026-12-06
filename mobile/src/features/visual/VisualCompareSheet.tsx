@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { Modal, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import { Image } from 'expo-image';
 import RNSlider from '@react-native-community/slider';
@@ -91,8 +91,6 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
   const width = mode === 'side' ? half * 2 + gap : single;
   const height = (mode === 'side' ? half : single) * aspect;
   const pct = visualPercent(pair.changed);
-  const regions = pair.regions.length === 1 ? m.visual_regions_one() : m.visual_regions({ count: pair.regions.length });
-  const masked = pair.masks.length === 0 ? null : pair.masks.length === 1 ? m.visual_masked_one() : m.visual_masked({ count: pair.masks.length });
   const many = pairs.length > 1;
   const pad = theme.base.space[3];
   const safe = { paddingTop: Math.max(pad, insets.top), paddingBottom: Math.max(pad, insets.bottom),
@@ -102,29 +100,18 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
   if (width > 0 && height > 0) {
     if (mode === 'side') {
       content = (
-        <View style={[styles.sideRow, { gap }]}>
-          <View>
-            <Image source={sources.before} recyclingKey={sources.before.uri} contentFit="fill" style={{ width: half, height }} />
-            <Text style={[styles.tag, styles.tagLeft]}>{m.work_review_before()}</Text>
-          </View>
-          <View>
-            <Image source={sources.after} recyclingKey={sources.after.uri} contentFit="fill" style={{ width: half, height }} />
-            <Text style={[styles.tag, styles.tagRight]}>{m.work_review_after()}</Text>
-          </View>
-        </View>
+        <VisualSideBySide gap={gap}
+          before={<Image source={sources.before} recyclingKey={sources.before.uri} contentFit="fill" style={{ width: half, height }} />}
+          after={<Image source={sources.after} recyclingKey={sources.after.uri} contentFit="fill" style={{ width: half, height }} />} />
       );
     } else if (mode === 'swipe') {
       content = <SwipeCompare key={pair.id} before={sources.before} after={sources.after} width={width} height={height}
         leftTag={m.work_review_before()} rightTag={m.work_review_after()} gesture="pinch" framed={false} />;
     } else if (mode === 'onion') {
       content = (
-        <View style={{ width, height }}>
-          <Image source={sources.before} recyclingKey={sources.before.uri} contentFit="fill" style={{ width, height }} />
-          <Image source={sources.after} recyclingKey={sources.after.uri} contentFit="fill"
-            style={[styles.over, { width, height, opacity: opacity / 100 }]} />
-          <Text style={[styles.tag, styles.tagLeft]}>{m.work_review_before()}</Text>
-          <Text style={[styles.tag, styles.tagRight]}>{m.visual_opacity_after({ pct: opacity })}</Text>
-        </View>
+        <VisualOnion width={width} height={height} overStyle={{ opacity: opacity / 100 }} rightTag={m.visual_opacity_after({ pct: opacity })}
+          before={<Image source={sources.before} recyclingKey={sources.before.uri} contentFit="fill" style={{ width, height }} />}
+          after={<Image source={sources.after} recyclingKey={sources.after.uri} contentFit="fill" style={{ width, height }} />} />
       );
     } else {
       content = <Image source={sources.diff} recyclingKey={sources.diff.uri} contentFit="fill" style={{ width, height }}
@@ -144,17 +131,7 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
           </Pressable>
         </View>
 
-        <View style={styles.modes} accessibilityRole="radiogroup" accessibilityLabel={m.visual_title()}>
-          {MODES.map((o) => {
-            const on = o.v === mode;
-            return (
-              <Pressable key={o.v} onPress={() => pick(o.v)} accessibilityRole="radio" accessibilityLabel={o.label()}
-                accessibilityState={{ selected: on }} style={[styles.mode, on && styles.modeOn]}>
-                <Text style={[styles.modeText, on && styles.modeTextOn]} numberOfLines={1} adjustsFontSizeToFit>{o.label()}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        <VisualModePicker mode={mode} onPick={pick} />
 
         <View style={styles.stage} onLayout={onLayout}>
           {content ? (
@@ -177,10 +154,7 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
           ) : null}
           {mode === 'diff' ? (
             <View style={styles.diffInfo}>
-              <Text style={styles.stat}>
-                {m.visual_diff_stat({ pct })}
-                <Text style={styles.statMuted}>{` · ${regions}${masked ? ` · ${masked}` : ''}`}</Text>
-              </Text>
+              <VisualDiffStat pct={pct} regions={pair.regions.length} masks={pair.masks.length} />
               {pair.source === 'auto' ? <Text style={styles.note}>{m.visual_agent_note()}</Text> : null}
               {pair.masks.length ? (
                 <Pressable onPress={clearMasks} disabled={clearing} accessibilityRole="button" accessibilityLabel={m.visual_mask_clear()}
@@ -193,10 +167,7 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
           ) : null}
         </View>
 
-        <View style={styles.sizes}>
-          <Text style={styles.size}>{m.visual_before_size({ size: visualSizeLabel(pair, 'before') })}</Text>
-          <Text style={[styles.size, styles.sizeRight]}>{m.visual_after_size({ size: visualSizeLabel(pair, 'after') })}</Text>
-        </View>
+        <VisualSizes pair={pair} />
 
         {many ? (
           <View style={styles.nav}>
@@ -215,6 +186,80 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
         <Text style={styles.pinch}>{m.visual_pinch_hint()}</Text>
       </GestureHandlerRootView>
     </Modal>
+  );
+}
+
+/** Os quatro modos; a novidade da atualização desenha o mesmo seletor andando sozinho. */
+export function VisualModePicker({ mode, onPick }: { mode: VisualMode; onPick: (mode: VisualMode) => void }) {
+  return (
+    <View style={styles.modes} accessibilityRole="radiogroup" accessibilityLabel={m.visual_title()}>
+      {MODES.map((o) => {
+        const on = o.v === mode;
+        return (
+          <Pressable key={o.v} onPress={() => onPick(o.v)} accessibilityRole="radio" accessibilityLabel={o.label()}
+            accessibilityState={{ selected: on }} style={[styles.mode, on && styles.modeOn]}>
+            <Text style={[styles.modeText, on && styles.modeTextOn]} numberOfLines={1} adjustsFontSizeToFit>{o.label()}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+/** Lado a lado: as duas imagens (ou desenhos) com as etiquetas de antes e depois. */
+export function VisualSideBySide({ before, after, gap }: { before: ReactNode; after: ReactNode; gap: number }) {
+  return (
+    <View style={[styles.sideRow, { gap }]}>
+      <View>
+        {before}
+        <Text style={[styles.tag, styles.tagLeft]}>{m.work_review_before()}</Text>
+      </View>
+      <View>
+        {after}
+        <Text style={[styles.tag, styles.tagRight]}>{m.work_review_after()}</Text>
+      </View>
+    </View>
+  );
+}
+
+/** Sobrepor: o depois por cima do antes; `overStyle` leva a opacidade, também animada. */
+export function VisualOnion({ before, after, width, height, overStyle, rightTag }: {
+  before: ReactNode;
+  after: ReactNode;
+  width: number;
+  height: number;
+  overStyle: ComponentProps<typeof Animated.View>['style'];
+  rightTag: string;
+}) {
+  return (
+    <View style={{ width, height }}>
+      {before}
+      <Animated.View style={[styles.over, { width, height }, overStyle]}>{after}</Animated.View>
+      <Text style={[styles.tag, styles.tagLeft]}>{m.work_review_before()}</Text>
+      <Text style={[styles.tag, styles.tagRight]}>{rightTag}</Text>
+    </View>
+  );
+}
+
+/** "14% da tela mudou · 2 regiões · 1 área mascarada". */
+export function VisualDiffStat({ pct, regions, masks }: { pct: string; regions: number; masks: number }) {
+  const count = regions === 1 ? m.visual_regions_one() : m.visual_regions({ count: regions });
+  const masked = masks === 0 ? null : masks === 1 ? m.visual_masked_one() : m.visual_masked({ count: masks });
+  return (
+    <Text style={styles.stat}>
+      {m.visual_diff_stat({ pct })}
+      <Text style={styles.statMuted}>{` · ${count}${masked ? ` · ${masked}` : ''}`}</Text>
+    </Text>
+  );
+}
+
+/** "Antes · 1280×800 · 182 kB" e "Depois · 1280×800 · 190 kB · +4%". */
+export function VisualSizes({ pair }: { pair: Pick<VisualPair, 'width' | 'height' | 'before_bytes' | 'after_bytes'> }) {
+  return (
+    <View style={styles.sizes}>
+      <Text style={styles.size}>{m.visual_before_size({ size: visualSizeLabel(pair, 'before') })}</Text>
+      <Text style={[styles.size, styles.sizeRight]}>{m.visual_after_size({ size: visualSizeLabel(pair, 'after') })}</Text>
+    </View>
   );
 }
 

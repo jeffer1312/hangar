@@ -123,15 +123,62 @@ impl Panel {
 }
 
 /// Miniatura do print com a proporção do par.
-fn thumb(image: Option<Arc<RenderImage>>, w: f32, pair: &Pair) -> Div {
-    let ratio = if pair.width > 0 && pair.height > 0 { (pair.height as f32 / pair.width as f32).clamp(0.3, 1.) } else { 0.625 };
+fn thumb(image: Option<Arc<RenderImage>>, w: f32, pair: &Pair) -> Div { thumb_view(image, w, (pair.width, pair.height)) }
+
+/// Miniatura de um print de `size` (largura, altura); sem a imagem, a caixa vazia. A novidade desenha a mesma.
+pub(crate) fn thumb_view(image: Option<Arc<RenderImage>>, w: f32, (width, height): (u32, u32)) -> Div {
+    let ratio = if width > 0 && height > 0 { (height as f32 / width as f32).clamp(0.3, 1.) } else { 0.625 };
     let h = (w * ratio).round();
     let frame = div().relative().flex_none().w(px(w)).h(px(h)).overflow_hidden().rounded(px(4.)).border_1().border_color(theme::border_strong()).bg(theme::inset());
     match image { Some(image) => frame.child(super::work_review::cover(image, w, h, 0.)), None => frame }
 }
 
-fn changed_text(pair: &Pair) -> String {
-    tr_shared("visual_changed", &[("pct", &model::percent(pair.changed, &tr("decimal")))])
+fn changed_text(pair: &Pair) -> String { changed_label(pair.changed) }
+
+/// "14% mudou".
+pub(crate) fn changed_label(changed: f64) -> String {
+    tr_shared("visual_changed", &[("pct", &model::percent(changed, &tr("decimal")))])
+}
+
+/// "Antes e depois da tela · N telas".
+pub(crate) fn card_title(count: usize) -> String {
+    if count == 1 { tr_shared("visual_card_title_one", &[]) } else { tr_shared("visual_card_title", &[("count", &count.to_string())]) }
+}
+
+/// "Antes · 1280×800 · 182 kB" e "Depois · 1280×800 · 190 kB · +4%".
+pub(crate) fn size_labels(width: u32, height: u32, before_bytes: u64, after_bytes: u64) -> (String, String) {
+    let pair = Pair { width, height, before_bytes, after_bytes, ..Default::default() };
+    let decimal = tr("decimal");
+    (tr_shared("visual_before_size", &[("size", &model::before_text(&pair, &decimal))]),
+        tr_shared("visual_after_size", &[("size", &model::after_text(&pair, &decimal))]))
+}
+
+/// Endereço sem o esquema: "localhost:5173/pedidos".
+pub(crate) fn short_address(url: &str) -> String { model::short_url(url) }
+
+/// Uma tela no cartão da conversa: as duas miniaturas, o endereço e quanto mudou.
+pub(crate) fn card_row(id: SharedString, before: Div, after: Div, url: String, changed: String) -> Stateful<Div> {
+    div().id(id).mt(px(8.)).flex().items_center().gap(px(8.)).text_size(px(12.5))
+        .role(Role::Button).aria_label(format!("{url} \u{b7} {changed}"))
+        .child(before)
+        .child(chrome::small_icon(IconName::ArrowRight, 12., theme::faint()))
+        .child(after)
+        .child(div().ml(px(6.)).flex_1().min_w_0().truncate().font_family(theme::MONO).text_color(theme::muted()).child(url))
+        .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed))
+}
+
+/// O cartão do fim do turno: o título com "abrir ›" e as linhas das telas.
+pub(crate) fn card_frame(id: SharedString, title: String, rows: Vec<Stateful<Div>>) -> Stateful<Div> {
+    let head = div().flex().items_center().gap(px(8.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
+        .child(chrome::small_icon(IconName::Image, 14., theme::muted()))
+        .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+        .child(div().flex_shrink_0().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(theme::muted())
+            .child(format!("{} \u{203a}", tr_shared("visual_open", &[]))));
+    div().id(id).mt(px(10.)).w_full().max_w(px(560.)).px(px(12.)).py(px(10.))
+        .rounded(px(12.)).border_1().border_color(theme::border_strong()).cursor_pointer().hover(|el| el.border_color(theme::accent()))
+        .role(Role::Button).aria_label(title)
+        .child(head)
+        .children(rows)
 }
 
 impl Hangar {
@@ -407,35 +454,20 @@ impl Hangar {
             for shot in [Shot::Before, Shot::After] { self.want_visual_image(pair, shot, false, window, cx); }
         }
         let ids: Rc<Vec<String>> = Rc::new(pairs.iter().map(|p| p.id.clone()).collect());
-        let title = if pairs.len() == 1 { tr_shared("visual_card_title_one", &[]) } else { tr_shared("visual_card_title", &[("count", &pairs.len().to_string())]) };
-        let head = div().flex().items_center().gap(px(8.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
-            .child(chrome::small_icon(IconName::Image, 14., theme::muted()))
-            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
-            .child(div().flex_shrink_0().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(theme::muted())
-                .child(format!("{} \u{203a}", tr_shared("visual_open", &[]))));
+        let title = card_title(pairs.len());
         let rows = pairs.iter().enumerate().map(|(n, pair)| {
             let (before, after) = (self.visual.image(pair, Shot::Before, false), self.visual.image(pair, Shot::After, false));
-            let changed = changed_text(pair);
             let ids = ids.clone();
-            div().id(SharedString::from(format!("visual-card-{key}-{n}"))).mt(px(8.)).flex().items_center().gap(px(8.)).text_size(px(12.5))
-                .role(Role::Button).aria_label(format!("{} \u{b7} {changed}", model::short_url(&pair.url)))
-                .child(thumb(before, CARD_THUMB_W, pair))
-                .child(chrome::small_icon(IconName::ArrowRight, 12., theme::faint()))
-                .child(thumb(after, CARD_THUMB_W, pair))
-                .child(div().ml(px(6.)).flex_1().min_w_0().truncate().font_family(theme::MONO).text_color(theme::muted()).child(model::short_url(&pair.url)))
-                .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed))
+            card_row(SharedString::from(format!("visual-card-{key}-{n}")), thumb(before, CARD_THUMB_W, pair), thumb(after, CARD_THUMB_W, pair),
+                model::short_url(&pair.url), changed_text(pair))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.open_visual_compare(&ids, n, window, cx);
                 }))
         }).collect::<Vec<_>>();
         let all = ids.clone();
-        Some(div().id(SharedString::from(format!("visual-card-{key}"))).mt(px(10.)).w_full().max_w(px(560.)).px(px(12.)).py(px(10.))
-            .rounded(px(12.)).border_1().border_color(theme::border_strong()).cursor_pointer().hover(|el| el.border_color(theme::accent()))
-            .role(Role::Button).aria_label(title)
+        Some(card_frame(SharedString::from(format!("visual-card-{key}")), title, rows)
             .on_click(cx.listener(move |this, _, window, cx| this.open_visual_compare(&all, 0, window, cx)))
-            .child(head)
-            .children(rows)
             .into_any_element())
     }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Modal, Pressable, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Image, type ImageLoadEventData } from 'expo-image';
 import { Gesture, GestureDetector, GestureHandlerRootView, ScrollView } from 'react-native-gesture-handler';
@@ -44,7 +44,7 @@ export type SwipeDivider = ReturnType<typeof useSwipeDivider>;
  * A cortina em si: arrastar a divisória revela o depois sobre o antes. Sem `divider` ela guarda a própria posição
  * (remonte com `key` para voltar ao meio); com ele, a posição sobrevive à troca de lugar da cortina (tela cheia).
  */
-export function SwipeCompare({ before, after, width, height, leftTag, rightTag, gesture = 'free', framed = true, onLoad, divider }: {
+export function SwipeCompare({ before, after, width, height, leftTag, rightTag, gesture = 'free', framed = true, onLoad, divider, drawing }: {
   before: Source | null;
   after: Source | null;
   width: number;
@@ -56,6 +56,8 @@ export function SwipeCompare({ before, after, width, height, leftTag, rightTag, 
   framed?: boolean;
   onLoad?: (side: 'before' | 'after', e: ImageLoadEventData) => void;
   divider?: SwipeDivider;
+  /** Desenho no lugar de cada imagem: a novidade da atualização desenha a página em vez de buscá-la. */
+  drawing?: (side: 'before' | 'after') => ReactNode;
 }) {
   const own = useSwipeDivider();
   const { pos, pct, setPct } = divider ?? own;
@@ -88,12 +90,14 @@ export function SwipeCompare({ before, after, width, height, leftTag, rightTag, 
         accessibilityValue={{ min: 0, max: 100, now: pct }}
         accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
         onAccessibilityAction={(e) => adjust(e.nativeEvent.actionName === 'increment' ? STEP : -STEP)}>
-        {before ? <Image source={before} recyclingKey={before.uri} contentFit="cover" contentPosition="top left"
-          onLoad={onLoad ? (e) => onLoad('before', e) : undefined} style={{ width, height }} /> : null}
+        {before ? drawing ? <View style={{ width, height }}>{drawing('before')}</View>
+          : <Image source={before} recyclingKey={before.uri} contentFit="cover" contentPosition="top left"
+            onLoad={onLoad ? (e) => onLoad('before', e) : undefined} style={{ width, height }} /> : null}
         {after ? <Animated.View style={[styles.clip, clip]}>
           <Animated.View style={[styles.shifted, { width, height }, shifted]}>
-            <Image source={after} recyclingKey={after.uri} contentFit="cover" contentPosition="top left"
-              onLoad={onLoad ? (e) => onLoad('after', e) : undefined} style={{ width, height }} />
+            {drawing ? <View style={{ width, height }}>{drawing('after')}</View>
+              : <Image source={after} recyclingKey={after.uri} contentFit="cover" contentPosition="top left"
+                onLoad={onLoad ? (e) => onLoad('after', e) : undefined} style={{ width, height }} />}
           </Animated.View>
         </Animated.View> : null}
         {after ? <Animated.View pointerEvents="none" style={[styles.bar, bar]} /> : null}

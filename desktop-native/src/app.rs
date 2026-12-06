@@ -185,6 +185,12 @@ pub(crate) use activity::{side_tab_button, side_tab_slot};
 pub(crate) use work_review::{choice_button as review_choice_button, decision_card as review_decision_card, decision_frame_width as review_frame_width,
     decision_nav as review_decision_nav, decision_nav_row as review_decision_nav_row, frames_row as review_frames_row, render_band as review_band,
     side_frame as review_side_frame, tab_pill as review_tab_pill};
+pub(crate) use work_review::compare::{diff_summary as compare_diff_summary, fit_layout as compare_fit_layout, footer as compare_footer,
+    heading as compare_heading, onion_after as compare_onion_after, picture_of as compare_picture,
+    side_row as compare_side_row, swipe_after as compare_swipe_after, swipe_line as compare_swipe_line, tag as compare_tag,
+    visual_mode_labels as compare_mode_labels};
+pub(crate) use visual::{card_frame as visual_card_frame, card_row as visual_card_row, card_title as visual_card_title,
+    changed_label as visual_changed_label, short_address as visual_short_address, size_labels as visual_size_labels, thumb_view as visual_thumb};
 mod work_review;
 mod visual;
 mod worktrees;

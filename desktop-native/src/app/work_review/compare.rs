@@ -33,6 +33,9 @@ pub(in crate::app) enum Images { Review, Visual }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Mode { Side, Swipe, Onion, Diff }
 
+/// Os nomes dos quatro modos dos prints, na ordem do seletor.
+pub(crate) fn visual_mode_labels() -> Vec<String> { [Mode::Side, Mode::Swipe, Mode::Onion, Mode::Diff].into_iter().map(Mode::label).collect() }
+
 impl Mode {
     fn label(self) -> String {
         tr_shared(match self { Mode::Side => "visual_mode_side", Mode::Swipe => "visual_mode_swipe", Mode::Onion => "visual_mode_onion", Mode::Diff => "visual_mode_diff" }, &[])
@@ -123,6 +126,9 @@ pub(super) fn layout(fit: (f32, f32), image: (f32, f32), zoom: Zoom, side: bool)
     let content = if side { (frame.0 * 2. + SIDE_GAP, frame.1) } else { frame };
     (frame, content)
 }
+
+/// Ajustar: o tamanho de cada imagem e o do conteúdo no palco `fit`.
+pub(crate) fn fit_layout(fit: (f32, f32), image: (f32, f32), side: bool) -> ((f32, f32), (f32, f32)) { layout(fit, image, Zoom::Fit, side) }
 
 /// Posição da divisória (0 a 100) para o ponteiro em `x`, dentro do palco que começa em `left` e tem `width`.
 pub(super) fn split_at(x: f32, left: f32, width: f32) -> f32 {
@@ -317,9 +323,8 @@ impl Compare {
         match self.mode {
             Mode::Side => {
                 let (before, after) = (self.fill(Shot::Before, cx), self.fill(Shot::After, cx));
-                div().flex().gap(px(SIDE_GAP))
-                    .child(picture("work-review-curtain", w, h, before).child(self.measure(cx)).child(tag(self.labels.0.clone(), false)))
-                    .child(picture("work-review-curtain-after", w, h, after).child(tag(self.labels.1.clone(), true)))
+                side_row(picture("work-review-curtain", w, h, before).child(self.measure(cx)).child(tag(self.labels.0.clone(), false)),
+                    picture("work-review-curtain-after", w, h, after).child(tag(self.labels.1.clone(), true)))
                     .into_any_element()
             }
             Mode::Swipe => {
@@ -336,9 +341,8 @@ impl Compare {
                     .child(self.measure(cx))
                     .when(before.is_none() && after.is_none(), |el| el.child(spinner("work-review-curtain-loading")))
                     .children(before.map(|image| super::cover(image, w, h, 0.)))
-                    .children(after.map(|image| div().absolute().top_0().left(px(cut)).w(px((w - cut).max(0.))).h(px(h)).overflow_hidden()
-                        .child(super::cover(image, w, h, -cut))))
-                    .child(div().absolute().top_0().bottom_0().left(px(cut - 1.)).w(px(2.)).bg(theme::accent()))
+                    .children(after.map(|image| swipe_after(image, w, h, cut)))
+                    .child(swipe_line(cut))
                     .child(tag(self.labels.0.clone(), false))
                     .child(tag(after_tag(self), true))
                     .into_any_element()
@@ -350,7 +354,7 @@ impl Compare {
                     .child(self.measure(cx))
                     .when(before.is_none() && after.is_none(), |el| el.child(spinner("work-review-curtain-loading")))
                     .children(before.map(|image| super::cover(image, w, h, 0.)))
-                    .children(after.map(|image| div().absolute().inset_0().opacity(opacity).child(super::cover(image, w, h, 0.))))
+                    .children(after.map(|image| onion_after(image, w, h, opacity)))
                     .child(tag(self.labels.0.clone(), false))
                     .child(tag(after_tag(self), true))
                     .into_any_element()
@@ -405,17 +409,7 @@ impl Compare {
             }
             Mode::Diff => {
                 let Some(shot) = shot else { return parts };
-                let decimal = tr("decimal");
-                parts.push(div().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning())
-                    .child(tr_shared("visual_diff_stat", &[("pct", &visual::percent(shot.changed, &decimal))])).into_any_element());
-                let regions = match shot.regions.len() { 1 => tr_shared("visual_regions_one", &[]), n => tr_shared("visual_regions", &[("count", &n.to_string())]) };
-                let masked = match shot.masks.len() {
-                    0 => None,
-                    1 => Some(tr_shared("visual_masked_one", &[])),
-                    n => Some(tr_shared("visual_masked", &[("count", &n.to_string())])),
-                };
-                let detail = std::iter::once(regions).chain(masked).map(|t| format!("\u{b7} {t}")).collect::<Vec<_>>().join(" ");
-                parts.push(div().min_w_0().truncate().child(detail).into_any_element());
+                parts.extend(diff_summary(shot.changed, shot.regions.len(), shot.masks.len()));
                 if self.masking { parts.push(div().min_w_0().truncate().text_color(theme::text()).child(tr_shared("visual_mask_hint", &[])).into_any_element()); }
                 if saving { parts.push(chrome::Spinner::new("visual-mask-saving", IconName::LoaderCircle, px(12.), theme::accent()).into_any_element()); }
                 if let Some(error) = error {
@@ -427,7 +421,56 @@ impl Compare {
     }
 }
 
-fn tag(text: String, right: bool) -> Div {
+/// Resumo da diferença no rodapé: quanto da tela mudou, as regiões e as áreas mascaradas.
+pub(crate) fn diff_summary(changed: f64, regions: usize, masks: usize) -> [AnyElement; 2] {
+    let stat = div().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning())
+        .child(tr_shared("visual_diff_stat", &[("pct", &visual::percent(changed, &tr("decimal")))]));
+    let regions = match regions { 1 => tr_shared("visual_regions_one", &[]), n => tr_shared("visual_regions", &[("count", &n.to_string())]) };
+    let masked = match masks {
+        0 => None,
+        1 => Some(tr_shared("visual_masked_one", &[])),
+        n => Some(tr_shared("visual_masked", &[("count", &n.to_string())])),
+    };
+    let detail = std::iter::once(regions).chain(masked).map(|t| format!("\u{b7} {t}")).collect::<Vec<_>>().join(" ");
+    [stat.into_any_element(), div().min_w_0().truncate().child(detail).into_any_element()]
+}
+
+/// Título do par e, nos prints, a hora do turno.
+pub(crate) fn heading(title: String, mono: bool, time: Option<String>) -> Div {
+    let title = div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).when(mono, |el| el.font_family(theme::MONO)).child(title);
+    let turn = time.map(|time| div().flex_shrink_0().whitespace_nowrap().text_xs().text_color(theme::muted())
+        .child(format!("\u{b7} {}", tr_shared("visual_turn_at", &[("time", &time)]))));
+    div().flex_1().min_w_0().flex().items_center().gap_2().child(title).children(turn)
+}
+
+/// Rodapé: o tamanho de antes, o controle do modo no meio, a nota e o tamanho de depois.
+pub(crate) fn footer(sizes: Option<(String, String)>, control: Vec<AnyElement>, note: Option<Div>) -> Div {
+    div().w_full().flex().items_center().gap(px(14.)).text_size(px(12.5)).text_color(theme::muted())
+        .children(sizes.as_ref().map(|(before, _)| div().flex_shrink_0().whitespace_nowrap().child(before.clone())))
+        .child(div().flex_1().min_w_0().flex().items_center().justify_center().gap(px(10.)).children(control))
+        .children(note)
+        .children(sizes.map(|(_, after)| div().flex_shrink_0().whitespace_nowrap().child(after)))
+}
+
+/// Lado a lado: as duas imagens com o vão entre elas.
+pub(crate) fn side_row(before: impl IntoElement, after: impl IntoElement) -> Div { div().flex().gap(px(SIDE_GAP)).child(before).child(after) }
+
+/// Arrastar: o depois da divisória em diante, por cima do antes.
+pub(crate) fn swipe_after(image: Arc<RenderImage>, w: f32, h: f32, cut: f32) -> Div {
+    div().absolute().top_0().left(px(cut)).w(px((w - cut).max(0.))).h(px(h)).overflow_hidden().child(super::cover(image, w, h, -cut))
+}
+
+pub(crate) fn swipe_line(cut: f32) -> Div { div().absolute().top_0().bottom_0().left(px(cut - 1.)).w(px(2.)).bg(theme::accent()) }
+
+/// Sobrepor: o depois por cima do antes, na opacidade de 0 a 1.
+pub(crate) fn onion_after(image: Arc<RenderImage>, w: f32, h: f32, opacity: f32) -> Div {
+    div().absolute().inset_0().opacity(opacity).child(super::cover(image, w, h, 0.))
+}
+
+/// Uma imagem já carregada no palco.
+pub(crate) fn picture_of(id: &'static str, w: f32, h: f32, image: Arc<RenderImage>) -> Stateful<Div> { picture(id, w, h, Fill::Image(image)) }
+
+pub(crate) fn tag(text: String, right: bool) -> Div {
     div().absolute().top(px(8.)).when(right, |el| el.right(px(8.))).when(!right, |el| el.left(px(8.)))
         .px(px(7.)).py(px(2.)).rounded(px(6.)).bg(theme::scrim()).text_size(px(11.)).text_color(theme::text()).child(text)
 }
@@ -486,11 +529,7 @@ impl Render for Compare {
             .icon(if self.full { IconName::Minimize } else { IconName::Maximize })
             .tooltip(full_label.clone()).accessibility_label(full_label)
             .on_click(cx.listener(|this, _, window, cx| if this.full { this.leave_full(window, cx) } else { this.enter_full(window, cx) }));
-        let title = div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).when(prints, |el| el.font_family(theme::MONO))
-            .child(self.pair().title.clone());
-        let turn = shot.as_ref().map(|s| div().flex_shrink_0().whitespace_nowrap().text_xs().text_color(theme::muted())
-            .child(format!("\u{b7} {}", tr_shared("visual_turn_at", &[("time", &visual::clock(s.created_at))]))));
-        let heading = div().flex_1().min_w_0().flex().items_center().gap_2().child(title).children(turn);
+        let heading = heading(self.pair().title.clone(), prints, shot.as_ref().map(|s| visual::clock(s.created_at)));
         let modes = self.modes();
         let labels: Vec<String> = modes.iter().map(|m| m.label()).collect();
         let picked = modes.iter().position(|m| *m == self.mode).unwrap_or(0);
@@ -510,18 +549,12 @@ impl Render for Compare {
                 .when(count > 0, |el| el.child(Button::new("visual-mask-clear").ghost().xsmall().label(tr_shared("visual_mask_clear", &[]))
                     .disabled(saving).on_click(cx.listener(|this, _, window, cx| this.clear_masks(window, cx)))))
         });
-        let decimal = tr("decimal");
-        let sizes = shot.as_ref().map(|s| (tr_shared("visual_before_size", &[("size", &visual::before_text(s, &decimal))]),
-            tr_shared("visual_after_size", &[("size", &visual::after_text(s, &decimal))])));
+        let sizes = shot.as_ref().map(|s| crate::app::visual::size_labels(s.width, s.height, s.before_bytes, s.after_bytes));
         // A diferença tirada pelo Hangar voltou ao agente no fim do turno; a pedida por ferramenta, não.
         let note = shot.as_ref().filter(|s| self.mode == Mode::Diff && s.source == "auto")
             .map(|_| div().flex_shrink_0().whitespace_nowrap().text_color(theme::faint()).child(tr_shared("visual_agent_note", &[])));
         let control = self.render_mode_control(shot.as_ref(), saving, mask_error);
-        let footer = div().w_full().flex().items_center().gap(px(14.)).text_size(px(12.5)).text_color(theme::muted())
-            .children(sizes.as_ref().map(|(before, _)| div().flex_shrink_0().whitespace_nowrap().child(before.clone())))
-            .child(div().flex_1().min_w_0().flex().items_center().justify_center().gap(px(10.)).children(control))
-            .children(note)
-            .children(sizes.map(|(_, after)| div().flex_shrink_0().whitespace_nowrap().child(after)));
+        let footer = footer(sizes, control, note);
         let nav = self.nav(cx);
         let root = div().id("work-review-compare").track_focus(&self.focus).key_context("WorkReviewCompare").on_key_down(cx.listener(Self::on_key));
         if self.full {
