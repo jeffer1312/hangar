@@ -101,14 +101,16 @@ jobs:
         run: '"$RUSTC_WRAPPER" --show-stats || true'
       # Binário cru com nome limpo (o que o app baixa para se atualizar) + arquivo compactado para quem baixa à mão.
       # O binário cru mantém o nome usado pelo atualizador. O arquivo manual leva o lançador/ícone no Linux,
-      # o executável com ícone incorporado no Windows e o pacote .app com ICNS no macOS; todos levam
-      # `licenses/fonts/`, a licença de cada fonte embutida no binário (o .deb, o .rpm e o .app a copiam sozinhos).
+      # o executável com ícone incorporado no Windows e o pacote .app com ICNS no macOS; todos levam `licenses/`, as
+      # licenças de terceiros (`licenses/*.txt` daqui e `licenses/fonts/`, uma por fonte embutida no binário); o .deb,
+      # o .rpm e o .app as copiam sozinhos.
       - name: Empacotar
         run: |
           name=Hangar-${{ matrix.platform }}
           bin="target/$PERFIL/hangar-native"
           mkdir -p out stage/licenses
           cp "$bin${{ matrix.exe }}" "out/$name${{ matrix.exe }}"
+          cp licenses/*.txt stage/licenses/
           cp -r assets/fonts/LICENSES stage/licenses/fonts
           case "$RUNNER_OS" in
             Linux)

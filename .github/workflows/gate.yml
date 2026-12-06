@@ -396,6 +396,9 @@ jobs:
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'
       - run: python3 -I ../scripts/rule-tests.py native
+      # Os avisos das dependências que vão nos pacotes (licenses/rust-crates.txt) são os que o Cargo.lock gera.
+      - if: ${{ !cancelled() }}
+        run: ../scripts/third-party-notices.sh --check
       # A suíte do desktop inteira: os testes já foram compilados acima com mold.
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
