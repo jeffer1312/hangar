@@ -160,29 +160,41 @@ describe('HarnessSettings — instalar um CLI que falta', () => {
   });
 
   it('poll que falha no meio não congela a tela em "Instalando…" — reagenda', async () => {
-    // O trabalho vive no servidor. Sem reagendar, `fase` ficava 'rodando' para sempre: o botão de
-    // TODOS os cards ausentes desabilitado e o ↻ pulando a releitura, sem saída a não ser remontar.
-    const t = await montar([CARD_AUSENTE], estado({ fase: 'rodando', harness: 'kimi', etapa: 'comando', passo: 1 }));
-    c.instalacaoEstado.mockRejectedValueOnce(new Error('rede caiu'));
-    await vi.waitFor(() => expect(t.el.textContent).toContain('rede caiu'), { timeout: 4000 });
-    // E volta sozinha quando a rede volta.
-    c.instalacaoEstado.mockResolvedValue(estado({ fase: 'pronto', ok: true, harness: 'kimi', etapa: 'ajustes' }));
-    c.listarHarnesses.mockResolvedValue([CARD_PRESENTE]);
-    await vi.waitFor(() => expect(t.el.textContent).toContain(m.harness_inst_pronto()), { timeout: 5000 });
+    vi.useFakeTimers();
+    try {
+      // O trabalho vive no servidor. Sem reagendar, `fase` ficava 'rodando' para sempre: o botão de
+      // TODOS os cards ausentes desabilitado e o ↻ pulando a releitura, sem saída a não ser remontar.
+      const t = await montar([CARD_AUSENTE], estado({ fase: 'rodando', harness: 'kimi', etapa: 'comando', passo: 1 }));
+      c.instalacaoEstado.mockRejectedValueOnce(new Error('rede caiu'));
+      await vi.advanceTimersByTimeAsync(1_300);
+      await tick();
+      expect(t.el.textContent).toContain('rede caiu');
+      // E volta sozinha quando a rede volta.
+      c.instalacaoEstado.mockResolvedValue(estado({ fase: 'pronto', ok: true, harness: 'kimi', etapa: 'ajustes' }));
+      c.listarHarnesses.mockResolvedValue([CARD_PRESENTE]);
+      await vi.advanceTimersByTimeAsync(1_300);
+      await tick();
+      expect(t.el.textContent).toContain(m.harness_inst_pronto());
+    } finally { vi.useRealTimers(); }
   });
 
   it('erro que impede COMEÇAR fica na tela — não some no poll seguinte', async () => {
-    // Limpando o erro no topo de cada chamada, o próprio poll de reparo apagava a mensagem 1,2s
-    // depois: a pessoa clicava em Instalar e nada acontecia, sem uma palavra.
-    const t = await montar([CARD_AUSENTE], estado());
-    c.instalarHarness.mockRejectedValue(new Error('ja ha uma instalacao em curso (codex)'));
-    t.el.querySelector<HTMLButtonElement>('.hs-btn')!.click();
-    await tick();
-    document.querySelector<HTMLElement>('.confirm-card')!.querySelector<HTMLButtonElement>('.c-primary')!.click();
-    await vi.waitFor(() => expect(t.el.textContent).toContain('ja ha uma instalacao em curso'), { timeout: 3000 });
-    // O poll de reparo roda em 1200ms e volta 'ocioso'; a mensagem tem de sobreviver a ele.
-    await new Promise((r) => setTimeout(r, 2000));
-    expect(t.el.textContent).toContain('ja ha uma instalacao em curso');
+    vi.useFakeTimers();
+    try {
+      // Limpando o erro no topo de cada chamada, o próprio poll de reparo apagava a mensagem 1,2s
+      // depois: a pessoa clicava em Instalar e nada acontecia, sem uma palavra.
+      const t = await montar([CARD_AUSENTE], estado());
+      c.instalarHarness.mockRejectedValue(new Error('ja ha uma instalacao em curso (codex)'));
+      t.el.querySelector<HTMLButtonElement>('.hs-btn')!.click();
+      await tick();
+      document.querySelector<HTMLElement>('.confirm-card')!.querySelector<HTMLButtonElement>('.c-primary')!.click();
+      await tick(); await Promise.resolve(); await Promise.resolve(); await tick();
+      expect(t.el.textContent).toContain('ja ha uma instalacao em curso');
+      // O poll de reparo roda em 1200ms e volta 'ocioso'; a mensagem tem de sobreviver a ele.
+      await vi.advanceTimersByTimeAsync(2_000);
+      await tick();
+      expect(t.el.textContent).toContain('ja ha uma instalacao em curso');
+    } finally { vi.useRealTimers(); }
   });
 
   it('o erro aparece no card de QUEM falhou, não no da instalação anterior', async () => {
@@ -240,18 +252,21 @@ describe('HarnessSettings — instalar um CLI que falta', () => {
   });
 
   it('quando a instalação TERMINA com a tela aberta, o card é relido do disco', async () => {
-    const t = await montar([CARD_AUSENTE], estado({ fase: 'rodando', harness: 'kimi', etapa: 'ajustes', passo: 3 }));
-    expect(c.listarHarnesses).toHaveBeenCalledTimes(1);
-    // O poll seguinte encontra a instalação terminada: o card tem de ser relido do disco, senão
-    // continuaria dizendo "não instalado" com o CLI já no lugar.
-    c.instalacaoEstado.mockResolvedValue(estado({ fase: 'pronto', ok: true, harness: 'kimi', etapa: 'ajustes' }));
-    c.listarHarnesses.mockResolvedValue([CARD_PRESENTE]);
-    await vi.waitFor(() => {
+    vi.useFakeTimers();
+    try {
+      const t = await montar([CARD_AUSENTE], estado({ fase: 'rodando', harness: 'kimi', etapa: 'ajustes', passo: 3 }));
+      expect(c.listarHarnesses).toHaveBeenCalledTimes(1);
+      // O poll seguinte encontra a instalação terminada: o card tem de ser relido do disco, senão
+      // continuaria dizendo "não instalado" com o CLI já no lugar.
+      c.instalacaoEstado.mockResolvedValue(estado({ fase: 'pronto', ok: true, harness: 'kimi', etapa: 'ajustes' }));
+      c.listarHarnesses.mockResolvedValue([CARD_PRESENTE]);
+      await vi.advanceTimersByTimeAsync(1_300);
+      await tick(); await Promise.resolve(); await Promise.resolve(); await tick();
       expect(t.el.textContent).toContain(m.harness_inst_pronto());
       expect(t.el.textContent).toContain('0.38.0');
-    }, { timeout: 4000 });
-    expect(c.listarHarnesses.mock.calls.length).toBeGreaterThan(1);
-    unmount(t.comp);
+      expect(c.listarHarnesses.mock.calls.length).toBeGreaterThan(1);
+      unmount(t.comp);
+    } finally { vi.useRealTimers(); }
   });
 });
 

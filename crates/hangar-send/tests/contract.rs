@@ -290,8 +290,21 @@ fn run_case(case: &Value, change: Option<&Override>) -> Vec<String> {
     let name = case["name"].as_str().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().to_path_buf();
+    let fast_peer_scan = name == "list__peer-slow-8s";
     let servers: BTreeMap<String, FakeServer> = case["routes"].as_object().unwrap().iter()
-        .map(|(server, routes)| (server.clone(), FakeServer::start(routes_of(routes))))
+        .map(|(server, routes)| {
+            let mut parsed = routes_of(routes);
+            if fast_peer_scan {
+                for r in &mut parsed {
+                    for reply in &mut r.replies {
+                        if reply.delay > 1.5 {
+                            reply.delay = 1.5;
+                        }
+                    }
+                }
+            }
+            (server.clone(), FakeServer::start(parsed))
+        })
         .collect();
     let mut ports: Vec<(String, u16)> = servers.iter().map(|(server, fake)| (placeholder(server), fake.port)).collect();
     ports.push(("$DEAD_PORT".into(), common::dead_port()));
@@ -308,6 +321,9 @@ fn run_case(case: &Value, change: Option<&Override>) -> Vec<String> {
     let mut vars: BTreeMap<String, String> = case["env"].as_object().unwrap().iter()
         .map(|(key, value)| (key.clone(), places.fill(value.as_str().unwrap())))
         .collect();
+    if fast_peer_scan {
+        vars.insert("HANGAR_SEND_PEER_SCAN_TIMEOUT".into(), "0.25".into());
+    }
     // O script rodava com o cwd em $T/work; aqui o processo é o do teste.
     vars.insert("PWD".into(), base.join("work").to_string_lossy().into_owned());
     let root = base.join(case["inst"].as_str().unwrap());
@@ -396,7 +412,8 @@ fn every_captured_case_matches_or_has_a_decision() {
     for name in changes.keys() {
         assert!(known.contains(name), "override sem caso: {name}");
     }
-    let (mut failures, mut compared, mut skipped) = (Vec::new(), 0, 0);
+    let mut active = Vec::new();
+    let mut skipped = 0usize;
     for case in &cases {
         let change = changes.get(case["name"].as_str().unwrap());
         if change.is_some_and(|c| c.skip.is_some()) {
@@ -404,9 +421,26 @@ fn every_captured_case_matches_or_has_a_decision() {
             continue;
         }
         assert!(change.is_none_or(|c| !c.why.is_empty()));
-        compared += 1;
-        failures.extend(run_case(case, change));
+        active.push((case, change));
     }
+    let compared = active.len();
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+    let chunk_size = active.len().div_ceil(workers);
+    let mut failures = Vec::new();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = active.chunks(chunk_size).map(|chunk| {
+            scope.spawn(move || {
+                let mut local = Vec::new();
+                for (case, change) in chunk {
+                    local.extend(run_case(case, *change));
+                }
+                local
+            })
+        }).collect();
+        for handle in handles {
+            failures.extend(handle.join().unwrap());
+        }
+    });
     assert!(failures.is_empty(), "{} divergências em {compared} casos ({skipped} pulados):\n{}", failures.len(), failures.join("\n"));
     assert_eq!(compared + skipped, 241);
 }

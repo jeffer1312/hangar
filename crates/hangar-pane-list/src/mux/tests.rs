@@ -221,10 +221,19 @@ impl FakeCli {
     fn lists(&self, text: &str) { std::fs::write(&self.listing, text).unwrap(); }
     /// Outro programa no mesmo caminho: a versão nova e o executável com outro tamanho.
     fn reports(&self, version: &str) {
-        use std::io::Write;
         std::fs::write(self.dir.path().join("version"), version).unwrap();
-        let note: &[u8] = if cfg!(windows) { b"rem trocado\r\n" } else { b"# trocado\n" };
-        std::fs::OpenOptions::new().append(true).open(&self.path).unwrap().write_all(note).unwrap();
+        let mut content = std::fs::read_to_string(&self.path).unwrap();
+        #[cfg(unix)]
+        {
+            content.push_str("# trocado\n");
+            // Reescreve via inode novo para não abrir o executável para escrita e causar ETXTBSY sob fork paralelo.
+            hangar_core::terminal_process::write_test_executable(&self.path, content);
+        }
+        #[cfg(windows)]
+        {
+            content.push_str("rem trocado\r\n");
+            std::fs::write(&self.path, content).unwrap();
+        }
     }
     /// Quantas vezes o `-V` rodou.
     fn probes(&self) -> usize { std::fs::read_to_string(&self.probes).map_or(0, |t| t.lines().count()) }

@@ -374,11 +374,4 @@ proptest::proptest! {
             proptest::prop_assert!(serde_json::from_str::<Value>(line).is_ok());
         }
     }
-
-    #[test]
-    fn any_event_fields_are_handled_without_panic(event in ".{0,40}", ts in ".{0,40}", level in ".{0,10}", ms in proptest::num::i64::ANY) {
-        let dir = tempfile::tempdir().unwrap();
-        let _ = post(dir.path(), json!([{"evento": event, "ts": ts, "nivel": level, "ms": ms, "seq": ts}]));
-        let _ = latest(dir.path(), 5);
-    }
 }

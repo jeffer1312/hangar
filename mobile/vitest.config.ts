@@ -30,6 +30,7 @@ export default defineConfig({
     },
   },
   test: {
+    experimental: { fsModuleCache: true },
     // Externo, o lucide carregaria o react-native de verdade (Flow) e não passaria pelos aliases acima.
     server: { deps: { inline: ['lucide-react-native'] } },
     // Um fork por núcleo (o padrão do vitest) com mais de uma suíte rodando ao mesmo tempo

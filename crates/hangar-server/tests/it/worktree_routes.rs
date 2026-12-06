@@ -1196,6 +1196,7 @@ async fn fetch_rejects_a_body_over_100_mib_before_reading_it_or_contacting_pytho
     let f=workspace_fixture::fixture(&root).await;
     let mut connection=tokio::net::TcpStream::connect(f.addr).await.unwrap();
     connection.write_all(format!("POST /api/worktrees/fetch HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nOrigin: https://example.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",f.addr,OWNER,100*1024*1024+1).as_bytes()).await.unwrap();
+    connection.shutdown().await.unwrap();
     let mut bytes=Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(5),connection.read_to_end(&mut bytes)).await.unwrap().unwrap();
     let response=String::from_utf8(bytes).unwrap();
@@ -1227,6 +1228,7 @@ async fn fetch_final_review_declared_size_is_refused_before_auth_without_countin
     for _ in 0..8 {
         let mut connection=tokio::net::TcpStream::connect(f.addr).await.unwrap();
         connection.write_all(format!("POST /api/worktrees/fetch HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",f.addr,100*1024*1024+1).as_bytes()).await.unwrap();
+        connection.shutdown().await.unwrap();
         let mut bytes=Vec::new();
         tokio::time::timeout(std::time::Duration::from_secs(5),connection.read_to_end(&mut bytes)).await.unwrap().unwrap();
         let response=String::from_utf8(bytes).unwrap();

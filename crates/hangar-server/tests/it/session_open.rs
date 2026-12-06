@@ -253,7 +253,7 @@ async fn the_env_file_gives_token_and_port_and_no_token_sends_nothing() {
     assert_eq!(code, 4, "{stderr}");
     assert!(stderr.contains("CP_AUTH_TOKEN"), "{stderr}");
     assert_eq!(fake.hits_to("/api/sessions"), 0, "sem token, nada foi enviado");
-    let bin = install(dir.path(), &format!("CP_AUTH_TOKEN=velho\nCP_PORT={}\nCP_AUTH_TOKEN=do-env\n", up.port()));
+    std::fs::write(dir.path().join("inst/backend/.env"), format!("CP_AUTH_TOKEN=velho\nCP_PORT={}\nCP_AUTH_TOKEN=do-env\n", up.port())).unwrap();
     let (code, _, stderr) = hangar_open(&bin, dir.path(), &["open", body], &[]).await;
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(fake.hits_to("/api/sessions"), 1);

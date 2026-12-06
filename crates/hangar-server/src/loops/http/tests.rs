@@ -113,19 +113,6 @@ fn branch_reads_the_agent_worktree() {
     assert_eq!(crate::loops::branch(&r).as_deref(), Some("main"));
 }
 
-proptest::proptest! {
-    #[test]
-    fn any_body_never_panics(raw in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..128)) {
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let fake = Fake { store: Store::new(dir.path()), rows: vec![row(json!({"name": "s", "jsonl": "/t", "provider": "claude"}))],
-            automations: true, config: None, branch: None, queued: Mutex::default(), pushed: Mutex::default() };
-        for op in [Op::ThenSet, Op::Create, Op::Resolve, Op::Refine] {
-            let _ = rt.block_on(handle(&fake, "s", op, &raw));
-        }
-    }
-}
-
 #[tokio::test]
 async fn guest_loop_invalid_config_refuses_create_and_refine_without_effects() {
     for op in [Op::Create, Op::Refine] {

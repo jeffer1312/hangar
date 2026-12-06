@@ -310,7 +310,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
             // retrato igual não sai de novo).
             if let Some(json) = devices.current() { publish_devices(&hub.tx, &mut last, json); }
         }
-        let tick = tokio::time::Instant::now() + TICK;
+        let tick = tokio::time::Instant::now() + list.tick();
         // Até o tique, escrita numa pasta de estado reclassifica só a sessão dela.
         loop {
             let first = tokio::select! {

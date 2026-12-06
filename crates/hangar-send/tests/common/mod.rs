@@ -55,6 +55,7 @@ pub struct FakeServer {
     pub port: u16,
     pub log: Arc<Mutex<Vec<Request>>>,
     stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FakeServer {
@@ -65,7 +66,7 @@ impl FakeServer {
         let stop = Arc::new(AtomicBool::new(false));
         let table = Arc::new(Mutex::new(routes.into_iter().map(|route| (route, 0usize)).collect::<Vec<_>>()));
         let (log_c, stop_c) = (log.clone(), stop.clone());
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if stop_c.load(Ordering::SeqCst) {
                     break;
@@ -75,7 +76,7 @@ impl FakeServer {
                 std::thread::spawn(move || serve(stream, &log, &table));
             }
         });
-        Self { port, log, stop }
+        Self { port, log, stop, thread: Some(thread) }
     }
 
     pub fn requests(&self) -> Vec<Request> {
@@ -85,9 +86,12 @@ impl FakeServer {
 
 impl Drop for FakeServer {
     fn drop(&mut self) {
-        // Acorda o `accept` para a thread ver o pedido de parada.
+        // Acorda o `accept` e aguarda o encerramento para a porta não ser reciclada antes da saída.
         self.stop.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -147,8 +151,21 @@ fn serve(mut stream: TcpStream, log: &Mutex<Vec<Request>>, table: &Mutex<Vec<(Ro
     let _ = stream.flush();
 }
 
-/// Uma porta que recusa conexão (o servidor "fora do ar").
+/// Uma porta fora da faixa efêmera que recusa conexão (o servidor "fora do ar"), evitando colisão
+/// com `FakeServer::start` (`127.0.0.1:0`) rodando em paralelo no mesmo processo.
 pub fn dead_port() -> u16 {
+    use std::sync::atomic::AtomicU16;
+    // Faixa privilegiada (<1024): o SO nunca entrega essas portas em `bind("127.0.0.1:0")`.
+    static NEXT: AtomicU16 = AtomicU16::new(901);
+    for _ in 0..120 {
+        let raw = NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = 901 + (raw.wrapping_sub(901) % 120);
+        if let Err(err) = TcpStream::connect(("127.0.0.1", port))
+            && err.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return port;
+        }
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
 }

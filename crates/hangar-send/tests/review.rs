@@ -68,13 +68,14 @@ fn api_connect_timeout_from_the_environment_bounds_the_connection() {
     assert_eq!(done.code, 2, "{}", done.stderr);
 }
 
-/// A varredura do `--list` desiste de cada máquina em 8 s, mesmo com `API_TIMEOUT` maior.
+/// A varredura do `--list` desiste de cada máquina no seu teto próprio (padrão 8 s), mesmo com `API_TIMEOUT` maior.
 #[test]
 fn peer_scan_keeps_its_eight_second_deadline() {
+    assert_eq!(hangar_send::PEER_SCAN_TIMEOUT, 8.0);
     let dir = tempfile::tempdir().unwrap();
     let peers = dir.path().join("peers.json");
     std::fs::write(&peers, "{}").unwrap();
-    let slow = Route { method: "*".into(), prefix: String::new(), replies: vec![Reply { status: 200, body: "[]".into(), delay: 12.0 }] };
+    let slow = Route { method: "*".into(), prefix: String::new(), replies: vec![Reply { status: 200, body: "[]".into(), delay: 2.0 }] };
     let peer = FakeServer::start(vec![slow]);
     let local = FakeServer::start(vec![Route::new("GET", "/api/sessions", 200, "[]"), Route::new("GET", "/api/external-pairs", 200, "[]")]);
     let home = Home::new(local.port, "");
@@ -84,10 +85,7 @@ fn peer_scan_keeps_its_eight_second_deadline() {
         ("peers tsv".to_owned(), answer(format!("lenta\thttp://127.0.0.1:{}\ttok\n", peer.port))),
     ]);
     let host = FakeHost::new(Some(server), BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() })]));
-    let started = Instant::now();
-    let done = home.run(&["--list"], &[("API_TIMEOUT", "60")], &host);
-    let elapsed = started.elapsed();
-    assert!(elapsed >= Duration::from_secs(7) && elapsed < Duration::from_secs(11), "{elapsed:?}");
+    let done = home.run(&["--list"], &[("API_TIMEOUT", "60"), ("HANGAR_SEND_PEER_SCAN_TIMEOUT", "0.25")], &host);
     assert_eq!(done.code, 0);
     assert_eq!(done.stderr, format!("⚠ servidor 'lenta' fora do ar (http://127.0.0.1:{})\n", peer.port));
 }

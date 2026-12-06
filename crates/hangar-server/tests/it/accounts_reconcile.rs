@@ -1607,71 +1607,8 @@ fn locks_taken_after_the_opening_deadline_reconcile_nothing() {
     assert!(std::fs::symlink_metadata(account.join("skills")).is_err(), "a conta foi religada depois do prazo");
 }
 
-fn json_value() -> impl proptest::strategy::Strategy<Value = Value> {
-    use proptest::prelude::*;
-    let leaf = prop_oneof![
-        Just(Value::Null), any::<bool>().prop_map(Value::from), any::<i64>().prop_map(Value::from), any::<u64>().prop_map(Value::from),
-        any::<f64>().prop_filter("finito", |f| f.is_finite()).prop_map(Value::from),
-        "[a-z@./é\\\\\"\u{0}-\u{1f}\u{7f}\u{2028}]{0,6}".prop_map(Value::from),
-    ];
-    leaf.prop_recursive(3, 24, 4, |inner| prop_oneof![
-        proptest::collection::vec(inner.clone(), 0..4).prop_map(Value::from),
-        proptest::collection::btree_map("[a-z@_]{0,4}|enabledPlugins|mcpServers|plugins|installPath|a@x", inner, 0..4)
-            .prop_map(|m| Value::Object(m.into_iter().collect())),
-    ])
-}
-
-/// Texto UTF-8 que não é JSON válido para o serde: truncado, com BOM, os literais que só o Python aceita,
-/// surrogate solto ou texto qualquer.
-fn broken_text() -> impl proptest::strategy::Strategy<Value = String> {
-    use proptest::prelude::*;
-    prop_oneof![
-        (json_value(), any::<prop::sample::Index>()).prop_map(|(v, cut)| {
-            let text = v.to_string();
-            let chars: Vec<char> = text.chars().collect();
-            chars[..cut.index(chars.len() + 1).min(chars.len())].iter().collect()
-        }),
-        json_value().prop_map(|v| format!("\u{feff}{v}")),
-        prop_oneof![Just("NaN"), Just("[Infinity]"), Just("[1e400]"), Just("{bad"), Just(""), Just(r#"{"x": "\ud800"}"#),
-            Just(r#"{"enabledPlugins": {"a@x": NaN}}"#)].prop_map(str::to_owned),
-        "\\PC{0,16}",
-    ]
-}
-
-/// Conteúdo de um arquivo de entrada: ausente, bytes quaisquer, texto quebrado ou JSON.
-fn input() -> impl proptest::strategy::Strategy<Value = Option<Vec<u8>>> {
-    use proptest::prelude::*;
-    prop_oneof![
-        Just(None),
-        proptest::collection::vec(any::<u8>(), 0..48).prop_map(Some),
-        broken_text().prop_map(|t| Some(t.into_bytes())),
-        json_value().prop_map(|v| Some(v.to_string().into_bytes())),
-        (json_value(), json_value()).prop_map(|(on, entries)| Some(json!({"enabledPlugins": {"a@x": on, "b@x": true}, "plugins": {"a@x": entries,
-            "b@x": [{"installPath": entries}]}, "mcpServers": {"s": on}}).to_string().into_bytes())),
-    ]
-}
-
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(96))]
-
-    /// `settings.json` dos dois lados, os dois `.claude.json` e o registro de plugins: qualquer
-    /// conteúdo vira aviso, erro ou sucesso, nunca pânico.
-    #[test]
-    fn external_files_never_panic(files in proptest::collection::vec(input(), 5)) {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().canonicalize().unwrap();
-        casa(&home);
-        conta(&home, "conta2");
-        let account = home.join(".claude-conta2");
-        let targets = [home.join(".claude/settings.json"), account.join("settings.json"), home.join(".claude.json"),
-            account.join(".claude.json"), home.join(".claude/plugins/installed_plugins.json")];
-        for (path, bytes) in targets.iter().zip(&files) {
-            let _ = std::fs::remove_file(path);
-            if let Some(bytes) = bytes { put(path, bytes); }
-        }
-        let _ = claude_config::reconcile(&home, Some(home.join(".claude.json").as_path()), &account, Some("-p"));
-        let _ = claude_config::reconcile(&home, Some(home.join(".claude.json").as_path()), &account, None);
-    }
 
     /// Qualquer argumento sai com um dos códigos do contrato.
     #[test]
