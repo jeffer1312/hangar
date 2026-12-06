@@ -513,7 +513,7 @@ pub(crate) fn machine_move_started<T>(telemetry: Option<&Telemetry>, result: &Re
 
 /// `machine_move` do fim da mudança em A, pela fase final gravada; fase do meio não conta.
 pub(crate) fn machine_move_ended(telemetry: Option<&Telemetry>, rec: &crate::machine_move::outgoing::Outgoing) {
-    use hangar_machine_move::{manifest::Surface as MoveSurface, record::OutgoingPhase};
+    use hangar_machine_move::record::OutgoingPhase;
     use hangar_telemetry::events::{MOVE_CONVERSATIONS, MOVE_STAGES, MoveResult, move_code};
     let Some(telemetry) = telemetry else { return };
     let error = rec.record.error.as_ref();
@@ -526,8 +526,8 @@ pub(crate) fn machine_move_ended(telemetry: Option<&Telemetry>, rec: &crate::mac
         OutgoingPhase::Failed => MoveResult::Failed,
         _ => return,
     };
-    let provider = Provider::parse(crate::machine_move::preview::agent(rec.origin.provider).name()).unwrap_or(Provider::Other);
-    let surface = match rec.origin.surface { MoveSurface::Terminal => Surface::Terminal, MoveSurface::Headless => Surface::Headless };
+    let provider = Provider::parse(rec.origin.provider.name()).unwrap_or(Provider::Other);
+    let surface = match rec.origin.surface { crate::session_open::Surface::Terminal => Surface::Terminal, crate::session_open::Surface::Headless => Surface::Headless };
     let mut dims = Dims::new().with("result", result).with("provider", provider).with("surface", surface);
     if let Some(package) = &rec.package { dims = dims.with("conversation", Code::known(&package.mode, MOVE_CONVERSATIONS)); }
     if back {
@@ -638,7 +638,7 @@ mod tests {
         use super::*;
         use crate::machine_move::outgoing::{Origin, Outgoing, Package};
         use crate::session_open::OpenError;
-        use hangar_machine_move::manifest::{Provider as MoveProvider, Surface as MoveSurface};
+        use crate::session_open::{AgentProvider as MoveProvider, Surface as MoveSurface};
         use hangar_machine_move::record::{Failure, OutgoingPhase};
         let home = tempfile::tempdir().unwrap();
         let telemetry = test_telemetry(home.path(), true);

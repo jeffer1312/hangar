@@ -6,7 +6,6 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use hangar_machine_move::manifest::{Provider, Surface};
 use hangar_machine_move::record::{Failure, OutgoingPhase, OutgoingRecord, RecordError, Recovery, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,15 +18,16 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use hangar_archive_resume::portable;
 
+use super::{KEEP_SECS, now, record_error, reply};
 use crate::routes::{AppState, owner_gate};
 use crate::runtime::gateway::RuntimeRegistry;
-use crate::session_open::OpenError;
+use crate::session_open::{AgentProvider, OpenError, SessionSpec, Surface};
 use crate::session_write::{detail_body, json_response};
 
 /// O que A sabia da sessão no `checking`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Origin {
-    pub provider: Provider,
+    pub provider: AgentProvider,
     pub surface: Surface,
     pub key: String,
     pub cwd: String,
@@ -41,7 +41,7 @@ pub struct Origin {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Parked {
     /// O `SessionSpec` de antes de parar: o desfazer reabre por ele.
-    pub spec: Value,
+    pub spec: SessionSpec,
     pub conversation: Option<String>,
     pub transcript: Option<String>,
 }
@@ -104,7 +104,7 @@ pub enum Remote {
 /// A outra máquina; `machine` é o id dela no `peers.json`.
 pub trait Target: Send + Sync {
     fn call<'a>(&'a self, machine: &'a str, method: &'a str, path: String, body: Option<Value>) -> BoxFuture<'a, Result<Value, Remote>>;
-    fn upload<'a>(&'a self, machine: &'a str, id: &'a str, tar: &'a Path, sha256: &'a str, bytes: u64) -> BoxFuture<'a, Result<(), Remote>>;
+    fn upload<'a>(&'a self, machine: &'a str, id: &'a str, tar: &'a Path, sha256: &'a str) -> BoxFuture<'a, Result<(), Remote>>;
 }
 
 /// Até onde a parada chegou quando falhou.
@@ -139,12 +139,14 @@ pub struct Timing { pub poll: Duration, pub open_deadline: Duration }
 /// Clone até 660 s e abertura até 150 s, como na criação noutra máquina.
 pub const TIMING: Timing = Timing { poll: Duration::from_secs(2), open_deadline: Duration::from_secs(660 + 150) };
 
-/// Registro concluído ou desfeito fica este tempo para a tela e o diário.
-pub(crate) const KEEP_SECS: f64 = 7.0 * 24.0 * 3600.0;
-
 pub fn store(home: &Path) -> Store { Store::outgoing(&super::records_dir(home)) }
 
-pub fn save(home: &Path, rec: &Outgoing) -> Result<(), RecordError> { store(home).save(&rec.record.id, rec) }
+/// O único escritor dos registros de A: a trava em memória acompanha cada gravação.
+pub fn save(home: &Path, rec: &Outgoing) -> Result<(), RecordError> {
+    store(home).save(&rec.record.id, rec)?;
+    super::guard::note(home, rec);
+    Ok(())
+}
 
 pub fn load(home: &Path, id: &str) -> Result<Option<Outgoing>, RecordError> { store(home).load(id) }
 
@@ -168,8 +170,6 @@ impl Drop for Running {
 }
 
 pub fn running(home: &Path, id: &str) -> bool { RUNNING.lock().unwrap_or_else(PoisonError::into_inner).contains(&running_key(home, id)) }
-
-fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
 
 fn persist(home: &Path, rec: &Outgoing) -> bool {
     match save(home, rec) {
@@ -251,7 +251,7 @@ async fn abort_quietly(dst: &dyn Target, rec: &Outgoing) {
 }
 
 fn finish(home: &Path, rec: &Outgoing, src: &dyn Source) {
-    if matches!(rec.record.phase, OutgoingPhase::Complete | OutgoingPhase::RolledBack | OutgoingPhase::Failed) {
+    if rec.record.phase.is_final() {
         let _ = std::fs::remove_dir_all(super::cache_dir(home).join(&rec.record.id));
     }
     src.show(rec);
@@ -428,7 +428,7 @@ pub async fn drive(home: &Path, id: &str, src: &dyn Source, dst: &dyn Target, ti
         if !step(home, &mut rec, Sent) { return src.show(&rec); }
         src.show(&rec);
         let Some(package) = rec.package.clone() else { return };
-        if let Err(error) = dst.upload(&rec.record.target, id, &package.tar, &package.sha256, package.bytes).await {
+        if let Err(error) = dst.upload(&rec.record.target, id, &package.tar, &package.sha256).await {
             fail(&mut rec, "sent", &remote_code(&error), remote_text(&error));
             abort_quietly(dst, &rec).await;
             return restore(home, &mut rec, src).await;
@@ -452,11 +452,8 @@ pub enum Later { Abort(Outgoing), Ask(String), Close(String) }
 /// Subida do servidor, antes do restore: a parte daqui da tabela da spec. A sessão que nunca chegou a B
 /// (o `open` só sai com `opening` gravado) reabre já, e o `abort` a B vai para depois; `opening` e
 /// `closing_source` seguem presas pela trava até B responder.
-pub async fn recover_here(home: &Path, src: &dyn Source) -> Vec<Later> {
-    let records = match store(home).list::<Outgoing>() {
-        Ok(records) => records,
-        Err(error) => { tracing::error!(kind = error.code(), "registros das mudanças de máquina ilegíveis"); return Vec::new(); }
-    };
+/// `records` é a pasta lida uma vez pela subida (`store(home).list`).
+pub async fn recover_here(home: &Path, src: &dyn Source, records: Vec<Result<Outgoing, RecordError>>) -> Vec<Later> {
     let mut later = Vec::new();
     for rec in records {
         let mut rec = match rec {
@@ -471,7 +468,12 @@ pub async fn recover_here(home: &Path, src: &dyn Source) -> Vec<Later> {
         match rec.record.phase.recovery_action() {
             Recovery::Nothing => {
                 let old = now() - rec.record.phase_at >= KEEP_SECS;
-                if old && let Err(error) = store(home).remove(&id) { tracing::warn!(id, kind = error.code(), "registro antigo de mudança não saiu"); }
+                if old {
+                    match store(home).remove(&id) {
+                        Ok(()) => super::guard::forget(home, &id),
+                        Err(error) => tracing::warn!(id, kind = error.code(), "registro antigo de mudança não saiu"),
+                    }
+                }
             }
             Recovery::Cancel => {
                 let end = if rec.record.phase == OutgoingPhase::Checking { OutgoingPhase::Failed } else { OutgoingPhase::RolledBack };
@@ -490,44 +492,40 @@ pub async fn recover_here(home: &Path, src: &dyn Source) -> Vec<Later> {
     later
 }
 
-/// A parte com B. Devolve as mudanças que B ainda abre, para seguir consultando.
+/// A parte com B, uma consulta por mudança ao mesmo tempo. Devolve as mudanças que B ainda abre, para seguir
+/// consultando.
 pub async fn recover_there(home: &Path, src: &dyn Source, dst: &dyn Target, later: Vec<Later>) -> Vec<String> {
-    let mut still = Vec::new();
-    for item in later {
-        let id = match &item { Later::Abort(rec) => rec.record.id.clone(), Later::Ask(id) | Later::Close(id) => id.clone() };
-        let Some(_running) = Running::claim(home, &id) else { continue };
-        let mut rec = match item {
-            Later::Abort(rec) => {
-                // Sem `open` enviado, B não abre: só a reserva do nome lá fica até vencer.
-                if abort_checked(dst, &rec).await == Aborted::Busy {
-                    tracing::error!(id, "a outra máquina diz abrir uma mudança que nunca recebeu o open");
-                }
-                continue;
-            }
-            Later::Ask(id) | Later::Close(id) => match load(home, &id) { Ok(Some(rec)) => rec, _ => continue },
-        };
-        match rec.record.phase {
-            OutgoingPhase::Opening => {
-                let seen = ask(dst, &rec).await;
-                let mute = matches!(seen, Seen::Unknown);
-                if !settle(home, &mut rec, src, dst, seen).await && rec.record.phase == OutgoingPhase::Opening {
-                    rec.uncertain = mute;
-                    persist(home, &rec);
-                    src.show(&rec);
-                    if !mute { still.push(id); }
-                }
-            }
-            OutgoingPhase::ClosingSource => closing(home, &mut rec, src, dst).await,
-            _ => {}
-        }
-    }
-    still
+    futures_util::future::join_all(later.into_iter().map(|item| recover_one(home, src, dst, item))).await.into_iter().flatten().collect()
 }
 
-/// As duas partes em seguida (os testes; a subida separa as duas).
-pub async fn recover(home: &Path, src: &dyn Source, dst: &dyn Target, _timing: &Timing) -> Vec<String> {
-    let later = recover_here(home, src).await;
-    recover_there(home, src, dst, later).await
+async fn recover_one(home: &Path, src: &dyn Source, dst: &dyn Target, item: Later) -> Option<String> {
+    let id = match &item { Later::Abort(rec) => rec.record.id.clone(), Later::Ask(id) | Later::Close(id) => id.clone() };
+    let _running = Running::claim(home, &id)?;
+    let mut rec = match item {
+        Later::Abort(rec) => {
+            // Sem `open` enviado, B não abre: só a reserva do nome lá fica até vencer.
+            if abort_checked(dst, &rec).await == Aborted::Busy {
+                tracing::error!(id, "a outra máquina diz abrir uma mudança que nunca recebeu o open");
+            }
+            return None;
+        }
+        Later::Ask(id) | Later::Close(id) => load(home, &id).ok().flatten()?,
+    };
+    match rec.record.phase {
+        OutgoingPhase::Opening => {
+            let seen = ask(dst, &rec).await;
+            let mute = matches!(seen, Seen::Unknown);
+            if !settle(home, &mut rec, src, dst, seen).await && rec.record.phase == OutgoingPhase::Opening {
+                rec.uncertain = mute;
+                persist(home, &rec);
+                src.show(&rec);
+                if !mute { return Some(id); }
+            }
+        }
+        OutgoingPhase::ClosingSource => closing(home, &mut rec, src, dst).await,
+        _ => {}
+    }
+    None
 }
 
 /// "Voltar aqui" com B fora do ar no `opening`: só com o `abort` de B, ou com `force` (podem ficar duas cópias).
@@ -535,7 +533,7 @@ pub async fn back(home: &Path, id: &str, force: bool, src: &dyn Source, dst: &dy
     let Some(_running) = Running::claim(home, id) else {
         return Err(OpenError::new(409, "machine_move_running", "a mudança ainda está consultando a outra máquina"));
     };
-    let mut rec = load(home, id).map_err(|e| OpenError::new(500, e.code(), e.to_string()))?
+    let mut rec = load(home, id).map_err(record_error)?
         .ok_or_else(|| OpenError::new(404, "machine_move_unknown", format!("mudança {id} desconhecida aqui")))?;
     if rec.record.phase != OutgoingPhase::Opening {
         return Err(OpenError::new(409, "machine_move_not_back", "só dá para voltar enquanto a outra máquina abre a sessão"));
@@ -558,8 +556,10 @@ pub async fn back(home: &Path, id: &str, force: bool, src: &dyn Source, dst: &dy
         }
         Err(error @ Remote::Refused { .. }) => {
             let code = remote_code(&error);
-            let code = if code == "machine_move_already_opened" { "machine_move_already_opened" } else { "machine_move_back_refused" };
-            return Err(OpenError::new(409, code, remote_text(&error)));
+            if code == "machine_move_already_opened" { return Err(OpenError::new(409, "machine_move_already_opened", remote_text(&error))); }
+            let refused = OpenError::new(409, "machine_move_back_refused", remote_text(&error));
+            // Abertura incerta lá: o `force` a aceitaria, e o cliente só oferece a volta forçada com `params.force`.
+            return Err(if code == "machine_move_opening" { refused.with_params(json!({"force": true})) } else { refused });
         }
     }
     rec.record.error = Some(failure);
@@ -583,28 +583,23 @@ pub fn view(rec: &Outgoing) -> Value {
 /// Quanto a falha fica na linha antes de sair.
 const FAILED_SHOWN: Duration = Duration::from_secs(30);
 
-/// A geração da linha segurada (`hold_handoff`) de cada mudança: o `show` reescreve a vista e solta no fim.
-static HOLDS: Mutex<std::collections::BTreeMap<String, u64>> = Mutex::new(std::collections::BTreeMap::new());
-
-fn holds() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<String, u64>> { HOLDS.lock().unwrap_or_else(PoisonError::into_inner) }
-
 fn phase_name(phase: OutgoingPhase) -> String {
     serde_json::to_value(phase).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
-/// A linha da sessão: o campo `handoff` com a máquina e a fase.
-pub fn handoff_view(rec: &Outgoing) -> hangar_api::session::Handoff {
+/// A linha da sessão: o campo `handoff` com a máquina e a fase `phase` (a gravada, ou a que vem a seguir).
+pub fn handoff_view(rec: &Outgoing, phase: OutgoingPhase) -> hangar_api::session::Handoff {
     use hangar_api::session::HandoffState;
     use OutgoingPhase::*;
-    let state = match rec.record.phase {
+    let state = match phase {
         Checking | WaitingIdle => HandoffState::Waiting,
         RolledBack | Failed => HandoffState::Failed,
         _ => HandoffState::Running,
     };
     hangar_api::session::Handoff {
-        state, provider: super::preview::agent(rec.origin.provider).name().to_owned(), account: String::new(),
+        state, provider: rec.origin.provider.name().to_owned(), account: String::new(),
         code: rec.record.error.as_ref().map(|e| e.code.clone()), machine: Some(rec.record.target.clone()),
-        move_id: Some(rec.record.id.clone()), move_phase: Some(phase_name(rec.record.phase)),
+        move_id: Some(rec.record.id.clone()), move_phase: Some(phase_name(phase)),
         not_undone: rec.record.error.as_ref().map(|e| e.not_undone.clone()).unwrap_or_default(), uncertain: rec.uncertain,
         ..Default::default()
     }
@@ -631,7 +626,7 @@ impl Target for PeerTarget {
         })
     }
 
-    fn upload<'a>(&'a self, machine: &'a str, id: &'a str, tar: &'a Path, sha256: &'a str, _bytes: u64) -> BoxFuture<'a, Result<(), Remote>> {
+    fn upload<'a>(&'a self, machine: &'a str, id: &'a str, tar: &'a Path, sha256: &'a str) -> BoxFuture<'a, Result<(), Remote>> {
         Box::pin(async move {
             let headers = [(super::incoming::SHA_HEADER, sha256.to_owned())];
             self.0.peers.upload(machine, &incoming(id, "package"), tar, &headers).await.map(drop).map_err(|error| remote(machine, error))
@@ -643,9 +638,7 @@ pub(crate) struct ServerSource { pub st: Arc<AppState>, pub runtime: Arc<Runtime
 
 fn step_failed(code: &str, msg: impl Into<String>) -> StepFailed { StepFailed { code: code.into(), msg: msg.into() } }
 
-fn parked_spec(rec: &Outgoing) -> Option<crate::session_open::SessionSpec> {
-    rec.parked.as_ref().and_then(|p| serde_json::from_value(p.spec.clone()).ok())
-}
+fn parked_spec(rec: &Outgoing) -> Option<&SessionSpec> { rec.parked.as_ref().map(|p| &p.spec) }
 
 /// As linhas da fila que esperam entrega, na ordem gravada.
 fn waiting_rows(env: &crate::accounts::environment::AccountEnvironment, key: &str) -> Result<Vec<Value>, StepFailed> {
@@ -660,7 +653,7 @@ fn waiting_rows(env: &crate::accounts::environment::AccountEnvironment, key: &st
 fn row_key(row: &Value) -> String { row["id"].as_str().map_or_else(|| row.to_string(), str::to_owned) }
 
 /// Só o texto de usuário e assistente, como na troca de agente.
-fn summary(spec: &crate::session_open::SessionSpec, transcript: &Path, sid: &str) -> Result<String, StepFailed> {
+fn summary(spec: &SessionSpec, transcript: &Path, sid: &str) -> Result<String, StepFailed> {
     use crate::session_open::AgentProvider as A;
     use hangar_conversation_transfer::SourceProvider as S;
     let failed = |e: hangar_conversation_transfer::TransferError| step_failed("machine_move_summary_failed", format!("o resumo da conversa não saiu: {}", e.code));
@@ -670,23 +663,21 @@ fn summary(spec: &crate::session_open::SessionSpec, transcript: &Path, sid: &str
     let normalized = match source { None => raw, Some(p) => hangar_conversation_transfer::normalize_source(p, &raw, sid, &spec.cwd).map_err(failed)? };
     let header = crate::session_open::baton::collect_dossier_header(&spec.cwd, spec.provider.name(), &transcript.to_string_lossy());
     let context = hangar_conversation_transfer::portable_dossier(&normalized, &header, hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET).map_err(failed)?;
-    Ok(context.items.iter().filter_map(|item| {
-        let texts: Vec<&str> = item["content"].as_array()?.iter().filter_map(|b| b["text"].as_str()).filter(|t| !t.trim().is_empty()).collect();
-        (!texts.is_empty()).then(|| texts.join("\n"))
-    }).collect::<Vec<_>>().join("\n\n"))
+    Ok(hangar_conversation_transfer::dossier_text(&context))
 }
 
 /// O `tar` em disco: manifesto, bundle do git, conversa (ou resumo) e a fila que espera.
 fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str, rec: &Outgoing, dir: &Path) -> Result<Package, StepFailed> {
     use hangar_machine_move::{archive, git, manifest::*, mode};
     let parked = rec.parked.as_ref().ok_or_else(|| step_failed("machine_move_not_parked", "a sessão não foi parada"))?;
-    let spec = parked_spec(rec).ok_or_else(|| step_failed("machine_move_record_unreadable", "o spec da sessão parada não foi lido"))?;
+    let spec = &parked.spec;
     let transcript = PathBuf::from(parked.transcript.clone().unwrap_or_default());
     let sid = parked.conversation.clone().unwrap_or_default();
     let io = |what: &str| step_failed("machine_move_package_io", format!("{what} não foi gravado"));
     // Sobra de uma tentativa que caiu: o export exige pasta limpa.
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).map_err(|_| io("o pacote"))?;
+    // Com o `check` de novo: desde o `checking` o agente trabalhou o turno inteiro nesta pasta.
     let export = git::export(Path::new(&rec.origin.git_cwd), &rec.record.id, dir, git::MAX_PACKAGE_BYTES)
         .map_err(|e| step_failed(e.code, e.detail))?;
     let mut files: Vec<(String, PathBuf)> = vec![(super::PACKAGE_BUNDLE.into(), export.bundle.clone())];
@@ -704,7 +695,7 @@ fn pack_package(env: &crate::accounts::environment::AccountEnvironment, me: &str
             }
             (Conversation::Native { session_id: sid, files: listed }, "native")
         }
-        mode::ConversationMode::Summary(_) => (Conversation::Summary { text: summary(&spec, &transcript, &sid)? }, "summary"),
+        mode::ConversationMode::Summary(_) => (Conversation::Summary { text: summary(spec, &transcript, &sid)? }, "summary"),
     };
     let queue = waiting_rows(env, &spec.key)?;
     let ids = queue.iter().map(row_key).collect();
@@ -736,7 +727,7 @@ impl ServerSource {
         // A parada não chegou a tirar a sessão: ela segue aqui.
         if self.runtime.has_entry(None, &name).await { return Ok(()); }
         let spec = match parked_spec(rec) {
-            Some(spec) => spec,
+            Some(spec) => spec.clone(),
             None => {
                 let (home, n) = (self.home(), name.clone());
                 tokio::task::spawn_blocking(move || crate::session_open::record::live(&home, &n)).await.ok().and_then(Result::ok).flatten()
@@ -745,7 +736,7 @@ impl ServerSource {
         };
         let resume = rec.parked.as_ref().and_then(|p| p.conversation.clone()).or_else(|| spec.conversation.clone());
         let resolved = crate::session_open::Resolved { spec, warnings: Vec::new(), provider_source: None, initial_prompt: None,
-            remember_provider: false, previous_non_plan: None, resume, restore: true };
+            remember_provider: false, previous_non_plan: None, resume, fork: None, restore: true };
         let host = crate::session_open::server::ServerHost::new(self.st.clone()).await;
         crate::session_open::open::open_session(&host, resolved, &crate::session_open::OpenCaller::Owner).await.map(drop)
             .map_err(|e| step_failed(e.code.unwrap_or("machine_move_reopen_failed"), e.msg))
@@ -758,19 +749,14 @@ impl ServerSource {
         if let Some(groups) = st.groups.clone() && let Some(Err(error)) = crate::groups::fed_exit::move_member(st, &groups, name, machine).await {
             left.push(format!("o grupo não acompanhou a sessão: {error}"));
         }
-        let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-        let closed = crate::session_write::bridge::close_session(st, name, true, &axum::http::HeaderMap::new(), loopback).await;
-        let status = closed.status();
-        let body = axum::body::to_bytes(closed.into_body(), 1 << 20).await.ok()
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).unwrap_or(Value::Null);
-        if !status.is_success() {
-            left.push(format!("a sessão não fechou aqui ({}): {}", status.as_u16(), body["detail"]["code"].as_str().unwrap_or("-")));
-        } else if !body["warning"].is_null() {
-            left.push(format!("o fechamento deixou avisos: {}", body["warning"]));
+        match crate::session_write::bridge::close_session(st, name, true, None).await {
+            Err(error) => left.push(format!("a sessão não fechou aqui: {}", error.code)),
+            Ok(closed) if !closed.body["warning"].is_null() => left.push(format!("o fechamento deixou avisos: {}", closed.body["warning"])),
+            Ok(_) => {}
         }
         if let Some(transcript) = rec.parked.as_ref().and_then(|p| p.transcript.clone()) {
             let trash = st.accounts.env.home.join(".hangar").join("trash").join("machine-moves").join(&rec.record.id);
-            let provider = super::preview::agent(rec.origin.provider);
+            let provider = rec.origin.provider;
             match tokio::task::spawn_blocking(move || portable::retire(provider, Path::new(&transcript), &trash)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => left.push(format!("a conversa ficou no Arquivo daqui: {}", error.msg)),
@@ -804,8 +790,9 @@ impl ServerSource {
     /// Parada aqui e não reaberta: a linha caída com Reabrir, como a que o systemd derruba. Sem terminal, o
     /// sidecar ficou e o próximo envio a sobe.
     fn fallen(&self, rec: &Outgoing) {
-        let (Some(parked), Some(spec)) = (rec.parked.as_ref(), parked_spec(rec)) else { return };
-        if spec.surface != crate::session_open::Surface::Terminal { return; }
+        let Some(parked) = rec.parked.as_ref() else { return };
+        let spec = &parked.spec;
+        if spec.surface != Surface::Terminal { return; }
         let fallen = crate::session_open::fallen::Fallen { key: spec.key.clone(), provider: spec.provider, conversation: parked.conversation.clone(),
             permission_mode: spec.permission_mode.map(|m| m.name().to_owned()), cwd: Some(spec.cwd.clone()), died_at: now(),
             cause: "machine_move".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: parked.transcript.clone(), guest: None };
@@ -818,31 +805,31 @@ impl ServerSource {
 impl Source for ServerSource {
     fn wait_turn<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
-            let Some(generation) = holds().get(&rec.record.id).copied() else { return Err("machine_move_hold_lost".into()) };
+            let Some(generation) = self.runtime.move_hold(&rec.record.session, &rec.record.id) else { return Err("machine_move_hold_lost".into()) };
             let mut wait = crate::session_write::handoff::TurnWait::new(&self.runtime, &rec.record.session).await;
             wait.ready(&self.runtime, &rec.record.session, generation, true).await
         })
     }
 
     fn begin(&self, rec: &Outgoing) -> bool {
-        let Some(generation) = holds().get(&rec.record.id).copied() else { return false };
+        let Some(generation) = self.runtime.move_hold(&rec.record.session, &rec.record.id) else { return false };
         self.runtime.handoff_mark(&rec.record.session, generation, hangar_api::session::HandoffState::Running, None)
     }
 
     fn park<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Result<Parked, ParkFailed>> {
         Box::pin(async move {
-            use crate::runtime::claude_reopen::MoveStop;
+            use crate::runtime::claude_reopen::Stop;
             let failed = |stopped, error: crate::runtime::protocol::RuntimeError| ParkFailed { stopped, code: error.code, msg: error.message };
             match self.runtime.stop_for_machine_move(&rec.record.session).await {
                 Ok(moved) => {
                     // Parada de propósito: o restore depois do reboot não a traz de volta.
                     crate::session_open::restore::forget(&self.home(), &rec.record.session);
-                    Ok(Parked { spec: serde_json::to_value(&moved.spec).unwrap_or(Value::Null), conversation: Some(moved.conversation),
+                    Ok(Parked { spec: moved.spec, conversation: Some(moved.conversation),
                         transcript: Some(moved.transcript.to_string_lossy().into_owned()) })
                 }
-                Err(MoveStop::Before(error)) => Err(failed(Stopped::No, error)),
-                Err(MoveStop::Alive(error)) => Err(failed(Stopped::Unsure, error)),
-                Err(MoveStop::After(error)) => Err(failed(Stopped::Yes, error)),
+                Err(Stop::Before(error)) => Err(failed(Stopped::No, error)),
+                Err(Stop::Alive(error)) => Err(failed(Stopped::Unsure, error)),
+                Err(Stop::After(error)) => Err(failed(Stopped::Yes, error)),
             }
         })
     }
@@ -859,7 +846,7 @@ impl Source for ServerSource {
 
     fn late_lines<'a>(&'a self, rec: &'a Outgoing) -> BoxFuture<'a, Vec<String>> {
         Box::pin(async move {
-            let Some(key) = parked_spec(rec).map(|spec| spec.key) else { return Vec::new() };
+            let Some(key) = parked_spec(rec).map(|spec| spec.key.clone()) else { return Vec::new() };
             let sent: BTreeSet<String> = rec.package.as_ref().map(|p| p.queue.iter().cloned().collect()).unwrap_or_default();
             let env = self.st.accounts.env.clone();
             let rows = tokio::task::spawn_blocking(move || waiting_rows(&env, &key)).await;
@@ -878,15 +865,14 @@ impl Source for ServerSource {
     fn show(&self, rec: &Outgoing) {
         crate::telemetry_hooks::machine_move_ended(self.st.counting(), rec);
         use OutgoingPhase::*;
-        let (id, name) = (rec.record.id.clone(), rec.record.session.clone());
-        let view = handoff_view(rec);
-        let done = matches!(rec.record.phase, Complete | RolledBack | Failed);
-        let known = holds().get(&id).copied();
-        let generation = match known {
+        let name = rec.record.session.clone();
+        let view = handoff_view(rec, rec.record.phase);
+        let done = rec.record.phase.is_final();
+        let generation = match self.runtime.move_hold(&name, &rec.record.id) {
             Some(generation) => generation,
             // Depois da subida a linha segurada não existe mais: volta para a tela mostrar a fase e a fila esperar.
             None if !done => match self.runtime.hold_handoff(&name, view.clone()) {
-                Some(generation) => { holds().insert(id.clone(), generation); generation }
+                Some(generation) => generation,
                 None => return,
             },
             None => return,
@@ -894,7 +880,6 @@ impl Source for ServerSource {
         self.runtime.handoff_update(&name, generation, view);
         if rec.record.phase == Failed { self.fallen(rec); }
         if done {
-            holds().remove(&id);
             let code = rec.record.error.as_ref().map(|e| e.code.clone());
             match (rec.record.phase, code) {
                 (Complete, _) => self.runtime.release_handoff(&name, generation, false),
@@ -914,18 +899,9 @@ impl Source for ServerSource {
     }
 }
 
-fn reply(result: Result<(StatusCode, Value), OpenError>) -> Response {
-    match result {
-        Ok((status, body)) => json_response(status, body),
-        Err(error) => json_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error.body()),
-    }
-}
-
 pub(crate) fn runtime_of(st: &AppState) -> Result<Arc<RuntimeRegistry>, OpenError> {
     st.state.runtime.get().cloned().ok_or_else(|| OpenError::new(503, "machine_move_runtime_unavailable", "o servidor ainda não abriu as sessões"))
 }
-
-fn record_error(error: RecordError) -> OpenError { OpenError::new(500, error.code(), error.to_string()) }
 
 /// A recusa de B na voz de A: 404 sem código é versão sem o recurso.
 pub(crate) fn peer_refusal(error: &Remote) -> OpenError {
@@ -953,20 +929,22 @@ struct MoveBody { machine: String }
 /// `POST /api/sessions/{name}/move`: confere, reserva em B e responde 202; a mudança corre em tarefa própria.
 pub async fn start_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, UrlPath(name): UrlPath<String>, request: Request) -> Response {
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
+    let agent = crate::mcp::identity::presented(request.headers());
     let parsed = axum::body::to_bytes(request.into_body(), 16 * 1024).await.ok().and_then(|raw| serde_json::from_slice::<MoveBody>(&raw).ok());
     let Some(body) = parsed else {
         return json_response(StatusCode::UNPROCESSABLE_ENTITY, detail_body("erro_corpo_invalido", "pedido de mudança inválido", json!({})));
     };
-    let result = start(&st, &name, &body.machine).await;
+    let result = start(&st, &name, &body.machine, agent).await;
     crate::telemetry_hooks::machine_move_started(st.counting(), &result);
     reply(result)
 }
 
-async fn start(st: &Arc<AppState>, name: &str, machine: &str) -> Result<(StatusCode, Value), OpenError> {
+/// `agent`: quem pede é uma sessão (tool ou `hangar-send`), não a tela do dono.
+async fn start(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Result<(StatusCode, Value), OpenError> {
     let runtime = runtime_of(st)?;
-    let checked = super::preview::check(st, &runtime, name, machine).await?;
+    let checked = super::preview::check(st, &runtime, name, machine, agent).await?;
     let home = st.accounts.env.home.clone();
-    let id = crate::mods::state::random_hex(16);
+    let id = hangar_core::ids::random_hex(16);
     let mut rec = Outgoing::new(&id, name, machine, checked.origin.clone(), "", now());
     let offer = checked.offer(&id, name, &st.current_server_id(), false, 0);
     rec.offer = Some(offer.clone());
@@ -982,18 +960,13 @@ async fn start(st: &Arc<AppState>, name: &str, machine: &str) -> Result<(StatusC
         }
     };
     rec.cwd_there = answer["cwd"].as_str().unwrap_or_default().to_owned();
-    rec.record.phase = OutgoingPhase::WaitingIdle;
-    let held = runtime.hold_handoff(name, handoff_view(&rec));
-    rec.record.phase = OutgoingPhase::Checking;
-    let Some(generation) = held else {
+    let Some(generation) = runtime.hold_handoff(name, handoff_view(&rec, OutgoingPhase::WaitingIdle)) else {
         fail(&mut rec, "checking", "session_transfer_busy", "outra troca já segura esta sessão");
         step(&home, &mut rec, OutgoingPhase::Failed);
         abort_quietly(&dst, &rec).await;
         return Err(OpenError::new(409, "session_transfer_busy", "outra troca já segura esta sessão"));
     };
-    holds().insert(id.clone(), generation);
     if !step(&home, &mut rec, OutgoingPhase::WaitingIdle) {
-        holds().remove(&id);
         runtime.release_handoff(name, generation, true);
         abort_quietly(&dst, &rec).await;
         return Err(OpenError::new(500, "machine_move_record_io", "o registro da mudança não foi gravado"));
@@ -1022,7 +995,7 @@ pub async fn state_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     let rec = match load(&home, &id) {
         Ok(Some(rec)) => rec,
         Ok(None) => return reply(Err(OpenError::new(404, "machine_move_unknown", format!("mudança {id} desconhecida aqui")))),
-        Err(error) => return reply(Err(OpenError::new(500, error.code(), error.to_string()))),
+        Err(error) => return reply(Err(record_error(error))),
     };
     if rec.uncertain && rec.record.phase == OutgoingPhase::Opening && !running(&home, &id) && let Ok(runtime) = runtime_of(&st) {
         spawn_drive(&st, &runtime, id);
@@ -1051,10 +1024,16 @@ pub async fn back_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
 /// Na subida, antes do restore: a recuperação de cada mudança no meio; a consulta longa a B segue à parte.
 pub async fn recover_at_start(st: &Arc<AppState>) {
     let home = st.accounts.env.home.clone();
-    if store(&home).list::<Outgoing>().is_ok_and(|records| records.is_empty()) { return; }
+    let records = match store(&home).list::<Outgoing>() {
+        Ok(records) => records,
+        Err(error) => return tracing::error!(kind = error.code(), "registros das mudanças de máquina ilegíveis: a trava lê de novo a cada consulta"),
+    };
+    // A trava passa a ler da memória antes do restore, que a consulta.
+    super::guard::load(&home, &records);
+    if records.is_empty() { return; }
     let Ok(runtime) = runtime_of(st) else { return tracing::error!("a recuperação das mudanças de máquina ficou sem o registro das sessões") };
     let src = ServerSource { st: st.clone(), runtime: runtime.clone() };
-    let later = recover_here(&home, &src).await;
+    let later = recover_here(&home, &src, records).await;
     if later.is_empty() { return; }
     let st = st.clone();
     tokio::spawn(async move {

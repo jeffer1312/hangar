@@ -7,7 +7,6 @@
 //! hora: sem modo conhecido, recusa.
 pub(crate) mod transfer;
 mod machine_move;
-pub(crate) use machine_move::MoveStop;
 
 use super::gateway::RuntimeRegistry;
 use super::protocol::RuntimeError;
@@ -44,7 +43,7 @@ const NEW_ALIVE:&str = "reopen_new_alive";
 
 /// Onde o encerramento da vida antiga parou: antes do processo sair (nada mudou), com ele vivo depois
 /// de pedido o fim (não se reabre por cima), ou depois de ele sair (a sessão volta pelo spec antigo).
-enum Stop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
+pub(crate) enum Stop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
 
 /// A vida que roda agora.
 enum Life {
@@ -940,7 +939,7 @@ impl RuntimeRegistry {
             // A troca de agente à espera também conta: a vida nova do Claude levaria a fila que ela segurou para o Codex.
             let open=self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home,name,None,None);
             if open {return Err(ReopenFailure::refused(RuntimeError::new("session_transfer_busy","a sessão está trocando de agente")));}
-            if self.moving_away(name) {return Err(ReopenFailure::refused(RuntimeError::new(crate::machine_move::guard::BUSY,"a sessão está mudando de máquina")));}
+            if self.moving_away(name).is_some() {return Err(ReopenFailure::refused(crate::machine_move::guard::busy()));}
             Ok(())
         };
         transfer()?;

@@ -1188,7 +1188,7 @@ impl Tools {
         let (me, voice) = self.caller(headers).await?;
         if voice { fail("voice_needs_session"); return Err("a assistente de voz não é uma sessão: continue_on_machine muda a sessão que chama".into()); }
         let machine = move_machine(&a.machine).inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
-        super::shared_guard::ensure_not_shared_out(&self.st, &self.api, &me, super::shared_guard::MACHINE_MOVE).await?;
+        super::shared_guard::ensure_movable(&self.st, &me).await.map_err(|e| format!("{}: {}", e.code.unwrap_or_default(), e.msg))?;
         let path = format!("/api/sessions/{}/move", segment(&me));
         let answer = self.answer(Some(&me), Method::POST, &path, Some(json!({"machine": machine})), coded).await?;
         Ok(dict(move_started(&answer, machine, &me)))

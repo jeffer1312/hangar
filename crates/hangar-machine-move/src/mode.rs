@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::manifest::Provider;
+use crate::manifest::AgentProvider;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "mode", content = "reason", rename_all = "snake_case")]
@@ -19,12 +19,12 @@ pub enum SummaryReason {
 }
 
 /// `planned_cwd_there` é o cwd que a oferta de B devolve.
-pub fn mode(provider: Provider, cwd_here: &Path, planned_cwd_there: &Path) -> ConversationMode {
+pub fn mode(provider: AgentProvider, cwd_here: &Path, planned_cwd_there: &Path) -> ConversationMode {
     match provider {
         // Pi em outra pasta retoma pelo `--fork`, que dá id novo à conversa.
-        Provider::Claude | Provider::Codex | Provider::Pi => ConversationMode::Native,
-        Provider::Omp | Provider::Kimi if cwd_here == planned_cwd_there => ConversationMode::Native,
-        Provider::Omp | Provider::Kimi => ConversationMode::Summary(SummaryReason::OtherPath),
-        Provider::Antigravity => ConversationMode::Summary(SummaryReason::UnprovenFormat),
+        AgentProvider::Claude | AgentProvider::Codex | AgentProvider::Pi => ConversationMode::Native,
+        AgentProvider::Omp | AgentProvider::Kimi if cwd_here == planned_cwd_there => ConversationMode::Native,
+        AgentProvider::Omp | AgentProvider::Kimi => ConversationMode::Summary(SummaryReason::OtherPath),
+        AgentProvider::Antigravity => ConversationMode::Summary(SummaryReason::UnprovenFormat),
     }
 }

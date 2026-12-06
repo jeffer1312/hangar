@@ -4,13 +4,8 @@ use serde::{Deserialize, Serialize};
 /// Sobe quando o formato muda de um jeito que a versão anterior leria errado.
 pub const FORMAT: u32 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Provider { Claude, Codex, Pi, Omp, Kimi, Antigravity }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Surface { Terminal, Headless }
+/// Os mesmos da abertura de sessão: no manifesto, em minúsculas.
+pub use hangar_session_open_policy::{AgentProvider, Surface};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -28,7 +23,7 @@ pub struct Manifest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionManifest {
     pub name: String,
-    pub provider: Provider,
+    pub provider: AgentProvider,
     pub surface: Surface,
     pub model: Option<String>,
     pub effort: Option<String>,

@@ -561,16 +561,13 @@ fn undo_reports_a_branch_that_moved_after_the_import() {
 }
 
 #[test]
-fn tampered_bundle_and_invalid_manifest_refuse_without_effect() {
+fn invalid_manifest_refuses_without_effect() {
     let w = World::new();
     let export = feature(&w);
     let b = w.clone("b");
     let before = repo_state(&b);
     let dest = w.root.join("b-feat");
     let mut cases = Vec::new();
-    let mut tampered = export.manifest.clone();
-    tampered.bundle_sha256 = "0".repeat(64);
-    cases.push((tampered, git::VERIFY_FAILED));
     for id in ["../x", "", "a/b"] {
         let mut m = export.manifest.clone();
         m.id = id.to_owned();

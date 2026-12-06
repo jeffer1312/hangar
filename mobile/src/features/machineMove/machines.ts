@@ -1,6 +1,6 @@
 import { Alert } from 'react-native';
-import { cancelMachineMove, knownMachineId, machineIdOf, machineLabel, machineMoveBack, machineMoveErrorText, ownUpdatableServers,
-  type Server } from '@hangar/core';
+import { cancelMachineMove, knownMachineId, machineIdOf, machineLabel, machineMoveBack, machineMoveBackCanForce, machineMoveErrorText,
+  ownUpdatableServers, type Server } from '@hangar/core';
 import { isDemoUrl } from '../../net/demo';
 import * as m from '../../paraglide/messages';
 import { useServers } from '../../stores/servers';
@@ -16,6 +16,12 @@ export function useMachineName(id: string): string {
   return server ? machineLabel(server, tags) : id;
 }
 
+/** O mesmo nome lido na hora, sem assinar as stores: para o rótulo do leitor de tela e a ação da linha. */
+export function machineNameOf(id: string): string {
+  const server = useServers.getState().servers.find((x) => knownMachineId(x) === id) ?? null;
+  return server ? machineLabel(server, useSessions.getState().tags?.[server.id] ?? null) : id;
+}
+
 /** A máquina do app com o id que ela informa: primeiro pelo que o app já aprendeu, senão perguntando a cada uma. */
 export async function serverOfMachine(id: string): Promise<Server | null> {
   const own = moveMachines(useServers.getState().servers);
@@ -27,12 +33,6 @@ export async function serverOfMachine(id: string): Promise<Server | null> {
 
 const serverOf = (serverId: string) => useServers.getState().servers.find((x) => x.id === serverId) ?? null;
 
-// Só falha de alcance oferece voltar sem a confirmação de lá; recusa com resposta (409) é definitiva.
-const unreachable = (e: unknown) => {
-  const status = (e as { status?: number })?.status;
-  return status === undefined || status === 408 || status === 502 || status === 503 || status === 504;
-};
-
 // Alerta, não toast: a linha da lista carrega este módulo, e o toast puxaria o sonner para todo lugar que a desenha.
 const showError = (e: unknown) => Alert.alert(m.machine_move_title(), machineMoveErrorText(e));
 
@@ -43,7 +43,8 @@ export async function moveBackHere(serverId: string, moveId: string, machine: st
   try {
     await machineMoveBack(server, moveId);
   } catch (e) {
-    if (!unreachable(e)) { showError(e); return; }
+    // Só a recusa que a máquina da sessão marca com `params.force` (a outra muda) admite voltar mesmo assim.
+    if (!machineMoveBackCanForce(e)) { showError(e); return; }
     Alert.alert(m.machine_move_back_force_title({ machine }), `${machineMoveErrorText(e)}\n\n${m.machine_move_back_force_body({ machine })}`, [
       { text: m.comum_cancelar(), style: 'cancel' },
       { text: m.machine_move_back_force(), style: 'destructive',

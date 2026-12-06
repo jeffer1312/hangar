@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
-import { cancelMachineMove, getMachineMovePreview, machineIdOf, machineMoveBack, machineMoveCandidate, machineMoveConversationText, machineMoveWarnings, readMachineMovePreview,
+import { cancelMachineMove, getMachineMovePreview, machineIdOf, machineMoveBack, machineMoveBackCanForce, machineMoveCandidate, machineMoveConversationText, machineMoveWarnings, readMachineMovePreview,
   startMachineMove } from './machineMove';
 
 beforeEach(() => {
@@ -110,4 +110,14 @@ it('o motivo do resumo sai no idioma do app; motivo novo aparece como veio', () 
     .toBe(`${m.machine_move_conversation_summary()} · ${m.machine_move_reason_other_path()}`);
   expect(machineMoveConversationText({ mode: 'summary', reason: 'motivo_novo' })).toBe(`${m.machine_move_conversation_summary()} · motivo_novo`);
   expect(machineMoveConversationText({ mode: null, reason: null })).toBeNull();
+});
+
+it('voltar sem a confirmação de lá só é oferecido quando a recusa traz params.force', async () => {
+  const back = (body: unknown) => {
+    routes({ 'POST https://pc.test/api/machine-moves/mv1/back': { status: 409, body } });
+    return machineMoveBack(pc, 'mv1').then(() => null, (e: unknown) => e);
+  };
+  expect(machineMoveBackCanForce(await back({ detail: { code: 'machine_move_peer_unreachable', msg: 'muda', params: { force: true } } }))).toBe(true);
+  expect(machineMoveBackCanForce(await back({ detail: { code: 'machine_move_back_refused', msg: 'recusou' } }))).toBe(false);
+  expect(machineMoveBackCanForce(new Error('PC não respondeu em 20s — servidor fora do ar?'))).toBe(false);
 });

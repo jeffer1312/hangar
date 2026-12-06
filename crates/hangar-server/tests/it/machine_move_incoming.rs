@@ -132,7 +132,7 @@ impl B {
         }).collect();
         let manifest = Manifest {
             format: FORMAT, id: id.into(),
-            session: SessionManifest { name: NAME.into(), provider: Provider::Claude, surface: Surface::Terminal,
+            session: SessionManifest { name: NAME.into(), provider: AgentProvider::Claude, surface: Surface::Terminal,
                 model: None, effort: None, permission: None, engine: None },
             git: export.manifest,
             conversation: Conversation::Native { session_id: SID.into(), files },

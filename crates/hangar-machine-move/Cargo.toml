@@ -8,6 +8,7 @@ publish = false
 # dependência no target (ver o comentário do serde_json em hangar-server/Cargo.toml).
 [dependencies]
 hangar-core.workspace = true
+hangar-session-open-policy.workspace = true
 hangar-workspace.workspace = true
 ring = "=0.17.14"
 serde = { workspace = true, features = ["alloc"] }

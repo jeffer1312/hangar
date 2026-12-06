@@ -92,6 +92,10 @@ export function cancelMachineMove(server: Server, name: string): Promise<void> {
   return apiFetchForServer<void>(server, sessionPath(name), { method: 'DELETE' });
 }
 
+/** A recusa do "Voltar aqui" que admite voltar sem a confirmação de lá: a máquina da sessão manda `params.force`. */
+export const machineMoveBackCanForce = (e: unknown): boolean =>
+  (e as { envelope?: { params?: { force?: unknown } } } | null)?.envelope?.params?.force === true;
+
 /** "Voltar aqui": sem `force`, só com o desfazer confirmado pela máquina de destino. */
 export function machineMoveBack(server: Server, id: string, force = false): Promise<void> {
   return apiFetchForServer<void>(server, `/api/machine-moves/${encodeURIComponent(id)}/back`, {

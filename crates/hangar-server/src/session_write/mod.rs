@@ -210,10 +210,10 @@ pub(crate) async fn route_write(runtime: &RuntimeRegistry, name: &str, route: Wr
         Ok(None) => if let Some(target) = runtime.moved_to(name) {
             return Write::Failed(RuntimeError::new(crate::machine_move::guard::MOVED, &format!("a sessão foi para {target}; escreva lá")));
         // Parada para ir a outra máquina: o texto entra na fila dela e vai junto; o resto espera a mudança.
-        } else if let Some(key) = runtime.moving_away_key(name) {
+        } else if let Some(key) = runtime.moving_away(name) {
             return match key.filter(|_| route == WriteRoute::Input) {
                 Some(key) => Write::Asleep(key),
-                None => Write::Failed(RuntimeError::new(crate::machine_move::guard::BUSY, "a sessão está mudando de máquina")),
+                None => Write::Failed(crate::machine_move::guard::busy()),
             };
         } else { match runtime.adopt_now(name).await {
             None => return Write::Unowned,

@@ -1,5 +1,6 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use hangar_core::pycompat::pyjson;
 use serde::{Deserialize, Serialize};
@@ -110,6 +111,15 @@ impl Store {
     }
     pub fn base(&self) -> &Path {
         &self.base
+    }
+    /// Os ids gravados para a sessão, do mais antigo ao mais novo.
+    pub fn session_ids(&self, name: &str) -> Result<Vec<String>> {
+        self.index_ids("session", name)
+    }
+    /// Sobe a cada gravação deste processo na pasta das transferências, de qualquer `Store`: uma ausência lida
+    /// com a geração de antes da leitura continua valendo enquanto ela não mudar.
+    pub fn generation() -> u64 {
+        WRITES.load(Ordering::SeqCst)
     }
     pub fn load(&self, id: &str) -> Result<Option<TransferRecord>> {
         let id = canonical_id(id)?;
@@ -786,9 +796,13 @@ fn private_dir(path: &Path) -> Result<()> {
     builder.create(path)?;
     Ok(())
 }
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
 fn write_bytes(path: &Path, raw: &[u8]) -> Result<()> {
     private_dir(path.parent().ok_or_else(invalid)?)?;
     hangar_core::fs::atomic_write(path, raw)?;
+    // Depois do arquivo no lugar: quem leu antes desta gravação vê a geração mudar.
+    WRITES.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
 fn write_json(path: &Path, value: &Value) -> Result<()> {
@@ -902,6 +916,31 @@ mod tests {
             ..record
         };
         assert!(store.save(&invalid_record).is_err(), "images_omitted não booleano deve falhar");
+    }
+
+    #[test]
+    fn session_ids_follow_the_saves_and_every_write_moves_the_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("transfers"));
+        assert!(store.session_ids("sess-ids").unwrap().is_empty());
+        let record = |id: &str, life: &str| TransferRecord {
+            id: id.into(), name: "sess-ids".into(), source_life: life.into(), phase: TransferPhase::Complete, source: None,
+            origin_meta: json!({"provider": "claude"}), destination_meta: Some(json!({"provider": "pi", "key": "k"})),
+            boundary: None, error_code: None, inline_pending: Some("envelope".into()),
+        };
+        let first = "33333333-3333-4333-8333-333333333333";
+        let second = "44444444-4444-4444-8444-444444444444";
+        let before = Store::generation();
+        store.save(&record(first, "k:old")).unwrap();
+        let saved = Store::generation();
+        assert!(saved > before);
+        store.save(&record(second, &format!("{MACHINE_MOVE_LIFE}{second}"))).unwrap();
+        assert_eq!(store.session_ids("sess-ids").unwrap(), [first, second]);
+        assert!(!store.load(first).unwrap().unwrap().is_machine_move());
+        assert!(store.load(second).unwrap().unwrap().is_machine_move());
+        let taken = Store::generation();
+        assert_eq!(store.take_inline_pending(second).unwrap().as_deref(), Some("envelope"));
+        assert!(Store::generation() > taken, "tirar o envelope também é gravação");
     }
 
     #[test]

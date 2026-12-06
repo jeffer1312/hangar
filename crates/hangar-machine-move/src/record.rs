@@ -35,6 +35,9 @@ impl OutgoingPhase {
             | (Restoring, RolledBack | Failed))
     }
 
+    /// Concluída, desfeita ou falha: nada mais anda.
+    pub fn is_final(self) -> bool { matches!(self, Self::Complete | Self::RolledBack | Self::Failed) }
+
     /// A sessão pode estar viva em B: nada a revive aqui.
     pub fn blocks_revival(self) -> bool {
         use OutgoingPhase::*;

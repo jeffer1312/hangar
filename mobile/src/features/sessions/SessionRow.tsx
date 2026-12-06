@@ -28,7 +28,7 @@ import { useRowView, type RowFlash } from '../../stores/rowLayout';
 import { lookOf, moreParts, RowLines, type Parts } from './rowParts';
 import { readSessionSummary } from './keptSummary';
 import { MachineMovePhase } from '../machineMove/MachineMovePhase';
-import { moveBackHere, useMachineName } from '../machineMove/machines';
+import { machineNameOf, moveBackHere } from '../machineMove/machines';
 
 // LOOP_TONE_COLOR do core é CSS var (`var(--accent)`) — não serve em RN; o tom vira `Chip tone`.
 const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
@@ -136,8 +136,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const autoContinueLabel = `${m.auto_continue_toggle()} · ${autoContinueOn ? m.comum_ligado() : m.comum_desligado()}`;
   // Mudança já em curso, linha caída e orquestrador não se mudam (o servidor recusa).
   const canMachineMove = !!onMachineMove && !orq && !fora && !fallen && !s.serverInvite && !s.handoff;
-  const moveMachine = useMachineName(s.handoff?.machine ?? '');
-  const moveLine = machineMoveLine(s.handoff, moveMachine);
+  // Sem assinatura nas stores: só a linha em mudança desenha a fase, e o `MachineMovePhase` é quem acompanha o nome.
+  const moveLine = s.handoff?.machine ? machineMoveLine(s.handoff, machineNameOf(s.handoff.machine)) : null;
   // Sem o arrasto, o menu é o único caminho visível pro Git: o orquestrador fica só com ele.
   // A sessão de fora é de outra pessoa: nem renomear, nem fechar, só sair do par.
   const acoesMenu = useMemo(
@@ -197,7 +197,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     else if (nome === 'reopen-continue') onReopen?.(s, { continue: true });
     else if (nome === 'auto-continue' && autoContinue) onAutoContinue?.(s, !autoContinueOn);
     else if (nome === 'dismiss') onDismiss?.(s);
-    else if (nome === 'machine-move-back' && moveLine?.moveId) void moveBackHere(s.serverId, moveLine.moveId, moveMachine);
+    else if (nome === 'machine-move-back' && moveLine?.moveId && s.handoff?.machine) void moveBackHere(s.serverId, moveLine.moveId, machineNameOf(s.handoff.machine));
     else if (nome.startsWith('undo:')) {
       const pair = pares[Number(nome.slice(5))];
       if (pair) onPair?.(s, { kind: 'undo', pair });

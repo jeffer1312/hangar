@@ -1,37 +1,23 @@
 //! Prévia e conferências da mudança de máquina em A: o que recusa antes de qualquer efeito, os números do
 //! pacote, a oferta de B sem reserva (`dry_run`), o modo da conversa, o caminho do envio e os avisos.
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use hangar_machine_move::git;
-use hangar_machine_move::manifest::{Provider, Surface};
 use hangar_machine_move::mode;
 use serde_json::{Value, json};
 
-use super::outgoing::{Origin, Outgoing, Remote, Target, PeerTarget};
+use super::outgoing::{Origin, Remote, Target, PeerTarget};
 use crate::routes::{AppState, owner_gate};
 use crate::runtime::gateway::RuntimeRegistry;
-use crate::session_open::{AgentProvider, OpenError, SessionSpec};
+use crate::session_open::{OpenError, SessionSpec};
 use crate::session_write::json_response;
-
-pub fn agent(provider: Provider) -> AgentProvider {
-    match provider {
-        Provider::Claude => AgentProvider::Claude, Provider::Codex => AgentProvider::Codex, Provider::Pi => AgentProvider::Pi,
-        Provider::Omp => AgentProvider::Omp, Provider::Kimi => AgentProvider::Kimi, Provider::Antigravity => AgentProvider::Antigravity,
-    }
-}
-
-fn provider(agent: AgentProvider) -> Provider {
-    match agent {
-        AgentProvider::Claude => Provider::Claude, AgentProvider::Codex => Provider::Codex, AgentProvider::Pi => Provider::Pi,
-        AgentProvider::Omp => Provider::Omp, AgentProvider::Kimi => Provider::Kimi, AgentProvider::Antigravity => Provider::Antigravity,
-    }
-}
 
 /// O que o `checking` aprovou.
 pub(crate) struct Checked {
@@ -51,8 +37,6 @@ impl Checked {
     }
 }
 
-fn refuse(status: u16, code: &'static str, msg: impl Into<String>) -> OpenError { OpenError::new(status, code, msg) }
-
 fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
     hangar_workspace::process::run(dir, args, Duration::from_secs(30)).ok().map(|out| out.stdout)
 }
@@ -65,45 +49,41 @@ fn managed(home: &Path, git_cwd: &str) -> Option<String> {
         .then(|| hangar_workspace::worktrees::main_repo_of(git_cwd))
 }
 
-/// Tudo que recusa antes de qualquer efeito.
-pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, name: &str, machine: &str) -> Result<Checked, OpenError> {
-    if machine == st.current_server_id() { return Err(refuse(422, "machine_move_same_machine", "a sessão já está nesta máquina")); }
-    if st.peers.base_url(machine).is_none() { return Err(refuse(404, "machine_move_unknown_machine", format!("a máquina {machine} não é conhecida"))); }
+/// Tudo que recusa antes de qualquer efeito. `agent`: quem pede é uma sessão; a compartilhada recusa.
+pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, name: &str, machine: &str, agent: bool) -> Result<Checked, OpenError> {
+    if machine == st.current_server_id() { return Err(OpenError::new(422, "machine_move_same_machine", "a sessão já está nesta máquina")); }
+    if st.peers.base_url(machine).is_none() { return Err(OpenError::new(404, "machine_move_unknown_machine", format!("a máquina {machine} não é conhecida"))); }
     let home = st.accounts.env.home.clone();
-    let records = super::outgoing::store(&home).list::<Outgoing>().map_err(|e| refuse(500, e.code(), e.to_string()))?;
-    let active = records.iter().flatten().any(|r| r.record.session == name
-        && !matches!(r.record.phase, hangar_machine_move::record::OutgoingPhase::Complete
-            | hangar_machine_move::record::OutgoingPhase::RolledBack | hangar_machine_move::record::OutgoingPhase::Failed));
-    if active { return Err(super::guard::refusal(name)); }
-    let rows = st.list.discover(None).await.map_err(|_| refuse(503, "machine_move_list_unavailable", "a lista de sessões não respondeu"))?;
-    let row = rows.iter().find(|r| r.name == name).cloned().ok_or_else(|| refuse(404, "erro_sessao_inexistente", "sessão não encontrada"))?;
-    if row.owner.is_some() { return Err(refuse(409, "machine_move_guest", "sessão de convidado não muda de máquina")); }
+    if super::guard::active(&home, name) { return Err(super::guard::refusal(name)); }
+    if agent { crate::mcp::shared_guard::ensure_movable(st, name).await?; }
+    let rows = st.list.discover(None).await.map_err(|_| OpenError::new(503, "machine_move_list_unavailable", "a lista de sessões não respondeu"))?;
+    let row = rows.iter().find(|r| r.name == name).cloned().ok_or_else(|| OpenError::new(404, "erro_sessao_inexistente", "sessão não encontrada"))?;
+    if row.owner.is_some() { return Err(OpenError::new(409, "machine_move_guest", "sessão de convidado não muda de máquina")); }
     let orq = match &st.groups { Some(groups) => groups.link(name).await.ok().flatten().is_some_and(|link| link.orq), None => false };
-    if orq || row.orq_arbiter.is_some() { return Err(refuse(409, "machine_move_orq", "sessão de orquestração não muda de máquina")); }
+    if orq || row.orq_arbiter.is_some() { return Err(OpenError::new(409, "machine_move_orq", "sessão de orquestração não muda de máquina")); }
     if row.question.is_some() || row.pending_questions > 0 {
-        return Err(refuse(409, "machine_move_question_open", "responda a pergunta aberta antes de mudar de máquina"));
+        return Err(OpenError::new(409, "machine_move_question_open", "responda a pergunta aberta antes de mudar de máquina"));
     }
     let spec = match runtime.session_spec_for_transfer(name).await {
         Some(Ok(spec)) => spec,
-        _ => return Err(refuse(409, "machine_move_session_unreadable", "o registro da sessão não foi lido")),
+        _ => return Err(OpenError::new(409, "machine_move_session_unreadable", "o registro da sessão não foi lido")),
     };
-    let git_cwd = row.git_cwd.clone().or_else(|| row.cwd.clone()).ok_or_else(|| refuse(409, "machine_move_no_git", "a sessão não está num repositório git"))?;
+    let git_cwd = row.git_cwd.clone().or_else(|| row.cwd.clone()).ok_or_else(|| OpenError::new(409, "machine_move_no_git", "a sessão não está num repositório git"))?;
     let (dir, h) = (git_cwd.clone(), home.clone());
     let (url, branch, repo) = tokio::task::spawn_blocking(move || -> Result<_, OpenError> {
-        git::check(Path::new(&dir)).map_err(|e| OpenError::new(409, e.code, e.detail))?;
-        let url = hangar_workspace::worktrees::origin_url(&dir).ok_or_else(|| refuse(409, git::NO_ORIGIN, "o repositório não tem origin"))?;
-        let branch = git_out(Path::new(&dir), &["symbolic-ref", "--short", "-q", "HEAD"]).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-        Ok((url, branch, managed(&h, &dir)))
-    }).await.unwrap_or_else(|_| Err(refuse(500, "machine_move_task_failed", "a conferência do git não terminou")))?;
+        let refused = |e: git::GitError| OpenError::new(409, e.code, e.detail);
+        let path = Path::new(&dir);
+        git::check(path).map_err(refused)?;
+        Ok((git::origin_url(path).map_err(refused)?, git::branch_of(path).map_err(refused)?, managed(&h, &dir)))
+    }).await.unwrap_or_else(|_| Err(OpenError::new(500, "machine_move_task_failed", "a conferência do git não terminou")))?;
     if let Some(groups) = &st.groups {
         match crate::groups::fed_exit::owner_supports_move(st, groups, name).await {
             Ok(true) => {}
-            Ok(false) => return Err(refuse(409, "machine_move_group_outdated", "a máquina dona do grupo não tem a mudança de máquina; atualize-a")),
-            Err(error) => return Err(refuse(503, "machine_move_group_unreachable", format!("a dona do grupo não respondeu: {error}"))),
+            Ok(false) => return Err(OpenError::new(409, "machine_move_group_outdated", "a máquina dona do grupo não tem a mudança de máquina; atualize-a")),
+            Err(error) => return Err(OpenError::new(503, "machine_move_group_unreachable", format!("a dona do grupo não respondeu: {error}"))),
         }
     }
-    let origin = Origin { provider: provider(spec.provider), surface: if spec.surface == crate::session_open::Surface::Headless { Surface::Headless } else { Surface::Terminal },
-        key: spec.key.clone(), cwd: spec.cwd.clone(), git_cwd, managed_worktree: repo.is_some(), repo };
+    let origin = Origin { provider: spec.provider, surface: spec.surface, key: spec.key.clone(), cwd: spec.cwd.clone(), git_cwd, managed_worktree: repo.is_some(), repo };
     Ok(Checked { origin, url, branch, spec, row })
 }
 
@@ -130,17 +110,20 @@ fn size(path: &Path) -> u64 {
     total
 }
 
+/// `ignored` leva o tamanho só quando a pasta fica aqui (`sized`); a apagada lista só os caminhos.
 struct Numbers { local_commits: u64, changed: usize, staged: usize, untracked: usize, ignored: Vec<(String, u64)>, bytes: Result<u64, OpenError> }
 
-fn numbers(home: &Path, git_cwd: &str) -> Numbers {
+/// Depois do `check` que já passou.
+fn numbers(home: &Path, git_cwd: &str, sized: bool) -> Numbers {
     let dir = Path::new(git_cwd);
     let count = |args: &[&str]| git_out(dir, args).map_or(0, |out| out.split('\0').filter(|s| !s.is_empty()).count());
     let local_commits = git_out(dir, &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"]).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     let ignored = git_out(dir, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).unwrap_or_default()
-        .split('\0').filter(|s| !s.is_empty()).map(|p| (p.to_owned(), size(&dir.join(p)))).collect();
-    // O tamanho de verdade é o do bundle: montado numa pasta à parte e apagado.
-    let scratch = super::cache_dir(home).join(format!("preview-{}", crate::mods::state::random_hex(8)));
-    let bytes = git::export(dir, "preview", &scratch, git::MAX_PACKAGE_BYTES)
+        .split('\0').filter(|s| !s.is_empty()).map(|p| (p.to_owned(), if sized { size(&dir.join(p)) } else { 0 })).collect();
+    // O tamanho de verdade é o do bundle (a estimativa pelos objetos soltos não conta a compressão do pacote, e o
+    // teto recusa por ele): montado numa pasta à parte e apagado.
+    let scratch = super::cache_dir(home).join(format!("preview-{}", hangar_core::ids::random_hex(8)));
+    let bytes = git::export_unchecked(dir, "preview", &scratch, git::MAX_PACKAGE_BYTES)
         .map(|export| export.manifest.bytes)
         .map_err(|e| OpenError::new(409, e.code, e.detail).with_params(json!({"largest": e.largest})));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -152,14 +135,40 @@ fn refusal(machine: &str, error: &OpenError) -> Value {
     json!({"machine": machine, "ok": false, "refusal": {"code": error.code.unwrap_or("machine_move_failed"), "detail": error.msg, "params": error.params}})
 }
 
-async fn preview(st: &Arc<AppState>, name: &str, machine: &str) -> Value {
+/// Uma pasta, um pacote montado por vez: a tela pede a prévia a todas as máquinas juntas.
+type Slot = Arc<tokio::sync::Mutex<Option<(Instant, String, Arc<Numbers>)>>>;
+
+// ponytail: uma vaga por pasta que já pediu prévia, sem limpeza; são poucas por servidor.
+static NUMBERS: Mutex<BTreeMap<String, Slot>> = Mutex::new(BTreeMap::new());
+
+/// Os números de agora pedidos juntos saem de uma conta só: a mesma pasta no mesmo commit por alguns segundos.
+const NUMBERS_FRESH: Duration = Duration::from_secs(15);
+
+async fn numbers_once(home: &Path, git_cwd: &str, sized: bool) -> Result<Arc<Numbers>, OpenError> {
+    let slot = NUMBERS.lock().unwrap_or_else(PoisonError::into_inner).entry(git_cwd.to_owned()).or_default().clone();
+    let mut held = slot.lock().await;
+    let failed = || OpenError::new(500, "machine_move_task_failed", "a prévia do git não terminou");
+    let (dir, h) = (git_cwd.to_owned(), home.to_owned());
+    let tip = { let dir = dir.clone(); tokio::task::spawn_blocking(move || git_out(Path::new(&dir), &["rev-parse", "HEAD"]).unwrap_or_default()) }
+        .await.map_err(|_| failed())?;
+    if let Some((at, seen, numbers)) = held.as_ref() && at.elapsed() < NUMBERS_FRESH && *seen == tip {
+        return Ok(numbers.clone());
+    }
+    let numbers = Arc::new(tokio::task::spawn_blocking(move || numbers(&h, &dir, sized)).await.map_err(|_| failed())?);
+    *held = Some((Instant::now(), tip, numbers.clone()));
+    Ok(numbers)
+}
+
+async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> Value {
     let runtime = match super::outgoing::runtime_of(st) { Ok(runtime) => runtime, Err(error) => return refusal(machine, &error) };
-    let checked = match check(st, &runtime, name, machine).await { Ok(checked) => checked, Err(error) => return refusal(machine, &error) };
-    let (home, dir) = (st.accounts.env.home.clone(), checked.origin.git_cwd.clone());
-    let numbers = tokio::task::spawn_blocking(move || numbers(&home, &dir)).await;
-    let Ok(numbers) = numbers else { return refusal(machine, &refuse(500, "machine_move_task_failed", "a prévia do git não terminou")) };
-    let bytes = match numbers.bytes { Ok(bytes) => bytes, Err(error) => return refusal(machine, &error) };
-    let offer = checked.offer(&format!("preview{}", crate::mods::state::random_hex(8)), name, &st.current_server_id(), true, bytes);
+    let checked = match check(st, &runtime, name, machine, agent).await { Ok(checked) => checked, Err(error) => return refusal(machine, &error) };
+    let home = st.accounts.env.home.clone();
+    let numbers = match numbers_once(&home, &checked.origin.git_cwd, !checked.origin.managed_worktree).await {
+        Ok(numbers) => numbers,
+        Err(error) => return refusal(machine, &error),
+    };
+    let bytes = match &numbers.bytes { Ok(bytes) => *bytes, Err(error) => return refusal(machine, error) };
+    let offer = checked.offer(&format!("preview{}", hangar_core::ids::random_hex(8)), name, &st.current_server_id(), true, bytes);
     let there = match PeerTarget(st.clone()).call(machine, "POST", "/api/machine-moves/incoming".into(), Some(offer)).await {
         Ok(there) => there,
         Err(error) => {
@@ -171,7 +180,7 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str) -> Value {
     let cwd_there = there["cwd"].as_str().unwrap_or_default().to_owned();
     let conversation = mode::mode(checked.origin.provider, Path::new(&checked.spec.cwd), Path::new(&cwd_there));
     let deleted = checked.origin.managed_worktree;
-    let mut ignored: Vec<(String, u64)> = numbers.ignored;
+    let mut ignored: Vec<(String, u64)> = numbers.ignored.clone();
     ignored.sort_by_key(|(path, _)| !irreplaceable(path));
     let mut warnings = Vec::new();
     let lost: Vec<&str> = ignored.iter().map(|(p, _)| p.as_str()).filter(|p| irreplaceable(p)).collect();
@@ -207,7 +216,8 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let Some(machine) = crate::auth::query_param(request.uri().query(), "machine").filter(|m| !m.is_empty()) else {
         return json_response(StatusCode::UNPROCESSABLE_ENTITY, crate::session_write::detail_body("erro_corpo_invalido", "falta a máquina", json!({})));
     };
-    json_response(StatusCode::OK, preview(&st, &name, &machine).await)
+    let agent = crate::mcp::identity::presented(request.headers());
+    json_response(StatusCode::OK, preview(&st, &name, &machine, agent).await)
 }
 
 #[cfg(test)]

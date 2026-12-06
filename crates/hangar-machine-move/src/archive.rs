@@ -1,6 +1,6 @@
 //! Pacote `tar` em disco, montado e lido em fluxo; só arquivo comum e pasta.
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,10 +40,23 @@ fn relative(raw: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// O que passa pelo arquivo é somado no caminho: o pacote não é relido para o sha256.
+struct Hashing { file: File, hash: Sha256, bytes: u64 }
+
+impl Write for Hashing {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(buf)?;
+        self.hash.update(&buf[..n]);
+        self.bytes += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> { self.file.flush() }
+}
+
 /// Monta o pacote em `dest` com cada `(caminho no pacote, arquivo no disco)`.
 pub fn pack(dest: &Path, files: &[(&str, &Path)]) -> Result<Packed, ArchiveError> {
     let written = (|| {
-        let mut builder = tar::Builder::new(File::create(dest)?);
+        let mut builder = tar::Builder::new(Hashing { file: File::create(dest)?, hash: Sha256::new(), bytes: 0 });
         for (name, source) in files {
             if relative(name).is_none_or(|path| path.as_os_str().is_empty()) { return Err(refuse(name, "caminho inválido")); }
             if !fs::symlink_metadata(source)?.is_file() { return Err(refuse(name, "não é arquivo comum")); }
@@ -55,14 +68,12 @@ pub fn pack(dest: &Path, files: &[(&str, &Path)]) -> Result<Packed, ArchiveError
             header.set_mode(0o644);
             builder.append_data(&mut header, name, file.take(len))?;
         }
-        builder.into_inner()?.sync_all()?;
-        Ok(())
+        let out = builder.into_inner()?;
+        out.file.sync_all()?;
+        Ok(Packed { sha256: out.hash.hex(), bytes: out.bytes })
     })();
-    if let Err(error) = written {
-        let _ = fs::remove_file(dest);
-        return Err(error);
-    }
-    Ok(Packed { sha256: sha256_file(dest)?, bytes: fs::metadata(dest)?.len() })
+    if written.is_err() { let _ = fs::remove_file(dest); }
+    written
 }
 
 /// Extrai numa pasta nova (`dest` não pode existir, então nada nela é atalho) e devolve os
@@ -101,15 +112,28 @@ pub fn unpack(archive: &Path, dest: &Path) -> Result<Vec<String>, ArchiveError> 
     Ok(files)
 }
 
-/// SHA-256 do arquivo inteiro, lido em fluxo, em hexadecimal minúsculo.
+/// SHA-256 em fluxo, em hexadecimal minúsculo: o do pacote montado, recebido ou lido do disco.
+pub struct Sha256(ring::digest::Context);
+
+impl Sha256 {
+    pub fn new() -> Self { Self(ring::digest::Context::new(&ring::digest::SHA256)) }
+    pub fn update(&mut self, data: &[u8]) { self.0.update(data); }
+    pub fn hex(self) -> String { self.0.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect() }
+}
+
+impl Default for Sha256 {
+    fn default() -> Self { Self::new() }
+}
+
+/// SHA-256 do arquivo inteiro, lido em fluxo.
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
-    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut hash = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let read = file.read(&mut buffer)?;
         if read == 0 { break; }
-        context.update(&buffer[..read]);
+        hash.update(&buffer[..read]);
     }
-    Ok(context.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hash.hex())
 }

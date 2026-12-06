@@ -445,7 +445,7 @@ pub(super) async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, calle
 async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, mut adopting: Option<&mut super::adopt::Adopting>,
     orphan: Option<&super::fallen::Fallen>)
     -> Result<Opened, OpenError> {
-    let Resolved { mut spec, mut warnings, provider_source, initial_prompt, remember_provider, previous_non_plan, resume, restore } = resolved;
+    let Resolved { mut spec, mut warnings, provider_source, initial_prompt, remember_provider, previous_non_plan, resume, fork, restore } = resolved;
     let _claim = match adopting.as_deref_mut().and_then(|a| a.claim_for(&spec.name)) {
         Some(claim) => claim,
         None => claim_name(host, &spec.name).await?,
@@ -515,7 +515,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
         crate::telemetry_hooks::speed_opened(&spec.name, provider, surface, telemetry_profile(&spec), worktree_took, opened_by, first_send, started);
     }
     match launch(host, &mut spec, read_only, warnings, initial_prompt.as_deref(), remember_provider, previous_non_plan, &runtime, codex_home.as_deref(),
-                 resume.as_deref(), restore, adopting.as_deref_mut(), orphan).await {
+                 resume.as_deref(), fork.as_ref(), restore, adopting.as_deref_mut(), orphan).await {
         Ok((jsonl, warnings, route)) => {
             // A reserva que não coube abriu frio: não é aberta pré-aquecida.
             let prewarm = adopting.as_deref().is_some_and(super::adopt::Adopting::was_adopted);
@@ -580,11 +580,6 @@ fn permission_name(mode: PermissionMode) -> &'static str {
 
 fn wire_provider(provider: &str) -> hangar_telemetry::events::Provider {
     hangar_telemetry::events::Provider::parse(provider).unwrap_or(hangar_telemetry::events::Provider::Other)
-}
-
-tokio::task_local! {
-    /// O Pi que chega de outra máquina noutra pasta: (arquivo da conversa posto aqui, id novo da conversa).
-    pub(crate) static PI_FORK: (String, String);
 }
 
 tokio::task_local! {
@@ -659,8 +654,8 @@ pub(crate) fn failure_ctx(spec: &SessionSpec) -> Vec<(&'static str, String)> {
 #[allow(clippy::too_many_arguments)]
 async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<Vec<String>>, warnings: Vec<String>, initial_prompt: Option<&str>,
                 remember_provider: bool, previous_non_plan: Option<PermissionMode>, runtime: &Value, codex_home: Option<&str>,
-                resume: Option<&str>, restore: bool, adopting: Option<&mut super::adopt::Adopting>, orphan: Option<&super::fallen::Fallen>)
-                -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
+                resume: Option<&str>, fork: Option<&(String, String)>, restore: bool, adopting: Option<&mut super::adopt::Adopting>,
+                orphan: Option<&super::fallen::Fallen>) -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
     // `ciclo_conta`: a guarda compartilhada da conta vale da reconciliação ao pane, e a exclusão dela
     // (exclusiva) espera a sessão que está subindo. Também na adoção: o `--prep` pode mudar a
     // configuração que a reserva leu, e a guarda segura a conta até o sidecar existir.
@@ -671,7 +666,7 @@ async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<V
     progress_step(&spec.name, "criando", json!({}));
     let mut diary = Diary::new(crate::mods::state::random_hex(8), &spec.name, spec.provider.name());
     let result = match (spec.surface, codex_home) {
-        (Surface::Terminal, _) => terminal_life(host, spec, read_only.as_deref(), initial_prompt, &mut diary, remember_provider, runtime, codex_home, resume, restore, orphan).await,
+        (Surface::Terminal, _) => terminal_life(host, spec, read_only.as_deref(), initial_prompt, &mut diary, remember_provider, runtime, codex_home, resume, fork, restore, orphan).await,
         (Surface::Headless, Some(home)) =>
             codex_headless_life(host, spec, home, initial_prompt, &mut diary, remember_provider, resume).await.map(|w| (None, w, None)),
         (Surface::Headless, None) if spec.provider == AgentProvider::Antigravity =>
@@ -1068,8 +1063,8 @@ async fn codex_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, codex_
 /// Do `validar` ao `sessao.criada`: o pane e o que muda em volta dele.
 #[allow(clippy::too_many_arguments)]
 async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<&[String]>, initial_prompt: Option<&str>, diary: &mut Diary,
-                       remember_provider: bool, runtime: &Value, codex_home: Option<&str>, resume: Option<&str>, restore: bool,
-                       orphan: Option<&super::fallen::Fallen>) -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
+                       remember_provider: bool, runtime: &Value, codex_home: Option<&str>, resume: Option<&str>,
+                       fork: Option<&(String, String)>, restore: bool, orphan: Option<&super::fallen::Fallen>) -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
     diary.step("validar");
     let claude = spec.provider == AgentProvider::Claude;
     if matches!(spec.provider, AgentProvider::Pi | AgentProvider::Kimi | AgentProvider::Antigravity) { sync_skills(host).await; }
@@ -1078,8 +1073,8 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
     let mut warnings = if restore { Vec::new() } else { host.leave_old_group(&spec.name).await? };
     diary.step("preparar_comando");
     // A mudança de máquina pede o fork do Pi só para a conversa nova: retomada e restauração seguem o id gravado.
-    let fork = (spec.provider == AgentProvider::Pi && resume.is_none()).then(|| PI_FORK.try_with(Clone::clone).ok()).flatten();
-    let sid = match (resume, &fork) {
+    let fork = fork.filter(|_| spec.provider == AgentProvider::Pi && resume.is_none());
+    let sid = match (resume, fork) {
         (Some(id), _) => id.to_owned(),
         (None, Some((_, id))) => id.clone(),
         (None, None) => host.new_session_id(),
@@ -1107,7 +1102,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
     } else {
         let ctx = agents::AgentContext { home: host.home(), server_env: host.env(), runtime_config: runtime, read_only,
             windows: host.terminal().windows };
-        let conversation = match (resume, &fork) {
+        let conversation = match (resume, fork) {
             (Some(id), _) => Conversation::Resume(id),
             (None, Some((from, _))) => Conversation::Fork { from, id: &sid },
             (None, None) => Conversation::New(&sid),

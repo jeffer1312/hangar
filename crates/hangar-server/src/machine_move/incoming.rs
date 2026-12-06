@@ -2,7 +2,7 @@
 //! tarefa própria que desfaz na ordem inversa, estado, `commit`, `abort` e recuperação na subida.
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
@@ -10,32 +10,31 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use futures_util::StreamExt;
 use hangar_archive_resume::portable;
-use hangar_machine_move::git::{self, Imported};
-use hangar_machine_move::manifest::{Conversation, Manifest, Provider, Surface};
-use hangar_machine_move::record::{Failure, IncomingPhase, IncomingRecord, RecordError, Store};
 use hangar_machine_move::archive;
+use hangar_machine_move::git::{self, Imported};
+use hangar_machine_move::manifest::{Conversation, Manifest};
+use hangar_machine_move::record::{Failure, IncomingPhase, IncomingRecord, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 
+use super::{KEEP_SECS, now, record_error, reply};
 use crate::accounts::environment::AccountEnvironment;
 use crate::routes::{AppState, owner_gate};
-use crate::session_open::{AgentProvider, OpenCaller, OpenError, SessionOpenRequest};
+use crate::session_open::{AgentProvider, OpenCaller, OpenError, SessionOpenRequest, Surface};
 use crate::session_write::{detail_body, json_response};
 
 /// Cabeçalho com o sha256 que A calculou do pacote.
 pub const SHA_HEADER: &str = "x-hangar-sha256";
-/// Registro concluído ou desfeito fica este tempo para a consulta de A e o diário.
-const KEEP_SECS: f64 = 7.0 * 24.0 * 3600.0;
 const CLONE_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Toda leitura e gravação de registro de B passa por aqui: a abertura e as rotas mudam o mesmo arquivo.
-static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static LOCK: Mutex<()> = Mutex::new(());
 
 /// O que a oferta decidiu e a abertura usa.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
-    pub provider: Provider,
+    pub provider: AgentProvider,
     pub surface: Surface,
     pub engine: Option<String>,
     pub origin: String,
@@ -94,7 +93,7 @@ struct OfferBody {
     id: String,
     session: String,
     source: String,
-    provider: Provider,
+    provider: AgentProvider,
     surface: Surface,
     #[serde(default)]
     engine: Option<String>,
@@ -107,23 +106,7 @@ struct OfferBody {
     dry_run: bool,
 }
 
-fn refuse(status: u16, code: &'static str, msg: impl Into<String>) -> OpenError { OpenError::new(status, code, msg) }
-
-fn reply(result: Result<(StatusCode, Value), OpenError>) -> Response {
-    match result {
-        Ok((status, body)) => json_response(status, body),
-        Err(error) => json_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), error.body()),
-    }
-}
-
-fn record_error(error: RecordError) -> OpenError {
-    let status = if matches!(error, RecordError::BadId) { 422 } else { 500 };
-    refuse(status, error.code(), error.to_string())
-}
-
-fn unknown(id: &str) -> OpenError { refuse(404, "machine_move_unknown", format!("mudança {id} desconhecida aqui")) }
-
-fn now() -> f64 { crate::accounts::quotas::now() }
+fn unknown(id: &str) -> OpenError { OpenError::new(404, "machine_move_unknown", format!("mudança {id} desconhecida aqui")) }
 
 fn home_of(st: &AppState) -> PathBuf { st.accounts.env.home.clone() }
 
@@ -131,7 +114,7 @@ fn store(home: &Path) -> Store { Store::incoming(&super::records_dir(home)) }
 
 fn package_dir(home: &Path, id: &str) -> PathBuf { super::cache_dir(home).join(id) }
 
-fn lock() -> std::sync::MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(PoisonError::into_inner) }
+fn lock() -> MutexGuard<'static, ()> { LOCK.lock().unwrap_or_else(PoisonError::into_inner) }
 
 fn load(home: &Path, id: &str) -> Result<Option<Incoming>, OpenError> {
     let _guard = lock();
@@ -149,7 +132,7 @@ fn change<T>(home: &Path, id: &str, f: impl FnOnce(&mut Incoming) -> Result<T, O
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, OpenError> + Send + 'static) -> Result<T, OpenError> {
-    tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| Err(refuse(500, "machine_move_task_failed", "o trabalho em disco não terminou")))
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|_| Err(OpenError::new(500, "machine_move_task_failed", "o trabalho em disco não terminou")))
 }
 
 fn advance(record: &mut Incoming, next: IncomingPhase) -> Result<(), OpenError> {
@@ -186,98 +169,80 @@ pub(crate) fn reserves(home: &Path, name: &str, except: Option<&str>) -> bool {
             return false;
         }
     };
-    let at = now();
-    records.into_iter().filter_map(|record| record.inspect_err(|error| tracing::warn!(kind = error.code(), "registro de mudança que chega ilegível")).ok())
-        .any(|r| r.record.session == name && Some(r.record.id.as_str()) != except && match r.record.phase {
-            IncomingPhase::Offered | IncomingPhase::Received => !r.record.expired(at),
-            IncomingPhase::Opening => true,
-            _ => false,
-        })
+    let records: Vec<Incoming> = records.into_iter()
+        .filter_map(|record| record.inspect_err(|error| tracing::warn!(kind = error.code(), "registro de mudança que chega ilegível")).ok()).collect();
+    reserving(&records, name, except, now())
 }
 
-/// Tira as ofertas vencidas e os registros antigos já fechados, com o pacote deles.
-fn sweep(home: &Path) {
-    let _guard = lock();
+fn reserving(records: &[Incoming], name: &str, except: Option<&str>, at: f64) -> bool {
+    records.iter().any(|r| r.record.session == name && Some(r.record.id.as_str()) != except && match r.record.phase {
+        IncomingPhase::Offered | IncomingPhase::Received => !r.record.expired(at),
+        IncomingPhase::Opening => true,
+        _ => false,
+    })
+}
+
+/// Tira as ofertas vencidas e os registros antigos já fechados, com o pacote deles; devolve os que ficam.
+/// Quem chama segura a trava.
+fn sweep(home: &Path) -> Vec<Incoming> {
     let store = store(home);
     let at = now();
+    let mut kept = Vec::new();
     for record in store.list::<Incoming>().unwrap_or_default().into_iter().flatten() {
         let old = matches!(record.record.phase, IncomingPhase::Committed | IncomingPhase::Undone) && at - record.record.phase_at >= KEEP_SECS;
-        if record.record.expired(at) || old {
-            let id = record.record.id;
-            let _ = std::fs::remove_dir_all(package_dir(home, &id));
-            if let Err(error) = store.remove(&id) { tracing::warn!(kind = error.code(), "registro de mudança vencido não saiu"); }
+        if !record.record.expired(at) && !old { kept.push(record); continue; }
+        let id = record.record.id;
+        let _ = std::fs::remove_dir_all(package_dir(home, &id));
+        if let Err(error) = store.remove(&id) { tracing::warn!(kind = error.code(), "registro de mudança vencido não saiu"); }
+    }
+    kept
+}
+
+/// Quantos `origin` se leem ao mesmo tempo na procura do repositório.
+const ORIGIN_READS: usize = 8;
+
+/// O primeiro de `repos` (na ordem) cujo `origin` é `origin`, lidos em paralelo.
+fn first_with_origin<'a>(repos: &'a [String], origin: &str) -> Option<&'a String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (next, best) = (AtomicUsize::new(0), AtomicUsize::new(usize::MAX));
+    std::thread::scope(|scope| {
+        for _ in 0..ORIGIN_READS.min(repos.len()) {
+            scope.spawn(|| loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                // Um anterior já achou: os seguintes não mudam a resposta.
+                if at >= repos.len() || at > best.load(Ordering::Relaxed) { return; }
+                if git::origin_url(Path::new(&repos[at])).is_ok_and(|url| hangar_placement::clone::same_repo(&url, origin)) {
+                    best.fetch_min(at, Ordering::Relaxed);
+                }
+            });
         }
-    }
-}
-
-fn program(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Claude => "claude", Provider::Codex => "codex", Provider::Pi => "pi",
-        Provider::Omp => "omp", Provider::Kimi => "kimi", Provider::Antigravity => "agy",
-    }
-}
-
-fn agent(provider: Provider) -> AgentProvider {
-    match provider {
-        Provider::Claude => AgentProvider::Claude, Provider::Codex => AgentProvider::Codex, Provider::Pi => AgentProvider::Pi,
-        Provider::Omp => AgentProvider::Omp, Provider::Kimi => AgentProvider::Kimi, Provider::Antigravity => AgentProvider::Antigravity,
-    }
-}
-
-/// O mesmo repositório: o id do projeto quando o endereço o dá; senão o endereço igual (remoto local).
-fn same_origin(a: &str, b: &str) -> bool {
-    use hangar_core::project::ProjectId;
-    match (ProjectId::from_origin(a), ProjectId::from_origin(b)) {
-        (Some(x), Some(y)) => x == y,
-        _ => {
-            let bare = |s: &str| s.trim().trim_end_matches('/').trim_end_matches(".git").trim_end_matches('/').to_owned();
-            bare(a) == bare(b)
-        }
-    }
-}
-
-/// O nome da pasta que o clone dá ao repositório.
-fn repo_folder(origin: &str) -> Option<String> {
-    let last = origin.trim().trim_end_matches('/').rsplit(['/', ':', '\\']).next()?;
-    Some(last.strip_suffix(".git").unwrap_or(last).to_owned()).filter(|n| !n.is_empty() && n != "." && n != "..")
+    });
+    repos.get(best.into_inner())
 }
 
 /// O repositório daqui com o mesmo `origin`, ou a pasta onde clonar.
 fn find_repo(st: &AppState, origin: &str) -> Result<(Option<String>, Option<String>), OpenError> {
-    let unreadable = |_| refuse(500, "machine_move_scan_unavailable", "não consegui ler as pastas varridas desta máquina");
+    let unreadable = |_| OpenError::new(500, "machine_move_scan_unavailable", "não consegui ler as pastas varridas desta máquina");
     let roots = crate::worktree_context::roots(st).map_err(unreadable)?;
     let repos = hangar_workspace::worktrees::discover_repositories(&roots).repos;
-    let found = repos.iter().find(|root| hangar_workspace::worktrees::origin_url(root).is_some_and(|url| same_origin(&url, origin)));
-    if let Some(root) = found { return Ok((Some(root.clone()), None)); }
+    if let Some(root) = first_with_origin(&repos, origin) { return Ok((Some(root.clone()), None)); }
     let configured = hangar_placement::store::load(&st.accounts.env.home).ok()
         .and_then(|config| config.clone_dirs.get(&st.current_server_id()).cloned());
     // ponytail: sem pasta de clone escolhida, a pasta-mãe do primeiro repositório achado, senão a primeira raiz.
     let fallback = repos.first().and_then(|root| Path::new(root).parent()).map(|p| p.to_string_lossy().into_owned())
         .or_else(|| roots.first().cloned());
-    let dir = configured.or(fallback).ok_or_else(|| refuse(409, "machine_move_repo_unavailable", "esta máquina não tem o repositório nem pasta onde cloná-lo"))?;
+    let dir = configured.or(fallback).ok_or_else(|| OpenError::new(409, "machine_move_repo_unavailable", "esta máquina não tem o repositório nem pasta onde cloná-lo"))?;
     Ok((None, Some(crate::worktree_context::expanded(&dir, &st.accounts.env).to_string_lossy().into_owned())))
-}
-
-/// A pasta da branch aqui, se ela já está aberta numa worktree do repositório.
-fn branch_open_at(root: &Path, branch: &str) -> Option<String> {
-    let out = hangar_workspace::process::run(root, &["worktree", "list", "--porcelain", "-z"], std::time::Duration::from_secs(30)).ok()?;
-    let wanted = format!("branch refs/heads/{branch}");
-    let mut folder = None;
-    for field in out.stdout.split('\0') {
-        if let Some(path) = field.strip_prefix("worktree ") { folder = Some(path.to_owned()); }
-        else if field == wanted { return folder; }
-    }
-    None
 }
 
 /// A pasta nova da sessão: `<worktrees>/<repositório>/<branch>`, a primeira livre.
 fn planned_cwd(home: &Path, repo: &str, stem: &str) -> Result<PathBuf, OpenError> {
     let location = hangar_workspace::worktree_settings::WorktreeSettings::load_at(&home.join(".hangar/worktree-settings.json"))
         .and_then(|settings| settings.location_path(home))
-        .map_err(|_| refuse(500, "machine_move_worktree_location", "a pasta das worktrees desta máquina está ilegível"))?;
+        .map_err(|_| OpenError::new(500, "machine_move_worktree_location", "a pasta das worktrees desta máquina está ilegível"))?;
     let base = location.join(repo);
     (1..100).map(|n| if n == 1 { base.join(stem) } else { base.join(format!("{stem}-{n}")) }).find(|path| !path.exists())
-        .ok_or_else(|| refuse(409, "machine_move_worktree_location", "não achei pasta livre para a worktree"))
+        .ok_or_else(|| OpenError::new(409, "machine_move_worktree_location", "não achei pasta livre para a worktree"))
 }
 
 fn stem(branch: Option<&str>, session: &str) -> String {
@@ -289,7 +254,7 @@ fn stem(branch: Option<&str>, session: &str) -> String {
 fn name_free(st: &AppState, name: &str, id: &str) -> Result<(), OpenError> {
     let facts = crate::session_open::facts::LocalFacts::shared(st.accounts.env.clone(), &st.accounts, tokio::runtime::Handle::current()).moving_in(id);
     let taken = crate::session_open::OpenFacts::name_in_use(&facts, name)? || crate::session_open::open::NameClaim::opening(name);
-    if taken { return Err(refuse(409, "machine_move_name_taken", format!("já existe uma sessão {name} nesta máquina"))); }
+    if taken { return Err(OpenError::new(409, "machine_move_name_taken", format!("já existe uma sessão {name} nesta máquina"))); }
     Ok(())
 }
 
@@ -297,30 +262,32 @@ fn name_free(st: &AppState, name: &str, id: &str) -> Result<(), OpenError> {
 fn plan_offer(st: &AppState, body: &OfferBody) -> Result<Plan, OpenError> {
     let env = &st.accounts.env;
     if crate::list::discover_other::sanitize_session_name(&body.session) != body.session || body.session.is_empty() {
-        return Err(refuse(422, "machine_move_invalid_name", "nome de sessão inválido"));
+        return Err(OpenError::new(422, "machine_move_invalid_name", "nome de sessão inválido"));
     }
     if body.bytes > git::MAX_PACKAGE_BYTES {
-        return Err(refuse(413, "machine_move_package_too_big", "o pacote passa de 100 MiB"));
+        return Err(OpenError::new(413, "machine_move_package_too_big", "o pacote passa de 100 MiB"));
     }
     name_free(st, &body.session, &body.id)?;
-    if crate::cli_probe::resolve_program(program(body.provider), env).is_none() {
-        return Err(refuse(409, "machine_move_provider_missing", format!("{} não está instalado nesta máquina", program(body.provider))));
+    let program = crate::harness_setup::commands::program(body.provider.name());
+    if crate::cli_probe::resolve_program(program, env).is_none() {
+        return Err(OpenError::new(409, "machine_move_provider_missing", format!("{program} não está instalado nesta máquina")));
     }
     if let Some(engine) = &body.engine {
-        let names = crate::session_open::facts::engine_names(env).map_err(|_| refuse(503, "machine_move_engine_unreadable", "os motores desta máquina estão ilegíveis"))?;
-        if !names.contains(engine) { return Err(refuse(409, "machine_move_engine_missing", format!("o motor {engine} não existe nesta máquina"))); }
+        let names = crate::session_open::facts::engine_names(env).map_err(|_| OpenError::new(503, "machine_move_engine_unreadable", "os motores desta máquina estão ilegíveis"))?;
+        if !names.contains(engine) { return Err(OpenError::new(409, "machine_move_engine_missing", format!("o motor {engine} não existe nesta máquina"))); }
     }
-    if body.provider == Provider::Codex && st.accounts.snapshot(crate::accounts::Provider::Codex).map_or(true, |accounts| accounts.is_empty()) {
-        return Err(refuse(409, "machine_move_no_account", "nenhuma conta Codex nesta máquina"));
+    if body.provider == AgentProvider::Codex && st.accounts.snapshot(crate::accounts::Provider::Codex).map_or(true, |accounts| accounts.is_empty()) {
+        return Err(OpenError::new(409, "machine_move_no_account", "nenhuma conta Codex nesta máquina"));
     }
     let (repo_root, clone_dir) = find_repo(st, &body.origin)?;
-    if let (Some(root), Some(branch)) = (&repo_root, &body.branch) && let Some(folder) = branch_open_at(Path::new(root), branch) {
-        return Err(refuse(409, git::BRANCH_CHECKED_OUT, format!("a branch {branch} já está aberta em {folder}")).with_params(json!({"path": folder})));
+    // Lista que não se lê não recusa aqui: o import confere de novo antes de criar a worktree.
+    if let (Some(root), Some(branch)) = (&repo_root, &body.branch) && let Ok(Some(folder)) = git::checked_out_at(Path::new(root), branch) {
+        return Err(OpenError::new(409, git::BRANCH_CHECKED_OUT, format!("a branch {branch} já está aberta em {folder}")).with_params(json!({"path": folder})));
     }
     let folder = match &repo_root {
         Some(root) => Path::new(root).file_name().map(|n| n.to_string_lossy().into_owned()),
-        None => repo_folder(&body.origin),
-    }.ok_or_else(|| refuse(422, "machine_move_invalid_origin", "origin sem nome de repositório"))?;
+        None => hangar_placement::clone::folder_name(&body.origin),
+    }.ok_or_else(|| OpenError::new(422, "machine_move_invalid_origin", "origin sem nome de repositório"))?;
     let cwd = planned_cwd(&env.home, &folder, &stem(body.branch.as_deref(), &body.session))?;
     Ok(Plan { provider: body.provider, surface: body.surface, engine: body.engine.clone(), origin: body.origin.clone(),
         branch: body.branch.clone(), repo_root, clone_dir, cwd: cwd.to_string_lossy().into_owned() })
@@ -338,29 +305,34 @@ pub async fn offer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
 
 fn make_offer(st: &AppState, body: OfferBody) -> Result<(StatusCode, Value), OpenError> {
     let home = home_of(st);
-    store(&home).path(&body.id).map_err(record_error)?;
-    sweep(&home);
-    if !body.dry_run && let Some(existing) = load(&home, &body.id)? {
-        if existing.record.session != body.session { return Err(refuse(409, "machine_move_id_conflict", "este id já é de outra mudança")); }
-        // A repetida renova a reserva: o prazo conta do último contato de A, que pode esperar o turno por horas.
-        let renewed = change(&home, &body.id, |record| {
-            if matches!(record.record.phase, IncomingPhase::Offered | IncomingPhase::Received) { record.record.phase_at = now(); }
-            Ok(view(record))
-        })?;
-        return Ok((StatusCode::OK, renewed.unwrap_or_else(|| view(&existing))));
-    }
-    let plan = plan_offer(st, &body)?;
-    let record = Incoming { record: IncomingRecord::new(&body.id, &body.session, &body.source, now()), plan, package: None,
+    let store = store(&home);
+    store.path(&body.id).map_err(record_error)?;
+    // A pasta é lida uma vez, e a trava segue até a gravação: duas ofertas do mesmo nome não passam juntas.
+    // ponytail: a oferta de verdade segura a trava durante o plano (varredura dos repositórios); a prévia, não.
+    let guard = lock();
+    let records = sweep(&home);
+    let new = |plan| Incoming { record: IncomingRecord::new(&body.id, &body.session, &body.source, now()), plan, package: None,
         undo: Undo::default(), target: None, detail: None, uncertain: false };
     if body.dry_run {
-        let mut out = view(&record);
+        drop(guard);
+        let mut out = view(&new(plan_offer(st, &body)?));
         out["phase"] = Value::Null;
         return Ok((StatusCode::OK, out));
     }
-    let _guard = lock();
-    // Duas ofertas do mesmo nome ao mesmo tempo: a segunda vê a primeira já gravada.
-    if reserves(&home, &body.session, None) { return Err(refuse(409, "machine_move_name_taken", format!("o nome {} já está reservado", body.session))); }
-    store(&home).save(&body.id, &record).map_err(record_error)?;
+    if let Some(mut existing) = store.load::<Incoming>(&body.id).map_err(record_error)? {
+        if existing.record.session != body.session { return Err(OpenError::new(409, "machine_move_id_conflict", "este id já é de outra mudança")); }
+        // A repetida renova a reserva: o prazo conta do último contato de A, que pode esperar o turno por horas.
+        if matches!(existing.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
+            existing.record.phase_at = now();
+            store.save(&body.id, &existing).map_err(record_error)?;
+        }
+        return Ok((StatusCode::OK, view(&existing)));
+    }
+    let record = new(plan_offer(st, &body)?);
+    if reserving(&records, &body.session, None, now()) {
+        return Err(OpenError::new(409, "machine_move_name_taken", format!("o nome {} já está reservado", body.session)));
+    }
+    store.save(&body.id, &record).map_err(record_error)?;
     Ok((StatusCode::OK, view(&record)))
 }
 
@@ -381,7 +353,7 @@ pub async fn package(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
     if let Err(response) = owner_gate(&st, peer, &request).await { return response; }
     if let Some(response) = crate::http_body_limit::precheck(request.headers()) { return response; }
     let Some(expected) = sha_header(&request) else {
-        return reply(Err(refuse(422, "machine_move_package_hash_missing", format!("falta o cabeçalho {SHA_HEADER}"))));
+        return reply(Err(OpenError::new(422, "machine_move_package_hash_missing", format!("falta o cabeçalho {SHA_HEADER}"))));
     };
     let home = home_of(&st);
     let (h, i) = (home.clone(), id.clone());
@@ -389,36 +361,36 @@ pub async fn package(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
         Ok(record) => record,
         Err(error) => return reply(Err(error)),
     };
-    if current.record.expired(now()) { return reply(Err(refuse(410, "machine_move_offer_expired", "a oferta venceu"))); }
+    if current.record.expired(now()) { return reply(Err(OpenError::new(410, "machine_move_offer_expired", "a oferta venceu"))); }
     let same = current.package.as_ref().is_some_and(|p| p.sha256 == expected);
     if !matches!(current.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
         return reply(if same { Ok((StatusCode::OK, view(&current))) } else {
-            Err(refuse(409, "machine_move_package_late", "a mudança já passou do pacote"))
+            Err(OpenError::new(409, "machine_move_package_late", "a mudança já passou do pacote"))
         });
     }
     let dir = package_dir(&home, &id);
-    let part = dir.join(format!("package.{}.part", crate::mods::state::random_hex(8)));
+    let part = dir.join(format!("package.{}.part", hangar_core::ids::random_hex(8)));
     let written = receive(request, &dir, &part).await;
     let (sha256, bytes) = match written {
         Ok(done) => done,
         Err(Some(response)) => { let _ = tokio::fs::remove_file(&part).await; return response; }
         Err(None) => {
             let _ = tokio::fs::remove_file(&part).await;
-            return reply(Err(refuse(500, "machine_move_package_io", "não consegui gravar o pacote")));
+            return reply(Err(OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote")));
         }
     };
     if sha256 != expected {
         let _ = tokio::fs::remove_file(&part).await;
-        return reply(Err(refuse(422, "machine_move_package_hash_mismatch", "o pacote não confere com o sha256 enviado")));
+        return reply(Err(OpenError::new(422, "machine_move_package_hash_mismatch", "o pacote não confere com o sha256 enviado")));
     }
     reply(blocking(move || {
         let tar = dir.join("package.tar");
         let result = change(&home, &id, |record| {
             if record.package.as_ref().is_some_and(|p| p.sha256 == sha256) && tar.exists() { return Ok(view(record)); }
             if !matches!(record.record.phase, IncomingPhase::Offered | IncomingPhase::Received) {
-                return Err(refuse(409, "machine_move_package_late", "a mudança já passou do pacote"));
+                return Err(OpenError::new(409, "machine_move_package_late", "a mudança já passou do pacote"));
             }
-            std::fs::rename(&part, &tar).map_err(|_| refuse(500, "machine_move_package_io", "não consegui gravar o pacote"))?;
+            std::fs::rename(&part, &tar).map_err(|_| OpenError::new(500, "machine_move_package_io", "não consegui gravar o pacote"))?;
             record.package = Some(Received { sha256, bytes });
             if record.record.phase == IncomingPhase::Offered { advance(record, IncomingPhase::Received)?; }
             Ok(view(record))
@@ -432,17 +404,17 @@ pub async fn package(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
 async fn receive(request: Request, dir: &Path, part: &Path) -> Result<(String, u64), Option<Response>> {
     tokio::fs::create_dir_all(dir).await.map_err(|_| None)?;
     let mut file = tokio::fs::File::create(part).await.map_err(|_| None)?;
-    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut hash = archive::Sha256::new();
     let mut bytes = 0u64;
     let mut stream = request.into_body().into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|error| crate::http_body_limit::is_limit(&error).then(crate::http_body_limit::rejected))?;
-        context.update(&chunk);
+        hash.update(&chunk);
         bytes += chunk.len() as u64;
         file.write_all(&chunk).await.map_err(|_| None)?;
     }
     file.sync_all().await.map_err(|_| None)?;
-    Ok((context.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect(), bytes))
+    Ok((hash.hex(), bytes))
 }
 
 /// `POST …/{id}/open`: 202 e a abertura corre em tarefa própria; repetida, devolve o estado.
@@ -451,8 +423,8 @@ pub async fn open(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     let (home, i) = (home_of(&st), id.clone());
     let started = blocking(move || change(&home, &i, |record| {
         match record.record.phase {
-            IncomingPhase::Offered => Err(refuse(409, "machine_move_package_missing", "o pacote ainda não chegou")),
-            IncomingPhase::Received if record.record.expired(now()) => Err(refuse(410, "machine_move_offer_expired", "a oferta venceu")),
+            IncomingPhase::Offered => Err(OpenError::new(409, "machine_move_package_missing", "o pacote ainda não chegou")),
+            IncomingPhase::Received if record.record.expired(now()) => Err(OpenError::new(410, "machine_move_offer_expired", "a oferta venceu")),
             IncomingPhase::Received => { advance(record, IncomingPhase::Opening)?; Ok((StatusCode::ACCEPTED, view(record), true)) }
             IncomingPhase::Opening => Ok((StatusCode::ACCEPTED, view(record), false)),
             _ => Ok((StatusCode::OK, view(record), false)),
@@ -477,8 +449,8 @@ pub async fn commit(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
                 record.undo = Undo::default();
                 Ok(view(record))
             }
-            IncomingPhase::Undone => Err(refuse(409, "machine_move_undone", "a mudança foi desfeita aqui")),
-            _ => Err(refuse(409, "machine_move_not_opened", "a sessão ainda não abriu aqui")),
+            IncomingPhase::Undone => Err(OpenError::new(409, "machine_move_undone", "a mudança foi desfeita aqui")),
+            _ => Err(OpenError::new(409, "machine_move_not_opened", "a sessão ainda não abriu aqui")),
         })?.ok_or_else(|| unknown(&id))?;
         // A cópia velha guardada da conversa mora no pacote: só sai depois do commit.
         let _ = std::fs::remove_dir_all(package_dir(&home, &id));
@@ -494,8 +466,8 @@ pub async fn abort(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let body = change(&home, &id, |record| match record.record.phase {
             IncomingPhase::Undone => Ok(view(record)),
             IncomingPhase::Offered | IncomingPhase::Received => { advance(record, IncomingPhase::Undone)?; Ok(view(record)) }
-            IncomingPhase::Opening => Err(refuse(409, "machine_move_opening", "a sessão está abrindo aqui; consulte o estado")),
-            IncomingPhase::Opened | IncomingPhase::Committed => Err(refuse(409, "machine_move_already_opened", "a sessão já abriu aqui")),
+            IncomingPhase::Opening => Err(OpenError::new(409, "machine_move_opening", "a sessão está abrindo aqui; consulte o estado")),
+            IncomingPhase::Opened | IncomingPhase::Committed => Err(OpenError::new(409, "machine_move_already_opened", "a sessão já abriu aqui")),
         })?.ok_or_else(|| unknown(&id))?;
         if body["phase"] == "undone" { let _ = std::fs::remove_dir_all(package_dir(&home, &id)); }
         Ok((StatusCode::OK, body))
@@ -532,24 +504,24 @@ async fn run_open(st: Arc<AppState>, id: String) {
     if let Err(error) = finished { tracing::error!(kind = error.code.unwrap_or("-"), "o fim da mudança que chega não foi gravado"); }
 }
 
-/// Extrai o pacote e lê o manifesto, conferindo que é desta mudança e que a conversa veio inteira.
+/// Extrai o pacote e lê o manifesto, conferindo que é desta mudança e que a conversa veio. O conteúdo já foi
+/// conferido pelo sha256 do pacote inteiro na chegada: nada aqui é relido para isso.
 fn unpack(home: &Path, record: &Incoming) -> Result<(PathBuf, Manifest), OpenError> {
     let id = &record.record.id;
     let dir = package_dir(home, id);
     let unpacked = dir.join("unpacked");
     // Sobra de uma tentativa que caiu: a extração exige pasta nova.
     let _ = std::fs::remove_dir_all(&unpacked);
-    archive::unpack(&dir.join("package.tar"), &unpacked).map_err(|e| refuse(422, e.code(), e.to_string()))?;
-    let raw = std::fs::read(unpacked.join(super::PACKAGE_MANIFEST)).map_err(|_| refuse(422, "machine_move_manifest_invalid", "o pacote não traz o manifesto"))?;
-    let manifest = Manifest::parse(&raw).map_err(|e| refuse(422, e.code(), e.to_string()))?;
+    archive::unpack(&dir.join("package.tar"), &unpacked).map_err(|e| OpenError::new(422, e.code(), e.to_string()))?;
+    let raw = std::fs::read(unpacked.join(super::PACKAGE_MANIFEST)).map_err(|_| OpenError::new(422, "machine_move_manifest_invalid", "o pacote não traz o manifesto"))?;
+    let manifest = Manifest::parse(&raw).map_err(|e| OpenError::new(422, e.code(), e.to_string()))?;
     if manifest.id != *id || manifest.session.name != record.record.session || manifest.session.provider != record.plan.provider {
-        return Err(refuse(422, "machine_move_manifest_mismatch", "o pacote é de outra mudança"));
+        return Err(OpenError::new(422, "machine_move_manifest_mismatch", "o pacote é de outra mudança"));
     }
     if let Conversation::Native { files, .. } = &manifest.conversation {
         for file in files {
-            let ok = file.path.starts_with(&format!("{}/", super::PACKAGE_CONVERSATION))
-                && archive::sha256_file(&unpacked.join(&file.path)).is_ok_and(|sha| sha == file.sha256);
-            if !ok { return Err(refuse(422, "machine_move_conversation_corrupt", format!("{} não confere com o manifesto", file.path))); }
+            let ok = file.path.starts_with(&format!("{}/", super::PACKAGE_CONVERSATION)) && unpacked.join(&file.path).is_file();
+            if !ok { return Err(OpenError::new(422, "machine_move_conversation_corrupt", format!("{} não confere com o manifesto", file.path))); }
         }
     }
     Ok((unpacked, manifest))
@@ -562,16 +534,14 @@ fn conversation_root(env: &AccountEnvironment, spec: &crate::session_open::Sessi
         AgentProvider::Claude => spec.account.config_dir().map_or_else(|| env.claude_base.clone(), PathBuf::from),
         AgentProvider::Codex => match &spec.account {
             Account::Codex { account_id } => PathBuf::from(crate::session_open::codex::home(&env.base, account_id)?),
-            _ => return Err(refuse(500, "machine_move_no_account", "a abertura não escolheu conta Codex")),
+            _ => return Err(OpenError::new(500, "machine_move_no_account", "a abertura não escolheu conta Codex")),
         },
-        AgentProvider::Pi => env.base.get("PI_CODING_AGENT_SESSION_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
-            .unwrap_or_else(|| env.home.join(".pi").join("agent").join("sessions")),
-        AgentProvider::Omp => {
+        AgentProvider::Pi | AgentProvider::Omp => {
             let profile = match &spec.account { Account::Omp { profile, .. } => Some(profile.as_str()), _ => None };
-            hangar_archive_resume::omp_agent_dir(&env.home, &env.base, profile).join("sessions")
+            hangar_archive_resume::sessions_root(&env.home, &env.base, spec.provider, profile)
         }
         AgentProvider::Kimi => hangar_archive_resume::kimi_home(&env.home, &env.base),
-        AgentProvider::Antigravity => return Err(refuse(409, "machine_move_conversation_not_portable", "a conversa do Antigravity só vai por resumo")),
+        AgentProvider::Antigravity => return Err(OpenError::new(409, "machine_move_conversation_not_portable", "a conversa do Antigravity só vai por resumo")),
     })
 }
 
@@ -623,7 +593,7 @@ async fn open_steps(st: &Arc<AppState>, home: &Path, id: &str) -> Result<Value, 
     let native = matches!(manifest.conversation, Conversation::Native { .. });
     let cwd_text = cwd.to_string_lossy().into_owned();
     let request = SessionOpenRequest {
-        name: Some(name.clone()), cwd: cwd_text.clone(), provider: Some(agent(record.plan.provider).name().into()),
+        name: Some(name.clone()), cwd: cwd_text.clone(), provider: Some(record.plan.provider.name().into()),
         engine: manifest.session.engine.clone(), model: manifest.session.model.clone(), effort: manifest.session.effort.clone(),
         permission_mode: manifest.session.permission.clone(), headless: Some(manifest.session.surface == Surface::Headless),
         resume_existing: native, ..Default::default()
@@ -653,39 +623,31 @@ async fn open_steps(st: &Arc<AppState>, home: &Path, id: &str) -> Result<Value, 
         Conversation::Summary { .. } => None,
     };
     let (resume, fork) = placed.as_ref().map(|placed| how_to_resume(placed, || {
-        crate::session_open::open::uuid4(&crate::mods::state::random_hex(16))
+        crate::session_open::open::uuid4(&hangar_core::ids::random_hex(16))
     })).unwrap_or_default();
     // A sessão segue o id novo do fork do Pi; nos outros, o da conversa posta.
     let session_id = fork.as_ref().map(|(_, id)| id.clone()).or_else(|| resume.clone());
-    resolved.resume = resume;
+    (resolved.resume, resolved.fork) = (resume, fork);
 
     let host = crate::session_open::server::ServerHost::new(st.clone()).await;
-    let opening = crate::session_open::open::open_session(&host, resolved, &OpenCaller::Owner);
-    let opened = match fork {
-        Some(fork) => crate::session_open::open::PI_FORK.scope(fork, opening).await,
-        None => opening.await,
-    }.map_err(at("open"))?;
+    let opened = crate::session_open::open::open_session(&host, resolved, &OpenCaller::Owner).await.map_err(at("open"))?;
     let (h, i, life) = (home.to_owned(), id.to_owned(), opened.life.clone());
     blocking(move || note(&h, &i, |record| if let Some(session) = record.undo.session.as_mut() { session.launched = true; session.life = life; })).await.map_err(at("open"))?;
 
     // A conversa cita a pasta de antes: a nota diz qual vale agora; no resumo ela leva as mensagens.
-    let summary = match &manifest.conversation { Conversation::Summary { text } => Some(text.clone()), Conversation::Native { .. } => None };
+    let summary = match &manifest.conversation { Conversation::Summary { text } => Some(text.as_str()), Conversation::Native { .. } => None };
     if summary.is_some() || manifest.source.cwd != cwd_text {
-        let context = summary.map(|text| hangar_conversation_transfer::ImportedContext {
-            items: vec![json!({"role": "user", "content": [{"type": "text", "text": text}]})], selected_uuids: Default::default(),
-            source_digest: String::new(), max_output_bytes: 0, source_limitations: Vec::new(), omitted_images: 0,
-        });
-        let envelope = hangar_conversation_transfer::render_machine_move_note(id, &record.record.source, &manifest.source.cwd, &cwd_text, context.as_ref());
+        let envelope = hangar_conversation_transfer::render_machine_move_note(id, &record.record.source, &manifest.source.cwd, &cwd_text, summary);
         let runtime = st.state.runtime.get().cloned().ok_or_else(|| Failed { stage: "envelope",
-            error: refuse(503, "machine_move_runtime_unavailable", "o servidor ainda não abriu as sessões") })?;
-        runtime.deliver_machine_move_envelope(&name, agent(record.plan.provider), &opened.key, envelope).await
-            .map_err(|e| Failed { stage: "envelope", error: refuse(500, "machine_move_envelope_failed", format!("a nota da mudança não foi gravada: {}", e.code)) })?;
+            error: OpenError::new(503, "machine_move_runtime_unavailable", "o servidor ainda não abriu as sessões") })?;
+        runtime.deliver_machine_move_envelope(&name, record.plan.provider, &opened.key, envelope).await
+            .map_err(|e| Failed { stage: "envelope", error: OpenError::new(500, "machine_move_envelope_failed", format!("a nota da mudança não foi gravada: {}", e.code)) })?;
     }
 
     // A fila que esperava em A entra aqui na mesma ordem.
     for text in manifest.queue.iter().filter_map(|row| row["text"].as_str()) {
         crate::session_write::input::deliver_text(st, &name, text).await
-            .map_err(|detail| Failed { stage: "queue", error: refuse(500, "machine_move_queue_failed",
+            .map_err(|detail| Failed { stage: "queue", error: OpenError::new(500, "machine_move_queue_failed",
                 format!("uma mensagem da fila não entrou: {}", detail["code"].as_str().unwrap_or("-"))) })?;
     }
 
@@ -738,7 +700,7 @@ async fn undo_all(st: &Arc<AppState>, home: &Path, id: &str, uncertain: bool, re
         let (h, n, k) = (st.accounts.env.home.clone(), name.clone(), session.key.clone());
         let forgotten = blocking(move || {
             crate::session_open::restore::forget(&h, &n);
-            crate::session_open::record::remove(&h, &k).map_err(|_| refuse(500, "machine_move_spec_left", "o spec da sessão ficou"))
+            crate::session_open::record::remove(&h, &k).map_err(|_| OpenError::new(500, "machine_move_spec_left", "o spec da sessão ficou"))
         }).await;
         if let Err(error) = forgotten { left.push(format!("spec {}: {}", session.key, error.msg)); }
     }
@@ -761,12 +723,10 @@ async fn undo_all(st: &Arc<AppState>, home: &Path, id: &str, uncertain: bool, re
 /// `opened` nunca se conclui sozinho: espera o `commit` de A.
 pub async fn recover(st: &Arc<AppState>) {
     let home = home_of(st);
-    let (h, records) = (home.clone(), home.clone());
-    let _ = blocking(move || { sweep(&h); Ok(()) }).await;
+    let h = home.clone();
     let opening = blocking(move || {
         let _guard = lock();
-        Ok(store(&records).list::<Incoming>().map_err(record_error)?.into_iter().flatten()
-            .filter(|r| r.record.phase == IncomingPhase::Opening && !r.uncertain).map(|r| r.record.id).collect::<Vec<_>>())
+        Ok(sweep(&h).into_iter().filter(|r| r.record.phase == IncomingPhase::Opening && !r.uncertain).map(|r| r.record.id).collect::<Vec<_>>())
     }).await.unwrap_or_default();
     for id in opening {
         let not_undone = undo_all(st, &home, &id, false, true).await;
@@ -788,7 +748,7 @@ mod tests {
     fn record(id: &str, name: &str, phase: IncomingPhase, at: f64) -> Incoming {
         let mut record = IncomingRecord::new(id, name, "casa", at);
         record.phase = phase;
-        Incoming { record, plan: Plan { provider: Provider::Claude, surface: Surface::Terminal, engine: None, origin: "o".into(), branch: None,
+        Incoming { record, plan: Plan { provider: AgentProvider::Claude, surface: Surface::Terminal, engine: None, origin: "o".into(), branch: None,
             repo_root: None, clone_dir: None, cwd: "/x".into() }, package: None, undo: Undo::default(), target: None, detail: None, uncertain: false }
     }
 
@@ -843,14 +803,5 @@ mod tests {
         assert!(!closes_by_name(&unlaunched, IncomingPhase::Opening, false), "outra sessão pode ter o nome");
         assert!(closes_by_name(&unlaunched, IncomingPhase::Opening, true));
         assert!(closes_by_name(&Launch { launched: true, ..unlaunched }, IncomingPhase::Opening, false));
-    }
-
-    #[test]
-    fn the_same_repository_by_project_or_by_the_bare_address() {
-        assert!(same_origin("git@github.com:a/b.git", "https://github.com/a/b"));
-        assert!(same_origin("/srv/git/remote.git", "/srv/git/remote"));
-        assert!(!same_origin("/srv/git/remote.git", "/srv/git/outro.git"));
-        assert_eq!(repo_folder("https://github.com/a/proj.git").as_deref(), Some("proj"));
-        assert_eq!(repo_folder("git@host:a/proj").as_deref(), Some("proj"));
     }
 }

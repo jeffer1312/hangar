@@ -6,9 +6,6 @@ use super::super::gateway::EntryHandle;
 /// O que a mudança leva da sessão parada.
 pub(crate) struct MovedSource { pub spec: SessionSpec, pub conversation: String, pub transcript: PathBuf }
 
-/// Até onde a parada chegou.
-pub(crate) enum MoveStop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
-
 impl RuntimeRegistry {
     /// Pi e omp não passam pela transferência entre agentes: o estado vem do ator do terminal.
     async fn other_move_current(&self, name: &str) -> Option<Result<Current, RuntimeError>> {
@@ -51,19 +48,14 @@ impl RuntimeRegistry {
 
     /// Para o agente sem tirar spec, sidecar nem fila, e confirma a saída dos processos. A porta de entrada
     /// fica fechada só durante a parada.
-    pub(crate) async fn stop_for_machine_move(&self, name: &str) -> Result<MovedSource, MoveStop> {
-        let current = self.move_current(name).await.map_err(MoveStop::Before)?;
+    pub(crate) async fn stop_for_machine_move(&self, name: &str) -> Result<MovedSource, Stop> {
+        let current = self.move_current(name).await.map_err(Stop::Before)?;
         let transcript = transfer::current_source(&current, &self.codex_environment());
         self.ingress().hold_transfer(name, Duration::from_secs(60)).await
-            .map_err(|_| MoveStop::Before(refused("session_transfer_gate_unavailable", "a entrada da sessão não fechou")))?;
+            .map_err(|_| Stop::Before(refused("session_transfer_gate_unavailable", "a entrada da sessão não fechou")))?;
         // `Headless`: o sidecar sem terminal fica para o desfazer reabrir pelo spec.
         let stopped = self.stop_claude(name, &current, Surface::Headless).await;
         self.ingress().release_transfer(name);
-        match stopped {
-            Ok(()) => Ok(MovedSource { spec: current.spec, conversation: current.sid, transcript }),
-            Err(Stop::Before(error)) => Err(MoveStop::Before(error)),
-            Err(Stop::Alive(error)) => Err(MoveStop::Alive(error)),
-            Err(Stop::After(error)) => Err(MoveStop::After(error)),
-        }
+        stopped.map(|()| MovedSource { spec: current.spec, conversation: current.sid, transcript })
     }
 }

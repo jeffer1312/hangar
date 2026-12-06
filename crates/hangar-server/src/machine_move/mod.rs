@@ -1,7 +1,13 @@
-//! Continuar a sessão em outra máquina (#788): o lado que recebe (`incoming`).
+//! Continuar a sessão em outra máquina (#788): o lado que manda (`outgoing`), o que recebe (`incoming`),
+//! a prévia e a trava que impede reviver a sessão enquanto ela pode estar na outra.
 use std::path::{Path, PathBuf};
 
-use axum::http::Method;
+use axum::http::{Method, StatusCode};
+use axum::response::Response;
+use hangar_machine_move::record::RecordError;
+use serde_json::Value;
+
+use crate::session_open::OpenError;
 
 pub mod guard;
 pub mod incoming;
@@ -19,6 +25,24 @@ pub fn records_dir(home: &Path) -> PathBuf { home.join(".hangar").join("machine-
 
 /// Pacote e extração em disco: `/tmp` costuma ser memória, e o pacote vai a 100 MiB.
 pub fn cache_dir(home: &Path) -> PathBuf { home.join(".cache").join("hangar").join("machine-moves") }
+
+/// Registro concluído ou desfeito, dos dois lados, fica este tempo para a tela, a consulta da outra ponta e o diário.
+pub(crate) const KEEP_SECS: f64 = 7.0 * 24.0 * 3600.0;
+
+pub(crate) fn now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
+
+/// A resposta das rotas: recusa sai como a da abertura, com o código no diário.
+pub(crate) fn reply(result: Result<(StatusCode, Value), OpenError>) -> Response {
+    match result {
+        Ok((status, body)) => crate::session_write::json_response(status, body),
+        Err(error) => crate::session_open::server::reply(&error),
+    }
+}
+
+pub(crate) fn record_error(error: RecordError) -> OpenError {
+    let status = if matches!(error, RecordError::BadId) { 422 } else { 500 };
+    OpenError::new(status, error.code(), error.to_string())
+}
 
 /// As rotas de A e de B que o Rust atende sem repassar (`owned_routes`).
 pub(crate) fn matches(method: &Method, path: &str) -> bool {

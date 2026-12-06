@@ -307,7 +307,7 @@ impl Hangar {
             let Err(error) = result.await.unwrap_or_else(|_| Err(Failure::local("network_error"))) else { return };
             let _ = this.update_in(cx, |this, window, cx| {
                 let text = Self::fetch_failure(&error);
-                if force { window.push_notification(Notification::error(text), cx); return; }
+                if force || !back_can_force(&error) { window.push_notification(Notification::error(text), cx); return; }
                 let weak = cx.entity().downgrade();
                 chrome::confirm_alert(window, cx, tr("machine_move_back_title"),
                     tr("machine_move_back_force").replace("{error}", &text).replace("{machine}", &this.machine_move_target_name(&server, &id)),
@@ -396,10 +396,26 @@ impl Hangar {
     }
 }
 
+/// Voltar sem a confirmação de lá só quando a máquina da sessão admite (`params.force`, que ela manda só com a outra muda).
+// ponytail: o `Failure` não guarda `params`; nesta rota o `force` sai só com este código. Ler `params` quando o `Failure` os trouxer.
+fn back_can_force(error: &Failure) -> bool {
+    error.status == Some(409) && error.code.as_deref() == Some("machine_move_peer_unreachable")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn back_offers_the_forced_return_only_when_the_server_marks_it() {
+        let failure = |status: Option<u16>, code: Option<&str>| Failure { status, code: code.map(str::to_owned), ..Failure::local("x") };
+        assert!(back_can_force(&failure(Some(409), Some("machine_move_peer_unreachable"))));
+        for refused in [failure(Some(409), Some("machine_move_back_refused")), failure(Some(503), None), failure(None, None),
+            failure(Some(409), Some("machine_move_already_opened"))] {
+            assert!(!back_can_force(&refused), "{refused:?}");
+        }
+    }
 
     fn row(handoff: Value) -> SessionInfo {
         serde_json::from_value(json!({"name": "s", "state": "working", "provider": "claude", "handoff": handoff})).unwrap()

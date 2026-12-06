@@ -177,10 +177,11 @@ pub fn portable_dossier(
 
 /// Serializa o dossiê para entrega inline no primeiro prompt de agentes sem injeção nativa.
 pub fn render_inline_dossier(transfer_id: &str, context: &ImportedContext) -> String {
-    envelope(&format!("transfer_id=\"{transfer_id}\""), &dossier_body(context))
+    envelope(&format!("transfer_id=\"{transfer_id}\""), &dossier_text(context))
 }
 
-fn dossier_body(context: &ImportedContext) -> String {
+/// O texto do dossiê: as mensagens, separadas por linha em branco, sem o envelope.
+pub fn dossier_text(context: &ImportedContext) -> String {
     context
         .items
         .iter()
@@ -220,14 +221,14 @@ pub fn render_machine_move_note(
     from_machine: &str,
     old_cwd: &str,
     new_cwd: &str,
-    context: Option<&ImportedContext>,
+    summary: Option<&str>,
 ) -> String {
     let mut body = format!(
         "Esta conversa continua aqui, vinda da máquina {from_machine}. Pasta de antes: {old_cwd}. Pasta de agora: {new_cwd}. Caminhos da pasta de antes citados na conversa não valem nesta máquina: use a pasta de agora."
     );
-    if let Some(context) = context {
+    if let Some(summary) = summary {
         body.push_str("\n\n");
-        body.push_str(&dossier_body(context));
+        body.push_str(summary);
     }
     envelope(&format!("kind=\"machine_move\" move_id=\"{move_id}\""), &body)
 }
@@ -752,7 +753,7 @@ mod tests {
         );
         let header = DossierHeader { cwd: "/home/a/proj".into(), source_provider: "pi".into(), ..DossierHeader::default() };
         let dossier = portable_dossier(raw.as_bytes(), &header, DEFAULT_HISTORY_BUDGET).expect("dossiê válido");
-        let summary = render_machine_move_note("mv-3", "laptop", "/home/a/proj", "/srv/b/proj", Some(&dossier));
+        let summary = render_machine_move_note("mv-3", "laptop", "/home/a/proj", "/srv/b/proj", Some(&dossier_text(&dossier)));
         assert_eq!(summary.matches("<hangar-handoff-context").count(), 1, "nota e resumo no mesmo envelope");
         assert!(summary.find("/srv/b/proj") < summary.find("Primeira tarefa"), "a nota vem antes do resumo");
         assert!(summary.contains("Concluída"));

@@ -1920,17 +1920,7 @@ fn history_handoff_home(
     provider: crate::transcript::Provider,
     home: Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
-    matches!(
-        provider,
-        crate::transcript::Provider::Codex
-            | crate::transcript::Provider::Claude
-            | crate::transcript::Provider::Antigravity
-            | crate::transcript::Provider::Kimi
-            | crate::transcript::Provider::Pi
-            | crate::transcript::Provider::Omp
-    )
-    .then_some(home)
-    .flatten()
+    crate::speech::history::transfer_history::is_agent(provider).then_some(home).flatten()
 }
 
 fn history_without_jsonl(

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use hangar_machine_move::manifest::Provider;
+use hangar_machine_move::manifest::AgentProvider as Provider;
 use hangar_machine_move::mode::{mode, ConversationMode, SummaryReason};
 
 const HERE: &str = "/home/a/repo";

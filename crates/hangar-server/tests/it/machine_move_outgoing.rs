@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use hangar_machine_move::manifest::{Provider, Surface};
+use hangar_machine_move::manifest::{AgentProvider as Provider, Surface};
 use hangar_machine_move::record::OutgoingPhase;
 use hangar_server::machine_move::{guard, outgoing::*};
 use serde_json::{Value, json};
@@ -70,7 +70,7 @@ impl Target for FakeB {
         })
     }
 
-    fn upload<'a>(&'a self, _machine: &'a str, id: &'a str, _tar: &'a Path, _sha256: &'a str, _bytes: u64) -> BoxFuture<'a, Result<(), Remote>> {
+    fn upload<'a>(&'a self, _machine: &'a str, id: &'a str, _tar: &'a Path, _sha256: &'a str) -> BoxFuture<'a, Result<(), Remote>> {
         self.calls.lock().unwrap().push(format!("PUT {id}/package"));
         Box::pin(async move { if self.upload_fails { Err(mute()) } else { Ok(()) } })
     }
@@ -95,7 +95,7 @@ impl Source for FakeA {
         self.calls.lock().unwrap().push("park".into());
         Box::pin(async move {
             match self.park {
-                None => Ok(Parked { spec: json!({"key": "k1"}), conversation: Some("c1".into()), transcript: Some("/a/c1.jsonl".into()) }),
+                None => Ok(Parked { spec: spec(), conversation: Some("c1".into()), transcript: Some("/a/c1.jsonl".into()) }),
                 Some(stopped) => Err(ParkFailed { stopped, code: "reopen_kill_mux".into(), msg: "não parou".into() }),
             }
         })
@@ -122,6 +122,17 @@ impl Source for FakeA {
         Box::pin(async { Vec::new() })
     }
     fn show(&self, _rec: &Outgoing) {}
+}
+
+fn spec() -> hangar_server::session_open::SessionSpec {
+    serde_json::from_value(json!({"version": 1, "key": "k1", "name": NAME, "cwd": "/a/repo", "provider": "claude", "surface": "terminal",
+        "account": {"kind": "default"}, "account_source": "default", "jev": false, "read_only": false, "created_at": 1.0})).unwrap()
+}
+
+/// As duas partes da recuperação em seguida (a subida separa as duas).
+async fn recover(home: &Path, a: &FakeA, b: &FakeB) -> Vec<String> {
+    let later = recover_here(home, a, store(home).list::<Outgoing>().unwrap()).await;
+    recover_there(home, a, b, later).await
 }
 
 async fn run(home: &Path, phase: OutgoingPhase, a: &FakeA, b: &FakeB) -> Outgoing {
@@ -225,7 +236,7 @@ async fn recovery_does_what_the_table_says_for_each_phase() {
         let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
         b.opens = opens;
         save(home.path(), &record("m1", phase)).unwrap();
-        recover(home.path(), &a, &b, &timing()).await;
+        recover(home.path(), &a, &b).await;
         let done = load(home.path(), "m1").unwrap().unwrap();
         assert_eq!(done.record.phase, end, "{phase:?} {:?}", b.calls());
         assert_eq!(a.count("reopen"), reopens, "{phase:?}");
@@ -301,8 +312,14 @@ async fn an_uncertain_open_there_is_as_unknown_as_a_mute_b() {
     let done = run(home.path(), OutgoingPhase::WaitingIdle, &a, &b).await;
     assert_eq!((done.record.phase, done.uncertain), (OutgoingPhase::Opening, true));
     assert_eq!(a.count("reopen"), 0);
+    b.aborts = Aborts::AlreadyOpened;
+    let definitive = back(home.path(), "m1", false, &a, &b).await.unwrap_err();
+    assert_eq!((definitive.code, definitive.params["force"].as_bool()), (Some("machine_move_already_opened"), None), "aberta lá: nada a forçar");
+    b.aborts = Aborts::Mute;
+    assert_eq!(back(home.path(), "m1", false, &a, &b).await.unwrap_err().params["force"], true, "B mudo: oferece a volta forçada");
     b.aborts = Aborts::Opening;
-    assert!(back(home.path(), "m1", false, &a, &b).await.is_err(), "sem força, nunca volta");
+    let unsure = back(home.path(), "m1", false, &a, &b).await.unwrap_err();
+    assert_eq!(unsure.params["force"], true, "abertura incerta lá: oferece a volta forçada");
     assert!(back(home.path(), "m1", true, &a, &b).await.is_ok(), "com força, volta e avisa");
     assert_eq!(a.count("reopen"), 1);
 }
@@ -314,7 +331,7 @@ async fn an_open_that_did_not_start_there_reopens_here_only_with_the_abort_confi
         let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
         (b.opens, b.aborts) = (Opens::Received, aborts);
         save(home.path(), &record("m1", OutgoingPhase::Opening)).unwrap();
-        recover(home.path(), &a, &b, &timing()).await;
+        recover(home.path(), &a, &b).await;
         assert_eq!(a.count("reopen"), reopens);
         let phase = load(home.path(), "m1").unwrap().unwrap().record.phase;
         assert_eq!(phase == OutgoingPhase::Opening, reopens == 0, "sem o desfazer de B a sessão fica parada aqui");
@@ -328,7 +345,7 @@ async fn late_lines_saved_before_the_close_are_sent_again_after_a_restart() {
     let mut closing = record("m1", OutgoingPhase::ClosingSource);
     (closing.late, closing.forwarded) = (Some(vec!["já foi".into(), "guardada".into()]), 1);
     save(home.path(), &closing).unwrap();
-    recover(home.path(), &a, &b, &timing()).await;
+    recover(home.path(), &a, &b).await;
     let inputs: Vec<String> = b.calls().into_iter().filter(|c| c.contains("/input")).collect();
     assert_eq!(inputs, vec![format!("POST /api/sessions/{NAME}/input guardada")], "a do registro, sem repetir a enviada");
     assert_eq!(load(home.path(), "m1").unwrap().unwrap().record.phase, OutgoingPhase::Complete);
@@ -339,7 +356,7 @@ async fn the_startup_reopens_here_before_talking_to_b() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
     save(home.path(), &record("m1", OutgoingPhase::Packed)).unwrap();
-    let later = recover_here(home.path(), &a).await;
+    let later = recover_here(home.path(), &a, store(home.path()).list::<Outgoing>().unwrap()).await;
     assert_eq!(a.count("reopen"), 1);
     assert!(b.calls().is_empty(), "o abort a B fica para depois");
     recover_there(home.path(), &a, &b, later).await;

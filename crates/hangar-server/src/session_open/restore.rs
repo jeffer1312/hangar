@@ -560,7 +560,7 @@ pub fn resolved_for(home: &Path, server_projects: &Path, key: &str, entry: &Entr
         return Err("restore_transcript_missing".into());
     }
     Ok(super::Resolved { spec, warnings: Vec::new(), provider_source: None, initial_prompt: None, remember_provider: false, previous_non_plan: None,
-        resume: Some(conversation), restore: true })
+        resume: Some(conversation), fork: None, restore: true })
 }
 
 pub(super) fn resolve_orphan(home: &Path, projects: &Path, key: &str, entry: &Entry) -> Result<super::Resolved, String> {

@@ -4,7 +4,6 @@ use hangar_workspace::process::{self, Output};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -207,7 +206,8 @@ fn check_lfs(cwd: &Path) -> Result<()> {
     Ok(())
 }
 
-fn origin_url(cwd: &Path) -> Result<String> {
+/// O `origin` sem usuário e senha: é o que vai na oferta, no manifesto e nos registros.
+pub fn origin_url(cwd: &Path) -> Result<String> {
     let out = run(git(cwd).args(["remote", "get-url", "origin"]))?;
     if out.code != 0 || out.stdout.trim().is_empty() {
         return Err(fail(NO_ORIGIN, "o repositório não tem o remoto origin"));
@@ -236,20 +236,6 @@ fn snapshot_commit(cwd: &Path, index: &Path, parent: &str, message: &str) -> Res
         .args(["commit-tree", "--no-gpg-sign", &tree, "-p", parent, "-m", message]))
 }
 
-fn sha256_file(path: &Path) -> Result<String> {
-    let mut f = fs::File::open(path).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?;
-    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buf = vec![0u8; 1 << 16];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        ctx.update(&buf[..n]);
-    }
-    Ok(ctx.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
-}
-
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && !id.starts_with('.')
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -264,13 +250,18 @@ fn in_ref(id: &str) -> String {
 
 /// Monta o bundle em `out_dir` (absoluto) sem mudar refs, índice, pasta nem stash da origem.
 pub fn export(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Result<Export> {
+    check(git_cwd)?;
+    export_unchecked(git_cwd, id, out_dir, max_bytes)
+}
+
+/// O `export` para quem acabou de passar pelo `check`.
+pub fn export_unchecked(git_cwd: &Path, id: &str, out_dir: &Path, max_bytes: u64) -> Result<Export> {
     if !valid_id(id) {
         return Err(fail(INVALID, "id inválido"));
     }
     if !out_dir.is_absolute() {
         return Err(fail(INVALID, "a pasta do pacote precisa ser absoluta"));
     }
-    check(git_cwd)?;
     // Sobra de uma tentativa anterior com o mesmo id (processo que caiu no meio).
     git_ok(git_cwd, &["update-ref", "-d", &out_ref(id)])?;
     let job = ExportJob {
@@ -298,7 +289,8 @@ struct ExportJob<'a> {
     bundle: PathBuf,
 }
 
-fn branch_of(cwd: &Path) -> Result<Option<String>> {
+/// A branch aberta; `None` = HEAD solto.
+pub fn branch_of(cwd: &Path) -> Result<Option<String>> {
     let out = run(git(cwd).args(["symbolic-ref", "-q", "HEAD"]))?;
     if out.code != 0 {
         return Ok(None);
@@ -336,7 +328,7 @@ impl ExportJob<'_> {
             e.largest = largest_new(cwd, &worktree)?;
             return Err(e);
         }
-        let bundle_sha256 = sha256_file(bundle)?;
+        let bundle_sha256 = crate::archive::sha256_file(bundle).map_err(|e| fail(FAILED, format!("ler o pacote: {e}")))?;
         Ok(Export {
             bundle: bundle.clone(),
             manifest: GitManifest { id: id.to_owned(), branch, tip, index, worktree, origin, bundle_sha256, bytes },
@@ -382,7 +374,8 @@ fn validate(repo: &Path, m: &GitManifest) -> Result<()> {
 pub type OnEffect<'a> = &'a mut dyn FnMut(&Imported) -> Result<()>;
 
 /// Importa o pacote numa worktree nova em `dest` (que não pode existir). Falha desfaz o que fez.
-/// `on_effect` vem antes de cada efeito; erro dele aborta sem o efeito.
+/// `on_effect` vem antes de cada efeito; erro dele aborta sem o efeito. O bundle já chegou conferido no
+/// sha256 do pacote inteiro: aqui não é relido.
 pub fn import(repo: &Path, bundle: &Path, manifest: &GitManifest, dest: &Path, on_effect: OnEffect) -> Result<Imported> {
     validate(repo, manifest)?;
     // Absolutos: nunca começam com "-", então não viram opção do git.
@@ -391,9 +384,6 @@ pub fn import(repo: &Path, bundle: &Path, manifest: &GitManifest, dest: &Path, o
     }
     if dest.exists() {
         return Err(fail(DEST_EXISTS, format!("a pasta {} já existe", dest.display())));
-    }
-    if sha256_file(bundle)? != manifest.bundle_sha256 {
-        return Err(fail(VERIFY_FAILED, "o pacote não confere com o manifesto"));
     }
     if run(git(repo).args(["bundle", "verify", "-q"]).arg(bundle))?.code != 0 {
         // Faltou a base: o destino está atrasado ou raso.
@@ -478,7 +468,7 @@ fn import_steps(bundle: &Path, m: &GitManifest, done: &mut Imported, on_effect: 
 }
 
 /// Pasta onde a branch está aberta neste repositório, se estiver.
-fn checked_out_at(repo: &Path, branch: &str) -> Result<Option<String>> {
+pub fn checked_out_at(repo: &Path, branch: &str) -> Result<Option<String>> {
     let list = git_ok(repo, &["worktree", "list", "--porcelain", "-z"])?;
     let wanted = format!("branch refs/heads/{branch}");
     let mut folder = None;

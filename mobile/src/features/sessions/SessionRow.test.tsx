@@ -43,7 +43,8 @@ vi.mock('expo-haptics', () => ({ impactAsync: () => Promise.resolve(), ImpactFee
 const stores = vi.hoisted(() => ({ servers: [] as { id: string; label: string; baseUrl: string; token: string; lan?: { url: string; id: string } }[] }));
 vi.mock('../../stores/servers', () => ({ useServers: Object.assign((pick: (s: { servers: typeof stores.servers }) => unknown) => pick({ servers: stores.servers }),
   { getState: () => ({ servers: stores.servers }) }) }));
-vi.mock('../../stores/sessions', () => ({ useSessions: (pick: (s: { tags: Record<string, never> }) => unknown) => pick({ tags: {} }) }));
+vi.mock('../../stores/sessions', () => ({ useSessions: Object.assign((pick: (s: { tags: Record<string, never> }) => unknown) => pick({ tags: {} }),
+  { getState: () => ({ tags: {} }) }) }));
 
 vi.mock('react-native-svg', async (original) => ({
   ...await original<typeof import('react-native-svg')>(),

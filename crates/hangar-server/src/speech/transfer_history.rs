@@ -12,16 +12,23 @@ use serde_json::Value;
 
 use crate::transcript::{InternalInfo, LineParser, Provider, pyjson};
 
-const TRANSFER_PROVIDERS: [&str; 6] = ["claude", "antigravity", "codex", "kimi", "pi", "omp"];
+/// Todo agente entra numa troca de agente ou de máquina; o orquestrador e o canal sem terminal do Claude, não.
+pub(crate) fn is_agent(provider: Provider) -> bool {
+    !matches!(provider, Provider::Orq | Provider::ClaudeHeadless)
+}
+
+fn agent_name(provider: &str) -> bool {
+    Provider::parse(provider).is_some_and(is_agent)
+}
 
 fn valid_source_provider(provider: &Value) -> bool {
-    provider.as_str().is_some_and(|p| TRANSFER_PROVIDERS.contains(&p))
+    provider.as_str().is_some_and(agent_name)
 }
 
 fn source_prefix_tag<'a>(source: &'a Value, dest_provider: &str) -> &'a str {
     let provider = source["provider"]
         .as_str()
-        .filter(|p| TRANSFER_PROVIDERS.contains(p))
+        .filter(|p| agent_name(p))
         .unwrap_or("claude");
     if provider == "codex" && dest_provider == "codex" {
         "origin"
@@ -94,27 +101,25 @@ fn bind_inline_boundary(home: &Path, id: &str, conversation: &str, path: &Path) 
     serde_json::to_value(record).ok()
 }
 
-fn session_record_ids(home: &Path, name: &str) -> io::Result<Vec<String>> {
-    let index_name = format!(
-        "session-{}.json",
-        hex_digest(ring::digest::digest(&ring::digest::SHA256, name.as_bytes()))
-    );
-    let raw = match crate::runtime::queue::read_replaced(&store(home).join("indexes").join(index_name)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        other => other?,
-    };
-    serde_json::from_slice(&raw).map_err(|_| invalid("O índice de transferência está inválido."))
+/// Os registros da sessão, do mais novo ao mais antigo.
+fn session_records(home: &Path, name: &str) -> io::Result<impl Iterator<Item = io::Result<hangar_conversation_transfer::TransferRecord>>> {
+    let st = hangar_conversation_transfer::Store::new(store(home));
+    let ids = st.session_ids(name).map_err(|_| invalid("O índice de transferência está inválido."))?;
+    Ok(ids.into_iter().rev().filter_map(move |id| {
+        st.load(&id).map_err(|_| invalid("O registro da transferência está ilegível.")).transpose()
+    }))
 }
 
-fn is_machine_move(record: &Value) -> bool {
-    record["source_life"].as_str().is_some_and(|life| life.starts_with(hangar_conversation_transfer::MACHINE_MOVE_LIFE))
+fn record_value(record: hangar_conversation_transfer::TransferRecord) -> io::Result<Value> {
+    serde_json::to_value(record).map_err(|_| invalid("O registro da transferência está inválido."))
 }
 
 /// O registro mais recente da sessão que chegou de outra máquina; só ele leva o envelope sem ser troca de agente.
 fn latest_machine_move(home: &Path, name: &str) -> io::Result<Option<Value>> {
-    for id in session_record_ids(home, name)?.iter().rev() {
-        if let Some(record) = load_record(home, id)? && is_machine_move(&record) {
-            return Ok(Some(record));
+    for record in session_records(home, name)? {
+        let record = record?;
+        if record.is_machine_move() {
+            return record_value(record).map(Some);
         }
     }
     Ok(None)
@@ -128,14 +133,17 @@ fn latest_inline_for_session(
     lifecycle_id: Option<&str>,
     path: Option<&Path>,
 ) -> io::Result<Option<Value>> {
-    for id in session_record_ids(home, name)?.iter().rev() {
-        let Some(mut record) = load_record(home, id)? else { continue };
-        if !matches!(record["phase"].as_str(), Some("imported" | "publishing" | "complete")) || is_machine_move(&record) {
+    use hangar_conversation_transfer::TransferPhase;
+    for record in session_records(home, name)? {
+        let record = record?;
+        if !matches!(record.phase, TransferPhase::Imported | TransferPhase::Publishing | TransferPhase::Complete)
+            || record.is_machine_move()
+            || record.destination_meta.as_ref().and_then(|meta| meta["provider"].as_str()) != Some(provider)
+        {
             continue;
         }
-        if record["destination_meta"]["provider"].as_str() != Some(provider) {
-            continue;
-        }
+        let id = record.id.clone();
+        let mut record = record_value(record)?;
         if !inline_life_matches(&record["destination_meta"], lifecycle_id) {
             continue;
         }
@@ -147,7 +155,7 @@ fn latest_inline_for_session(
         }
         if !conversation.is_empty()
             && let Some(jsonl) = path
-            && let Some(updated) = bind_inline_boundary(home, id, conversation, jsonl)
+            && let Some(updated) = bind_inline_boundary(home, &id, conversation, jsonl)
         {
             record = updated;
         }
@@ -281,19 +289,19 @@ pub(super) fn read(
         let mut destination = row.clone(); destination.transfer_id = Some(record.id);
         return with_stable_queue(info,||read_claude_transfer(&destination,home,info,limit));
     }
-    if matches!(row.provider.as_str(), "antigravity" | "kimi" | "pi" | "omp") {
-        return with_stable_queue(info, || read_inline_transfer(row, home, info, limit));
+    if row.provider == "codex" {
+        if row.transfer_id.is_none() { return Ok(None); }
+        return with_stable_queue(info, || read_once(row, home, info, limit));
     }
-    if row.provider != "codex" || row.transfer_id.is_none() {
-        return Ok(None);
-    }
-    with_stable_queue(info, || read_once(row, home, info, limit))
+    // Os demais agentes recebem a troca como dossiê inline na primeira mensagem.
+    if !agent_name(&row.provider) { return Ok(None); }
+    with_stable_queue(info, || read_inline_transfer(row, home, info, limit))
 }
 
 /// Histórico publicado na conversa: a fonte completa e somente os turnos novos do destino.
 pub(crate) fn published_history(home:&Path,name:&str,info:&InternalInfo,limit:usize) -> io::Result<Option<Vec<ChatEvent>>> {
-    if !TRANSFER_PROVIDERS.contains(&info.provider.as_str()) { return Ok(None); }
-    if matches!(info.provider.as_str(), "antigravity" | "kimi" | "pi" | "omp") {
+    if !agent_name(&info.provider) { return Ok(None); }
+    if !matches!(info.provider.as_str(), "claude" | "codex") {
         let Some(record) = inline_record_for(
             home,
             name,
@@ -356,7 +364,7 @@ fn read_inline_transfer(row: &SessionRow, home: &Path, info: &InternalInfo, limi
     }
     let (mut old, previous, start) = source_events_tagged(&record["source"], id, source_prefix_tag(&record["source"], &row.provider), limit)?;
     let old_count = old.len();
-    let provider = Provider::parse(&row.provider).unwrap_or(Provider::Kimi);
+    let provider = Provider::parse(&row.provider).ok_or_else(|| invalid("A sessão transferida tem um agente desconhecido."))?;
     let (mut items, committed, previous) = match info.jsonl.as_deref() {
         Some(path) if path.is_file() => stable_read(path, |reader, length| {
             let mut active = reader.take(length);
@@ -681,9 +689,8 @@ pub(crate) fn insert_handoff_divider(home: &Path, name: &str, jsonl: &Path, even
     };
     let filter = match context.filter(jsonl) {
         Ok(Some(filter)) => filter,
-        // Conversa sem transferência não fica no mapa: ele só guarda as que têm divisor. Conferir de novo é
-        // ler o sidecar, perto da leitura do transcript que veio antes.
-        Ok(None) => { contexts.lock().unwrap_or_else(|e| e.into_inner()).remove(&slot); return true; }
+        // Conversa sem transferência fica no mapa também: a ausência guardada poupa reler o índice e o sidecar.
+        Ok(None) => return true,
         Err(error) => {
             tracing::warn!(session=%name, kind=?error.kind(), code="handoff_divider_unreadable", "divisor da troca de agente fora do histórico");
             return false;
@@ -1337,7 +1344,8 @@ pub(crate) struct LiveContext {
     home: std::path::PathBuf,
     name: String,
     lifecycle_id: Option<String>,
-    cache: Arc<Mutex<Option<(PathBuf, (u64, u64), u64, Arc<LiveFilter>)>>>,
+    /// Arquivo, identidade, tamanho visto, geração das transferências na leitura e o filtro achado (ou a ausência).
+    cache: Arc<Mutex<Option<(PathBuf, (u64, u64), u64, u64, Option<Arc<LiveFilter>>)>>>,
 }
 
 pub(crate) struct LiveFilter { provider:String, id:String, offset:u64, imported:HashSet<String>, divider:ChatEvent, strip_inline:bool }
@@ -1350,19 +1358,20 @@ impl LiveContext {
         self
     }
     /// Resolvido uma vez por arquivo de rollout: o registro concluído e o prefixo importado não mudam
-    /// enquanto o arquivo só cresce. Arquivo substituído ou encolhido refaz. Só o filtro achado fica
-    /// guardado: a ausência pode ser o sidecar ou o registro ainda não gravados.
+    /// enquanto o arquivo só cresce. Arquivo substituído ou encolhido refaz. A ausência vale até a próxima
+    /// gravação de transferência deste processo: a troca termina gravando o registro concluído.
     pub(crate) fn filter(&self,path:&Path)->io::Result<Option<Arc<LiveFilter>>> {
         let meta=std::fs::metadata(path)?;
         let file=file_id(&meta);
         let len=meta.len();
+        let generation=hangar_conversation_transfer::Store::generation();
         {
             let mut cache=self.cache.lock().unwrap_or_else(|e|e.into_inner());
-            if let Some(file)=file && let Some((cached,id,seen,filter))=&mut *cache
-                && cached==path && *id==file && len>=*seen {*seen=len;return Ok(Some(filter.clone()));}
+            if let Some(file)=file && let Some((cached,id,seen,at,filter))=&mut *cache
+                && cached==path && *id==file && len>=*seen && (filter.is_some() || *at==generation) {*seen=len;return Ok(filter.clone());}
         }
         let filter=self.resolve(path)?.map(Arc::new);
-        if let (Some(file),Some(found))=(file,&filter) {*self.cache.lock().unwrap_or_else(|e|e.into_inner())=Some((path.to_owned(),file,len,found.clone()));}
+        if let Some(file)=file {*self.cache.lock().unwrap_or_else(|e|e.into_inner())=Some((path.to_owned(),file,len,generation,filter.clone()));}
         Ok(filter)
     }
     fn resolve(&self,path:&Path)->io::Result<Option<LiveFilter>> {
@@ -1506,7 +1515,7 @@ pub(crate) fn historical_image(record: &Value, event_id: &str, index: i64) -> io
     let id = required(record, "id")?;
     let Some(rest) = event_id.strip_prefix(&format!("transfer:{id}:")) else { return Ok(None) };
     let Some((provider, uuid)) = rest.split_once(':') else { return Ok(None) };
-    if !TRANSFER_PROVIDERS.contains(&provider) && provider != "origin" {
+    if !agent_name(provider) && provider != "origin" {
         return Ok(None);
     }
     let source = &record["source"];

@@ -1,4 +1,4 @@
-use hangar_machine_move::manifest::{Conversation, ConversationFile, Manifest, Provider, SessionManifest, SourceManifest, Surface, FORMAT};
+use hangar_machine_move::manifest::{AgentProvider as Provider, Conversation, ConversationFile, Manifest, SessionManifest, SourceManifest, Surface, FORMAT};
 
 fn sample(conversation: Conversation) -> Manifest {
     Manifest {

@@ -247,11 +247,14 @@ fn from_transfer(home: &Path, codex_home: &Path, thread: &str) -> bool {
 }
 
 /// A raiz das conversas do Pi ou do omp.
-pub fn agent_root(w: &Where, provider: AgentProvider) -> PathBuf {
+pub fn agent_root(w: &Where, provider: AgentProvider) -> PathBuf { sessions_root(w.home, w.env, provider, None) }
+
+/// A pasta das conversas do Pi, ou do omp no perfil dado.
+pub fn sessions_root(home: &Path, env: &BTreeMap<String, String>, provider: AgentProvider, omp_profile: Option<&str>) -> PathBuf {
     match provider {
-        AgentProvider::Pi => w.env.get("PI_CODING_AGENT_SESSION_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
-            .unwrap_or_else(|| w.home.join(".pi").join("agent").join("sessions")),
-        _ => omp_agent_dir(w.home, w.env, None).join("sessions"),
+        AgentProvider::Pi => env.get("PI_CODING_AGENT_SESSION_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".pi").join("agent").join("sessions")),
+        _ => omp_agent_dir(home, env, omp_profile).join("sessions"),
     }
 }
 

@@ -2005,7 +2005,7 @@ mod conversation_transfer;
 /// entra na fila dele, que vai no pacote ou no repasse do fechamento, e o resto recusa com 409.
 #[tokio::test]
 async fn a_session_moving_to_another_machine_is_never_raised_here() {
-    use hangar_machine_move::manifest::{Provider as P, Surface as Sf};
+    use hangar_server::session_open::{AgentProvider as P, Surface as Sf};
     use hangar_server::machine_move::outgoing::{Origin, Outgoing, save};
     let fx = fixture();
     let key = "e7".repeat(16);
@@ -2036,7 +2036,7 @@ async fn a_session_moving_to_another_machine_is_never_raised_here() {
 /// leva: a recusa diz para onde ela foi, enquanto o registro existir.
 #[tokio::test]
 async fn writing_to_a_session_that_moved_says_where_it_went() {
-    use hangar_machine_move::manifest::{Provider as P, Surface as Sf};
+    use hangar_server::session_open::{AgentProvider as P, Surface as Sf};
     use hangar_server::machine_move::outgoing::{Origin, Outgoing, save};
     let fx = fixture();
     let origin = Origin { provider:P::Claude,surface:Sf::Terminal,key:"f1".repeat(16),cwd:fx.cwd.to_string_lossy().into_owned(),
