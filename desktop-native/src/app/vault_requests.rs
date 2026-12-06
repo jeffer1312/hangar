@@ -277,7 +277,7 @@ impl Hangar {
     /// `servidor::sessao` da conversa aberta, como o pedido do cofre o escreve; sem o identificador da máquina, nenhum.
     /// Com o visor de arquivo cobrindo a conversa, nenhum: o pedido dela flutua com os outros.
     fn vault_origin_here(&self) -> Option<String> {
-        if self.files_expanded() { return None; }
+        if self.main_expanded() { return None; }
         let name = &self.selected.as_ref()?.name;
         match self.identity_slot(&self.open_server())? {
             super::grouping::IdSlot::Known(id) => Some(format!("{id}::{name}")),

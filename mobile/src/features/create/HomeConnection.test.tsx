@@ -150,7 +150,7 @@ beforeEach(() => {
     if (path.startsWith('/api/sessions/prewarm/')) return new Response(null, { status: 204 });
     const payloads: Record<string, unknown> = {
       '/api/sessions': [session(url.startsWith(healthy.baseUrl) ? 'healthy-before' : 'pending-new')],
-      '/api/claude-configs': [], '/api/cotas': [], '/api/providers': {}, '/api/engines': { motores: {} },
+      '/api/claude-configs': [], '/api/cotas': [], '/api/cotas/sugestao': {}, '/api/providers': {}, '/api/engines': { motores: {} },
       '/api/external-pairs': [], '/api/config': {}, '/api/voice/settings': { codex: false },
       '/api/model-options': { models: [], reduced: false }, '/api/fs/roots': [], '/api/worktrees': { repos: [] },
       '/api/session-defaults': { configured: false, defaults: null },

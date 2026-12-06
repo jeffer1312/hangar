@@ -24,6 +24,9 @@ thread_local! {
 pub fn set_window_active(active: bool) { WINDOW_ACTIVE.set(active); }
 pub fn window_active() -> bool { WINDOW_ACTIVE.get() }
 pub fn set_software_gpu(software: bool) { SOFTWARE_GPU.set(software); }
+
+/// Animação pode andar: sem movimento reduzido, com a janela em foco e com desenho por GPU.
+pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() }
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);
 
@@ -48,7 +51,7 @@ fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>
             let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
             cx.background_executor().timer(PULSE_TICK - into).await;
             let Ok(moving) = view.update(cx, |view, cx| {
-                let moving = !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() && awake(view);
+                let moving = motion_allowed(cx) && awake(view);
                 if moving { cx.notify() }
                 moving
             }) else { break };
@@ -78,7 +81,7 @@ struct BotMarkView { size: f32, color: Hsla }
 
 impl Render for BotMarkView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let swinging = !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get();
+        let swinging = motion_allowed(cx);
         let angle = if swinging { antenna_angle(pulse_phase(ANTENNA_SWING)) } else { 0. };
         let size = self.size;
         div().relative().size(px(size))
@@ -96,6 +99,34 @@ impl RenderOnce for BotMark {
             if view.size != size || view.color != color { (view.size, view.color) = (size, color); cx.notify(); }
         });
         view.cached(StyleRefinement::default().size(px(size)))
+    }
+}
+
+/// Barra de etapa rodando que pulsa numa view própria: a batida redesenha só ela, não a área ou a raiz que a contém.
+#[derive(IntoElement)]
+pub struct PulseBar { key: ElementId, color: Hsla }
+
+impl PulseBar {
+    pub fn new(key: impl Into<ElementId>, color: Hsla) -> Self { Self { key: key.into(), color } }
+}
+
+const PULSE_BAR: Duration = Duration::from_millis(1400);
+
+struct PulseBarView { color: Hsla }
+
+impl Render for PulseBarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wave = if motion_allowed(cx) { 0.5 - 0.5 * (pulse_phase(PULSE_BAR) * std::f32::consts::TAU).cos() } else { 1. };
+        div().w_full().h(px(6.)).rounded(px(3.)).bg(self.color).opacity(0.35 + 0.65 * wave)
+    }
+}
+
+impl RenderOnce for PulseBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let color = self.color;
+        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |_: &PulseBarView| true, cx); PulseBarView { color } });
+        view.update(cx, |view, cx| if view.color != color { view.color = color; cx.notify(); });
+        view.cached(StyleRefinement::default().w_full().h(px(6.)))
     }
 }
 

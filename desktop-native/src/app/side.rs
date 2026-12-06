@@ -19,6 +19,8 @@ const PANEL_EDGE: f32 = 3.;
 const COST_EVERY: u64 = 30;
 /// Espera da conversa nova antes de reler a lista de arquivos depois de uma falha: longa o bastante para não martelar o servidor.
 const BETA_FILES_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+/// Teto da espera pelas filhas depois da lista da sessão: o prazo da leitura de cada uma, com folga.
+const FILES_CHILDREN_WAIT: std::time::Duration = std::time::Duration::from_secs(35);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Shortcut {
@@ -77,8 +79,90 @@ impl Shortcut {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct GitFile { path: String, code: String, added: Option<i64>, removed: Option<i64> }
+/// Um repositório que a sessão (ou uma filha ligada) alterou, de `GET git/repos`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct RepoRow {
+    root: String,
+    name: String,
+    branch: Option<String>,
+    added: u64,
+    removed: u64,
+    files: u64,
+    ahead: u64,
+    /// A worktree do agente desta sessão: abre a janela de Git dela.
+    primary: bool,
+    /// Escrito pela sessão e já limpo, sem commit à frente.
+    dim: bool,
+    /// A filha ligada de onde a linha veio.
+    #[serde(skip)]
+    child: Option<String>,
+    /// Sessão desta máquina e a pasta existe no disco, conferido uma vez na chegada: o desenho não consulta o disco, e
+    /// a pasta de outra máquina nunca abre a cópia que por acaso exista aqui no mesmo caminho.
+    #[serde(skip)]
+    local: bool,
+}
+
+/// A leitura do painel: as linhas alteradas e, para quando nenhuma mudou, o repositório da pasta da sessão.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct RepoList { rows: Vec<RepoRow>, primary: Option<RepoRow> }
+
+fn parse_repo(value: &Value, here: bool) -> Option<RepoRow> {
+    let row = <RepoRow as serde::Deserialize>::deserialize(value).ok().filter(|row| !row.root.is_empty() && !row.name.is_empty())?;
+    Some(RepoRow { local: here && std::path::Path::new(&row.root).is_dir(), ..row })
+}
+
+/// O repositório da pasta da sessão pelas contagens da linha da lista, para o servidor que não tem `git/repos`.
+fn repo_of_session(session: &SessionInfo) -> Option<RepoRow> {
+    let root = session.git_cwd.clone().filter(|d| !d.is_empty()).or_else(|| session.cwd.clone())?;
+    let name = std::path::Path::new(&root).file_name()?.to_string_lossy().into_owned();
+    let n = |v: Option<i64>| u64::try_from(v.unwrap_or(0)).unwrap_or(0);
+    Some(RepoRow { name, branch: session.branch.clone(), added: n(session.git_added), removed: n(session.git_removed),
+        files: n(session.git_dirty), ahead: n(session.git_ahead), primary: true, root, ..Default::default() })
+}
+
+fn parse_repos(value: &Value, here: bool) -> Vec<RepoRow> {
+    value.get("repos").and_then(Value::as_array).map(|list| list.iter().filter_map(|row| parse_repo(row, here)).collect()).unwrap_or_default()
+}
+
+/// As linhas da sessão e as das filhas, nessa ordem e sem repetir o repositório: fica a primeira vez que ele aparece
+/// (a da sessão antes da filha), e ele só fica apagado se estiver apagado em todas.
+pub(super) fn merge_repos(own: Vec<RepoRow>, children: Vec<(String, Vec<RepoRow>)>) -> Vec<RepoRow> {
+    let mut out: Vec<RepoRow> = Vec::new();
+    let tagged = own.into_iter().chain(children.into_iter().flat_map(|(name, rows)| rows.into_iter()
+        .map(move |row| RepoRow { child: Some(name.clone()), primary: false, ..row })));
+    for row in tagged {
+        match out.iter_mut().find(|seen| seen.root == row.root) {
+            Some(seen) => seen.dim &= row.dim,
+            None => out.push(row),
+        }
+    }
+    out
+}
+
+/// As linhas de cada filha: as lidas agora e, da filha ainda em leitura (`children` ausente) ou que falhou, as da leitura
+/// anterior. Devolve também o motivo da primeira filha que falhou.
+pub(super) fn child_rows(value: &Value, previous: &[RepoRow], here: bool) -> (Vec<(String, Vec<RepoRow>)>, Option<String>) {
+    let kept = |name: &str| previous.iter().filter(|row| row.child.as_deref() == Some(name)).cloned().collect::<Vec<_>>();
+    let Some(reads) = value.get("children").and_then(Value::as_array) else {
+        let mut names: Vec<&str> = Vec::new();
+        for name in previous.iter().filter_map(|row| row.child.as_deref()) { if !names.contains(&name) { names.push(name); } }
+        return (names.into_iter().map(|name| (name.to_owned(), kept(name))).collect(), None);
+    };
+    let mut failure = None;
+    let rows = reads.iter().filter_map(|pair| {
+        let name = pair.get(0)?.as_str()?;
+        let rows = match pair.get(1).filter(|read| !read.is_null()) {
+            Some(read) => parse_repos(read, here),
+            None => {
+                failure.get_or_insert_with(|| format!("{name}: {}", pair.get(2).and_then(Value::as_str).unwrap_or_default()));
+                kept(name)
+            }
+        };
+        Some((name.to_owned(), rows))
+    }).collect();
+    (rows, failure)
+}
 
 #[derive(Clone, Debug)]
 struct Cost { usd: Option<f64>, has_usage: bool, missing: Vec<String> }
@@ -142,18 +226,20 @@ pub(super) struct Side {
     cost_gen: u64,
     /// A aba Orquestração da sessão `orq` aberta.
     pub(super) orq: super::orq_panel::State,
-    files: Option<(SessionKey, Option<Result<Vec<GitFile>, String>>)>,
+    files: Option<(SessionKey, Option<Result<RepoList, String>>)>,
     /// Conversa nova: a lista de arquivos do repositório lida sozinha; a assinatura das contagens que a pediu.
     beta_files_sig: Option<(SessionKey, String)>,
     /// Conversa nova: a última falha da leitura automática, quando e por quê; passado o prazo, a mesma assinatura lê de
     /// novo, e o motivo fica à vista enquanto relê.
     beta_files_failed: Option<(SessionKey, std::time::Instant, String)>,
     /// Conversa nova: a última lista lida com sucesso, à vista enquanto a seguinte chega.
-    beta_files_last: Option<(SessionKey, Vec<GitFile>)>,
+    beta_files_last: Option<(SessionKey, RepoList)>,
     /// Geração da leitura da lista de arquivos: resposta de uma leitura anterior não substitui a mais nova.
     files_gen: u64,
     /// A leitura em voo foi a automática da conversa nova: falha dela vai ao log, não à tela, e o diff aberto fica.
     files_auto: bool,
+    /// A lista da sessão chegou e as filhas ainda leem: conta como leitura em voo até a resposta delas, com teto.
+    files_partial: Option<std::time::Instant>,
     /// Conversa nova: subagentes dispensados no painel, pelo id da chamada.
     beta_dismissed: HashSet<String>,
     reloading: HashSet<SessionKey>,
@@ -190,7 +276,7 @@ impl Default for Side {
     fn default() -> Self {
         let saved = appearance::get();
         Self { open: true, menu: false, width: saved.side_width, browser_width: saved.side_browser_width, drag: None, shortcuts: None, project: ProjectShortcuts::default(), cost: None, cost_task: None, cost_gen: 0, orq: Default::default(),
-            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
+            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
             #[cfg(target_os = "linux")] warm: None,
             shortcut_terms: HashMap::new(), shortcut_focus: HashMap::new(), shortcut_running: HashMap::new(), shortcut_recheck: HashMap::new() }
     }
@@ -409,20 +495,49 @@ impl Hangar {
 
     pub(super) fn load_files(&mut self, cx: &mut Context<Self>) { self.read_files(false, cx); }
 
+    /// As filhas ligadas da sessão, na mesma máquina, por nome.
+    fn linked_children(&self, key: &SessionKey) -> Vec<&SessionInfo> {
+        let sessions = self.sessions_of(&key.server);
+        super::sidebar::close_children_of(&[(key.server.as_str(), sessions)], &super::sidebar::Target::new(&key.server, &key.name))
+            .into_iter().filter_map(|kid| sessions.iter().find(|s| s.name == kid.name)).collect()
+    }
+
+    /// O clique numa linha de repositório: o da janela de Git da sessão (`panel`) abre ela; outro, a de pasta, quando ele
+    /// está neste disco.
+    fn open_repo(&mut self, row: &RepoRow, panel: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if panel { self.open_git_panel(window, cx); return; }
+        if !row.local { return; }
+        super::git::open_folder_git(row.root.clone().into(), row.name.clone(), self.runtime.clone(), |_, _| {}, window, cx);
+    }
+
     /// Lê a lista de arquivos alterados; diz se a leitura começou. A automática (conversa nova) só atualiza a lista.
     fn read_files(&mut self, auto: bool, cx: &mut Context<Self>) -> bool {
         if self.open_read_only() { return false; }
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return false; };
         self.side.files = Some((key.clone(), None));
         self.side.files_auto = auto;
+        self.side.files_partial = None;
         // A pedida pela pessoa mostra o próprio resultado.
         if !auto { self.side.beta_files_failed = None; }
         self.side.files_gen += 1;
         let generation = self.side.files_gen;
         let (connection, tx) = (self.connection, self.tx.clone());
+        let children: Vec<String> = self.linked_children(&key).into_iter().map(|s| s.name.clone()).collect();
+        let here = api.is_loopback();
         self.runtime.spawn(async move {
-            let result = api.read(&key.name, &["git", "files"], &[], 30).await;
-            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::GitFiles(generation), result) }).await;
+            let reply = |result| Envelope { connection, selection: None, payload: Payload::Reply(key.clone(), Reply::GitFiles(generation), result) };
+            let own = match api.read(&key.name, &["git", "repos"], &[], 30).await {
+                Ok(own) => own,
+                Err(error) => { let _ = tx.send(reply(Err(error))).await; return; }
+            };
+            // A lista da sessão não espera a filha mais lenta: sai já, com as linhas anteriores das filhas.
+            if !children.is_empty() { let _ = tx.send(reply(Ok(json!({"own": own, "here": here})))).await; }
+            let reads = children.iter().map(|name| api.read(name, &["git", "repos"], &[], 30));
+            let kids: Vec<Value> = children.iter().zip(futures::future::join_all(reads).await).map(|(name, read)| match read {
+                Ok(value) => json!([name, value]),
+                Err(error) => json!([name, null, format!("{} {}", error.status.map_or_else(|| "sem resposta".to_owned(), |s| s.to_string()), error.detail)]),
+            }).collect();
+            let _ = tx.send(reply(Ok(json!({"own": own, "children": kids, "here": here})))).await;
         });
         cx.notify();
         true
@@ -601,29 +716,45 @@ impl Hangar {
             Reply::OrqPanel(generation) => self.receive_orq_panel(generation, key, result),
             Reply::GitFiles(generation) => {
                 if generation != self.side.files_gen { return; }
+                // Servidor sem a rota (versão anterior): fica o repositório da pasta, pelas contagens da linha da sessão.
+                let older = matches!(&result, Err(error) if error.status == Some(404));
+                let fallback = older.then(|| self.sessions_of(&key.server).iter().find(|s| s.name == key.name).and_then(repo_of_session)).flatten();
+                let result = if older { Ok(Value::Null) } else { result };
+                let partial = !older && matches!(&result, Ok(value) if value.get("children").is_none());
+                let previous = self.side.beta_files_last.as_ref().filter(|(owner, _)| *owner == key).map(|(_, list)| list.rows.clone()).unwrap_or_default();
+                let mut child_failure = None;
                 let Some((owner, slot)) = self.side.files.as_mut() else { return; };
                 if owner != &key { return; }
+                self.side.files_partial = partial.then(std::time::Instant::now);
                 *slot = Some(result.map_err(|error| Self::failure(&error)).map(|value| {
-                    let mut files: Vec<GitFile> = value.get("files").and_then(Value::as_array).map(|list| list.iter().filter_map(|f| Some(GitFile {
-                        path: f.get("path")?.as_str()?.to_owned(),
-                        code: f.get("code").and_then(Value::as_str).unwrap_or("").trim().to_owned(),
-                        added: f.get("added").and_then(Value::as_i64),
-                        removed: f.get("removed").and_then(Value::as_i64),
-                    })).collect()).unwrap_or_default();
-                    files.sort_by_key(|f| std::cmp::Reverse(f.added.unwrap_or(0) + f.removed.unwrap_or(0)));
-                    files
+                    if older {
+                        let changed = fallback.as_ref().is_some_and(|row| row.files + row.added + row.removed + row.ahead > 0);
+                        return RepoList { rows: fallback.clone().filter(|_| changed).into_iter().collect(), primary: fallback };
+                    }
+                    let here = value["here"].as_bool().unwrap_or(false);
+                    let (children, failure) = child_rows(&value, &previous, here);
+                    child_failure = failure;
+                    RepoList { rows: merge_repos(parse_repos(&value["own"], here), children), primary: value["own"].get("primary").and_then(|row| parse_repo(row, here)) }
                 }));
                 // A lista boa fica guardada para a conversa nova mostrar enquanto relê; a falha da leitura automática não
                 // é ação da pessoa: vai ao log, e a lista anterior continua à vista (sem lista, a falha aparece).
-                match slot.clone() {
+                // A filha que falhou fica com as linhas anteriores e relê no prazo, sem aviso: a lista boa está à vista.
+                let failure = match slot.clone() {
                     Some(Ok(files)) => {
-                        self.side.beta_files_failed = None;
                         self.side.beta_files_last = Some((key.clone(), files));
+                        child_failure
                     }
-                    Some(Err(reason)) if self.side.files_auto => {
+                    Some(Err(reason)) if self.side.files_auto => Some(reason),
+                    _ => None,
+                };
+                match failure {
+                    // A parcial não diz das filhas: a falha anterior continua valendo até a resposta delas.
+                    None if partial => {}
+                    None => self.side.beta_files_failed = None,
+                    Some(reason) => {
                         // Uma linha por motivo: a nova tentativa a cada prazo não enche o log.
                         if self.side.beta_files_failed.as_ref().is_none_or(|(owner, _, old)| *owner != key || *old != reason) {
-                            crate::log_line(&format!("painel: leitura automática dos arquivos alterados falhou: {reason}"));
+                            crate::log_line(&format!("painel: leitura dos repositórios alterados falhou: {reason}"));
                         }
                         self.side.beta_files_failed = Some((key.clone(), std::time::Instant::now(), reason));
                         // Sem nada mudando na sessão não haveria outro desenho para tentar de novo.
@@ -632,7 +763,6 @@ impl Hangar {
                             let _ = this.update(cx, |_, cx| cx.notify());
                         }).detach();
                     }
-                    _ => {}
                 }
             }
             Reply::ShellStopped(label, id) => {
@@ -860,8 +990,10 @@ impl Hangar {
         let session = self.selected.clone()?;
         let key = self.selected_key()?;
         let repo = status.and_then(|s| s.repo.clone());
-        if repo.is_none() && session.git_dirty.is_none() && session.git_added.is_none() { return None; }
-        if appearance::conversation_beta() { return Some(self.render_beta_project(&session, key, cx)); }
+        let no_repo = repo.is_none() && session.git_dirty.is_none() && session.git_added.is_none();
+        // Fora de repositório a sessão ainda pode ter escrito num, ou ter filhas que escreveram: a conversa nova lê.
+        if appearance::conversation_beta() { return self.render_beta_project(&session, key, no_repo, cx); }
+        if no_repo { return None; }
         // Desligada a conversa nova, a lista que ela leu sozinha não vira a lista aberta pelo botão.
         if self.side.beta_files_sig.take().is_some() { self.side.files = None; }
         let mut body = div().flex().flex_col().gap_2().child(chrome::section_label(tr("side_repository")));
@@ -891,95 +1023,100 @@ impl Hangar {
             let listing = match self.side.files.as_ref().and_then(|(_, slot)| slot.as_ref()) {
                 None => div().text_xs().text_color(theme::muted()).child(tr("side_files_loading")).into_any_element(),
                 Some(Err(reason)) => div().text_xs().text_color(theme::warning()).child(reason.clone()).into_any_element(),
-                Some(Ok(files)) if files.is_empty() => div().text_xs().text_color(theme::muted()).child(tr("side_files_empty")).into_any_element(),
-                Some(Ok(files)) => {
-                    div().id("side-files-list").max_h(px(220.)).overflow_y_scroll().flex().flex_col()
-                        .children(files.iter().enumerate().map(|(n, file)| {
-                            let (path, open) = (file.path.clone(), file.path.clone());
-                            let counts = match (file.added, file.removed) { (Some(a), Some(r)) => format!("+{a} −{r}"), _ => file.code.clone() };
-                            // O clique na linha abre o diff na janela de Git; o botão ao lado abre o arquivo no visor.
-                            div().w_full().flex_shrink_0().flex().items_center()
-                                .child(Button::new(SharedString::from(format!("side-file-{n}"))).ghost().xsmall().flex_1().min_w_0()
-                                    .child(div().flex_1().min_w_0().truncate().font_family(crate::theme::MONO).child(file.path.clone()))
-                                    .child(div().flex_shrink_0().text_color(theme::muted()).child(counts))
-                                    .on_click(cx.listener(move |this, _, window, cx| this.open_git_at(path.clone(), window, cx))))
-                                .child(Button::new(SharedString::from(format!("side-file-open-{n}"))).ghost().xsmall().icon(IconName::FileText)
-                                    .tooltip(tr("side_file_open")).accessibility_label(tr("side_file_open"))
-                                    .on_click(cx.listener(move |this, _, window, cx| this.open_file(open.clone(), None, window, cx))))
-                        })).into_any_element()
-                }
+                Some(Ok(list)) if list.rows.is_empty() && list.primary.is_none() => div().text_xs().text_color(theme::muted()).child(tr("side_files_empty")).into_any_element(),
+                Some(Ok(list)) => { let list = list.clone(); self.repo_rows(&list, cx) }
             };
             body = body.child(listing);
         }
         Some(body.into_any_element())
     }
 
-    /// Conversa nova: "+46 −0 em 2 arquivos na working tree" e a lista dos arquivos, lida sozinha quando as contagens
-    /// mudam; o clique no arquivo abre o diff dele na janela de Git.
-    fn render_beta_project(&mut self, session: &SessionInfo, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
-        // As contagens não dizem quais arquivos mudaram: a branch, os commits e o fim de cada turno também releem.
-        let turn_end = (session.state != "working").then_some(session.last_activity).flatten();
-        let sig = format!("{:?}/{:?}/{:?}/{:?}/{:?}/{:?}/{:?}", session.git_added, session.git_removed, session.git_dirty,
-            session.branch, session.git_ahead, session.git_behind, turn_end);
+    /// Assinatura que pede releitura dos repositórios: as contagens, a branch e o fim de turno da sessão e das filhas
+    /// (um commit só muda o "à frente", e a escrita fora da pasta só aparece no fim do turno).
+    fn repos_sig(&self, session: &SessionInfo, key: &SessionKey) -> String {
+        let one = |s: &SessionInfo| {
+            let turn_end = (s.state != "working").then_some(s.last_activity).flatten();
+            format!("{}:{:?}/{:?}/{:?}/{:?}/{:?}/{:?}/{:?}", s.name, s.git_added, s.git_removed, s.git_dirty, s.branch, s.git_ahead, s.git_behind, turn_end)
+        };
+        let kids = self.linked_children(key).into_iter().map(one);
+        std::iter::once(one(session)).chain(kids).collect::<Vec<_>>().join("|")
+    }
+
+    /// Conversa nova: os repositórios que a sessão e as filhas ligadas alteraram, relidos sozinhos quando as contagens
+    /// mudam; o clique abre a janela de Git do repositório.
+    fn render_beta_project(&mut self, session: &SessionInfo, key: SessionKey, no_repo: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sig = self.repos_sig(session, &key);
         let failed = self.side.beta_files_failed.as_ref().filter(|(owner, ..)| *owner == key);
         let stale = self.side.beta_files_sig.as_ref().is_none_or(|(owner, old)| *owner != key || *old != sig)
             || failed.is_some_and(|(_, at, _)| at.elapsed() >= BETA_FILES_RETRY);
         // Uma leitura por vez: a nova trocaria a geração e a resposta da pedida pela pessoa se perderia; a assinatura
         // que mudou no meio lê quando esta chegar.
-        let in_flight = self.side.files.as_ref().is_some_and(|(owner, slot)| *owner == key && slot.is_none());
+        let partial = self.side.files_partial.is_some_and(|at| at.elapsed() < FILES_CHILDREN_WAIT);
+        let in_flight = self.side.files.as_ref().is_some_and(|(owner, slot)| *owner == key && (slot.is_none() || partial));
         // A assinatura só vale quando a leitura começou: sem conexão agora, a próxima vez tenta de novo.
         if stale && !in_flight && self.read_files(true, cx) { self.side.beta_files_sig = Some((key.clone(), sig)); }
-        let files = self.side.beta_files_last.as_ref().filter(|(owner, _)| owner == &key).map(|(_, list)| list);
+        let list = self.side.beta_files_last.as_ref().filter(|(owner, _)| owner == &key).map(|(_, list)| list.clone());
+        // Sem pasta em repositório a seção só existe com repositório alterado; leitura e falha ficam fora da vista.
+        if no_repo && list.as_ref().is_none_or(|list| list.rows.is_empty()) { return None; }
         let slot = self.side.files.as_ref().filter(|(owner, _)| owner == &key).map(|(_, slot)| slot);
         // A falha da pedida pela pessoa aparece sempre; a da automática só sem lista boa à vista, e continua à vista
         // enquanto ela relê, para não piscar.
         let failure = match slot {
             Some(Some(Err(reason))) if !self.side.files_auto => Some(reason.clone()),
-            _ if files.is_none() => self.side.beta_files_failed.as_ref().filter(|(owner, ..)| *owner == key).map(|(.., reason)| reason.clone()),
+            _ if list.is_none() => self.side.beta_files_failed.as_ref().filter(|(owner, ..)| *owner == key).map(|(.., reason)| reason.clone()),
             _ => None,
         };
-        let loading = files.is_none() && failure.is_none() && matches!(slot, Some(None));
-        let count = files.map(Vec::len)
-            .or_else(|| session.git_dirty.filter(|n| *n > 0).map(|n| n as usize));
-        let (added, removed) = (session.git_added.unwrap_or(0), session.git_removed.unwrap_or(0));
-        // Sem alteração não há lista a esperar: o "carregando" só piscaria embaixo de "sem alterações".
-        let loading = (loading && (added + removed > 0 || session.git_dirty.is_some_and(|n| n > 0)))
+        let loading = (list.is_none() && failure.is_none() && matches!(slot, Some(None)))
             .then(|| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(tr("side_files_loading")));
-        let summary = match count {
-            Some(0) | None if added + removed == 0 => div().text_size(px(13.5)).text_color(theme::muted()).child(tr("side_changes_none")),
-            _ => div().flex().items_center().gap(px(8.)).text_size(px(13.5)).text_color(theme::muted())
-                .child(div().font_family(crate::theme::MONO).text_size(px(12.)).text_color(theme::success()).child(format!("+{added}")))
-                .child(div().font_family(crate::theme::MONO).text_size(px(12.)).text_color(theme::danger_text()).child(format!("−{removed}")))
-                .when_some(count, |el, n| el.child(tr(if n == 1 { "beta_side_files_one" } else { "beta_side_files" }).replace("{n}", &n.to_string()))),
-        };
-        let reload = |id: &'static str| chrome::icon_button(id, IconName::RefreshCw, tr("side_files_reload"), cx)
+        let reload = chrome::icon_button("side-files-reload", IconName::RefreshCw, tr("side_files_reload"), cx)
             .on_click(cx.listener(|this, _, _, cx| this.load_files(cx)));
         let failure = failure.map(|reason| div().mt(px(8.)).flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::warning())
             .child(div().flex_1().min_w_0().child(reason))
             .child(Button::new("side-files-retry").xsmall().outline().label(tr("beta_retry")).on_click(cx.listener(|this, _, _, cx| this.load_files(cx)))));
-        let rows = files.into_iter().flatten().enumerate().map(|(n, file)| {
-            let (icon, color) = match file.code.trim() {
-                "A" | "??" => (IconName::Plus, theme::success()),
-                "D" => (IconName::Minus, theme::danger_text()),
-                _ => (IconName::Pencil, theme::warning()),
-            };
-            let path = file.path.clone();
-            Button::new(SharedString::from(format!("side-file-{n}"))).ghost().w_full().h_auto().p_0()
-                .child(div().w_full().flex().items_center().gap(px(8.)).ml(px(-8.)).px(px(8.)).py(px(6.)).rounded(px(8.))
-                    .font_family(crate::theme::MONO).text_size(px(12.5))
-                    .child(chrome::small_icon(icon, 14., color))
-                    .child(div().flex_1().min_w_0().truncate().text_left().text_color(theme::text()).child(file.path.clone()))
-                    .when_some(file.added.filter(|a| *a > 0), |el, a| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::success()).child(format!("+{a}"))))
-                    .when_some(file.removed.filter(|r| *r > 0), |el, r| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::danger_text()).child(format!("−{r}")))))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_git_at(path.clone(), window, cx)))
-        }).collect::<Vec<_>>();
-        div().flex().flex_col()
-            .child(div().flex().items_center().justify_between().child(beta_title(tr("side_repository")).mb_0()).child(reload("side-files-reload")))
-            .child(div().mt(px(4.)).child(summary))
+        let rows = list.map(|list| self.repo_rows(&list, cx));
+        Some(div().flex().flex_col()
+            .child(div().flex().items_center().justify_between().child(beta_title(tr("side_repository")).mb_0()).child(reload))
+            .children(rows)
             .children(loading)
             .children(failure)
-            .when(!rows.is_empty(), |el| el.child(div().id("side-files-list").mt(px(8.)).max_h(px(260.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).children(rows)))
-            .into_any_element()
+            .into_any_element())
+    }
+
+    /// Uma linha por repositório: nome e branch em cima, com +N −M à direita; embaixo os arquivos da working tree, os
+    /// commits à frente e, na linha de uma filha, o nome dela. Sem nenhum alterado, só o da pasta da sessão.
+    fn repo_rows(&self, list: &RepoList, cx: &mut Context<Self>) -> AnyElement {
+        let clean = list.rows.is_empty();
+        let rows: Vec<RepoRow> = if clean { list.primary.iter().cloned().collect() } else { list.rows.clone() };
+        // Pela raiz: a pasta da sessão também abre a janela de Git dela quando a linha veio de uma filha.
+        let panel_root = list.primary.as_ref().filter(|own| own.primary).map(|own| own.root.clone());
+        div().id("side-repos-list").mt(px(6.)).max_h(px(260.)).overflow_y_scroll().flex().flex_col().gap(px(2.)).children(rows.into_iter().enumerate().map(|(n, row)| {
+            let panel = panel_root.as_deref() == Some(row.root.as_str());
+            let opens = panel || row.local;
+            let count = |one: &str, many: &str, value: u64| tr(if value == 1 { one } else { many }).replace("{n}", &value.to_string());
+            let mut detail = Vec::new();
+            if row.files > 0 { detail.push(count("beta_side_repo_files_one", "beta_side_repo_files", row.files)); }
+            if row.ahead > 0 { detail.push(count("beta_side_repo_ahead_one", "beta_side_repo_ahead", row.ahead)); }
+            if detail.is_empty() { detail.push(tr("side_changes_none")); }
+            let mono = |text: String, color: Hsla| div().flex_shrink_0().font_family(crate::theme::MONO).text_size(px(12.)).text_color(color).child(text);
+            let target = row.clone();
+            Button::new(SharedString::from(format!("side-repo-{n}"))).ghost().w_full().h_auto().p_0().disabled(!opens)
+                .tooltip(row.root.clone())
+                .child(div().w_full().min_w_0().ml(px(-8.)).px(px(8.)).py(px(6.)).rounded(px(8.)).flex().flex_col().gap(px(2.)).text_left()
+                    .when(row.dim, |el| el.opacity(0.5))
+                    .child(div().w_full().min_w_0().flex().items_center().gap(px(8.))
+                        .child(div().flex_shrink_0().max_w(relative(0.5)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::text()).child(row.name.clone()))
+                        .child(div().flex_1().min_w_0().truncate().font_family(crate::theme::MONO).text_size(px(12.)).text_color(theme::muted())
+                            .child(row.branch.clone().unwrap_or_default()))
+                        .when(row.added + row.removed > 0, |el| el
+                            .child(mono(format!("+{}", row.added), theme::success()))
+                            .child(mono(format!("−{}", row.removed), theme::danger_text()))))
+                    .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(12.)).text_color(theme::muted())
+                        .child(div().flex_1().min_w_0().truncate().child(detail.join(" · ")))
+                        .when_some(row.child.clone(), |el, child| el.child(div().flex_shrink_0().max_w(px(150.)).truncate()
+                            .text_size(px(11.)).text_color(theme::faint()).child(child)))))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_repo(&target, panel, window, cx)))
+        })).into_any_element()
     }
 
     /// Conversa nova: o subagente mais recente da conversa, com o estado, o tipo, o modelo e o tempo; o × o tira do
@@ -1425,21 +1562,24 @@ impl Hangar {
         if self.plugin_context_cards.is_empty() {
             return None;
         }
-        let view = cx.entity().downgrade();
-        let on_open: std::rc::Rc<dyn Fn(Option<String>, &mut Window, &mut App)> =
-            std::rc::Rc::new(move |pane_id, window, cx| {
-                let Some(pane_id) = pane_id else { return };
-                let _ = view.update(cx, |this, cx| {
-                    this.open_plugin(Some(&pane_id), window, cx);
-                    this.redraw(panes::Area::Bottom, cx);
-                });
-            });
+        // A dica da tela grande aponta o primeiro cartão que a abre agora, com painel dela já publicado.
+        let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
+        let anchor_at = self.plugin_context_cards.iter().position(|card| card.expand_panes.iter().any(|id| ids.contains(id)));
         let cards: Vec<AnyElement> = self
             .plugin_context_cards
             .iter()
             .enumerate()
             .map(|(idx, card)| {
-                crate::plugin_ui::render_context_card(card, &format!("ctx-card-{idx}"), on_open.clone())
+                let view = cx.entity().downgrade();
+                let plugin = card.plugin.clone();
+                let on_open: std::rc::Rc<dyn Fn(Option<String>, &mut Window, &mut App)> =
+                    std::rc::Rc::new(move |pane_id, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.open_context_card(&plugin, pane_id, window, cx));
+                    });
+                let element = crate::plugin_ui::render_context_card(card, &format!("ctx-card-{idx}"), on_open);
+                if anchor_at == Some(idx) {
+                    popup::anchor(div().relative().w_full().min_w_0(), crate::tour::anchors::CONTEXT_CARD).child(element).into_any_element()
+                } else { element }
             })
             .collect();
         Some(div().w_full().min_w_0().flex().flex_col().gap(px(8.)).children(cards).into_any_element())
@@ -1532,8 +1672,43 @@ fn external_command(_name: &str) -> Option<std::process::Command> { None }
 #[cfg(test)]
 mod tests {
     // Sem glob: o `test` da gpui colide com o atributo padrão.
-    use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, PANEL_EDGE, SHORTCUT_GAP, SIDE_PAD, Shortcut, Side, duration, merged_tiles, parse_shortcuts, reload_ready, shortcut_grid, tokens};
+    use super::{CHAT_MIN, FLOATING_GAPS, MIN_WIDTH, PANEL_EDGE, RepoRow, SHORTCUT_GAP, SIDE_PAD, Shortcut, Side, child_rows, duration, merge_repos, merged_tiles, parse_shortcuts, reload_ready, shortcut_grid, tokens};
     use crate::appearance;
+
+    #[test]
+    fn repositories_of_the_session_and_children_merge_once_in_a_stable_order() {
+        let repo = |root: &str, dim: bool| RepoRow { root: root.into(), name: root.trim_start_matches('/').into(), dim, ..Default::default() };
+        let own = vec![RepoRow { primary: true, ..repo("/hangar", false) }, repo("/plugin", true)];
+        let children = vec![
+            ("filha-a".to_owned(), vec![repo("/plugin", false), repo("/docs", false), RepoRow { primary: true, ..repo("/hangar", false) }]),
+            ("filha-b".to_owned(), vec![repo("/docs", false), repo("/site", true)]),
+        ];
+        let merged = merge_repos(own, children);
+        let shape: Vec<(&str, Option<&str>, bool, bool)> = merged.iter()
+            .map(|r| (r.root.as_str(), r.child.as_deref(), r.primary, r.dim)).collect();
+        assert_eq!(shape, vec![
+            ("/hangar", None, true, false),
+            // Apagado na sessão, alterado na filha: fica uma linha só, da sessão, acesa.
+            ("/plugin", None, false, false),
+            ("/docs", Some("filha-a"), false, false),
+            ("/site", Some("filha-b"), false, true),
+        ]);
+        assert!(merge_repos(Vec::new(), Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_child_still_reading_or_failed_keeps_its_previous_rows() {
+        let row = |root: &str, child: &str| RepoRow { root: root.into(), name: root.trim_start_matches('/').into(), child: Some(child.into()), ..Default::default() };
+        let previous = vec![row("/a", "filha-a"), row("/b", "filha-b"), row("/b2", "filha-b")];
+        let shape = |rows: Vec<(String, Vec<RepoRow>)>| rows.into_iter().map(|(name, rows)| (name, rows.into_iter().map(|r| r.root).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let (pending, failure) = child_rows(&serde_json::json!({"own": {}}), &previous, true);
+        assert_eq!(shape(pending), vec![("filha-a".to_owned(), vec!["/a".to_owned()]), ("filha-b".to_owned(), vec!["/b".to_owned(), "/b2".to_owned()])]);
+        assert_eq!(failure, None, "ainda lendo não é falha");
+        let read = serde_json::json!({"children": [["filha-a", {"repos": [{"root": "/novo", "name": "novo"}]}], ["filha-b", null, "Some(503) fora"]]});
+        let (rows, failure) = child_rows(&read, &previous, true);
+        assert_eq!(shape(rows), vec![("filha-a".to_owned(), vec!["/novo".to_owned()]), ("filha-b".to_owned(), vec!["/b".to_owned(), "/b2".to_owned()])]);
+        assert_eq!(failure.as_deref(), Some("filha-b: Some(503) fora"));
+    }
 
     #[test]
     fn reload_allowed_takes_a_working_session_whose_delivery_stalled() {

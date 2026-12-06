@@ -71,6 +71,9 @@ impl OpenFacts for StubFacts {
     fn spent_accounts(&self) -> SpentAccounts {
         Default::default()
     }
+    fn limit_switch_off(&self) -> Option<Vec<String>> {
+        Some(vec![])
+    }
     fn quota_unknown(&self, _: &str, _: &str) {}
     fn existing_dir(&self, path: &str) -> Option<String> {
         Some(path.into())

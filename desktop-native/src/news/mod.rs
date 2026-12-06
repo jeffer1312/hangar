@@ -16,6 +16,7 @@ mod notice_actions;
 mod codex_activity;
 mod code_comments;
 mod compact_idle;
+mod context_chips;
 mod composer_history;
 mod connect_approval;
 mod connect_devices;
@@ -167,6 +168,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
+        "cartao-em-chips" => Some(context_chips::render),
         _ => None,
     }
 }

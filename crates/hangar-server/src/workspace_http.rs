@@ -10,6 +10,7 @@ pub(crate) const ROUTES: &[(&str, &str)] = &[
     ("/api/fs/git/pull","POST"), ("/api/fs/git/switch","POST"), ("/api/fs/git/branch","POST"),
     ("/api/sessions/{name}/branches","GET"), ("/api/sessions/{name}/checkout","POST"),
     ("/api/sessions/{name}/git","POST"), ("/api/sessions/{name}/git/files","GET"),
+    ("/api/sessions/{name}/git/repos","GET"),
     ("/api/sessions/{name}/git/log","GET"), ("/api/sessions/{name}/git/last-message","GET"),
     ("/api/sessions/{name}/git/diff","POST"), ("/api/sessions/{name}/git/path-diff","POST"),
     ("/api/sessions/{name}/git/discard","POST"), ("/api/sessions/{name}/git/commit","POST"),
