@@ -1,0 +1,45 @@
+# cargo-about: as licenças que o app nativo aceita das dependências e os crates que entram nos avisos.
+# Crate com licença fora desta lista faz a geração falhar (scripts/third-party-notices.sh).
+# Crate com licença dupla é citado pela primeira aceita, nesta ordem.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CC0-1.0",
+    "0BSD",
+    "Unlicense",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "NCSA",
+]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Os crates hangar-* (publish = false) são o próprio app, sob o LICENSE do repositório.
+private = { ignore = true }
+
+# O ring repete o cabeçalho de licença em cada arquivo-fonte; os arquivos de licença dele trazem os mesmos termos uma vez.
+[ring.clarify]
+license = "Apache-2.0 AND ISC"
+[[ring.clarify.files]]
+path = "LICENSE-BoringSSL"
+license = "Apache-2.0"
+checksum = "005fc765ddc5115da796cca915baa9557abae13ff35e0a47c47affc56f6c414d"
+[[ring.clarify.files]]
+path = "LICENSE-other-bits"
+license = "ISC"
+checksum = "f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f"
+
+# Ligado à FreeType do sistema (pkg-config): os cabeçalhos das fontes de freetype2/ que vêm no crate ficam de fora.
+[freetype-sys.clarify]
+license = "MIT"
+[[freetype-sys.clarify.files]]
+path = "LICENSE"
+license = "MIT"
+checksum = "8911cb953a89daca54f0ab96616f5e447e2b1399fba7ec098872cfdacde5354b"

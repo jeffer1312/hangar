@@ -356,6 +356,9 @@ jobs:
         run: git ls-files -z vendor | xargs -0 touch -t 200001010000
       - run: mold -run cargo test --locked --no-run
       - run: python3 -I ../scripts/rule-tests.py native
+      # Os avisos das dependências que vão nos pacotes (licenses/rust-crates.txt) são os que o Cargo.lock gera.
+      - if: ${{ !cancelled() }}
+        run: ../scripts/third-party-notices.sh --check
       # A suíte do desktop inteira: os testes já foram compilados acima com mold.
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast

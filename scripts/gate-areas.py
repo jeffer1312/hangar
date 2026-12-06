@@ -34,7 +34,7 @@ RUST_READS = ("backend/tests/fixtures/", "resources/", "messages/", "packages/co
               "skills/orquestrar/", "examples/connectors/", "scripts/install-hangar-send.sh", "mobile/src/",
               "mobile/app/", "packages/core/src/", "desktop-native/src/")
 SERVER = ("crates/",) + RUST_READS
-NATIVE = ("desktop-native/", "crates/Cargo.toml", "packages/core/src/contextRefs.fixtures.json",
+NATIVE = ("desktop-native/", "crates/Cargo.toml", "scripts/third-party-notices.sh", "packages/core/src/contextRefs.fixtures.json",
           "packages/core/src/whatsappInvisible.fixtures.json")
 NODE = (".node-version", "package.json", "package-lock.json")
 INLANG = ("messages/", "project.inlang/", "scripts/i18n-compile.mjs")
