@@ -440,7 +440,7 @@ async fn a_login_guest_session_acts_as_the_guest() {
     assert!(failed(&inside) && first_text(&inside).contains("não existe"), "abre como ela, dentro da pasta: {inside}");
     for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "scheduled_tasks", "browser_open", "browser",
         "browser_batch", "browser_goal", "browser_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
-        "whatsapp_draft", "mission", "session_description"] {
+        "whatsapp_draft", "mission", "session_description", "continue_on_machine"] {
         let result = mcp.call(tool, json!({})).await;
         assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{tool}: {result}");
     }
@@ -1379,6 +1379,35 @@ async fn a_shared_session_does_not_read_whatsapp() {
     std::fs::remove_file(s.home.join(".claude/.hangar-pair/sem-term.json")).unwrap();
     let result = grouped.call("whatsapp_chats", json!({})).await;
     assert!(failed(&result) && first_text(&result).starts_with("whatsapp_off:"), "sem convidado nem par, a rota responde: {result}");
+}
+
+/// `continue_on_machine` age sobre quem chama: convite vivo ou par de fora recusa antes da rota; grupo com outra
+/// máquina do dono vai junto e chega à rota `POST /move` da própria sessão (aqui sem runtime, que a recusa com o código dela).
+#[tokio::test(flavor = "multi_thread")]
+async fn continue_on_machine_refuses_a_shared_session_and_reaches_the_move_route() {
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("peers.json");
+    write_json(&file, json!({"lab": {"base_url": "http://127.0.0.1:9", "token": "tok-lab"}}));
+    let s = scene_shared(true, Some(PeerClient::new(PeerBook::new(Some(file)))), false, "", true).await;
+    let share = s.state.share.clone().unwrap();
+    share.store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
+    let mut invited = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    let result = invited.call("continue_on_machine", json!({"machine": "lab"})).await;
+    assert!(failed(&result) && first_text(&result).starts_with("machine_move_shared_session:"), "{result}");
+
+    let mut own = Mcp::open(s.addr, &[("x-hangar-key", "k123")]).await;
+    let result = own.call("continue_on_machine", json!({"machine": "lab"})).await;
+    assert!(failed(&result) && first_text(&result).starts_with("machine_move_runtime_unavailable:"), "{result}");
+    let sidecar = s.home.join(".claude/.hangar-pair/sem-term.json");
+    write_json(&sidecar, json!({"peers": ["lab::outra"], "task": "", "gid": "g1", "harness": {}}));
+    let result = own.call("continue_on_machine", json!({"machine": "lab"})).await;
+    assert!(failed(&result) && first_text(&result).starts_with("machine_move_runtime_unavailable:"), "outra máquina do dono vai junto: {result}");
+    write_json(&sidecar, json!({"peers": ["lab::outra", "ana::dela"], "task": "", "gid": "g1", "harness": {}}));
+    let result = own.call("continue_on_machine", json!({"machine": "lab"})).await;
+    assert!(failed(&result) && first_text(&result).starts_with("machine_move_shared_session:"), "par de fora no grupo: {result}");
+    let result = own.call("continue_on_machine", json!({"machine": "lab::sem-term"})).await;
+    assert!(failed(&result) && first_text(&result).contains("id da máquina"), "{result}");
 }
 
 /// O par do grupo nesta máquina recebe o que a sessão lê: convite nele, ou convidado com login que o vê,

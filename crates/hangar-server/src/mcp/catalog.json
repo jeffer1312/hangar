@@ -1767,5 +1767,27 @@
    "title": "org_pair_requestDictOutput",
    "type": "object"
   }
+ },
+ {
+  "name": "continue_on_machine",
+  "description": "Esta sessão continua noutra máquina do dono (`machine`: o id da máquina, como em `servidor::sessao` da tool `sessions`): conversa, branch, commits locais e mudanças não commitadas vão juntos, e lá a sessão tem o mesmo nome. A mudança roda quando o turno atual terminar, sem pergunta; aqui a sessão fecha. Falhando, ela volta aqui como estava e o aviso diz a etapa. Recusa sessão de convidado, de orquestração e sessão compartilhada (convite, par de fora). Mesma rota do `hangar-send --continuar-em`.",
+  "inputSchema": {
+   "properties": {
+    "machine": {
+     "title": "Machine",
+     "type": "string"
+    }
+   },
+   "required": [
+    "machine"
+   ],
+   "title": "continue_on_machineArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "continue_on_machineDictOutput",
+   "type": "object"
+  }
  }
 ]

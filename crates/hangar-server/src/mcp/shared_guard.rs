@@ -55,6 +55,13 @@ pub(crate) const ORGS: GuardMessages = GuardMessages {
     check_failed_suffix: "; a sessão não acessa a empresa sem saber se é compartilhada",
 };
 
+pub(super) const MACHINE_MOVE: GuardMessages = GuardMessages {
+    shared_refusal: "machine_move_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
+com login que a vê, ou par externo no grupo) e não pede a mudança de máquina pela tool; o dono a pede pelo menu da sessão no app",
+    check_failed_prefix: "machine_move_shared_session",
+    check_failed_suffix: "; a sessão não muda de máquina pela tool sem saber se é compartilhada",
+};
+
 /// A própria sessão e os membros do grupo dela nesta máquina; `srv::nome` é de outra máquina ou de fora.
 pub(super) fn local_members<'a>(me: &'a str, link: Option<&'a Sidecar>) -> Vec<&'a str> {
     let peers = link.into_iter().flat_map(|l| l.peers.iter().map(String::as_str)).filter(|p| !p.contains("::"));
@@ -80,6 +87,43 @@ pub(super) fn record_is_shared(record: &Value, here: &str) -> Option<bool> {
     let members = record.get("members")?.as_array()?;
     let elsewhere = members.iter().any(|m| m.get("server").and_then(Value::as_str) != Some(here));
     Some(!outside.is_empty() || elsewhere)
+}
+
+/// Membro de máquina fora do `peers.json` é de outra pessoa: apelido de par externo nunca repete um id de lá.
+pub(super) fn outside_member(link: Option<&Sidecar>, own: &std::collections::HashSet<String>) -> bool {
+    link.is_some_and(|l| l.peers.iter().filter_map(|p| p.split_once("::")).any(|(server, _)| !own.contains(server)))
+}
+
+/// Como `record_is_shared`, mas só par de fora conta: membro de outra máquina do dono vai junto na mudança.
+pub(super) fn record_has_outside(record: &Value, _here: &str) -> Option<bool> {
+    record.get("members")?.as_array()?;
+    Some(!record.get("outside")?.as_array()?.is_empty())
+}
+
+/// A guarda da mudança de máquina: só o que outra pessoa alcança (convite, par de fora aqui ou no registro da dona,
+/// convidado com login). Grupo com outras máquinas do dono passa: ele vai junto (decisão 3A).
+pub(super) async fn ensure_not_shared_out(st: &AppState, api: &Router, me: &str, messages: GuardMessages) -> Result<(), String> {
+    let link = async {
+        match &st.groups {
+            Some(groups) => groups.link_strict(me).await.map_err(|_| messages.failed("grupo da sessão ilegível")),
+            None => Ok(None),
+        }
+    };
+    let (link, life) = tokio::join!(link, session_life(st, me));
+    let link = link?;
+    if outside_member(link.as_ref(), &st.peers.ids()) {
+        return Err(messages.shared_refusal.into());
+    }
+    let others: Vec<String> = local_members(me, link.as_ref()).into_iter().skip(1).map(str::to_owned).collect();
+    let other_lives = futures_util::future::join_all(others.iter().map(|m| session_life(st, m))).await;
+    let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life)).chain(others.into_iter().zip(other_lives)).collect();
+    share_unshared(st, me, link.as_ref(), messages)?;
+    let (guests, record) = tokio::join!(
+        guest_unseen(st, members, messages),
+        owner_record_unshared(st, api, link.clone(), messages, record_has_outside),
+    );
+    guests.and(record)?;
+    share_unshared(st, me, link.as_ref(), messages)
 }
 
 /// Recusa se a sessão tem convite, par externo ou registro de convites ilegível nesta máquina.
@@ -131,7 +175,7 @@ pub(super) async fn ensure_unshared(
     share_unshared(st, me, link.as_ref(), messages)?;
     let (guests, record) = tokio::join!(
         guest_unseen(st, members, messages),
-        owner_record_unshared(st, api, link.clone(), messages),
+        owner_record_unshared(st, api, link.clone(), messages, record_is_shared),
     );
     guests.and(record)?;
     share_unshared(st, me, link.as_ref(), messages)?;
@@ -225,12 +269,13 @@ async fn guest_unseen(
     }
 }
 
-/// Grupo entre máquinas: o par de fora feito noutra máquina só aparece no registro da dona.
+/// Grupo entre máquinas: o par de fora feito noutra máquina só aparece no registro da dona. `shared` julga o registro.
 async fn owner_record_unshared(
     st: &AppState,
     api: &Router,
     link: Option<Sidecar>,
     messages: GuardMessages,
+    shared: fn(&Value, &str) -> Option<bool>,
 ) -> Result<(), String> {
     let (Some(link), Some(groups)) = (link, &st.groups) else {
         return Ok(());
@@ -249,7 +294,7 @@ async fn owner_record_unshared(
             .await
             .map_err(|e| messages.failed(&e.text(&fed.owner)))?
     };
-    match record_is_shared(&record, &groups.server_id()) {
+    match shared(&record, &groups.server_id()) {
         Some(false) => Ok(()),
         Some(true) => Err(messages.shared_refusal.into()),
         None => Err(messages.failed(&format!("a dona '{}' não disse quem está no grupo", fed.owner))),
@@ -361,6 +406,21 @@ mod tests {
         let remote = json!([{"server": "casa", "name": "s0"}, {"server": "lab", "name": "s1"}]);
         assert_eq!(record_is_shared(&json!({"members": remote, "outside": []}), "casa"), Some(true));
         assert_eq!(record_is_shared(&json!({"members": local}), "casa"), None);
+    }
+
+    #[test]
+    fn only_someone_else_counts_for_the_machine_move() {
+        let own: std::collections::HashSet<String> = ["lab".to_owned()].into();
+        assert!(!outside_member(None, &own));
+        assert!(!outside_member(Some(&group(&["s1", "lab::s1"])), &own), "outra máquina do dono vai junto");
+        assert!(outside_member(Some(&group(&["s1", "ana::dela"])), &own), "par de fora");
+        assert!(outside_member(Some(&group(&["lab::s1"])), &Default::default()), "fora do peers.json não é do dono");
+
+        let remote = json!([{"server": "casa", "name": "s0"}, {"server": "lab", "name": "s1"}]);
+        assert_eq!(record_has_outside(&json!({"members": remote, "outside": []}), "casa"), Some(false));
+        assert_eq!(record_has_outside(&json!({"members": remote, "outside": [{"server": "lab", "address": "ana::dela"}]}), "casa"), Some(true));
+        assert_eq!(record_has_outside(&json!({"members": remote}), "casa"), None, "sem a lista, não dá para saber");
+        assert!(MACHINE_MOVE.shared_refusal.starts_with("machine_move_shared_session:"));
     }
 
     #[test]
