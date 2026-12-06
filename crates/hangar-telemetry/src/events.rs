@@ -903,7 +903,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
-    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception",
+    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
