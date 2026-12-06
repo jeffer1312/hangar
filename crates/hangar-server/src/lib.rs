@@ -124,7 +124,6 @@ pub(crate) mod workspace_http;
 pub mod uploads;
 pub use hangar_core::user_data;
 pub mod connectors_cli;
-pub mod history_cli;
 pub mod mission_notify;
 pub mod work_review_watch;
 pub mod whatsapp_outbox;

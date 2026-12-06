@@ -1132,16 +1132,13 @@ impl Hub {
             };
             let binding = b.binding.clone();
             let resume = resume.clone();
-            let (path, key, raw) = (binding.jsonl.clone(), binding.key.clone(), resume.clone());
             let done = tokio::task::spawn_blocking(move || {
                 let mut g = guard;
-                let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-                let resumed_at = raw.as_deref().and_then(|raw| tail::resume_offset(raw, &key, size));
                 // Erro já registrado no `cut`: o aparelho recebe `reset` e reconecta.
-                g.cut().ok().map(|cut| (cut, resumed_at))
+                g.cut().ok()
             })
             .await;
-            let (cut, resumed_at) = match done {
+            let cut = match done {
                 Ok(cut) => cut?,
                 Err(e) => {
                     // Sem a mensagem do pânico: ela pode citar o texto da linha.
@@ -1150,7 +1147,7 @@ impl Hub {
                 }
             };
             let transfer = transfer_context(&self.ctx, &self.name, &binding);
-            let mut frames = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
+            let (mut frames, resumed_at) = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
             if self.bound.lock().unwrap().as_ref().map(|current| current.generation) != Some(b.generation) {
                 continue;
             }

@@ -144,7 +144,7 @@ impl Chat {
         true
     }
 
-    /// O primeiro descarte deste transcript: o reenvio traz centenas de quadros, o diário recebe um aviso só.
+    /// O primeiro descarte deste transcript: o reenvio traz muitos quadros seguidos, o diário recebe um aviso só.
     pub fn first_drop(&mut self) -> Option<u64> {
         let applied = self.applied.as_mut().filter(|applied| !applied.reported)?;
         applied.reported = true;

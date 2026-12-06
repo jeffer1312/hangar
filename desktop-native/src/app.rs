@@ -3515,7 +3515,7 @@ impl Hangar {
                 Ok(message) if !self.chat.admit(&message, id) => {
                     if let Some(applied) = self.chat.first_drop() && let Some(api) = self.session_api() {
                         let _runtime = self.runtime.enter();
-                        crate::api::diary::screen_line(&api, serde_json::json!({"evento": "chat.reenvio_descartado", "nivel": "aviso",
+                        crate::api::diary::screen_line(&api, serde_json::json!({"evento": "chat.replay_dropped", "nivel": "aviso",
                             "tela": "chat", "detalhe": format!("{id} < {applied}")}));
                     }
                     return (true, Changed::Nothing);

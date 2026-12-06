@@ -45,7 +45,7 @@ fn main() -> std::process::ExitCode {
     }
     // Diagnóstico: o /history e o SSE /events que o servidor em execução devolve para uma conversa.
     if args.first().map(String::as_str) == Some("history") {
-        return hangar_server::history_cli::cli(&args[1..]);
+        return hangar_history_cli::cli(&args[1..], hangar_server::connectors_cli::local_server);
     }
     if args.first().map(String::as_str) == Some("peers") {
         return hangar_server::machine_peers::cli::cli(&args[1..]);

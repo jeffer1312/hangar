@@ -230,7 +230,7 @@ fn seed_parser(path: &Path, parser: &mut LineParser, from: u64, to: u64, key: &s
 }
 
 /// A posição de retomada que vale: só com o stem desta sessão e dentro do arquivo.
-pub(crate) fn resume_offset(raw: &str, key: &str, size: u64) -> Option<u64> {
+fn resume_offset(raw: &str, key: &str, size: u64) -> Option<u64> {
     let (stem, off) = raw.rsplit_once(':')?;
     if stem.is_empty() || stem != key {
         return None;
@@ -240,8 +240,9 @@ pub(crate) fn resume_offset(raw: &str, key: &str, size: u64) -> Option<u64> {
 
 /// Cauda de UM aparelho, de onde ele pediu até `cut`, com parser próprio (cada leitor tem o seu).
 /// `resume` só vale com o stem desta sessão e dentro do arquivo; senão, as últimas 200 linhas.
+/// Devolve também a posição do cursor que valeu (`None` = cauda).
 fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str>, cut: u64, transfer:Option<&LiveContext>)
-    -> std::io::Result<(Vec<Bytes>, LineParser, u64)> {
+    -> std::io::Result<(Vec<Bytes>, LineParser, u64, Option<u64>)> {
     let measured = std::fs::metadata(path).map(|m| m.len()).ok();
     let size = measured.unwrap_or(0);
     let resumed = resume.and_then(|raw| resume_offset(raw, key, size));
@@ -252,7 +253,7 @@ fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str
     let start = resumed.map_or_else(|| tail_offset(path, BACKFILL_LINES), Ok)?;
     let mut parser = LineParser::new(provider).with_path(path).with_notices();
     if start >= cut {
-        return Ok((restart(), parser, cut));
+        return Ok((restart(), parser, cut, resumed));
     }
     // O aparelho que volta no meio do turno precisa do começo dele, como o leitor compartilhado.
     if matches!(provider, Provider::Claude | Provider::ClaudeHeadless) {
@@ -263,11 +264,11 @@ fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str
     let (frames, end) = read_frames_before(path, start, Some(cut), &mut parser, key, None, transfer)?;
     let mut out = restart();
     out.extend(frames);
-    Ok((out, parser, end))
+    Ok((out, parser, end, resumed))
 }
 
 pub fn backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str>, cut: u64) -> Vec<Bytes> {
-    let read = read_backfill(path, key, provider, resume, cut, None).and_then(|(mut frames, mut parser, end)| {
+    let read = read_backfill(path, key, provider, resume, cut, None).and_then(|(mut frames, mut parser, end, _)| {
         frames.extend(event_frames(parser.flush(), key, end)?);
         Ok(frames)
     });
@@ -284,27 +285,27 @@ pub async fn backfill_guarded<F: std::future::Future<Output = ()>>(
     path: PathBuf, key: String, provider: Provider, resume: Option<String>, cut: u64,
     wait: impl FnOnce(Duration) -> F,
 ) -> Vec<Bytes> {
-    backfill_guarded_with_transfer(path,key,provider,resume,cut,wait,None).await
+    backfill_guarded_with_transfer(path,key,provider,resume,cut,wait,None).await.0
 }
 
 pub(crate) async fn backfill_guarded_with_transfer<F:std::future::Future<Output=()>>(
     path:PathBuf,key:String,provider:Provider,resume:Option<String>,cut:u64,
     wait:impl FnOnce(Duration)->F,transfer:Option<LiveContext>,
-)->Vec<Bytes> {
+)->(Vec<Bytes>, Option<u64>) {
     let (read_path, read_key, read_transfer) = (path.clone(), key.clone(), transfer.clone());
     let read = tokio::task::spawn_blocking(move || read_backfill(&read_path, &read_key, provider, resume.as_deref(), cut,read_transfer.as_ref())).await;
-    let (mut frames, mut parser, end) = match read {
+    let (mut frames, mut parser, end, resumed) = match read {
         Ok(Ok(batch)) => batch,
         Ok(Err(error)) => {
             tracing::warn!(key, kind = ?error.kind(), "cauda do transcript falhou");
-            return Vec::new();
+            return (Vec::new(), None);
         }
         Err(error) => {
             tracing::error!(key, panic = error.is_panic(), "leitura da cauda não concluiu");
-            return Vec::new();
+            return (Vec::new(), None);
         }
     };
-    if !parser.has_pending() { return frames; }
+    if !parser.has_pending() { return (frames, resumed); }
     wait(HOOK_GRACE).await;
     let read_key = key.clone();
     let reread = tokio::task::spawn_blocking(move || {
@@ -320,7 +321,7 @@ pub(crate) async fn backfill_guarded_with_transfer<F:std::future::Future<Output=
         Ok(Err(error)) => tracing::warn!(key, kind = ?error.kind(), "releitura da mensagem retida falhou"),
         Err(error) => tracing::error!(key, panic = error.is_panic(), "releitura da mensagem retida não concluiu"),
     }
-    frames
+    (frames, resumed)
 }
 
 /// Última resposta gravada na cauda que o `backfill` leria, direto dos eventos: montar e reler os
@@ -811,7 +812,7 @@ mod tests {
         let mut file=std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file,"{imported}\n{first}").unwrap();
         let cut=complete_end(&path).unwrap();
-        let frames=backfill_guarded_with_transfer(path.clone(),"thread".into(),Provider::Codex,None,cut,tokio::time::sleep,Some(context.clone())).await;
+        let (frames,_)=backfill_guarded_with_transfer(path.clone(),"thread".into(),Provider::Codex,None,cut,tokio::time::sleep,Some(context.clone())).await;
         let decode=|frames:Vec<Bytes>|frames.into_iter().map(|frame| {
             let text=std::str::from_utf8(&frame).unwrap();let data=text.lines().find_map(|line|line.strip_prefix("data: ")).unwrap();serde_json::from_str::<Value>(data).unwrap()
         }).collect::<Vec<_>>();

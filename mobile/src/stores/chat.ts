@@ -462,6 +462,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       const atual = useChatStore.getState().events;
       if (!r.eventos.length) {
         lastEventId = null;
+        applied = null;
         aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
         useChatStore.setState({ olderFailed: '' });
         return;
@@ -469,6 +470,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (!atual.length || !hasSeam(r.eventos, atual)) {
         // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
         lastEventId = null;
+        applied = null;
         const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
           { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
         for (const id of merged.retired) retiredQueuedIds.add(id);
@@ -745,10 +747,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const own = transcript && !ev.id.startsWith('queued-') && !ev.id.startsWith('local-');
         const pos = own ? wirePosition(e.lastEventId) : null;
         if (replayedFromOldCursor(ev, pos)) {
-          // Um aviso por transcript: o reenvio de cursor velho traz centenas de quadros seguidos.
+          // Um aviso por transcript: o reenvio de cursor velho traz muitos quadros seguidos.
           if (applied && !applied.reported && base !== undefined) {
             applied.reported = true;
-            registrarDiag({ evento: 'chat.reenvio_descartado', nivel: 'aviso', tela: 'chat',
+            registrarDiag({ evento: 'chat.replay_dropped', nivel: 'aviso', tela: 'chat',
               detalhe: `${pos!.offset} < ${applied.offset}` }, base);
           }
           return;

@@ -30,7 +30,7 @@ pub fn cli(args: &[String]) -> std::process::ExitCode {
 }
 
 /// O servidor desta máquina (endereço e senha do dono) pelo loopback, salvo quando ele escuta só num IP da rede.
-pub(crate) fn local_server() -> Result<(String, String), String> {
+pub fn local_server() -> Result<(String, String), String> {
     let home = std::env::home_dir().unwrap_or_default();
     let backend = crate::session_open::cli::backend_dir();
     let snapshot = SettingsSnapshot::capture(&home, backend.as_deref(), SettingsEnvironment::capture())

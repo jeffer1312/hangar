@@ -1,5 +1,5 @@
 //! `hangar-server history`: diagnóstico do que o servidor em execução devolve para uma conversa, o
-//! `/history` e, com `--follow`, o SSE `/events` cru. A senha do dono vem do `.env` e nunca é impressa.
+//! `/history` e, com `--follow`, o SSE `/events` cru. Endereço e senha vêm de quem chama, e a senha nunca é impressa.
 use std::io::Write;
 use std::time::Duration;
 
@@ -53,26 +53,31 @@ fn url(base: &str, args: &Args) -> Result<reqwest::Url, String> {
     url.path_segments_mut().map_err(|()| "endereço do servidor sem caminho".to_owned())?
         .extend(["api", "sessions", args.session.as_str(), path]);
     if let Some((key, value)) = query { url.query_pairs_mut().append_pair(key, value); }
+    // Só observa: o servidor não o conta como app que responde permissão.
+    if args.follow.is_some() { url.query_pairs_mut().append_pair("observe", "1"); }
     Ok(url)
 }
 
-async fn run(args: Args) -> Result<(), String> {
-    let (base, token) = crate::connectors_cli::local_server()?;
+async fn run(args: Args, server: impl FnOnce() -> Result<(String, String), String>) -> Result<(), String> {
+    let (base, token) = server()?;
     let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).build().map_err(|error| format!("cliente HTTP: {error}"))?;
     let mut request = client.get(url(&base, &args)?).bearer_auth(&token);
     if let Some(id) = args.last_event_id.as_deref().filter(|_| args.header) { request = request.header("last-event-id", id); }
-    // O /history inteiro de conversa longa demora; o SSE tem o prazo do --follow.
-    let mut response = tokio::time::timeout(Duration::from_secs(120), request.send()).await
-        .map_err(|_| format!("servidor não respondeu em 120 s ({base})"))?
+    // Um prazo só para cabeçalhos e corpo da consulta finita (o /history de conversa longa demora); o SSE tem o do --follow.
+    let finite = tokio::time::Instant::now() + Duration::from_secs(120);
+    let late = || format!("servidor não respondeu em 120 s ({base})");
+    let mut response = tokio::time::timeout_at(finite, request.send()).await.map_err(|_| late())?
         .map_err(|error| format!("servidor não respondeu em {base}: {}", error.without_url()))?;
     let status = response.status();
     if !status.is_success() {
-        let body = response.text().await.map_err(|error| format!("HTTP {status}, corpo ilegível: {}", error.without_url()))?;
+        let body = tokio::time::timeout_at(finite, response.text()).await.map_err(|_| late())?
+            .map_err(|error| format!("HTTP {status}, corpo ilegível: {}", error.without_url()))?;
         return Err(format!("HTTP {status}: {body}"));
     }
     let mut stdout = std::io::stdout().lock();
     let Some(seconds) = args.follow else {
-        let body = response.bytes().await.map_err(|error| format!("leitura: {}", error.without_url()))?;
+        let body = tokio::time::timeout_at(finite, response.bytes()).await.map_err(|_| late())?
+            .map_err(|error| format!("leitura: {}", error.without_url()))?;
         stdout.write_all(&body).and_then(|()| stdout.write_all(b"\n")).map_err(|error| error.to_string())?;
         return Ok(());
     };
@@ -87,7 +92,8 @@ async fn run(args: Args) -> Result<(), String> {
     }
 }
 
-pub fn cli(args: &[String]) -> std::process::ExitCode {
+/// `server`: endereço e senha do dono, resolvidos só depois do `--help` e da leitura dos argumentos.
+pub fn cli(args: &[String], server: impl FnOnce() -> Result<(String, String), String>) -> std::process::ExitCode {
     if args.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
         println!("{USAGE}");
         return std::process::ExitCode::SUCCESS;
@@ -100,8 +106,36 @@ pub fn cli(args: &[String]) -> std::process::ExitCode {
         Ok(runtime) => runtime,
         Err(error) => { eprintln!("hangar-server history: runtime: {:?}", error.kind()); return 1.into(); }
     };
-    match runtime.block_on(run(args)) {
+    match runtime.block_on(run(args, server)) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => { eprintln!("hangar-server history: {error}"); 1.into() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Args, String> {
+        parse(&list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn follow_only_observes_and_the_cursor_goes_where_it_was_asked() {
+        let query = url("http://127.0.0.1:8765", &args(&["s", "--follow", "5", "--last-event-id", "k:10"]).unwrap()).unwrap();
+        assert_eq!(query.as_str(), "http://127.0.0.1:8765/api/sessions/s/events?last_event_id=k%3A10&observe=1");
+        let header = url("http://127.0.0.1:8765", &args(&["s", "--follow", "--last-event-id", "k:10", "--header"]).unwrap()).unwrap();
+        assert_eq!(header.as_str(), "http://127.0.0.1:8765/api/sessions/s/events?observe=1");
+        let history = url("http://127.0.0.1:8765", &args(&["s", "--limit", "60"]).unwrap()).unwrap();
+        assert_eq!(history.as_str(), "http://127.0.0.1:8765/api/sessions/s/history?limit=60");
+    }
+
+    #[test]
+    fn combinations_without_effect_are_refused() {
+        assert_eq!(args(&["42", "--follow", "3"]).unwrap().follow, Some(3), "sessão de nome numérico");
+        assert_eq!(args(&["--follow", "42"]).unwrap().session, "42");
+        assert!(args(&["s", "--last-event-id", "k:1"]).is_err());
+        assert!(args(&["s", "--follow", "--limit", "5"]).is_err());
+        assert!(args(&["s", "--follow", "--header"]).is_err());
     }
 }
