@@ -1,14 +1,14 @@
 //! Ferramentas de sessão e o Jev: o nome falado vira sessão pela lista fresca e a ação roda numa tarefa.
 use super::{Controller, Ctx, Done, Forwarded, Key, Want, watch};
-use crate::voice::call::CallId;
-use crate::groups::peers::TOO_LARGE;
-use crate::voice::machines::{HERE, Machines};
-use crate::voice::organizer::{OpenRequest, SEND_DUPLICATE, confirmed_switch_target, mentions_session, session_context, switch_asked, switch_confirmed,
+use crate::call::CallId;
+use hangar_peer_store::client::TOO_LARGE;
+use crate::machines::{HERE, Machines};
+use crate::organizer::{OpenRequest, SEND_DUPLICATE, confirmed_switch_target, mentions_session, session_context, switch_asked, switch_confirmed,
     tool_reply};
-use crate::voice::rules::{JEV_SWITCH_ECHO, Listed, after_switch, SessionMatch, TALKED_WINDOW, can_leave, can_pair, jev_action_choice,
+use crate::rules::{JEV_SWITCH_ECHO, Listed, after_switch, SessionMatch, TALKED_WINDOW, can_leave, can_pair, jev_action_choice,
     jev_send_choice, jev_switch_choice, looks_like_path, machine_aliases, match_qualified, match_session, narrow_by_context, pick_folder,
     question_text, send_reply, sessions_text, unique_name, Delivery};
-use crate::voice::{jev, log, observe};
+use crate::{jev, log, observe};
 use hangar_api::session::SessionRow;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
@@ -644,7 +644,7 @@ async fn read_text(ctx: &Ctx, key: &Key, head: String, user_turns: usize) -> Res
 }
 
 /// Resposta de agrupar/sair: aviso de quem não foi avisado vai junto; falha sem motivo usa a frase do web.
-fn grouped(ctx: &Ctx, call: CallId, code: &'static str, fallback: &str, result: Result<crate::voice::rules::PairResult, String>) {
+fn grouped(ctx: &Ctx, call: CallId, code: &'static str, fallback: &str, result: Result<crate::rules::PairResult, String>) {
     match result {
         Ok(result) => {
             log(format!("group done warning={}", result.warning.is_some()));
@@ -705,7 +705,7 @@ pub(super) fn warnings_notice(info: &Value) -> String {
 /// criação sem toque, inclusive o modo de permissão (o da conta).
 pub(super) async fn create(machines: &Machines, machine: &str, request: &OpenRequest) -> Result<(String, String), String> {
     let spoken = match &machines.guest_root {
-        Some(root) if request.folder == crate::voice::organizer::DEFAULT_FOLDER => root.to_string_lossy().into_owned(),
+        Some(root) if request.folder == crate::organizer::DEFAULT_FOLDER => root.to_string_lossy().into_owned(),
         _ => request.folder.clone(),
     };
     let cwd = folder(machines, machine, &spoken).await?;

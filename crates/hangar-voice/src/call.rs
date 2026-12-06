@@ -1611,7 +1611,7 @@ async fn start_summary(rpc: &Rpc, thread: &str, first: Value, results: &mut Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice::test_support::fake_app_server;
+    use crate::test_support::fake_app_server;
     use serde_json::json;
 
     #[test]
@@ -1739,7 +1739,7 @@ mod tests {
     async fn thread_start_carries_the_owner_tools() {
         let (spawn, mut seen, _push) = fake_app_server();
         let (tx, _events) = async_channel::unbounded();
-        let tools = crate::voice::organizer::tools_for(&["switch_session".into()]);
+        let tools = crate::organizer::tools_for(&["switch_session".into()]);
         let voice = Voice::start(options(tools.clone()), spawn, tx);
         voice.offer(1, "v=0".into(), "ctx".into());
         loop { let m = seen.recv().await.unwrap(); if m["method"] == "thread/start" { assert_eq!(m["params"]["dynamicTools"], tools); break; } }
@@ -1875,7 +1875,7 @@ mod tests {
     /// Fala e resposta recomeçada, como na chamada travada de 06/11: cada fala nova cortava a resposta anterior.
     fn restarted_answers(push: &tokio::sync::mpsc::UnboundedSender<Value>, turn: &str, tag: &str) {
         for n in 0..=organizer::STALL_RESTARTS {
-            crate::voice::test_support::push_speech(push, turn, &format!("fala {tag} número {n} sem parar"));
+            crate::test_support::push_speech(push, turn, &format!("fala {tag} número {n} sem parar"));
             push.send(json!({"method": "item/started", "params": {"threadId": "t1", "turnId": turn,
                 "item": {"type": "agentMessage", "id": format!("{tag}-{n}")}}})).unwrap();
         }
@@ -1935,7 +1935,7 @@ mod tests {
             loop { if matches!(events.recv().await.unwrap(), VoiceEvent::Reoffer) { return; } }
         }).await.expect("pedido de oferta nova");
         // O que a thread velha ainda pedir não age: a voz já mandou repetir.
-        crate::voice::test_support::push_tool(&push, "9", "send_to_session", json!({"request": "x"}), "turn-s1");
+        crate::test_support::push_tool(&push, "9", "send_to_session", json!({"request": "x"}), "turn-s1");
         let refused = until(&mut seen, "ferramenta da thread velha", |m| m["id"] == "9").await;
         assert_eq!(refused["result"]["success"], false);
         voice.offer(2, "v=0 offer B".into(), "ctx".into());
@@ -1976,7 +1976,7 @@ mod tests {
             if m["method"] == "thread/realtime/appendSpeech" && m["params"]["text"] == COMMAND_LIMIT_SPEECH { spoke = true; }
         }
         push.send(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "turn-1", "status": "interrupted"}}})).unwrap();
-        crate::voice::test_support::push_speech(&push, "turn-2", "e o PR?");
+        crate::test_support::push_speech(&push, "turn-2", "e o PR?");
         loop {
             let m = tokio::time::timeout(Duration::from_secs(5), seen.recv()).await.expect("prazo").unwrap();
             if m["method"] == "turn/steer" && m["params"]["expectedTurnId"] == "turn-2" {
@@ -2135,7 +2135,7 @@ mod tests {
     /// pedir para ouvir.
     #[tokio::test]
     async fn results_during_a_long_speech_wait_for_real_silence_and_become_an_offer() {
-        use crate::voice::test_support::{push_speech, push_user_audio};
+        use crate::test_support::{push_speech, push_user_audio};
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
         let voice = Voice::start(options(json!([])), spawn, tx);
@@ -2175,7 +2175,7 @@ mod tests {
         voice.offer(1, "v=0 offer A".into(), "ctx".into());
         next_answer(&events).await;
         voice.live();
-        crate::voice::test_support::push_user_audio(&push, "me fala");
+        crate::test_support::push_user_audio(&push, "me fala");
         push.send(json!({"method": "thread/realtime/transcript/done", "params": {"threadId": "t1", "role": "user", "text": "me fala o status"}})).unwrap();
         push.send(json!({"method": "item/completed", "params": {"threadId": "t1", "turnId": "turn-1",
             "item": {"type": "agentMessage", "id": "m1", "text": "Tudo verde na hangar."}}})).unwrap();
@@ -2214,7 +2214,7 @@ mod tests {
     /// O sim ao aviso já leva o resultado ao turno dele: nada de esperar o organizador chamar quiet e abrir outro turno.
     #[tokio::test]
     async fn yes_to_the_offer_steers_the_result_into_the_same_turn() {
-        use crate::voice::test_support::push_user_audio;
+        use crate::test_support::push_user_audio;
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
         let voice = Voice::start(options(json!([])), spawn, tx);
@@ -2247,13 +2247,13 @@ mod tests {
         next_answer(&events).await;
         voice.live();
         let ack = |m: &Value| organizer::ACKS.iter().any(|a| spoke(m, a));
-        crate::voice::test_support::push_speech(&push, "turn-1", "qual sessão está aberta agora");
+        crate::test_support::push_speech(&push, "turn-1", "qual sessão está aberta agora");
         push.send(json!({"method": "item/completed", "params": {"threadId": "t1", "turnId": "turn-1",
             "item": {"type": "agentMessage", "id": "m1", "text": "A hangar."}}})).unwrap();
         tokio::time::sleep(organizer::ACK_AFTER + Duration::from_millis(300)).await;
         assert!(!std::iter::from_fn(|| seen.try_recv().ok()).any(|m| ack(&m)), "resposta pronta: sem confirmação");
         let asked = Instant::now();
-        crate::voice::test_support::push_speech(&push, "turn-2", "revisa o plano inteiro da migração e me diz o que falta");
+        crate::test_support::push_speech(&push, "turn-2", "revisa o plano inteiro da migração e me diz o que falta");
         // Só começar não basta: resposta cancelada no meio deixava a espera sem aviso nenhum.
         push.send(json!({"method": "item/started", "params": {"threadId": "t1", "turnId": "turn-2",
             "item": {"type": "agentMessage", "id": "m2"}}})).unwrap();
@@ -2265,7 +2265,7 @@ mod tests {
     /// sozinho à voz) ficar pronta, e o resultado vira aviso depois da fala.
     #[tokio::test]
     async fn speech_while_the_summary_is_written_cuts_it_and_offers_it_later() {
-        use crate::voice::test_support::push_user_audio;
+        use crate::test_support::push_user_audio;
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
         let voice = Voice::start(options(json!([])), spawn, tx);
@@ -2320,7 +2320,7 @@ mod tests {
     /// Preferência gravada no meio da chamada chega também a quem fala, sem virar fala.
     #[tokio::test]
     async fn preference_saved_mid_call_reaches_the_voice_as_context() {
-        use crate::voice::test_support::{push_speech, push_tool};
+        use crate::test_support::{push_speech, push_tool};
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
         let dir = tempfile::tempdir().unwrap();
@@ -2350,7 +2350,7 @@ mod tests {
     /// Conecta com a memória que `prepare` deixa na pasta e devolve (instruções do organizador, prompt da voz, primeira fala).
     async fn connect_with_memory(prepare: impl FnOnce(&std::path::Path)) -> (String, String, String) {
         let dir = tempfile::tempdir().unwrap();
-        prepare(&crate::voice::memory::memory_path(dir.path()));
+        prepare(&crate::memory::memory_path(dir.path()));
         let (spawn, mut seen, _push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
         let mut opts = options(json!([]));
@@ -2385,7 +2385,7 @@ mod tests {
     #[tokio::test]
     async fn stored_memory_connects_without_invite() {
         let (developer, prompt, first) = connect_with_memory(|file| {
-            crate::voice::memory::remember(file, crate::voice::memory::Kind::Pessoa, "Desenvolvedor", None,
+            crate::memory::remember(file, crate::memory::Kind::Pessoa, "Desenvolvedor", None,
                 chrono::Local::now().date_naive()).unwrap();
         }).await;
         assert_eq!(first, "Modo planejar.", "a chamada normal não pede fala ao modelo ao conectar");
@@ -2398,9 +2398,9 @@ mod tests {
     async fn stored_preferences_reach_the_voice_that_speaks() {
         let (_, prompt, _) = connect_with_memory(|file| {
             let today = chrono::Local::now().date_naive();
-            crate::voice::memory::remember(file, crate::voice::memory::Kind::Preferencia,
+            crate::memory::remember(file, crate::memory::Kind::Preferencia,
                 "Preservar as opções A e B com consequências e recomendação.", None, today).unwrap();
-            crate::voice::memory::remember(file, crate::voice::memory::Kind::Projeto, "Prazo da TK-1 sexta.", None, today).unwrap();
+            crate::memory::remember(file, crate::memory::Kind::Projeto, "Prazo da TK-1 sexta.", None, today).unwrap();
         }).await;
         assert!(prompt.contains("Preservar as opções A e B"), "{prompt}");
         assert!(!prompt.contains("TK-1"), "só o jeito de falar vai à voz; fato de projeto fica com o organizador");
@@ -2414,7 +2414,7 @@ mod tests {
     }
 
     fn user_said(push: &tokio::sync::mpsc::UnboundedSender<Value>, text: &str) {
-        crate::voice::test_support::push_user_audio(push, text);
+        crate::test_support::push_user_audio(push, text);
         push.send(json!({"method": "thread/realtime/transcript/done", "params": {"threadId": "t1", "role": "user", "text": text}})).unwrap();
     }
 
@@ -2450,7 +2450,7 @@ mod tests {
         user_said(&push, "por que a bolha estourou se tinha um limite");
         organizer_message(&push, "turn-1", "A bolha tinha limite, mas o nome comprido passou dele.");
         tokio::time::sleep(Duration::from_millis(600)).await;
-        crate::voice::test_support::push_user_audio(&push, "eu tô falando, calma");
+        crate::test_support::push_user_audio(&push, "eu tô falando, calma");
         tokio::time::sleep(Duration::from_millis(1200)).await;
         let during: Vec<Value> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
         assert!(!during.iter().any(|m| spoke(m, "nome comprido")), "pausa curta não abre a vez para a resposta");
@@ -2487,7 +2487,7 @@ mod tests {
     /// O sim ao aviso abre o resumo no próprio turno do sim: a fala dele nesse turno não pode devolver o resumo ao aviso.
     #[tokio::test]
     async fn the_yes_to_the_offer_gets_the_summary_spoken() {
-        use crate::voice::test_support::{push_speech, push_user_audio};
+        use crate::test_support::{push_speech, push_user_audio};
         let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         push_user_audio(&push, "eu tava falando da loja");
         tokio::time::sleep(Duration::from_millis(100)).await;

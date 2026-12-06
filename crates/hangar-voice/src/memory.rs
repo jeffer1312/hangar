@@ -68,7 +68,7 @@ fn write(path: &Path, file: &File) -> Result<(), Refusal> {
     let io = |e: std::io::Error| Refusal::Io(e.kind().to_string());
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(io)?; }
     let bytes = serde_json::to_vec_pretty(file).map_err(|e| Refusal::Io(e.to_string()))?;
-    crate::runtime::queue::atomic_write(path, &bytes).map_err(io)
+    hangar_core::fs::atomic_write(path, &bytes).map_err(io)
 }
 
 /// Devolve o arquivo lido e se ele estava corrompido; nada é movido aqui, só `commit` mexe no disco.

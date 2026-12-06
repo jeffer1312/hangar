@@ -1,8 +1,8 @@
 //! A vigia: lê a lista de sessões em tarefa própria e diz quais acabaram um turno; o laço decide qual resposta falar.
 use super::{Controller, Done, Key};
-use crate::voice::log;
-use crate::voice::machines::Machines;
-use crate::voice::rules::{last_reply, question_answer, question_expired, question_marked, triples, waiting_text};
+use crate::log;
+use crate::machines::Machines;
+use crate::rules::{last_reply, question_answer, question_expired, question_marked, triples, waiting_text};
 use hangar_api::{chat::ChatEvent, session::SessionRow};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::sync::mpsc;
@@ -170,8 +170,8 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::groups::peers::{PeerBook, PeerClient};
-    use crate::voice::machines::{HERE, SelfApi};
+    use hangar_peer_store::client::{PeerBook, PeerClient};
+    use crate::machines::{HERE, SelfApi};
     use axum::{Router, routing::get};
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};

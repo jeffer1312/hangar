@@ -1,9 +1,9 @@
 use super::*;
-use crate::groups::peers::{PeerBook, PeerClient};
-use crate::voice::call::CallOptions;
-use crate::voice::machines::SelfApi;
-use crate::voice::organizer::{ModeModels, SEND_DUPLICATE, tools_for};
-use crate::voice::test_support::{fake_app_server, push_speech, push_tool};
+use hangar_peer_store::client::{PeerBook, PeerClient};
+use crate::call::CallOptions;
+use crate::machines::SelfApi;
+use crate::organizer::{ModeModels, SEND_DUPLICATE, tools_for};
+use crate::test_support::{fake_app_server, push_speech, push_tool};
 use axum::{Router, extract::{Path, Query, State}, http::header::CONTENT_TYPE, response::IntoResponse, routing::{delete, get, post}};
 use std::net::SocketAddr;
 
@@ -167,7 +167,7 @@ async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration,
     let options = CallOptions { voice: None, context: "ctx".into(), cwd: None, target: "hangar".into(), organizer: ModeModels::default(),
         tools: tools_for(&caps), handoff_same_thread: true, voice_dir: dir.path().join("voz"), audio_grace,
         hangar_mcp: Some(json!({"enabled": true, "url": format!("http://{addr}/mcp/"), "http_headers": {"X-Hangar-Voice": "n.sig"}})),
-        command_limit: crate::voice::call::COMMAND_LIMIT, result_silence: crate::voice::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None };
+        command_limit: crate::call::COMMAND_LIMIT, result_silence: crate::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None };
     let voice = Voice::start(options, spawn, tx);
     let (link, device) = DeviceLink::channel(caps, Some(Screen { server: String::new(), name: "hangar".into() }));
     let diag = DiagClient::new();
@@ -1313,8 +1313,8 @@ fn fake_computer(go: mpsc::UnboundedReceiver<()>) -> ComputerRunner {
                 let _ = lines.next_line().await;
             });
             let (r, w) = tokio::io::split(ours);
-            let (rpc, incoming) = crate::voice::rpc::Rpc::over_lines(r, w);
-            crate::voice::computer::drive_objective(&rpc, &incoming, &objective, &*on_step).await
+            let (rpc, incoming) = crate::rpc::Rpc::over_lines(r, w);
+            crate::computer::drive_objective(&rpc, &incoming, &objective, &*on_step).await
         })
     })
 }

@@ -1,6 +1,6 @@
 //! Onde a voz age: este servidor pela própria API HTTP (as mesmas rotas que os apps usam) e os peers.
 use super::rules::{Delivery, PairResult};
-use crate::groups::peers::{PeerClient, PeerError};
+use hangar_peer_store::client::{PeerClient, PeerError};
 use hangar_api::{chat::ChatEvent, session::SessionRow};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ impl SelfApi {
     pub fn new(addr: SocketAddr, token: &str) -> Self {
         let addr = if addr.ip().is_unspecified() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), addr.port()) } else { addr };
         // Sem proxy nem redirect: o token do dono nunca sai deste servidor.
-        let http = crate::http_client().no_proxy().redirect(reqwest::redirect::Policy::none())
+        let http = hangar_core::net::http_client().no_proxy().redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(120)).build().expect("cliente http local");
         Self { base: format!("http://{addr}"), token: token.to_owned(), http }
     }
@@ -215,7 +215,7 @@ impl Machines {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::groups::peers::PeerBook;
+    use hangar_peer_store::client::PeerBook;
     use axum::{Router, http::header::CONTENT_TYPE, response::IntoResponse, routing::{get, post}};
 
     // O axum daqui é sem a feature `json`.

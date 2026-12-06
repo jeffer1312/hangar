@@ -207,7 +207,7 @@ mod voice_list_tests {
 
     #[tokio::test]
     async fn the_list_comes_from_the_codex_itself() {
-        let (spawn, _seen, _push) = crate::voice::test_support::fake_app_server();
+        let (spawn, _seen, _push) = crate::test_support::fake_app_server();
         let voices = fetch_voices(spawn, Duration::from_secs(5)).await.expect("o Codex respondeu");
         assert!(voices.contains(&"viola".to_owned()) && voices.contains(&"sol".to_owned()), "{voices:?}");
     }

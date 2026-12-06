@@ -2,11 +2,11 @@
 //! interromper. Leitura e ação rodam numa tarefa; o laço só guarda a trava do sim.
 use super::tools::{folder_name, folders, pick_machine};
 use super::{Controller, Ctx, Done, Key, Want};
-use crate::voice::call::CallId;
-use crate::voice::machines::{HERE, Machines};
-use crate::voice::organizer::{Assist, ConfirmGate, squash, tool_reply};
-use crate::voice::rules::{SessionMatch, match_session};
-use crate::voice::log;
+use crate::call::CallId;
+use crate::machines::{HERE, Machines};
+use crate::organizer::{Assist, ConfirmGate, squash, tool_reply};
+use crate::rules::{SessionMatch, match_session};
+use crate::log;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::{Arc, Mutex}, time::Instant};

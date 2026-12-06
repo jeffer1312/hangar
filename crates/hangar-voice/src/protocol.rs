@@ -13,7 +13,7 @@ pub enum ClientMsg {
     Hello { client: String, screen: Option<Screen>, caps: Vec<String>, #[serde(default)] actions: Vec<Value> },
     Offer { sdp: String },
     Live,
-    Level { #[serde(deserialize_with = "crate::json_envelope::float32")] input: f32 },
+    Level { #[serde(deserialize_with = "hangar_core::json_envelope::float32")] input: f32 },
     Screen { screen: Option<Screen> },
     ToolResult { call: u64, ok: bool, text: String },
     Mode { mode: String },

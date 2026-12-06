@@ -13,7 +13,7 @@ use super::organizer::{ConfirmGate, Effective, Mode, OrganizerAction, tool_reply
 use super::protocol::{ClientMsg, Screen, ServerMsg, ToController};
 use super::rules::Delivery;
 use super::{jev, log, usage::RateWindow};
-use crate::diag::DiagClient;
+use hangar_core::diag::DiagClient;
 use hangar_api::{chat::ChatEvent, session::SessionRow};
 use serde_json::{Value, json};
 use std::{collections::{HashMap, HashSet, VecDeque}, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};

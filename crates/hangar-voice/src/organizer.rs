@@ -369,7 +369,7 @@ pub fn tools() -> Value {
 pub fn tools_for(caps: &[String]) -> Value {
     let all = tools();
     let keep = |t: &Value| { let name = t["name"].as_str().unwrap_or_default();
-        !crate::voice::rules::SCREEN_TOOLS.contains(&name) || caps.iter().any(|c| c == name) };
+        !crate::rules::SCREEN_TOOLS.contains(&name) || caps.iter().any(|c| c == name) };
     Value::Array(all.as_array().into_iter().flatten().filter(|t| keep(t)).cloned().collect())
 }
 
@@ -569,7 +569,7 @@ pub fn voice_rules_path(own: &Path) -> PathBuf { own.join(".codex").join("rules"
 pub fn write_voice_rules(own: &Path) -> std::io::Result<()> {
     let path = voice_rules_path(own);
     std::fs::create_dir_all(path.parent().unwrap_or(own))?;
-    crate::runtime::queue::atomic_write(&path, VOICE_RULES.as_bytes())
+    hangar_core::fs::atomic_write(&path, VOICE_RULES.as_bytes())
 }
 
 /// Velocidade do Codex: `priority` é o Fast; `default`, a normal.
@@ -2073,7 +2073,7 @@ mod tests {
 
     #[test]
     fn memory_tools_parse() {
-        use crate::voice::memory::Kind;
+        use crate::memory::Kind;
         let call = |tool: &str, args: Value| parse_tool(&json!({"tool": tool, "arguments": args}));
         assert!(matches!(call("remember", json!({"kind": "preferencia", "text": "curto"})),
             ToolCall::Remember { kind: Kind::Preferencia, ref text, replaces: None } if text == "curto"));

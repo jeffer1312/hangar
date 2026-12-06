@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn jev_acts_only_with_a_sure_target_and_says_why_not() {
-        use crate::voice::jev::{Decision, Intent};
+        use crate::jev::{Decision, Intent};
         let d = |intent: Intent, ip: f64, session: Option<(usize, f64)>, action: Option<(usize, f64)>| Decision { intent: Some((intent, ip)), session, action };
         assert_eq!(jev_switch_choice(&d(Intent::Switch, 0.74, Some((14, 0.98)), None)), Ok(14), "'volta pra voz': destino certo basta com troca provável");
         assert_eq!(jev_switch_choice(&d(Intent::Switch, 0.91, Some((18, 0.94)), None)), Ok(18), "PWorkStation em outra máquina");

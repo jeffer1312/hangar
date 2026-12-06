@@ -2888,6 +2888,7 @@ dependencies = [
  "hangar-usage-diary",
  "hangar-vault-keys",
  "hangar-visual",
+ "hangar-voice",
  "hangar-whatsapp",
  "hangar-work-review",
  "hangar-workflows",
@@ -3231,6 +3232,31 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hangar-voice"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "axum",
+ "chrono",
+ "futures-util",
+ "hangar-api",
+ "hangar-codex",
+ "hangar-core",
+ "hangar-peer-store",
+ "hangar-telemetry",
+ "libc",
+ "percent-encoding",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

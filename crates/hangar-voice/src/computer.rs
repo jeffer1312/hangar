@@ -91,7 +91,7 @@ pub fn launch_from(home: &Path, windows: bool, process_env: impl Fn(&str) -> Opt
 
 /// Bloqueia (lê arquivos): quem chama faz fora da thread da tela.
 pub fn launch() -> Result<Launch, String> {
-    launch_from(&home()?, cfg!(windows), |key| std::env::var(key).ok()).map(|l| with_display(l, crate::display_env::fill()))
+    launch_from(&home()?, cfg!(windows), |key| std::env::var(key).ok()).map(|l| with_display(l, hangar_core::display_env::fill()))
 }
 
 /// O agente de tela recusa sem `HYPRLAND_INSTANCE_SIGNATURE`; o serviço pode ter nascido sem ela. A entrada registrada vence.
@@ -140,7 +140,7 @@ fn rpc_text(step: &str, error: RpcError) -> String {
 fn command(launch: &Launch) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(&launch.program);
     command.args(&launch.args).envs(launch.env.iter().map(|(k, v)| (k.as_str(), v.as_os_str())));
-    for key in crate::terminal_process::PRIVATE_ENV_KEYS { command.env_remove(key); }
+    for key in hangar_core::terminal_process::PRIVATE_ENV_KEYS { command.env_remove(key); }
     command
 }
 

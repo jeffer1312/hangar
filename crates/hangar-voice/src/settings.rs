@@ -119,7 +119,7 @@ pub fn write_settings(dir: &Path, s: &VoiceSettings) -> std::io::Result<()> {
     let path = settings_path(dir);
     std::fs::create_dir_all(dir)?;
     let bytes = serde_json::to_vec(&SettingsDto::from(s)).map_err(std::io::Error::other)?;
-    crate::runtime::queue::atomic_write(&path, &bytes)
+    hangar_core::fs::atomic_write(&path, &bytes)
 }
 
 #[cfg(test)]
@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn the_default_voice_goes_to_the_call_only_if_the_codex_lists_it() {
         let old_codex = vec!["sol".to_owned()];
-        assert!(!crate::voice::rpc::voice_allowed(Some(&old_codex), FIRST_VOICE), "Codex sem ela fica com a voz padrão da conta");
+        assert!(!crate::rpc::voice_allowed(Some(&old_codex), FIRST_VOICE), "Codex sem ela fica com a voz padrão da conta");
         assert!(!voice_refused(None, FIRST_VOICE), "o padrão é uma voz v3 conhecida");
     }
 
