@@ -91,8 +91,10 @@ def local_review() -> list[str]:
     env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
     problems = []
     for label, (body, expected) in LOCAL_REVIEW.items():
-        code = subprocess.run([sys.executable, "-I", ROOT / "scripts" / "check-local-review.py"],
-                              env={**env, "PR_BODY": body}, capture_output=True).returncode
+        child = subprocess.run([sys.executable, "-I", ROOT / "scripts" / "check-local-review.py"],
+                               env={**env, "PR_BODY": body}, capture_output=True, text=True)
+        # Um script quebrado também sai com 1: a recusa só vale com a mensagem dela.
+        code = child.returncode if child.returncode != 1 or child.stderr.startswith("falta:") else f"1 ({child.stderr.strip()})"
         print(f"{'ok' if code == expected else 'FALHOU'} {label}: saiu {code}, esperado {expected}", flush=True)
         if code != expected:
             problems.append(f"check-local-review {label}: saiu {code}, esperado {expected}")

@@ -40,9 +40,13 @@ jobs:
             echo "o PR ganhou commit novo; o run dele confere a descrição"
             exit 0
           fi
-          expected=failure
-          PR_BODY="$(jq -r '.body // ""' <<< "$pr")" GITHUB_ACTIONS= python3 -I scripts/check-local-review.py 2>/dev/null \
-            && expected=success
+          code=0
+          PR_BODY="$(jq -r '.body // ""' <<< "$pr")" GITHUB_ACTIONS= python3 -I scripts/check-local-review.py 2>/dev/null || code=$?
+          case $code in
+            0) expected=success ;;
+            1) expected=failure ;;
+            *) echo "::error::check-local-review.py saiu com $code"; exit 1 ;;
+          esac
           run="$(gh api "repos/$REPO/actions/workflows/gate.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=1" \
             --jq '.workflow_runs[0].id // empty')"
           [ -n "$run" ] || { echo "nenhum run do Portão para $HEAD_SHA; o próximo push confere a descrição"; exit 0; }
