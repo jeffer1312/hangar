@@ -61,6 +61,22 @@ impl StripSpec {
     }
 }
 
+/// A linha cede ao cartão de contexto que a substitui (`replaces_strip` igual ao `lead.pane_prefix` dela): somem o
+/// abridor, os grupos, os selos e a nota, e ficam o alerta e as ações com rótulo. Sem nada disso, a linha some (`None`).
+pub(super) fn yield_to_cards(spec: StripSpec, replaced: &[String]) -> Option<StripSpec> {
+    let prefix = spec.lead.as_ref().and_then(|lead| lead.pane_prefix.as_deref());
+    if !prefix.is_some_and(|prefix| replaced.iter().any(|r| r == prefix)) { return Some(spec); }
+    let kept = StripSpec {
+        lead: None,
+        groups: Vec::new(),
+        badges: Vec::new(),
+        note: None,
+        actions: spec.actions.into_iter().filter(|action| !action.icon_only).collect(),
+        alert: spec.alert,
+    };
+    (!kept.is_empty()).then_some(kept)
+}
+
 /// Lê o primeiro marcador `hangar:strip:v1:` filho direto de um `Box` visível que pertença a um
 /// único mod (recusa wrapper que envolve `{next}` com nó `engine`, evitando engolir outros mods).
 pub(super) fn parse_direct(host: &Value) -> Option<StripSpec> {

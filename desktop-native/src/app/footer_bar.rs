@@ -200,7 +200,8 @@ impl Hangar {
 
     fn footer_has_visible_band(&self, readable: bool) -> bool {
         readable
-            && crate::plugin_ui::visible_band(&self.plugin_band, appearance::get().task_list)
+            && crate::plugin_ui::shown_band(&self.plugin_band, appearance::get().task_list,
+                &crate::plugin_ui::replaced_strips(&self.plugin_context_cards))
                 .is_some()
     }
 
