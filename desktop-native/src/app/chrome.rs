@@ -81,7 +81,7 @@ struct BotMarkView { size: f32, color: Hsla }
 
 impl Render for BotMarkView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let swinging = !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get();
+        let swinging = motion_allowed(cx);
         let angle = if swinging { antenna_angle(pulse_phase(ANTENNA_SWING)) } else { 0. };
         let size = self.size;
         div().relative().size(px(size))

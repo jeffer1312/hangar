@@ -10038,7 +10038,7 @@ impl Hangar {
                 if open { this.plugin_open_steps.insert(id); } else { this.plugin_open_steps.remove(&id); }
                 // A trilha mora no painel de baixo e na tela grande, que é da raiz.
                 this.redraw(panes::Area::Bottom, cx);
-                cx.notify();
+                if this.plugin_expanded_shown() { this.notify_areas(panes::AreaSet::NONE, cx); }
             });
         })
     }

@@ -1427,7 +1427,7 @@ impl Hangar {
         }
         // A dica da tela grande aponta o primeiro cartão que a abre agora, com painel dela já publicado.
         let ids = crate::plugin_ui::pane_ids(&self.plugin_panes);
-        let anchor_at = self.plugin_context_cards.iter().position(|card| !card.expand_targets(&ids).is_empty());
+        let anchor_at = self.plugin_context_cards.iter().position(|card| card.expand_panes.iter().any(|id| ids.contains(id)));
         let cards: Vec<AnyElement> = self
             .plugin_context_cards
             .iter()

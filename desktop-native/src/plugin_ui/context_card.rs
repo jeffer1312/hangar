@@ -112,11 +112,7 @@ pub fn cards_cover_panes(cards: &[ContextCardSpec], published: &[String]) -> boo
 
 /// Os `replaces_strip` dos cartões da sessão: as linhas da faixa com esses prefixos cedem o lugar ao cartão.
 pub fn replaced_strips(cards: &[ContextCardSpec]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for prefix in cards.iter().filter_map(|card| card.replaces_strip.clone()) {
-        if !out.contains(&prefix) { out.push(prefix); }
-    }
-    out
+    cards.iter().filter_map(|card| card.replaces_strip.clone()).collect()
 }
 
 /// Um cartão a partir da entrada publicada (`{plugin, card}`): a animação da novidade monta o dela assim.

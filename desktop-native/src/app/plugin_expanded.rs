@@ -68,7 +68,7 @@ impl Hangar {
     /// Também com outra página por cima: ao fechar ela, a tela grande já mostra uma aba que o motor atualiza.
     pub(super) fn keep_expanded_tab(&mut self) {
         let Some(ids) = self.plugin_expanded_card()
-            .map(|(_, panes)| panes.filter_map(|pane| pane["id"].as_str().map(str::to_owned)).collect::<Vec<_>>()) else { return };
+            .map(|(card, _)| card.expand_targets(&crate::plugin_ui::pane_ids(&self.plugin_panes))) else { return };
         let Some(open) = self.plugin_expanded.as_mut() else { return };
         let Some(next) = replacement_tab(&ids, &open.tab) else { return };
         open.tab = next.clone();
@@ -116,15 +116,15 @@ impl Hangar {
 
     /// Ctrl+Tab e Ctrl+Shift+Tab andam pelas abas; 1 a 9, fora de um campo de texto, vão direto à aba.
     pub(super) fn plugin_expanded_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
-        let Some((_, panes, tab)) = self.plugin_expanded_parts() else { return false };
-        let tabs: Vec<String> = panes.iter().filter_map(|pane| pane["id"].as_str().map(str::to_owned)).collect();
         let m = &event.keystroke.modifiers;
-        let next = match event.keystroke.key.as_str() {
-            "tab" if m.control && !m.alt && !m.platform => step_tab(&tabs, &tab, if m.shift { -1 } else { 1 }),
-            digit if !m.modified() && self.root_focus.is_focused(window) => digit.parse::<usize>().ok()
-                .and_then(|n| n.checked_sub(1)).and_then(|index| tabs.get(index).cloned()),
-            _ => None,
-        };
+        let key = event.keystroke.key.as_str();
+        let ctrl_tab = key == "tab" && m.control && !m.alt && !m.platform;
+        let digit = if !m.modified() && self.root_focus.is_focused(window) { key.parse::<usize>().ok() } else { None };
+        // Toda tecla da janela passa aqui: só as de aba olham a tela grande.
+        if !ctrl_tab && digit.is_none() { return false; }
+        let Some((tabs, tab)) = self.plugin_expanded_tabs() else { return false };
+        let next = if ctrl_tab { step_tab(&tabs, &tab, if m.shift { -1 } else { 1 }) }
+            else { digit.and_then(|n| n.checked_sub(1)).and_then(|index| tabs.get(index).cloned()) };
         let Some(next) = next else { return false };
         self.select_expanded_tab(next, cx);
         true
@@ -143,6 +143,15 @@ impl Hangar {
     fn plugin_expanded_published(&self) -> Option<(&crate::plugin_ui::ContextCardSpec, impl Iterator<Item = &Value>)> {
         if self.page_open() { return None; }
         self.plugin_expanded_card()
+    }
+
+    /// As abas da tela à vista e a aba mostrada, sem montar os painéis.
+    fn plugin_expanded_tabs(&self) -> Option<(Vec<String>, String)> {
+        let (card, _) = self.plugin_expanded_published()?;
+        let tabs = card.expand_targets(&crate::plugin_ui::pane_ids(&self.plugin_panes));
+        let open = self.plugin_expanded.as_ref()?;
+        let tab = if tabs.contains(&open.tab) { open.tab.clone() } else { tabs.first()?.clone() };
+        Some((tabs, tab))
     }
 
     /// O cartão, os painéis e a aba à vista, quando o cartão ainda tem painel publicado. Aba que saiu da publicação cai
@@ -167,7 +176,7 @@ impl Hangar {
     pub(super) fn render_plugin_expanded(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (card, panes, tab) = self.plugin_expanded_parts()?;
         let mut view = self.plugin_view(cx);
-        let navigate = self.expanded_navigate(panes.iter().filter_map(|pane| pane["id"].as_str().map(str::to_owned)).collect(), cx);
+        let navigate = self.expanded_navigate(card.expand_targets(&crate::plugin_ui::pane_ids(&self.plugin_panes)), cx);
         (view.show, view.toggle) = (navigate.clone(), navigate);
         let mut tab_bar = div().id("plugin-expanded-tabs").min_w_0().flex().items_center().gap_1().overflow_x_scroll();
         let mut page = None;
