@@ -2260,6 +2260,9 @@ dependencies = [
 name = "hangar-machine-move"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
+ "hangar-archive-resume",
+ "hangar-conversation-transfer",
  "hangar-core",
  "hangar-session-open-policy",
  "hangar-workspace",
@@ -2269,6 +2272,8 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
