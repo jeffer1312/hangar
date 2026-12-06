@@ -7,7 +7,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-na
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  formataErro, setVisualMasks, visualImageSource, visualPath, visualPercent, visualSizeLabel, type VisualPair,
+  errorText, setVisualMasks, visualImageSource, visualPath, visualPercent, visualSizeLabel, type VisualPair,
 } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
@@ -79,7 +79,7 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
     setClearing(true);
     setVisualMasks(server, name, pair.id, [])
       .then((next) => { applyVisualPair(serverId, name, next); haptic.success(); },
-        (e: unknown) => toast.erro(formataErro(e) ?? (e instanceof Error ? e.message : String(e))))
+        (e: unknown) => toast.erro(errorText(e)))
       .finally(() => setClearing(false));
   };
 

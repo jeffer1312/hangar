@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { formataErro, setVisualSession } from '@hangar/core';
+import { errorText, setVisualSession } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -42,7 +42,7 @@ export function VisualReviewSection({ serverId, name, entry, divided = true }: {
     setSaving(true);
     setVisualSession(server, name, value)
       .then((next) => applyVisualListing(serverId, name, next),
-        (e: unknown) => toast.erro(formataErro(e) ?? (e instanceof Error ? e.message : String(e))))
+        (e: unknown) => toast.erro(errorText(e)))
       .finally(() => setSaving(false));
   };
   const retry = () => { haptic.selection(); reloadVisual(serverId, name); };

@@ -176,6 +176,8 @@ pub struct AppState {
     pub work_review: Arc<hangar_work_review::Engine>,
     /// Prints de antes e depois da página aberta no navegador da sessão (`~/.hangar/visual`).
     pub visual: Arc<crate::visual::Visual>,
+    /// Uma vez por sessão: os verbos do navegador dela não se misturam (MCP e prints automáticos).
+    pub nav_locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Telemetria anônima; só a subida real (`main.rs`) liga, e `None` quando o estado não se lê.
     pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,
     /// Pasta → máquina das aberturas balanceadas dos últimos 30 s.
@@ -365,6 +367,7 @@ impl AppState {
             status: Arc::default(),
             work_review,
             visual: Arc::new(crate::visual::Visual::new(hangar_dir.join("visual"))),
+            nav_locks: Default::default(),
             telemetry: None,
             placement_reservations: Arc::default(),
             terminal_env: Arc::default(),

@@ -17,7 +17,7 @@ use hangar_visual::{Pair, Rect, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::routes::{AppState, cors, gate};
+use crate::routes::{AppState, cors};
 
 /// Para animações, transições e o cursor piscando, e devolve a rolagem.
 const FREEZE: &str = "(()=>{const id='hangar-visual-freeze';if(!document.getElementById(id)){const s=document.createElement('style');s.id=id;\
@@ -60,19 +60,25 @@ fn home(st: &AppState) -> PathBuf {
 
 /// A fração mudada como o resumo a escreve: "14%", "0,4%", "0%".
 pub fn percent(changed: f64) -> String {
-    let p = changed * 100.0;
-    if changed == 0.0 { "0%".into() } else if p < 1.0 { format!("{p:.1}%").replace('.', ",") } else { format!("{}%", p.round() as u64) }
+    let p = changed.clamp(0.0, 1.0) * 100.0;
+    let tenth = (p * 10.0).round() / 10.0;
+    if p == 0.0 { "0%".into() } else if tenth < 1.0 { format!("{:.1}%", tenth.max(0.1)).replace('.', ",") } else { format!("{}%", p.round() as u64) }
+}
+
+/// A porta de uma página http(s) e se o host dela é a própria máquina (loopback, `localhost`, `0.0.0.0`).
+fn page_host(url: &str) -> Option<(bool, Option<u16>)> {
+    let parsed = reqwest::Url::parse(url).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    let host = parsed.host_str()?.trim_start_matches('[').trim_end_matches(']');
+    let loopback = host == "localhost" || host.ends_with(".localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| {
+        let ip = match ip { std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4), v4 => v4 };
+        ip.is_loopback() || ip.is_unspecified()
+    });
+    Some((loopback, parsed.port_or_known_default()))
 }
 
 /// Endereço de página local: loopback, ou porta em que um processo da sessão escuta.
 pub fn local_page(url: &str, session_ports: &[u16]) -> bool {
-    let Ok(parsed) = reqwest::Url::parse(url) else { return false };
-    if !matches!(parsed.scheme(), "http" | "https") { return false }
-let Some(host) = parsed.host_str() else { return false };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let loopback = host == "localhost" || host.ends_with(".localhost")
-        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
-    loopback || parsed.port_or_known_default().is_some_and(|p| session_ports.contains(&p))
+    page_host(url).is_some_and(|(loopback, port)| loopback || port.is_some_and(|p| session_ports.contains(&p)))
 }
 
 impl Visual {
@@ -98,7 +104,8 @@ impl Visual {
         let text = if remote {
             let Value::Object(body) = nav::host_body(verb, args, None, VERB_TIMEOUT) else { return Err("corpo do verbo".into()) };
             match host.command(name, body).await {
-                Ok(Reply::Text(text) | Reply::Error(_, text)) => text,
+                Ok(Reply::Text(text)) => text,
+                Ok(Reply::Error(_, text)) => return Err(text),
                 Ok(Reply::Png(png)) => {
                     let path = args.first().ok_or("shot sem caminho")?;
                     tokio::fs::write(path, png).await.map_err(|e| format!("erro: shot {path}: {e}"))?;
@@ -139,7 +146,15 @@ impl Visual {
             Err(_) if origin == Origin::Auto => return Ok(None),
             Err(e) => return Err(e),
         };
-        if origin == Origin::Auto && !local_page(&current, &Self::session_ports(st, name).await) { return Ok(None) }
+        if origin == Origin::Auto {
+            // A lista das portas só é lida quando o host não é a própria máquina.
+            let local = match page_host(&current) {
+                Some((true, _)) => true,
+                Some((false, Some(_))) => local_page(&current, &Self::session_ports(st, name).await),
+                _ => false,
+            };
+            if !local { return Ok(None) }
+        }
         if self.pending().get(name).is_some_and(|p| p.iter().any(|p| p.url == current)) { return Ok(Some(current)) }
         let (x, y) = self.frozen(st, name).await?;
         let id = format!("{}-{}", now_ms(), self.seq.fetch_add(1, Ordering::Relaxed));
@@ -175,13 +190,9 @@ impl Visual {
         self.verb(st, name, "eval", &[SETTLE.into()]).await?;
         self.verb(st, name, "eval", &[format!("scrollTo({},{})", p.x, p.y)]).await?;
         self.frozen(st, name).await?;
-        let path = self.store.file(name, &p.id, "after").map_err(|e| e.to_string())?;
-        let shot = path.with_extension("tmp.png");
-        self.shot(st, name, &shot).await?;
-        let png = tokio::fs::read(&shot).await.map_err(|e| e.to_string())?;
-        let _ = tokio::fs::remove_file(&shot).await;
+        self.shot(st, name, &self.store.file(name, &p.id, "after").map_err(|e| e.to_string())?).await?;
         let (store, name, p) = (self.store.clone(), name.to_owned(), p.clone());
-        tokio::task::spawn_blocking(move || store.complete(&name, &p.id, &p.url, p.source, p.created_at, &png))
+        tokio::task::spawn_blocking(move || store.complete(&name, &p.id, &p.url, p.source, p.created_at))
             .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
     }
 
@@ -209,6 +220,11 @@ que mudaram e as caixas vermelhas, as regiões. Confira com Read se a tela mudou
     }
 }
 
+/// A trava dos verbos do navegador da sessão, a mesma do MCP.
+pub fn nav_lock(st: &AppState, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+    st.nav_locks.lock().unwrap_or_else(PoisonError::into_inner).entry(name.to_owned()).or_default().clone()
+}
+
 fn refuse(status: StatusCode, code: &str, msg: &str) -> Response { hangar_core::http::detail(status, code, msg, json!({})) }
 
 fn json_ok<T: serde::Serialize>(value: &T) -> Response {
@@ -216,7 +232,8 @@ fn json_ok<T: serde::Serialize>(value: &T) -> Response {
 }
 
 fn listing(store: &Store, name: &str) -> Value {
-    json!({"enabled": store.enabled(name), "session": store.session_choice(name), "global": store.global_enabled(), "pairs": store.list(name)})
+    let (session, global) = (store.session_choice(name), store.global_enabled());
+    json!({"enabled": session.unwrap_or(global), "session": session, "global": global, "pairs": store.list(name)})
 }
 
 #[derive(Deserialize)]
@@ -229,16 +246,8 @@ struct Masks {
     masks: Vec<Rect>,
 }
 
-/// Não segura o `&Request` através do `await` (o corpo não é `Sync`): o `gate` já devolve um futuro sem o empréstimo.
 fn owner(st: &AppState, peer: SocketAddr, req: &Request) -> impl std::future::Future<Output = Result<(), Response>> + Send + use<> {
-    let admission = gate(st, peer, req);
-    async move {
-        match admission.await {
-            Err(e) => Err(crate::auth::unavailable(e)),
-            Ok((_, false)) => Err(refuse(StatusCode::FORBIDDEN, "visual_owner_only", "só o dono vê os prints de antes e depois")),
-            Ok((_, true)) => Ok(()),
-        }
-    }
+    st.edge().owner_only(peer, req, ("visual_owner_only", "só o dono vê os prints de antes e depois"))
 }
 
 async fn body<T: for<'de> Deserialize<'de>>(req: Request) -> Result<T, Response> {
@@ -277,7 +286,9 @@ pub async fn image_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     let path = st.visual.store.file(&name, &id, &side).ok();
     let png = match path { Some(path) => tokio::fs::read(path).await.ok(), None => None };
     let response = match png {
-        Some(png) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "private, no-cache")], png).into_response(),
+        // Antes e depois nunca mudam no mesmo id; a diferença muda com as máscaras.
+        Some(png) => ([(header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, if side == "diff" { "private, no-cache" } else { "private, max-age=31536000, immutable" })], png).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     };
     finish(&headers, response)
@@ -346,5 +357,7 @@ mod tests {
         assert_eq!(percent(0.142), "14%");
         assert_eq!(percent(0.004), "0,4%");
         assert_eq!(percent(0.0), "0%");
+        assert_eq!(percent(0.0099), "1%");
+        assert_eq!(percent(0.000_1), "0,1%");
     }
 }

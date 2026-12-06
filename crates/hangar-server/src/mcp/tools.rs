@@ -2,7 +2,6 @@
 //! o `hangar-send`/`hangar-preview` chama, pelo roteador deste processo e como o dono; o `html_render`
 //! publica direto na loja de páginas, os verbos do navegador vão ao app desktop e as integrações
 //! externas passam por guarda compartilhada, filtro de projeto e aprovação antes do cliente MCP.
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -120,7 +119,6 @@ pub struct Tools {
     http: reqwest::Client,
     server_id: String,
     /// Duas chamadas do mesmo turno não intercalam `click` e `snapshot` no navegador de uma sessão.
-    nav_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Índice das tools fixadas (`int__<id>__<tool>`) descobertas no último `tools/list`.
     pinned_tools: mcp_integrations::PinnedToolIndex,
 }
@@ -649,7 +647,6 @@ impl Tools {
             api,
             http,
             server_id,
-            nav_locks: Mutex::default(),
             pinned_tools: mcp_integrations::PinnedToolIndex::default(),
         }
     }
@@ -1430,7 +1427,7 @@ impl Tools {
     }
 
     fn nav_lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.nav_locks.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_owned()).or_default().clone()
+        crate::visual::nav_lock(&self.st, name)
     }
 
     async fn nav_verb(&self, name: &str, verb: &str, mut args: Vec<String>, tab: Option<i64>) -> Result<String, String> {
@@ -1563,23 +1560,16 @@ impl Tools {
         let url = a.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
         match a.estado.as_str() {
             "antes" => {
-                let first = {
-                    let lock = self.nav_lock(&me);
-                    let _held = lock.lock().await;
-                    self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, url).await
-                };
-                let taken = match (first, url) {
-                    (Ok(taken), _) => taken,
-                    // Sem navegador ainda: abre na `url` e tenta de novo.
-                    (Err(_), Some(url)) => {
-                        self.browser_open(headers, BrowserOpen { url: url.to_owned(), sessao: a.sessao.clone() }).await?;
-                        let lock = self.nav_lock(&me);
-                        let _held = lock.lock().await;
-                        self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, None).await?
-                    }
-                    (Err(e), None) => return Err(e),
-                };
-                let page = taken.ok_or("nenhuma página para fotografar")?;
+                // Sem navegador nesta sessão, abre na `url` pelo mesmo caminho do `browser_open`.
+                let home = self.home();
+                let open = url.is_some() && !self.remote_browser(&me, &home).unwrap_or(false) && nav::url_before(&home, &me).is_none();
+                if open && let Some(url) = url {
+                    self.browser_open(headers, BrowserOpen { url: url.to_owned(), sessao: a.sessao.clone() }).await?;
+                }
+                let lock = self.nav_lock(&me);
+                let _held = lock.lock().await;
+                let page = self.st.visual.before(&self.st, &me, crate::visual::Origin::Tool, if open { None } else { url }).await?
+                    .ok_or("nenhuma página para fotografar")?;
                 Ok(text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com estado depois.")))
             }
             "depois" => {

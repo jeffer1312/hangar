@@ -65,8 +65,6 @@ fn decode(path: &Path) -> io::Result<image::RgbaImage> {
 impl Store {
     pub fn new(root: PathBuf) -> Self { Self { root } }
 
-    pub fn root(&self) -> &Path { &self.root }
-
     fn session(&self, name: &str) -> PathBuf { self.root.join(folder(name)) }
 
     pub fn dir(&self, name: &str, id: &str) -> io::Result<PathBuf> {
@@ -99,9 +97,9 @@ impl Store {
         write(&self.session(name).join("settings.json"), &Settings { enabled })
     }
 
-    /// Grava o print de antes num par ainda sem depois.
-    pub fn save_before(&self, name: &str, id: &str, png: &[u8]) -> io::Result<PathBuf> {
-        let path = self.file(name, id, "before")?;
+    /// Grava um dos prints (`before` ou `after`) do par; o servidor manda o app gravar direto em `file`.
+    pub fn save(&self, name: &str, id: &str, side: &str, png: &[u8]) -> io::Result<PathBuf> {
+        let path = self.file(name, id, side)?;
         std::fs::create_dir_all(path.parent().unwrap_or(&self.root))?;
         hangar_core::fs::atomic_write(&path, png)?;
         Ok(path)
@@ -115,12 +113,10 @@ impl Store {
         }
     }
 
-    /// Grava o depois, calcula a diferença e registra o par; os mais velhos que KEPT saem.
-    pub fn complete(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, after_png: &[u8]) -> io::Result<Pair> {
-        let after = self.file(name, id, "after")?;
-        hangar_core::fs::atomic_write(&after, after_png)?;
+    /// Com antes e depois gravados, calcula a diferença e registra o par; os mais velhos que KEPT saem.
+    pub fn complete(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64) -> io::Result<Pair> {
         let mut pair = Pair { id: id.to_owned(), url: url.to_owned(), source: source.to_owned(), created_at, width: 0, height: 0,
-            before_bytes: size(&self.file(name, id, "before")?), after_bytes: after_png.len() as u64, changed: 0.0,
+            before_bytes: size(&self.file(name, id, "before")?), after_bytes: size(&self.file(name, id, "after")?), changed: 0.0,
             regions: Vec::new(), masks: Vec::new() };
         self.analyze(name, &mut pair)?;
         self.prune(name)?;
@@ -189,8 +185,9 @@ mod tests {
     fn a_completed_pair_is_listed_with_its_diff_and_share() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
-        store.save_before("minha sessão", "1-0", &png([255, 255, 255, 255])).unwrap();
-        let pair = store.complete("minha sessão", "1-0", "http://localhost:5173/", "auto", 10, &png([0, 0, 0, 255])).unwrap();
+        store.save("minha sessão", "1-0", "before", &png([255, 255, 255, 255])).unwrap();
+        store.save("minha sessão", "1-0", "after", &png([0, 0, 0, 255])).unwrap();
+        let pair = store.complete("minha sessão", "1-0", "http://localhost:5173/", "auto", 10).unwrap();
         assert_eq!(pair.changed, 1.0);
         assert_eq!((pair.width, pair.height), (100, 50));
         assert!(store.file("minha sessão", "1-0", "diff").unwrap().is_file());
@@ -201,8 +198,9 @@ mod tests {
     fn masking_the_whole_screen_recomputes_to_zero() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
-        store.save_before("s", "1-0", &png([255, 255, 255, 255])).unwrap();
-        store.complete("s", "1-0", "u", "auto", 1, &png([0, 0, 0, 255])).unwrap();
+        store.save("s", "1-0", "before", &png([255, 255, 255, 255])).unwrap();
+        store.save("s", "1-0", "after", &png([0, 0, 0, 255])).unwrap();
+        store.complete("s", "1-0", "u", "auto", 1).unwrap();
         let masked = store.set_masks("s", "1-0", vec![Rect { x: 0, y: 0, w: 100, h: 50 }]).unwrap();
         assert_eq!(masked.changed, 0.0);
         assert_eq!(store.pair("s", "1-0").unwrap().unwrap().masks.len(), 1);
@@ -212,12 +210,13 @@ mod tests {
     fn a_before_without_after_is_not_listed_and_old_pairs_are_pruned() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
-        store.save_before("s", "0-0", &png([1, 1, 1, 255])).unwrap();
+        store.save("s", "0-0", "before", &png([1, 1, 1, 255])).unwrap();
         assert!(store.list("s").is_empty());
         for i in 1..=KEPT as u64 + 2 {
             let id = format!("{i}-0");
-            store.save_before("s", &id, &png([1, 1, 1, 255])).unwrap();
-            store.complete("s", &id, "u", "auto", i, &png([1, 1, 1, 255])).unwrap();
+            store.save("s", &id, "before", &png([1, 1, 1, 255])).unwrap();
+            store.save("s", &id, "after", &png([1, 1, 1, 255])).unwrap();
+            store.complete("s", &id, "u", "auto", i).unwrap();
         }
         let listed = store.list("s");
         assert_eq!(listed.len(), KEPT);

@@ -8,8 +8,9 @@ fn main() {
     let store = Store::new(a[2].clone().into());
     let pair = match a[1].as_str() {
         "pair" => {
-            store.save_before(&a[3], &a[4], &std::fs::read(&a[7]).expect("antes")).expect("gravar antes");
-            store.complete(&a[3], &a[4], &a[5], "auto", a[6].parse().expect("criado_ms"), &std::fs::read(&a[8]).expect("depois")).expect("par")
+            store.save(&a[3], &a[4], "before", &std::fs::read(&a[7]).expect("antes")).expect("gravar antes");
+            store.save(&a[3], &a[4], "after", &std::fs::read(&a[8]).expect("depois")).expect("gravar depois");
+            store.complete(&a[3], &a[4], &a[5], "auto", a[6].parse().expect("criado_ms")).expect("par")
         }
         "mask" => store.set_masks(&a[3], &a[4], serde_json::from_str(&a[5]).expect("máscaras")).expect("máscaras"),
         other => panic!("modo desconhecido: {other}"),

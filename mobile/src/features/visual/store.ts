@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { create } from 'zustand';
-import { formataErro, getVisual, reuseVisualPairs, type Server, type VisualListing, type VisualPair } from '@hangar/core';
+import { errorText, getVisual, reuseVisualPairs, type Server, type VisualListing, type VisualPair } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 
 // Prints de antes e depois por sessão. Só lê com alguém mostrando (conversa aberta, aba Revisão): o SSE
@@ -39,7 +39,7 @@ function load(key: string, name: string): void {
   }, (err: unknown) => {
     // Servidor sem a rota: nada a mostrar, e não é falha de quem olha.
     if ((err as { status?: unknown } | null)?.status === 404) patch(key, { listing: null, error: null, loading: false });
-    else patch(key, { error: formataErro(err) ?? (err instanceof Error ? err.message : String(err)), loading: false });
+    else patch(key, { error: errorText(err), loading: false });
   }).finally(() => {
     inflight.delete(key);
     if (run.again) load(key, name);

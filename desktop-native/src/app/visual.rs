@@ -19,8 +19,7 @@ const THUMB_SIDE: u32 = 320;
 const FULL_SIDE: u32 = 4096;
 /// Largura das miniaturas da seção Telas e do cartão da conversa, como no desenho.
 // O painel do Contexto tem uns 270 px úteis: com 64 px por miniatura, o "x% mudou" cabe numa linha ao lado.
-const SIDE_THUMB_W: f32 = 64.;
-const CARD_THUMB_W: f32 = 64.;
+const THUMB_W: f32 = 64.;
 /// Linha do fim da conversa com os pares de um turno sem mensagem do agente.
 pub(super) const VISUAL_TAIL: &str = "__visual__";
 
@@ -419,9 +418,9 @@ impl Hangar {
             div().id(SharedString::from(format!("visual-pair-{n}"))).mt(px(4.)).ml(px(-6.)).p(px(6.)).rounded(px(8.)).flex().items_center().gap(px(8.))
                 .cursor_pointer().hover(|el| el.bg(theme::hover()))
                 .role(Role::Button).aria_label(format!("{} \u{b7} {changed}", model::short_url(&pair.url)))
-                .child(thumb(before, SIDE_THUMB_W, pair))
+                .child(thumb(before, THUMB_W, pair))
                 .child(chrome::small_icon(IconName::ArrowRight, 12., theme::faint()))
-                .child(thumb(after, SIDE_THUMB_W, pair))
+                .child(thumb(after, THUMB_W, pair))
                 .child(div().ml(px(6.)).flex_1().min_w_0().flex().flex_col().gap(px(3.)).text_size(px(12.5))
                     .child(div().min_w_0().truncate().font_family(theme::MONO).child(model::url_path(&pair.url)))
                     .child(div().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed)))
@@ -458,7 +457,7 @@ impl Hangar {
         let rows = pairs.iter().enumerate().map(|(n, pair)| {
             let (before, after) = (self.visual.image(pair, Shot::Before, false), self.visual.image(pair, Shot::After, false));
             let ids = ids.clone();
-            card_row(SharedString::from(format!("visual-card-{key}-{n}")), thumb(before, CARD_THUMB_W, pair), thumb(after, CARD_THUMB_W, pair),
+            card_row(SharedString::from(format!("visual-card-{key}-{n}")), thumb(before, THUMB_W, pair), thumb(after, THUMB_W, pair),
                 model::short_url(&pair.url), changed_text(pair))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();

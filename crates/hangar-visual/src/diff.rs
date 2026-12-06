@@ -11,8 +11,6 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn contains(&self, x: u32, y: u32) -> bool { x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h }
-
     fn right(&self) -> u32 { self.x + self.w }
 
     fn bottom(&self) -> u32 { self.y + self.h }
@@ -46,7 +44,6 @@ impl Default for Options {
 pub struct Comparison {
     /// Fração da tela fora das máscaras que mudou, de 0 a 1.
     pub changed: f64,
-    pub changed_pixels: u64,
     pub regions: Vec<Rect>,
     pub width: u32,
     pub height: u32,
@@ -77,10 +74,11 @@ pub fn compare(before: &RgbaImage, after: &RgbaImage, masks: &[Rect], opts: &Opt
     let (cw, ch) = (w.div_ceil(cell), h.div_ceil(cell));
     let mut changed = vec![false; (w as usize) * (h as usize)];
     let mut per_cell = vec![0u32; (cw as usize) * (ch as usize)];
+    let masked = raster(masks, (w, h));
     let mut counted = 0u64;
     for y in 0..h {
         for x in 0..w {
-            if masks.iter().any(|m| m.contains(x, y)) { continue }
+            if masked[(y * w + x) as usize] { continue }
             counted += 1;
             let differs = match (pixel(before, x, y), pixel(after, x, y)) {
                 (Some(a), Some(b)) => delta(a, b) > opts.threshold,
@@ -95,9 +93,9 @@ pub fn compare(before: &RgbaImage, after: &RgbaImage, masks: &[Rect], opts: &Opt
     let regions = regions(&changed, &per_cell, (w, h), (cw, ch), cell, opts);
     let changed_pixels: u64 = regions.iter().map(|r| r.pixels).sum();
     let regions: Vec<Rect> = regions.into_iter().map(|r| r.rect).collect();
-    let image = paint(before, after, &changed, &regions, masks, (w, h));
+    let image = paint(before, after, &changed, &raster(&regions, (w, h)), &masked, &regions, (w, h));
     let ratio = if counted == 0 { 0.0 } else { changed_pixels as f64 / counted as f64 };
-    Comparison { changed: ratio, changed_pixels, regions, width: w, height: h, image }
+    Comparison { changed: ratio, regions, width: w, height: h, image }
 }
 
 fn regions(changed: &[bool], per_cell: &[u32], (w, h): (u32, u32), (cw, ch): (u32, u32), cell: u32, opts: &Options) -> Vec<Region> {
@@ -158,7 +156,19 @@ fn tight(changed: &[bool], w: u32, cells: Rect) -> Rect {
 }
 
 /// O depois em cinza escuro, os pixels mudados em rosa, as máscaras listradas e uma caixa em volta de cada região.
-fn paint(before: &RgbaImage, after: &RgbaImage, changed: &[bool], regions: &[Rect], masks: &[Rect], (w, h): (u32, u32)) -> RgbaImage {
+/// Os retângulos como uma grade de pixels: o teste por pixel não percorre a lista a cada pixel.
+fn raster(rects: &[Rect], (w, h): (u32, u32)) -> Vec<bool> {
+    let mut grid = vec![false; (w as usize) * (h as usize)];
+    for r in rects {
+        for y in r.y.min(h)..r.bottom().min(h) {
+            let row = (y * w) as usize;
+            grid[row + r.x.min(w) as usize..row + r.right().min(w) as usize].fill(true);
+        }
+    }
+    grid
+}
+
+fn paint(before: &RgbaImage, after: &RgbaImage, changed: &[bool], inside: &[bool], masked: &[bool], regions: &[Rect], (w, h): (u32, u32)) -> RgbaImage {
     let mut out = RgbaImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
@@ -166,9 +176,10 @@ fn paint(before: &RgbaImage, after: &RgbaImage, changed: &[bool], regions: &[Rec
             let luma = 0.299 * f32::from(base[0]) + 0.587 * f32::from(base[1]) + 0.114 * f32::from(base[2]);
             let gray = (luma * 0.35 + 18.0).min(255.0) as u8;
             let mut color = Rgba([gray, gray, gray, 255]);
-            if masks.iter().any(|m| m.contains(x, y)) {
+            let i = (y * w + x) as usize;
+            if masked[i] {
                 if (x + y) / 6 % 2 == 0 { color = Rgba([blend(gray, MASK[0]), blend(gray, MASK[1]), blend(gray, MASK[2]), 255]); }
-            } else if changed[(y * w + x) as usize] && regions.iter().any(|r| r.contains(x, y)) {
+            } else if changed[i] && inside[i] {
                 color = CHANGED;
             }
             out.put_pixel(x, y, color);

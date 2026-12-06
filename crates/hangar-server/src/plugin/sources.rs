@@ -223,6 +223,8 @@ impl Sources for NativeSources {
             Ok(match moment {
                 VisualMoment::Start => { state.visual.reset(name); None }
                 VisualMoment::Before => {
+                    let lock = crate::visual::nav_lock(&state, name);
+                    let _held = lock.lock().await;
                     // Sem print de antes o turno segue igual: a falha vai ao diário, nunca à edição.
                     if let Err(error) = state.visual.before(&state, name, crate::visual::Origin::Auto, None).await {
                         tracing::warn!(session = %name, %error, "print de antes falhou");
@@ -231,7 +233,11 @@ impl Sources for NativeSources {
                     None
                 }
                 VisualMoment::After => {
-                    let pairs = state.visual.after(&state, name, None).await;
+                    let pairs = {
+                        let lock = crate::visual::nav_lock(&state, name);
+                        let _held = lock.lock().await;
+                        state.visual.after(&state, name, None).await
+                    };
                     for error in pairs.iter().filter_map(|p| p.as_ref().err()) {
                         tracing::warn!(session = %name, %error, "print de depois falhou");
                         state.diag.report("visual.after", name, "visual_after_failed", "o print de depois da tela falhou");

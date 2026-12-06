@@ -76,7 +76,8 @@ pub(in crate::app) fn session_choice(enabled: bool, global: bool) -> Option<bool
 /// "14%", "0,4%", "0%": abaixo de 1% uma casa, com a vírgula ou o ponto do idioma (`decimal`).
 pub(in crate::app) fn percent(changed: f64, decimal: &str) -> String {
     let p = changed.clamp(0., 1.) * 100.;
-    if p == 0. { "0%".into() } else if p < 1. { format!("{p:.1}%").replace('.', decimal) } else { format!("{}%", p.round() as u64) }
+    let tenth = (p * 10.).round() / 10.;
+    if p == 0. { "0%".into() } else if tenth < 1. { format!("{:.1}%", tenth.max(0.1)).replace('.', decimal) } else { format!("{}%", p.round() as u64) }
 }
 
 /// "182 kB", "1,2 MB": unidades de 1000, como o tamanho que o navegador mostra.
@@ -175,7 +176,8 @@ mod tests {
         assert_eq!(percent(0.004, ","), "0,4%");
         assert_eq!(percent(0.004, "."), "0.4%");
         assert_eq!(percent(0.142, ","), "14%");
-        assert_eq!(percent(0.0099, ","), "1,0%", "arredonda a casa para cima sem virar inteiro");
+        assert_eq!(percent(0.0099, ","), "1%", "a casa que arredonda para 1 vira inteiro, como no celular");
+        assert_eq!(percent(0.000_1, ","), "0,1%", "mudança pequena nunca aparece como zero");
         assert_eq!(percent(1.5, ","), "100%", "fora da faixa fica no teto");
     }
 
