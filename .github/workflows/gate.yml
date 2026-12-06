@@ -104,6 +104,10 @@ jobs:
       - name: pre-commit
         if: always()
         run: bash scripts/test-pre-commit.sh
+      # Passo de atualização do pre-commit no commit de merge: só cobra o que nasceu na resolução.
+      - name: passo de atualização no merge
+        if: always()
+        run: bash scripts/test-check-passo-de-atualizacao.sh
       - uses: actions/setup-node@v4
         if: always()
         with:
