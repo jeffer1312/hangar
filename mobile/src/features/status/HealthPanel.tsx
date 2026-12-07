@@ -107,9 +107,9 @@ function Summary({ snap, serverId, go, openStatus }: {
         borderRadius: RADIUS.sm, borderWidth: 1, borderColor: withAlpha(theme.tokens.status.error, 0.35), backgroundColor: withAlpha(theme.tokens.status.error, 0.12) }}>
         <Icon name="TriangleAlert" size={15} color={theme.tokens.status.error} />
         <Text style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs }}>{text}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={`${m.status_pop_view()}: ${text}`} onPress={() => { haptic.selection(); if (opensConnect(a)) go(CONNECT_ROUTE); else openStatus(a.target); }}
+        <Pressable accessibilityRole="button" accessibilityLabel={`${opensConnect(a) ? m.status_open_connect() : m.status_pop_view()}: ${text}`} onPress={() => { haptic.selection(); if (opensConnect(a)) go(CONNECT_ROUTE); else openStatus(a.target); }}
           style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE[3] }}>
-          <Text style={{ color: theme.tokens.status.error, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{m.status_pop_view()}</Text>
+          <Text style={{ color: theme.tokens.status.error, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{opensConnect(a) ? m.status_open_connect() : m.status_pop_view()}</Text>
         </Pressable>
       </View>;
     })}

@@ -14,6 +14,7 @@ use super::model;
 use super::pulse::{self, Badge, Glow, Pill, Tile, Top};
 use super::super::settings::Page;
 use super::super::sidebar::Target;
+use crate::i18n::tr_shared;
 use crate::tour::anchors::HEALTH_ICON;
 
 /// Um quadro do choque e do pulso das pílulas: o bastante para a onda parecer contínua sem redesenhar a 60 quadros.
@@ -384,7 +385,7 @@ impl Hangar {
         out.extend(items.into_iter().enumerate().map(|(i, (text, target, connect))| {
             let see = div().id(SharedString::from(format!("health-see-{i}"))).flex_shrink_0().cursor_pointer().role(Role::Button)
                 .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::danger()).whitespace_nowrap()
-                .child(tr("status_pulse_see"))
+                .child(if connect { tr_shared("status_open_connect", &[]) } else { tr("status_pulse_see") })
                 .on_click(cx.listener(move |this, _, window, cx| if connect { this.health_open_connect(window, cx) } else { this.health_open_status(Some(target), window, cx) }));
             alert(text, Some(see))
         }));

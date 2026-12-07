@@ -12947,6 +12947,7 @@
   "status_outside_keyring": "Keyring",
   "status_connect_not_running": "On, not connected",
   "status_connect_failed": "Failing",
+  "status_open_connect": "Open Connect",
   "status_keyring_locked": "Locked",
   "status_keyring_unlocked": "Unlocked",
   "status_leftover_tmux": "{count} tmux without an owner: {names}",
