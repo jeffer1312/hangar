@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PortEntry } from '@hangar/core';
 import { Icon } from '../ui/Icon';
 import { INK } from '../theme/scale';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Uma porta da folha. `busy` é a porta que está abrindo; `onStop` mostra o "Parar servidor", e
  * `stopping` é a porta que está parando. `onLink` (com o túnel) mostra o "Link de fora" e faz o toque

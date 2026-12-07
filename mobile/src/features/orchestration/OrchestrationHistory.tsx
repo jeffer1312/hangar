@@ -7,7 +7,7 @@ import { useServers } from '../../stores/servers';
 import { Screen } from '../../ui/Screen';
 import { Icon } from '../../ui/Icon';
 import { OrchestrationContent, OrchestrationHeader, OrchestrationStatus, orqWhen, useOrchestrationPanel } from './OrchestrationPanel';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type HistoryRow = { run: OrqExecucao; key: string };
 const screenOptions = { headerShown: false };

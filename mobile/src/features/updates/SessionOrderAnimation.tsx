@@ -11,7 +11,7 @@ import { Glass } from '../../ui/Glass';
 import { SettingsList } from '../../ui/SettingsList';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `ordem-manual`: o toque longo abre o menu da segunda sessão e Mover para baixo a leva um lugar abaixo,
 // duas vezes. A que espera você fica onde está, só com a cor.

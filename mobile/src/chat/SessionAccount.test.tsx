@@ -55,7 +55,7 @@ import AccountRoute from '../../app/s/[server]/[name]/account';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { chatStore } from '../stores/chat';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const own: Server = { id: 'own', label: 'owner-server', baseUrl: 'https://owner.test', token: 'owner-token' };
 const other: Server = { id: 'other', label: 'active-server', baseUrl: 'https://active.test', token: 'active-token' };

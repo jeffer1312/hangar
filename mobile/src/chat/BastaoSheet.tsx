@@ -5,7 +5,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { getBastaoDossie } from '@hangar/core';
 import { mkMarkdownStyle } from './AssistantBubble';
 import { useServers } from '../stores/servers';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O dossiê que ESTA sessão recebeu. 404 é resposta, não falha: a sessão simplesmente não veio de
 // uma passagem de bastão.

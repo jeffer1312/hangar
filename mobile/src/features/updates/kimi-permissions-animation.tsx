@@ -7,7 +7,7 @@ import { permissionLabel } from '../pills/permissionLabel';
 import { SettingsList } from '../../ui/SettingsList';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const WIDTH = 390;
 const HEIGHT = 410;

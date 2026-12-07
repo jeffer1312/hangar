@@ -6,7 +6,7 @@ import {
 } from '@hangar/core';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Frase do código do servidor; sem envelope, a mensagem do pedido (rede, prazo). */
 export function pluginsErrorText(e: unknown): string {

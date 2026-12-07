@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from './Icon';
 import { superficie } from '../theme/superficie';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { PickedAttachment } from './attachmentPicker';
 
 // O anexo à espera do Enviar, acima do campo: miniatura (ou clipe), nome, tamanho e remover.

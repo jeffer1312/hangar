@@ -6,7 +6,7 @@ import { toast } from '../ui/Toast';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, configureLocale, type ChatEvent, type OrqDecidedBy, type OrqEntry, type OrqJev, type OrqLine } from '@hangar/core';
 import { useServers } from '../stores/servers';
-import { overwriteGetLocale } from '../paraglide/runtime';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { OrqTimelineEntry } from './OrqTimelineEntry';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

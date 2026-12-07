@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { AntigravityAccount } from '@hangar/core';
 import { antigravityAccountLabel, antigravityLoginText } from '../accounts/antigravity';
 import type { PillAction } from './QuietPill';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** As linhas do menu "Conta do Google": as mesmas na criação de sessão e na animação da novidade. */
 export function antigravityAccountActions(accounts: readonly AntigravityAccount[], selected: string,

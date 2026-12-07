@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { computeEditDiff, type SplitRow } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Cada linha do diff é um <Text> próprio, sem virtualização: um Write de arquivo inteiro monta
 // milhares de views de uma vez. Mostra o começo e deixa o resto atrás de um toque.

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { criarPanePoller, type PaneSnapshot } from './usePanePoll';
 import { configureApi, getPane as fetchPane, type Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const server: Server = { id: 'a', label: 'A', baseUrl: 'https://a.test', token: 'token-a' };
 

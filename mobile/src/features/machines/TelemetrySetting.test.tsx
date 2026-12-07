@@ -16,8 +16,8 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.React
 vi.mock('../../ui/Toast', () => ({ toast: { erro: mocks.erro, ok: vi.fn() } }));
 import { TelemetrySetting } from './TelemetrySetting';
 import { LEGACY_TELEMETRY_DOC_URL, TELEMETRY_DOC_URL, TELEMETRY_DOC_URL_EN, askTelemetry, openTelemetryDoc } from './startupQuestions';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
-import * as m from '../../paraglide/messages';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'tel-a', label: 'fixture-a', baseUrl: 'https://tel-a.test', token: 'secret-a' };
 const other = { id: 'tel-b', label: 'fixture-b', baseUrl: 'https://tel-b.test', token: 'secret-b' };

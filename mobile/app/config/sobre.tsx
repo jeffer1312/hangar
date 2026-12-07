@@ -13,7 +13,7 @@ import { useSettingsColors } from '../../src/features/config/colors';
 import { SponsorLogo } from '../../src/ui/SponsorLogo';
 import { toast } from '../../src/ui/Toast';
 import { useServers } from '../../src/stores/servers';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { replayTour, setTipsOff, useTour } from '../../src/features/tour/store';
 const REPO = 'https://github.com/jeffer1312/hangar';
 const PRIVACY_URL = 'https://hangar.dev.br/privacy';

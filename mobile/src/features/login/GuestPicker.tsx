@@ -7,7 +7,7 @@ import { SectionCard } from '../config/SectionCard';
 import { useSettingsColors } from '../config/colors';
 import { MachineHelp, MachineRow } from '../machines/MachineRows';
 import { LoginSubmit } from './LoginFields';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O cofre da convidada guarda o host do Connect de cada máquina (`<máquina>.<conta>.hangar.dev.br`): a conta é o dono.
 function ownerOf(url: string): string {

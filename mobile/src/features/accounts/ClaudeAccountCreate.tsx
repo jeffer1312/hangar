@@ -7,7 +7,7 @@ import { Pill } from '../config/PageHeader';
 import { SectionCard } from '../config/SectionCard';
 import { SettingsRow } from '../config/SettingsRow';
 import { ClaudeAccountLogin } from './ClaudeAccountLogin';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type ClaudeAccountCreateProps = {
   server: Server;

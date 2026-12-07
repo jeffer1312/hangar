@@ -29,7 +29,10 @@ for (let d = process.cwd(); !pacote; d = path.dirname(d)) {
 const { version, bin } = JSON.parse(fs.readFileSync(pacote, "utf8"));
 
 function entrada() {
-    const h = createHash("sha256").update(version).update("\0").update(JSON.stringify(args)).update("\0");
+    // Caminhos resolvidos: o core e o app compilam a mesma pasta, cada um com caminhos relativos ao
+    // próprio diretório; com os argumentos crus um invalidaria o carimbo do outro a cada rodada.
+    const chave = args.map((a, i) => (args[i - 1] === "--project" || args[i - 1] === "--outdir" ? path.resolve(a) : a));
+    const h = createHash("sha256").update(version).update("\0").update(JSON.stringify(chave)).update("\0");
     const settings = fs.readFileSync(path.join(projeto, "settings.json"));
     h.update(settings);
     // As mensagens moram onde o pathPattern do settings aponta (./messages/{locale}.json).

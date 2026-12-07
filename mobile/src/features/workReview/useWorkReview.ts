@@ -5,7 +5,7 @@ import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
 import { fetchWorkReview, isStaleReview, saveWorkReviewDraft, sendWorkReviewDecisions } from './api';
 import { useWorkReviewSummary } from './summaries';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type WorkReviewLoad =
   | { status: 'loading' }

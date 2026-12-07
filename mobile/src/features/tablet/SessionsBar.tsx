@@ -23,7 +23,7 @@ import { SessionChip } from './SessionChip';
 import { barRows, type BarItem } from './barRows';
 import { useRowOptions } from '../../stores/rowOptions';
 import { groupHex } from '../sessions/SessionSection';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = {
   placement: SessionsBarPlacement; selected?: { serverId: string; name: string };

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 
 // "Na conversa" vindo de outra tela (Mídia e arquivos): a tela volta, e a lista da conversa que

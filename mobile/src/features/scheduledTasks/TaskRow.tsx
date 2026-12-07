@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { basename, providerName, intlLocale, type ScheduledTask, type TaskSchedule } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export const taskWeekdays = () => [m.scheduled_weekday_sun(), m.scheduled_weekday_mon(), m.scheduled_weekday_tue(), m.scheduled_weekday_wed(), m.scheduled_weekday_thu(), m.scheduled_weekday_fri(), m.scheduled_weekday_sat()];
 export const taskTime = (at: string, timezone: string) => new Intl.DateTimeFormat(intlLocale(), { dateStyle: 'short', timeStyle: 'short', timeZone: timezone }).format(new Date(at));

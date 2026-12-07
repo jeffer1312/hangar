@@ -2,7 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { effectUsesLight, type BackgroundEffect } from '@hangar/core';
 import { useAparencia } from '../../stores/aparencia';
 import { toast } from '../../ui/Toast';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { effectSourceOk } from './effectWorkerHtml';
 
 // O trabalho pesado roda na WebView do EffectWorker (decodificação nativa, JS com JIT, PNG nativo);

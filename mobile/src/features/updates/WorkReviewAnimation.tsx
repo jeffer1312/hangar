@@ -10,7 +10,7 @@ import { DecisionCard } from '../workReview/DecisionCard';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
 import { HeadlineBand } from '../workReview/WorkReviewSection';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // "Igualar ao mock" escolhido na primeira e na segunda decisão; o cartão passa à seguinte depois do respiro da tela real.
 const PICKS = [1.6, 4];

@@ -15,7 +15,7 @@ import IntegrationsScreen from '../../../app/config/integrations';
 import { openIntegrationApproval, useIntegrationApprovalTarget } from './target';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const mocks = vi.hoisted(() => ({
   answerIntegrationApproval: vi.fn(),

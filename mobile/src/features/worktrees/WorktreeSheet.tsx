@@ -9,7 +9,7 @@ import { Chip } from '../../ui/Chip';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { StateDot } from '../../ui/StateDot';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { dropWorktreeStatus, putWorktreeStatus } from './worktreeStatus';
 import { displayTitle, openSession, sessionStateLabel, sizeLabel, STATE_TONE, stateLabel, useLiveSessionState } from './worktreeUi';
 

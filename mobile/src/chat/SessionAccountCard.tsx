@@ -4,7 +4,7 @@ import { intlLocale, motivoCotaAntiga, motivoLoginIndisponivel, quotaFailureReas
 import { Icon } from '../ui/Icon';
 import { superficie } from '../theme/superficie';
 import { accountFolder } from './sessionAccountOptions';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { label: string; context?: string | null; credential?: Credencial; path?: string; pct?: number | null;
   full?: boolean; unconfirmed?: boolean; noLogin?: boolean; current?: boolean; disabled?: boolean; onPress?: () => void };

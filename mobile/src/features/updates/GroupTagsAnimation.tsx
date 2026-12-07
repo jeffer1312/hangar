@@ -10,7 +10,7 @@ import type { GroupHead } from '../sessions/sessionSections';
 import { CheckRow } from '../config/CheckRow';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `grupos-cores-etiquetas`: as melhorias nascem desligadas; ligada a cor por grupo, o cabeçalho e a faixa
 // ganham a cor do grupo; ligado o resumo, o grupo recolhe e mostra uma bolinha por sessão.

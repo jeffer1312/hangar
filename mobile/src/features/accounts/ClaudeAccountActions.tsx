@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { sairConta, apagarConta, accountHolders, accountDeletedNotice, credentialAuth, type AccountHolders, type Credencial, type Server } from '@hangar/core';
 import { Pill } from '../config/PageHeader';
 import { ClaudeAccountLogin } from './ClaudeAccountLogin';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type ClaudeAccountActionsProps = {
   server: Server;

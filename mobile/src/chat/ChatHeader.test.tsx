@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { WorkingMarkPaused } from '../ui/WorkingMark';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('expo-router', () => ({ useLocalSearchParams: () => ({ server: 'casa' }) }));

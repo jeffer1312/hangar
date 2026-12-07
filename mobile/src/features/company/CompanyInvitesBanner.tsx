@@ -4,7 +4,7 @@ import { create } from 'zustand';
 import type { OrgSessionInvite, Server } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { useTourAnchor } from '../tour/TourAnchor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 interface InboxStore {
   serverKey: string;

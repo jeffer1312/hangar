@@ -1,6 +1,6 @@
 // Avisos da CLI do Claude na conversa: a mesma leitura do `notice_line.rs` do nativo.
 import type { ChatEvent } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Evento que o servidor marcou como aviso: o mapa presente, mesmo vazio. */
 export const isNoticeLine = (ev: ChatEvent) => ev.notice_meta != null;

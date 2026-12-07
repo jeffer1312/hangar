@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const ui = vi.hoisted(() => ({ reduced: false }));
 vi.mock('react-native-reanimated', async () => {

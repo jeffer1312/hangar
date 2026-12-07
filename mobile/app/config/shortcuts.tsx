@@ -16,7 +16,7 @@ import { useSettingsColors } from '../../src/features/config/colors';
 import { Icon, type IconName } from '../../src/ui/Icon';
 import { useServers } from '../../src/stores/servers';
 import { ShortcutIcon, GLYPHS, NATIVE_LABEL, NATIVE_ICON } from '../../src/features/shortcuts/ShortcutIcon';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const NATIVES: ShortcutInternalAction[] = ['terminal', 'modo', 'navegador', 'anexos', 'rodar', 'externo'];
 const LABEL_MAX = 24;

@@ -1,4 +1,4 @@
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Nomes dos modos como o app de PC escreve. Modo que o app não conhece (CLI novo) sai como o id cru:
 // dado, não interface.

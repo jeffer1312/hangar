@@ -39,8 +39,7 @@ const openPdf = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock('../attachments/mediaCache', () => ({ canShareFile: false, shareFile: vi.fn(), openPdfFile: openPdf }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../../paraglide/messages', () => ({
-  arquivo_carregar_erro: () => 'Erro ao carregar o arquivo',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), arquivo_carregar_erro: () => 'Erro ao carregar o arquivo',
   sessao_expirada: () => 'Sessão expirada',
   comum_carregando: () => 'Carregando…',
   arq_pdf_sem_leitor: () => 'Este aparelho não tem leitor de PDF',
@@ -48,8 +47,7 @@ vi.mock('../../paraglide/messages', () => ({
   selection_copy: () => 'selection-copy',
   selection_copy_markdown: () => 'selection-copy-markdown',
   selection_copy_image_url: () => 'selection-copy-image-url',
-  selection_copy_image_urls: () => 'selection-copy-image-urls',
-}));
+  selection_copy_image_urls: () => 'selection-copy-image-urls' }));
 
 import { FileViewer } from './FileViewer';
 

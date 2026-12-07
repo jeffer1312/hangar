@@ -13,7 +13,7 @@ import { haptic } from '../ui/haptics';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { PortRow, PortsBody, PortsLoading, PortsStatus } from './PortsPieces';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const reason = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d{3}: /, '') : String(e));
 

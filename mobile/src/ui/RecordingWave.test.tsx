@@ -27,7 +27,7 @@ vi.mock('react-native-reanimated', async (original) => {
   };
 });
 import { RecordingWave } from './RecordingWave';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(() => {

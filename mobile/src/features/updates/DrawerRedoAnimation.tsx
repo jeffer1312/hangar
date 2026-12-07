@@ -5,7 +5,7 @@ import { ConnectFooter, DrawerItem } from '../sessions/DrawerParts';
 import { dollars } from '../usage/costs-model';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `gaveta-do-celular`: a gaveta nova com o destaque passando por Custos (o gasto de hoje) e Servidores
 // (quantos estão ligados), e quem entrou no Hangar Connect aparecendo no rodapé.

@@ -6,7 +6,7 @@ import type { FolderBranches } from '@hangar/core';
 import { BaseField } from '../create/BranchPicker';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `worktree-atualizada`: a branch está atrás, "Parte de" passa para a remota com o aviso, e a lista abre com as duas.
 const CYCLE = 7;

@@ -7,7 +7,7 @@ import { createCodexAccountForServer, prepareCodexAccountForServer, getCodexPrep
   startCodexAccountLoginForServer, getCodexAccountLoginForServer, cancelCodexAccountLoginForServer,
   getCodexAccountsForServer, codexAccountIssueText, codexAccountMessage, contaCodexParaEntrar,
   type Server, type CodexAccount, type CodexLoginAttempt } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function CodexContaLogin({ server, accountId, onComplete }: {
   server: Server; accountId?: string; onComplete: () => void;

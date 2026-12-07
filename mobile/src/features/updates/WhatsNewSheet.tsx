@@ -9,7 +9,7 @@ import { useSettingsColors } from '../config/colors';
 import { Icon } from '../../ui/Icon';
 import { animationFor } from './animations';
 import { markShownNews, peekShownNews } from './pending';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Âmbar do aviso, violeta do selo e fundo do cartão: os tons do mock aprovado, que o tema não tem.
 export function useNewsTones() {

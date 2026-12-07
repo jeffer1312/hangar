@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { splitTerminalRun, summarizeToolResult, terminalFoldTitle, toolPhase, type ChatEvent } from '@hangar/core';
 import { TerminalTool } from './TerminalTool';
 import { ThinkingBlock } from '../ThinkingBlock';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const NO_PLUGINS: readonly string[] = [];
 const SHOWN_CALLS = 40;

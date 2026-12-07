@@ -11,7 +11,7 @@ import { HeaderBack, useGlassHeader } from '../src/ui/glassHeader';
 import { Icon } from '../src/ui/Icon';
 import { AssistantBubble } from '../src/chat/AssistantBubble';
 import { superficie } from '../src/theme/superficie';
-import * as m from '../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const EDGES: Edge[] = ['bottom', 'left', 'right'];
 const IOS = Platform.OS === 'ios';

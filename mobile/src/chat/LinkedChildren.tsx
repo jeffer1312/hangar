@@ -9,7 +9,7 @@ import { Icon } from '../ui/Icon';
 import { StateDot } from '../ui/StateDot';
 import { haptic } from '../ui/haptics';
 import { superficie } from '../theme/superficie';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Linha das sessões filhas ligadas a esta, na mesma faixa do CI; lida da lista que o chat já mantém aberta.
 export const LinkedChildren = memo(function LinkedChildren({ serverId, name }: { serverId: string; name: string }) {

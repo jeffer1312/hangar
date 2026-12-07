@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Text } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { deleteEngineForServer, getEnginesForServer, type EnginesResponse, type Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function useEngines(server: Server | null, onChanged: () => void) {
   const [data, setData] = useState<EnginesResponse | null>(null);

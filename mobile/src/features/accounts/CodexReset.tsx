@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { consumeCodexRateLimitResetForServer, resetsIn, type CodexResetOutcome, type Credencial, type Server } from '@hangar/core';
 import { Pill } from '../config/PageHeader';
 import { Icon } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Attempt = { credentialId: string; account: string; credit: string | null; uuid: string; busy: boolean; pending: boolean; error: string };
 type ResetState = { attempt: Attempt | null; outcome: CodexResetOutcome | null; needsRefresh: boolean };

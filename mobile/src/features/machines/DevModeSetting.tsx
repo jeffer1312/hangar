@@ -5,7 +5,7 @@ import { readDevMode, switchDevMode, type DevMode } from './api';
 import { followOperation, pause } from './MachineOperations';
 import { MachineField, MachineGroup, MachineRow } from './MachineRows';
 import { Notice, styles, useMachineAction } from './parts';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Liga e desliga o modo desenvolvedor: a mesma troca do `hangar-server dev-mode`, pelo executor que reinicia o servidor. */
 export function DevModeSetting({ server }: { server: Server }) {

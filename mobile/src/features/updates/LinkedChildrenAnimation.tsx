@@ -11,7 +11,7 @@ import { withAlpha } from '../config/colors';
 import { superficie } from '../../theme/superficie';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `filhas-ligadas`: a conversa que abriu duas filhas trabalha com elas; o Fechar dela pergunta se fecha
 // também as filhas; "Fechar só esta" tira só a principal, e as filhas param e ficam abertas com a marca "sem pai".

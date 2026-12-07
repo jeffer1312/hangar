@@ -18,8 +18,8 @@ import { superficie } from '../../src/theme/superficie';
 import { INK } from '../../src/theme/scale';
 import { Icon } from '../../src/ui/Icon';
 import { useServers } from '../../src/stores/servers';
-import { getLocale } from '../../src/paraglide/runtime';
-import * as m from '../../src/paraglide/messages';
+import { getLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Diffs = Partial<Record<ConfigSyncItem, ConfigSyncDiff>>;
 type Outcome<T> = { ok: T } | { error: string };

@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import type { VaultRequest } from '@hangar/core';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const USE: Record<string, () => string> = { fill: m.vault_app_use_fill, exec: m.vault_app_use_exec, file: m.vault_app_use_file };
 

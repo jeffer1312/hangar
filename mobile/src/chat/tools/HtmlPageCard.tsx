@@ -8,7 +8,7 @@ import { useAparencia } from '../../stores/aparencia';
 import { hasImageBackground } from '../../theme/aplicarMaterial';
 import { toast } from '../../ui/Toast';
 import { Icon } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { onlyInitial, rememberReported, usePageDocument, usePageWebView } from './pageDocument';
 import { pageScreenHref } from './pageRoute';
 

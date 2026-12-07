@@ -20,7 +20,7 @@ import { problemLabel } from '../../chat/SessionProblem';
 import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
 import { useVisualStore, visualKey } from '../visual/entries';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
 import { useRowOptions } from '../../stores/rowOptions';
 import { AskFill } from '../../ui/AskFill';

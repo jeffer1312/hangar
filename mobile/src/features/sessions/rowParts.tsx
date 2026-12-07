@@ -11,7 +11,7 @@ import { useNow } from '../../ui/useNow';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { withAlpha } from '../config/colors';
 import type { RowFlash } from '../../stores/rowLayout';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Quanto dura o brilho da peça que acabou de mudar no editor (o mesmo do nativo). */
 export const FLASH_MS = 1600;

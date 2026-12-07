@@ -2,7 +2,7 @@ import { useContext, useEffect } from 'react';
 import { Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 
 export type BalloonAction = { label: string; primary?: boolean; onPress: () => void };

@@ -13,7 +13,7 @@ import { useSettingsColors } from '../config/colors';
 import { superficie } from '../../theme/superficie';
 import { KindPill, UnseenDot } from './DocParts';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // A lista por dia; aos 2,6 s a novidade nova abre a página dela.
 const STEPS = [2.6];

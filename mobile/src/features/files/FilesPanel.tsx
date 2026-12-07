@@ -7,7 +7,7 @@ import { FileTree } from './FileTree';
 import { FileSearchBar } from './FileSearchBar';
 import { FileViewer } from './FileViewer';
 import { FileEditor } from './FileEditor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Aba = 'arvore' | 'busca' | 'arquivo';
 

@@ -10,7 +10,7 @@ import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail
 import { validInstallField, vouchAccountDevice } from '../machines/api';
 import { syncCrypto } from '../login/syncCrypto';
 import { ownServers, useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export { CONNECT_SERVICE_URL };
 const KEY = 'cp_connect_account_v1';

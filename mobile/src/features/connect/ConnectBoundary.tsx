@@ -2,7 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { Pressable, Text } from 'react-native';
 import { registrarDiag } from '@hangar/core';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { children: ReactNode; resetKey: string };
 type State = { failed: boolean; resetKey: string };

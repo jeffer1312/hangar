@@ -9,7 +9,7 @@ import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
 import { isTabletLandscape } from '../tablet/layout';
 import { lookName, pieceName, slotName } from './texts';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = {
   view: RowView;

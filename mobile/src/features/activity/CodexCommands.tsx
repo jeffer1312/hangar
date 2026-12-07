@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { terminateCodexCommand, type CodexCommand, type Server } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { chatStore } from '../../stores/chat';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function CodexCommands({ commands, name, serverId, server, readOnly = false }: {
   commands: CodexCommand[]; name: string; serverId: string; server: Server | null; readOnly?: boolean;

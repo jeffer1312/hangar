@@ -12,7 +12,7 @@ import { Sheet, type SheetRef } from '../../ui/Sheet';
 import { Pill } from '../config/PageHeader';
 import { SectionCard } from '../config/SectionCard';
 import { SettingsRow } from '../config/SettingsRow';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type ClaudeAccountLoginProps = {
   server: Server;

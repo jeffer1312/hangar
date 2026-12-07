@@ -14,7 +14,7 @@ import { useDream } from '../../src/features/dream/useDream';
 import { useSettingsColors } from '../../src/features/config/colors';
 import { Icon, type IconName } from '../../src/ui/Icon';
 import { MONO } from '../../src/theme/scale';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const TOOLS: Record<string, { icon: IconName; verb: () => string }> = {
   Read: { icon: 'FileText', verb: m.dream_call_read },

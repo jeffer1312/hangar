@@ -6,7 +6,7 @@ import { toast } from '../../ui/Toast';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _limparEsfriamentoParaTestes, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { OrqDocument } from './OrqDocument';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

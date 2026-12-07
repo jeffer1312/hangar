@@ -9,7 +9,7 @@ import { useConnect } from '../connect/connectStore';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { failureText, thrownText } from './guestTools';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Renaming = { user: string; name: string };
 

@@ -19,7 +19,7 @@ import { IntegrationDetailSheet } from '../../src/features/integrations/Integrat
 import { IntegrationEditorSheet } from '../../src/features/integrations/IntegrationEditorSheet';
 import { integrationErrorText } from '../../src/features/integrations/errors';
 import { useServers } from '../../src/stores/servers';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type EditorDraft =
   | { mode: 'custom' }

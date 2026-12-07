@@ -16,7 +16,7 @@ import { HeaderBack, useGlassHeader } from '../../../../src/ui/glassHeader';
 import { Icon } from '../../../../src/ui/Icon';
 import { onlyInitial, usePageDocument, usePageWebView } from '../../../../src/chat/tools/pageDocument';
 import { one, pageFromParams } from '../../../../src/chat/tools/pageRoute';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Libera a pinça mesmo em página que travou o zoom no viewport: ampliar é o motivo da tela cheia.
 const ALLOW_PINCH = "(()=>{const f=()=>{let v=document.querySelector('meta[name=viewport]');"

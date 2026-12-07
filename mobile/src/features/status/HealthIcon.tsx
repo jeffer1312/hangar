@@ -10,7 +10,7 @@ import { RADIUS, SPACE } from '../../theme/scale';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
 import { bandsOf, healthTitle } from './format';
 import { useStatus } from './useStatus';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Carregado na primeira abertura: o painel (e o teclado do AnchoredPanel) só nasce quando alguém o pede.
 const HealthPanel = lazy(() => import('./HealthPanel').then((mod) => ({ default: mod.HealthPanel })));

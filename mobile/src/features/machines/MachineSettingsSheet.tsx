@@ -19,7 +19,7 @@ import { AutoReportSetting } from './AutoReportSetting';
 import { TelemetrySetting } from './TelemetrySetting';
 import { DevModeSetting } from './DevModeSetting';
 import { TagEditor } from '../tags/TagEditor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function useForgetMachine(onForgot?: () => void) {
   const alive = useRef(true);

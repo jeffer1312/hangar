@@ -4,7 +4,7 @@ import type { AccountBadge, PlacementSuggestion } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type MachineEntry = {
   id: string;

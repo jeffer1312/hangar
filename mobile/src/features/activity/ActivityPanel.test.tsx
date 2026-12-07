@@ -39,7 +39,7 @@ vi.mock('../../chat/AssistantBubble', () => ({ mkMarkdownStyle: () => ({}) }));
 vi.mock('../../chat/MessageList', () => ({ MessageList: () => null }));
 vi.mock('../../chat/LiveWork', () => ({ WorkingLine: () => null }));
 
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { ActivityPanel } from './ActivityPanel';
 
 let root: Root | undefined;

@@ -1,7 +1,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function QrScanner({ onScan, onClose }: { onScan: (texto: string) => void; onClose: () => void }) {
   const [perm, request] = useCameraPermissions();

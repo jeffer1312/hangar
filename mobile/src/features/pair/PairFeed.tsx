@@ -2,7 +2,7 @@ import { Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { relativeTime } from '@hangar/core';
 import type { PeerMsg } from './pairFeed';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
 
 interface Props {

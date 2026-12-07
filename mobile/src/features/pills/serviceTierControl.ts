@@ -3,7 +3,7 @@ import { getCodexModels, getModelOptions, parseStatusLine, setServiceTier } from
 import { chatStore } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 interface Args {
   serverId: string;

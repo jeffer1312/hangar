@@ -5,7 +5,7 @@ import { isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useUnistyles } from 'react-native-unistyles';
 import { alphaDoVidro, useReduceTransparency } from './Glass';
 import { toast } from './Toast';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type SheetRef = TrueSheet;
 type Size = 'auto' | 'small' | 'medium' | 'large';

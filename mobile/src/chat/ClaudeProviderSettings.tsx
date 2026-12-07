@@ -7,7 +7,7 @@ import {
 } from '@hangar/core';
 import { SettingsList } from '../ui/SettingsList';
 import { SessionSettingsLink } from './SessionSettingsFrame';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Row = {
   label: string;

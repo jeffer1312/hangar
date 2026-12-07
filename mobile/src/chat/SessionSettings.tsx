@@ -16,7 +16,7 @@ import { UsagePanel } from './UsagePanel';
 import { SessionSettingsContent, SessionSettingsFrame, SessionSettingsLink } from './SessionSettingsFrame';
 import { SettingsList } from '../ui/SettingsList';
 import { Icon, type IconName } from '../ui/Icon';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../features/tour/anchors';
 import { useTourAnchor } from '../features/tour/TourAnchor';
 import { useModelControl } from '../features/pills/modelControl';

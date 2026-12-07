@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseLiveVoiceMessage, type Credencial, type LiveVoiceState, type LiveVoiceSettingsReply } from '@hangar/core';
 import { LiveVoiceSheet, type LiveVoiceSheetProps, type LiveVoiceView } from './LiveVoiceSheet';
 import { LiveVoiceButton } from './LiveVoiceButton';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const native = vi.hoisted(() => ({ markdown: vi.fn(), scroll: vi.fn(), announce: vi.fn(), os: 'android' }));

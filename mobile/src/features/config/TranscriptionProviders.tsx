@@ -12,7 +12,7 @@ import { Segmented } from './Segmented';
 import { useSettingsColors } from './colors';
 import { PROVIDERS, type ServerConfig } from './serverConfig';
 import { Icon, type IconName } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { pickFile } from '../../ui/attachmentPicker';
 
 type Status = { state: 'loading' } | { state: 'error'; error: string } | { state: 'ready'; byId: Record<string, TranscriptionProviderStatus> };

@@ -2,7 +2,7 @@ import { ActivityIndicator, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Etapas com o estado de cada uma; `labels` troca as da instalação (a atualização tem três). */
 export function InstallItems({ at, failed, labels }: { at: number; failed: boolean; labels?: string[] }) {

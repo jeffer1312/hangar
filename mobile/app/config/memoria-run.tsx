@@ -10,7 +10,7 @@ import { Notice } from '../../src/features/machines/parts';
 import { FileChange } from '../../src/features/dream/FileChange';
 import { PlainRow } from '../../src/features/dream/rows';
 import { useDream } from '../../src/features/dream/useDream';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function MemoriaRun() {
   const { run: runId, project } = useLocalSearchParams<{ run?: string; project?: string }>();

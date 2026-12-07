@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WebViewProps } from 'react-native-webview';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import TerminalDom, { type TerminalDomHandle, type TerminalDomProps } from './TerminalDom';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

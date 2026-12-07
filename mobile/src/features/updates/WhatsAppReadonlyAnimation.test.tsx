@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O mock padrão do reanimated já responde movimento reduzido.
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));

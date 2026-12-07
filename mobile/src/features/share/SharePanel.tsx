@@ -8,7 +8,7 @@ import {
 } from '@hangar/core';
 import { superficie } from '../../theme/superficie';
 import { OrgColleaguePicker } from '../company/OrgColleaguePicker';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 

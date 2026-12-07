@@ -5,7 +5,7 @@ import {
 import { useServers } from '../../stores/servers';
 import { prefs } from '../../stores/prefs';
 import { toast } from '../../ui/Toast';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const warningKey = 'cp_machine_discovery_warned';
 

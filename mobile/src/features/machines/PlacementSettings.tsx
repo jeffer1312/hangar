@@ -14,7 +14,7 @@ import { MachineField, MachineGroup, MachineRow } from './MachineRows';
 import { Notice } from './parts';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const UI_MODES = [
   { v: 'off', label: m.native_placement_mode_off() }, { v: 'suggest', label: m.native_placement_mode_suggest() }, { v: 'ask', label: m.native_placement_mode_ask() },

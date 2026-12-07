@@ -30,7 +30,7 @@ import {
 import { integrationErrorText } from './errors';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Folha de detalhes, OAuth (mobile vs handoff desktop), ferramentas, política e remoção. */
 export function IntegrationDetailSheet({

@@ -1,5 +1,5 @@
 import type { RowLook, RowPiece, RowRefusal, RowSlot, RowView } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Os nomes são os do editor do PC: a mesma peça tem o mesmo nome nos dois apps.
 const PIECES: Record<RowPiece, () => string> = {

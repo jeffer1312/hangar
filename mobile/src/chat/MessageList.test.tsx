@@ -5,17 +5,17 @@ import type { LegendListRef } from '@legendapp/list/react-native';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, configureLocale, type ChatEvent, type OrqEntry, type SessionInfo } from '@hangar/core';
-import { overwriteGetLocale } from '../paraglide/runtime';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { MessageList } from './MessageList';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 overwriteGetLocale(() => 'pt');
 configureLocale({ getLocale: () => 'pt' });
-vi.mock('../paraglide/messages', async (original) => ({
-  ...await original<typeof import('../paraglide/messages')>(),
+vi.mock('@hangar/core/src/paraglide/messages', async (original) => ({
+  ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
   ...Object.fromEntries(
     ('native_delivery_failed native_delivery_unproved native_queue_held native_no_safe_delivery native_delivering native_queued '
       + 'native_queue_discard msg_nao_chegou_reenvie msg_aria_mensagens chat_servidor_removido')

@@ -6,7 +6,7 @@ import { InfoNotice } from '../config/InfoNotice';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { vaultErrorText } from './errors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O servidor recusa abaixo disso (`erro_cofre_recuperacao_curta`); conferir aqui poupa a ida.
 const RECOVERY_MIN = 12;

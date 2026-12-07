@@ -24,7 +24,7 @@ vi.mock('react-native', async (original) => ({
 }));
 
 import { GroupTagSheet } from './GroupTagSheet';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'nb', label: 'notebook', baseUrl: 'http://nb', token: 't' } as Server;
 const target = { server, name: 'ABC-1-front', gid: 'g1', tag: { label: 'velha', color: 'blue' as const } };

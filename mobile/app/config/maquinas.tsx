@@ -10,7 +10,7 @@ import { MachineGroup, MachineListRow, MachineRow, routeLabel } from '../../src/
 import { AddMachineSheet } from '../../src/features/machines/AddMachineSheet';
 import { UpdateAllMachines } from '../../src/features/machines/UpdateAllMachines';
 import { ConnectRecovery } from '../../src/features/connect/ConnectMachines';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function Maquinas() {
   const router = useRouter();

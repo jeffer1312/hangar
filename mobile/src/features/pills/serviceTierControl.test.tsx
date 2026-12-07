@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Alert } from 'react-native';
 import { providerName, type CodexModelsResponse, type ModelOptionsResponse, type Server, type SessionInfo, type StateEvent } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { SessionSettingsButton, SessionSettingsControl } from '../../chat/SessionSettings';
 import { chatStore, _resetChatsForTests } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
@@ -62,8 +62,8 @@ vi.mock('react-native', async (original) => ({
   }) => createElement('button', { role: 'switch', 'aria-checked': value, disabled, 'aria-label': accessibilityLabel,
     'aria-busy': accessibilityState?.busy, onClick: () => onValueChange(!value) }),
 }));
-vi.mock('../../paraglide/messages', async original => ({
-  ...await original<typeof import('../../paraglide/messages')>(),
+vi.mock('@hangar/core/src/paraglide/messages', async original => ({
+  ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
   ...Object.fromEntries((
     'reasoning_level_low reasoning_level_medium reasoning_level_high reasoning_level_xhigh reasoning_level_max reasoning_level_ultra '
     + 'composer_session_settings composer_session_settings_hint composer_modelo native_close native_ctl_model_title native_ctl_search '

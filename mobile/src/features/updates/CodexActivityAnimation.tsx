@@ -8,7 +8,7 @@ import { AgentCard } from '../../chat/LiveWork';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { ToolCard } from '../../chat/tools/ToolCard';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `codex-atividade` nativo: o Codex abre dois subagentes; rodando, cada um é o cartão do fim da
 // conversa; ao terminar, o cartão sai e fica a linha da chamada, como no chat de verdade.

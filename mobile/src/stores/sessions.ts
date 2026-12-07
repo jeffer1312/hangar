@@ -8,7 +8,7 @@ import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { appStartedAt } from '../net/appStart';
 import { clearBootSnapshot, loadBootSnapshot, saveBootSnapshot, type BootSnapshot, type SnapshotStorage } from './bootSnapshot';
 import { raceWarmProbe } from './warmResumeProbe';

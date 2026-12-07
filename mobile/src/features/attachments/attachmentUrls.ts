@@ -1,5 +1,5 @@
 import { fileAuthHeader, fileUrlNative, transcriptImageUrlNative, uploadUrlNative, type ConversationAttachment, type Server, type UploadFile } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { thumbWidthFor } from '../../chat/thumbs';
 
 type Ref = Pick<ConversationAttachment, 'source' | 'ref' | 'eventId' | 'name' | 'kind'>;

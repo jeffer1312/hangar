@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useEffect, useRef, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { FieldSync, fieldSender, pluginFailureText, type PluginElement, type PluginInputKind } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 interface Props {
   frame: PluginElement;

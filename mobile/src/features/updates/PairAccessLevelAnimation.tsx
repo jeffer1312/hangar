@@ -8,7 +8,7 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { PairLevelChip, PairRequestCard } from '../pair/PairCards';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const CYCLE = 6.5;
 const ASKING = 1.4;

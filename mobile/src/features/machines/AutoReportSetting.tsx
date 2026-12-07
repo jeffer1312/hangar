@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { getAutoReportEm, putAutoReportEm, type Server } from '@hangar/core';
 import { Notice, useMachineAction } from './parts';
 import { MachineGroup, MachineRow } from './MachineRows';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Relatório automático da atualização desta máquina. `null` = ainda não respondido.
 export function AutoReportSetting({ server }: { server: Server }) {

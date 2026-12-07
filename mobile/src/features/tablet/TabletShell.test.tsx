@@ -111,7 +111,7 @@ import { usePanelTabRequest } from './panelTab';
 import Index from '../../../app/index';
 import ChatScreen from '../../../app/s/[server]/[name]/index';
 import Layout from '../../../app/_layout';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {

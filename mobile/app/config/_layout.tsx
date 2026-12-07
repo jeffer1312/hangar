@@ -1,6 +1,6 @@
 import { Stack, useRouter } from 'expo-router';
 import { HeaderBack, useGlassHeader } from '../../src/ui/glassHeader';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Voz mantém o título na barra durante a rolagem; o voltar leva o nome da página anterior.
 export default function ConfigLayout() {

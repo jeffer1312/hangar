@@ -7,7 +7,7 @@ import { dollars } from './costs-model';
 import { Action, Bar, Card, Choice, Columns, Composition, Copy, Grid, number, Paged, percent, ReportControls, ReportFrame, ReportStatus, Search, useChartColors, useReportSelection } from './ReportUI';
 import { contextCategory, measure, toolsOf, usageTabs, type UsageTab } from './stats-model';
 import { useReports } from './useReports';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { SPACE } from '../../theme/scale';
 
 type FilterKey = 'conta' | 'projeto' | 'modelo' | 'plugin';

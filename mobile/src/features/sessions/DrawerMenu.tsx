@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { isFallenSession, mergeReports, mergeReviewLocations, readReviewSources, reviewNeedsAttention, rotuloEstado, type AggSession, type Server, type ServerBucket } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
 import { superficie } from '../../theme/superficie';
