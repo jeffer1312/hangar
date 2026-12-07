@@ -1104,7 +1104,7 @@ impl Tools {
             return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})));
         }
         let mut out = Map::from_iter([("name".into(), json!(name)), ("origem".into(), json!(origin.as_str()))]);
-        if acting_guest().is_none() {
+        if acting_guest().is_none() && matches!(self.login_guest_of(&name).await, Ok(None)) {
             let sid = self.st.current_server_id();
             if !sid.is_empty() {
                 out.insert("server_id".into(), json!(sid));

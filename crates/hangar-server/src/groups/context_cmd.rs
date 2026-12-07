@@ -68,8 +68,11 @@ fn sidecar_has_external(pair_dir: &Path, me: &str, sidecar: &Map<String, Value>)
     if external_registry_mentions(pair_dir, me) {
         return true;
     }
-    let Some(parsed) = Sidecar::parse(me, sidecar) else {
+    if sidecar.get("orq") == Some(&Value::Bool(true)) {
         return false;
+    }
+    let Some(parsed) = Sidecar::parse(me, sidecar) else {
+        return true;
     };
     !outside_of(pair_dir, me, &parsed.peers).is_empty()
 }
@@ -91,7 +94,7 @@ fn is_owner_session(pair_dir: &Path, me: &str) -> bool {
         return false;
     };
     match crate::session_open::server::read_guests(claude_base) {
-        Ok(Some(raw)) => raw["sessions"].get(me).is_none(),
+        Ok(Some(raw)) => raw.get("sessions").and_then(Value::as_object).is_some_and(|s| !s.contains_key(me)),
         Ok(None) => true,
         Err(_) => false,
     }
