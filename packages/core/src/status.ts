@@ -297,6 +297,15 @@ export function getStatus(s: Server, opts: StatusRequestOptions = {}): Promise<S
   return apiFetchForServer<StatusSnapshot>(s, opts.light ? '/api/status?light=1' : '/api/status');
 }
 
+/**
+ * Retrato de outra máquina do `peers.json` de `s`, pedido por ele (`Machine.id` do bloco `machines`). 404: a
+ * máquina saiu do `peers.json`; 502: fora do ar, recusou ou sem a tela de Status.
+ */
+export function getPeerStatus(s: Server, id: string, opts: StatusRequestOptions = {}): Promise<StatusSnapshot> {
+  const path = `/api/status/peer/${encodeURIComponent(id)}`;
+  return apiFetchForServer<StatusSnapshot>(s, opts.light ? `${path}?light=1` : path);
+}
+
 /** Dado de um evento `status`; `null` quando não é um retrato (JSON torto ou sem os campos da raiz). */
 export function parseStatusEvent(data: string): StatusSnapshot | null {
   let raw: unknown;

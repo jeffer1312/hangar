@@ -1,7 +1,7 @@
 //! O ícone vivo da marca do Hangar e o popover de saúde, a partir do último retrato do Status: as três faixas (Hangar,
 //! Agentes e o resto do PC) nos dois anéis, o brilho e o número de problemas sérios. Montado no desenho, que só acontece
 //! com dado novo; o desenho fica em `pulse_view.rs`.
-use hangar_api::status::{Attention, HostBlock, MachineState, PcBlock, Severity, StatusSnapshot};
+use hangar_api::status::{Attention, HostBlock, Machine, MachineState, PcBlock, Severity, StatusSnapshot};
 
 use crate::i18n::tr;
 use super::model::{cpu_bands, fill, fit, gb_number, mb, memory_bands, pct_text};
@@ -73,11 +73,48 @@ pub(crate) struct Tile { pub value: String, pub note: String, pub total: String,
 pub(crate) struct Top { pub name: String, pub provider: String, pub cpu: f64, pub text: String, pub series: Vec<f64> }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Pill { pub label: String, pub this: bool, pub state: MachineState, pub latency: Option<String> }
+pub(crate) struct Panel { pub health: Health, pub sessions: Option<u32>, pub memory: Option<Tile>, pub cpu: Option<Tile>, pub top: Vec<Top> }
 
+/// Se o retrato de uma máquina está na tela: o desta sempre; o de outra chegou, vem a caminho ou não vem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach { Ready, Loading, Unreachable }
+
+/// Uma máquina no trilho do popover e nos chips da página: os anéis e o número dela, como no ícone.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Panel { pub health: Health, pub sessions: Option<u32>, pub memory: Option<Tile>, pub cpu: Option<Tile>, pub top: Vec<Top>,
-    pub machines: Vec<Pill> }
+pub(crate) struct RailItem { pub id: String, pub label: String, pub this: bool, pub reach: Reach, pub icon: Icon }
+
+/// As máquinas da pessoa no retrato, na ordem dele; os apps (`app:`) não são máquina.
+pub(crate) fn listed(snapshot: &StatusSnapshot) -> impl Iterator<Item = &Machine> {
+    snapshot.machines.iter().flatten().filter(|m| !m.id.starts_with("app:"))
+}
+
+/// O trilho, só com duas máquinas ou mais. Fora do ar na lista desta, ou sem resposta, os anéis ficam vazios.
+pub(crate) fn rail<'a>(local: &StatusSnapshot, remote: impl Fn(&str) -> (Reach, Option<&'a StatusSnapshot>)) -> Vec<RailItem> {
+    if listed(local).nth(1).is_none() { return Vec::new(); }
+    listed(local).map(|m| {
+        let (reach, snapshot) = if m.this_machine { (Reach::Ready, Some(local)) }
+            else if m.state != MachineState::Ok { (Reach::Unreachable, None) }
+            else { remote(&m.id) };
+        RailItem { id: m.id.clone(), label: m.label.clone(), this: m.this_machine, reach, icon: icon(snapshot, false) }
+    }).collect()
+}
+
+/// Os problemas sérios de agora das outras máquinas com retrato válido, por nome.
+pub(crate) fn remote_bad(rail: &[RailItem]) -> Vec<(String, usize)> {
+    rail.iter().filter(|item| !item.this).filter_map(|item| match item.icon.badge {
+        Badge::Count(n) => Some((item.label.clone(), n)),
+        _ => None,
+    }).collect()
+}
+
+/// O ícone desta máquina com os problemas das outras somados ao número; os anéis seguem os desta.
+pub(crate) fn merged(mut icon: Icon, remote: &[(String, usize)]) -> Icon {
+    let more: usize = remote.iter().map(|(_, n)| n).sum();
+    if more == 0 || icon.badge == Badge::Down { return icon; }
+    let mine = match icon.badge { Badge::Count(n) => n, _ => 0 };
+    (icon.badge, icon.glow) = (Badge::Count(mine + more), Glow::Bad);
+    icon
+}
 
 pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
     let (pc, host) = (snapshot.pc.as_ref(), snapshot.host.as_ref());
@@ -108,18 +145,7 @@ pub(crate) fn panel(snapshot: &StatusSnapshot) -> Panel {
         memory,
         cpu,
         top: top_sessions(snapshot),
-        machines: pills(snapshot),
     }
-}
-
-/// As máquinas do popover, na ordem do retrato; fora do ar não mostra latência.
-pub(crate) fn pills(snapshot: &StatusSnapshot) -> Vec<Pill> {
-    snapshot.machines.iter().flatten().map(|m| Pill {
-        label: m.label.clone(),
-        this: m.this_machine,
-        state: m.state,
-        latency: m.latency_ms.filter(|_| m.state == MachineState::Ok).map(|ms| format!("{ms} ms")),
-    }).collect()
 }
 
 /// As três que mais gastam CPU agora; dormindo e sem leitura ficam fora.
@@ -265,19 +291,76 @@ mod tests {
     }
 
     #[test]
-    fn tiles_need_the_bands_and_machines_keep_their_order() {
+    fn tiles_need_the_bands() {
         let mut snapshot = base();
         snapshot.pc = None;
         let panel_old = panel(&snapshot);
         assert!(panel_old.memory.is_none() && panel_old.cpu.is_none(), "servidor antigo: sem blocos das faixas");
-        let mut snapshot = with_pc(1000, [100, 250, 150], [Some(2.), Some(20.), Some(8.)]);
-        let machine = |id: &str, state, latency| Machine { id: id.to_owned(), label: id.to_owned(), this_machine: false, state, down_since: None,
-            latency_ms: latency, server_version: None, outdated: false, lan: false, app: None };
-        snapshot.machines = Some(vec![machine("pc", MachineState::Ok, Some(0)), machine("mac", MachineState::Down, Some(40))]);
-        let panel = panel(&snapshot);
+        let panel = panel(&with_pc(1000, [100, 250, 150], [Some(2.), Some(20.), Some(8.)]));
         assert!(panel.memory.as_ref().is_some_and(|t| close(t.bands, [0.1, 0.25, 0.15])));
         assert!(panel.cpu.as_ref().is_some_and(|t| close(t.bands, [0.02, 0.2, 0.08])));
-        let pills: Vec<_> = panel.machines.iter().map(|p| (p.label.as_str(), p.state, p.latency.as_deref())).collect();
-        assert_eq!(pills, [("pc", MachineState::Ok, Some("0 ms")), ("mac", MachineState::Down, None)], "fora do ar não mostra latência");
+    }
+
+    fn machine(id: &str, this: bool, state: MachineState) -> Machine {
+        Machine { id: id.to_owned(), label: id.to_owned(), this_machine: this, state, down_since: None, latency_ms: None, server_version: None,
+            outdated: false, lan: false, app: None }
+    }
+
+    fn bad(n: usize) -> Vec<Attention> {
+        (0..n).map(|_| Attention { severity: Severity::Bad, code: "session_dead".to_owned(), target: AttentionTarget::Sessions, args: Vec::new() })
+            .collect()
+    }
+
+    #[test]
+    fn one_machine_has_no_rail_and_apps_are_not_machines() {
+        let mut local = with_pc(1000, [100, 250, 150], [Some(2.), Some(20.), Some(8.)]);
+        local.machines = Some(vec![machine("pc", true, MachineState::Ok), machine("app:phone", false, MachineState::Ok)]);
+        assert!(rail(&local, |_| (Reach::Loading, None)).is_empty(), "uma máquina e um app: sem trilho");
+        local.machines.as_mut().unwrap().push(machine("mac", false, MachineState::Ok));
+        let ids: Vec<_> = rail(&local, |_| (Reach::Loading, None)).into_iter().map(|item| item.id).collect();
+        assert_eq!(ids, ["pc", "mac"]);
+    }
+
+    #[test]
+    fn the_rail_takes_each_machine_rings_and_count() {
+        let mut local = with_pc(1000, [100, 250, 150], [Some(2.), Some(20.), Some(8.)]);
+        local.attention = bad(1);
+        local.machines = Some(vec![machine("pc", true, MachineState::Ok), machine("mac", false, MachineState::Ok),
+            machine("vm", false, MachineState::Down), machine("nb", false, MachineState::Ok), machine("srv", false, MachineState::Ok)]);
+        let mut mac = with_pc(1000, [200, 100, 100], [Some(5.), Some(5.), Some(5.)]);
+        mac.attention = bad(2);
+        let items = rail(&local, |id| match id {
+            "mac" => (Reach::Ready, Some(&mac)),
+            "nb" => (Reach::Unreachable, None),
+            "vm" => panic!("máquina fora do ar na lista desta não é pedida"),
+            _ => (Reach::Loading, None),
+        });
+        let look: Vec<_> = items.iter().map(|item| (item.id.as_str(), item.reach, item.icon.badge)).collect();
+        assert_eq!(look, [("pc", Reach::Ready, Badge::Count(1)), ("mac", Reach::Ready, Badge::Count(2)), ("vm", Reach::Unreachable, Badge::None),
+            ("nb", Reach::Unreachable, Badge::None), ("srv", Reach::Loading, Badge::None)]);
+        assert!(close(items[1].icon.memory, [0.2, 0.1, 0.1]), "os anéis da outra máquina");
+        assert_eq!(items[2].icon.memory, [0.; 3], "fora do ar: anéis vazios");
+    }
+
+    #[test]
+    fn the_icon_sums_the_serious_problems_of_every_machine() {
+        let items = |counts: [usize; 2]| {
+            let mut local = with_pc(1000, [0; 3], [None; 3]);
+            local.attention = bad(counts[0]);
+            local.machines = Some(vec![machine("pc", true, MachineState::Ok), machine("notebook", false, MachineState::Ok)]);
+            let mut remote = with_pc(1000, [0; 3], [None; 3]);
+            remote.attention = bad(counts[1]);
+            (icon(Some(&local), false), rail(&local, |_| (Reach::Ready, Some(&remote))))
+        };
+        let (local, rail) = items([1, 2]);
+        let remote = remote_bad(&rail);
+        assert_eq!(remote, [("notebook".to_owned(), 2)], "esta máquina não entra nas outras");
+        assert_eq!(merged(local, &remote).badge, Badge::Count(3));
+        let (local, rail) = items([0, 1]);
+        let icon = merged(local, &remote_bad(&rail));
+        assert_eq!((icon.badge, icon.glow), (Badge::Count(1), Glow::Bad), "só a outra com problema: o brilho também");
+        let (local, rail) = items([0, 0]);
+        assert_eq!(merged(local, &remote_bad(&rail)), local);
+        assert_eq!(merged(super::icon(None, true), &[("notebook".to_owned(), 2)]).badge, Badge::Down, "servidor fora: o \"!\" fica");
     }
 }

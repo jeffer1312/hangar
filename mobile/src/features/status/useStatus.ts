@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
-import { STATUS_EVENT, baseOf, getStatus, isServerParked, openStatusStream, parseStatusEvent, registrarDiag,
+import { STATUS_EVENT, baseOf, getPeerStatus, getStatus, isServerParked, openStatusStream, parseStatusEvent, registrarDiag,
   type EventSourceLike, type Server, type StatusSnapshot } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import type { PeerState } from './machines';
 
 /** `reason` é o `code` do erro (ex.: `server_identity_unconfirmed`), quando ele vem. */
 export type StatusFailure = { code?: number; reason?: string; detail: string };
@@ -213,7 +214,7 @@ export function _resetStatusFeedsForTests(): void {
 // servidor, relido a cada 5 s; `#ok` tira os problemas sérios, e a URL sem resposta mostra o servidor fora do ar.
 const PREVIEW = typeof __DEV__ !== 'undefined' && __DEV__ ? process.env.EXPO_PUBLIC_STATUS_PREVIEW : undefined;
 
-function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: string } {
+function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
   const label = useServers((s) => s.servers.find((x) => x.id === s.activeId)?.label) ?? 'PC';
   const [state, setState] = useState<{ snap?: StatusSnapshot; downSince?: number }>({});
   useEffect(() => {
@@ -240,7 +241,7 @@ function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: s
   }, []);
   const retry = () => {};
   if (state.downSince) return { view: { kind: 'down', label, since: state.downSince }, retry };
-  return { view: state.snap ? { kind: 'ok', label, snap: state.snap } : { kind: 'loading', label }, retry };
+  return { view: state.snap ? { kind: 'ok', label, snap: state.snap } : { kind: 'loading', label }, retry, live: true };
 }
 
 /**
@@ -249,7 +250,7 @@ function usePreviewStatus(): { view: StatusView; retry: () => void; serverId?: s
  * completo; `icon` se contenta com o leve.
  * Estacionado ou fora do ar, nada sai do aparelho: quem assina só informa.
  */
-function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: () => void; serverId?: string } {
+function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: () => void; serverId?: string; server?: Server; live?: boolean } {
   const server = useServers((s) => s.servers.find((x) => x.id === s.activeId) ?? null);
   // O store recria o servidor quando muda outro campo (rótulo); a conexão só reabre quando muda o que ela
   // usa: id, token e endereço.
@@ -287,12 +288,65 @@ function useLiveStatus(mode: Mode, active: boolean): { view: StatusView; retry: 
 
   if (!server) return { view: { kind: 'none' }, retry };
   const label = server.label;
-  if (down) return { view: { kind: 'down', label, since: bucket?.offlineSince }, retry, serverId };
+  const at = { retry, serverId, server, live };
+  if (down) return { view: { kind: 'down', label, since: bucket?.offlineSince }, ...at };
   // Retrato vencido (sem leitura boa no prazo, com ou sem conexão aberta) ou leve para a tela: carregando ou o erro,
   // não o estado de antes.
-  if (usable(state, mode)) return { view: { kind: 'ok', label, snap: state.snap }, retry, serverId };
-  if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, retry, serverId };
-  return { view: { kind: 'loading', label }, retry, serverId };
+  if (usable(state, mode)) return { view: { kind: 'ok', label, snap: state.snap }, ...at };
+  if (state?.failure) return { view: { kind: 'error', label, failure: state.failure }, ...at };
+  return { view: { kind: 'loading', label }, ...at };
+}
+
+/**
+ * Retratos de outras máquinas pela rota do servidor ativo (`/api/status/peer/{id}`), relidos a cada `every` enquanto
+ * `active`. Um pedido por vez por máquina; o último retrato bom fica ao lado da falha.
+ */
+/** Prévia de desenvolvimento: a outra máquina `id` vem de `peer-<id>.json` ao lado do retrato de `EXPO_PUBLIC_STATUS_PREVIEW`. */
+function previewPeer(id: string): Promise<StatusSnapshot> {
+  const [url] = (PREVIEW ?? '').split('#');
+  return fetch(new URL(`peer-${encodeURIComponent(id)}.json`, url).toString())
+    .then((r) => (r.ok ? r.json() as Promise<StatusSnapshot> : Promise.reject(new Error(`HTTP ${r.status}`))));
+}
+
+export function usePeerStatus(server: Server | undefined, ids: readonly string[], { light, every, active }: { light: boolean; every: number; active: boolean }) {
+  const [peers, setPeers] = useState<Record<string, PeerState>>({});
+  const serverRef = useRef(server);
+  serverRef.current = server;
+  const conn = server ? connectionKey(server) : PREVIEW ? 'preview' : undefined;
+  const connRef = useRef(conn);
+  connRef.current = conn;
+  const busy = useRef(new Set<string>());
+  // Uma linha no diário por queda, não uma por releitura.
+  const failed = useRef(new Set<string>());
+  // Retrato de outra credencial ou de outro endereço não é deste servidor.
+  useEffect(() => { setPeers({}); }, [conn]);
+  const load = useCallback((id: string) => {
+    const s = serverRef.current;
+    const key = s ? connectionKey(s) : PREVIEW ? 'preview' : undefined;
+    if (!key) return;
+    const slot = `${key}\n${id}`;
+    if (busy.current.has(slot)) return;
+    busy.current.add(slot);
+    (s ? getPeerStatus(s, id, { light }) : previewPeer(id)).then((snap) => {
+      failed.current.delete(slot);
+      if (connRef.current === key) setPeers((p) => ({ ...p, [id]: { snap: keepUnchanged(p[id]?.snap, snap), at: Date.now() } }));
+    }, (e: unknown) => {
+      const failure = failureOf(e);
+      if (!failed.current.has(slot)) registrarDiag({ evento: 'status.maquina_falhou', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
+      failed.current.add(slot);
+      if (connRef.current === key) setPeers((p) => ({ ...p, [id]: { ...p[id], failure } }));
+    }).finally(() => busy.current.delete(slot));
+  }, [light]);
+  // A lista vira texto: um array novo com as mesmas máquinas não reinicia a leitura.
+  const list = ids.join('\n');
+  useEffect(() => {
+    if (!active || !list || !conn) return;
+    const each = () => list.split('\n').forEach(load);
+    each();
+    const timer = setInterval(each, every);
+    return () => clearInterval(timer);
+  }, [active, list, every, load, conn]);
+  return { peers, reload: load };
 }
 
 export const useStatus: typeof useLiveStatus = PREVIEW ? usePreviewStatus : useLiveStatus;

@@ -238,10 +238,15 @@ impl RenderOnce for PulseDot {
 impl Hangar {
     pub(in crate::app) fn render_status(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         self.status_ensure();
+        // Outra máquina na página: só o retrato dela, sem nenhuma ação que age sobre este servidor.
+        let remote = self.status_page_peer().is_some();
+        let owner = self.api.is_some() && !self.active_invite();
         // Servidor fora do ar: o painel dele no lugar dos blocos (o retrato não chega de um servidor parado).
-        let down = if self.api.is_some() && !self.active_invite() { self.status_down_body(cx) } else { None };
+        let down = if owner && !remote { self.status_down_body(cx) } else { None };
         // O conserto pelo agente fica no lugar do diagnóstico e, consertado, até a pessoa voltar ao Status.
-        let agent = if self.api.is_some() && !self.active_invite() { self.render_agent(cx) } else { None };
+        let agent = if owner && !remote { self.render_agent(cx) } else { None };
+        let chips = if owner && down.is_none() && agent.is_none() { self.status_machine_chips(cx) } else { None };
+        let live = self.status_page_live();
         let narrow = super::super::settings::wide_column_width(f32::from(window.viewport_size().width)) < NARROW;
         let still = cx.reduce_motion();
         let page = &self.device.status;
@@ -250,9 +255,9 @@ impl Hangar {
         // O "ao vivo" mora no bloco do PC; sem ele, no cabeçalho.
         let pc_live = matches!(&page.view.value, Some(Ok(blocks)) if blocks.iter().any(|b| matches!(b, Block::Pc(Pc { now: Some(_), .. }))));
         let top = PageHeader::new(tr("status_title"))
-            .when(ready && !pc_live && self.status_live(), |el| el.badge(div().flex().items_center().gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::NORMAL)
+            .when(ready && !pc_live && live, |el| el.badge(div().flex().items_center().gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::NORMAL)
                 .text_color(theme::faint()).child(div().size(px(6.)).rounded_full().bg(theme::success())).child(tr("status_live"))));
-        let body: Vec<AnyElement> = match (&self.api, &page.view.value) {
+        let mut body: Vec<AnyElement> = match (&self.api, &page.view.value) {
             (None, _) => vec![note(tr("settings_offline")).into_any_element()],
             _ if self.active_invite() => vec![note(tr("status_owner_only")).into_any_element()],
             _ if agent.is_some() => agent.unwrap_or_default(),
@@ -261,6 +266,7 @@ impl Hangar {
             (_, Some(Err(text))) => vec![self.status_error(text.clone(), page.detail.clone(), cx)],
             (_, None) => status_loading(narrow),
         };
+        if let Some(chips) = chips { body.insert(0, chips); }
         SettingsPage::new(top, div().flex().flex_col().gap(px(12.)).font_features(tabular()).children(body))
     }
 
@@ -318,8 +324,11 @@ impl Hangar {
         let rings = &self.device.status.rings;
         let hero = pc.now.as_ref().map(|now| {
             let head = div().flex().items_center().gap(px(8.)).mb(px(12.))
-                .child(div().text_size(px(12.)).text_color(theme::muted()).child(shared("status_pc_title")))
-                .when(self.status_live(), |el| el.child(div().ml_auto().flex().items_center().gap(px(6.)).text_size(px(11.5)).text_color(theme::muted())
+                .child(div().text_size(px(12.)).text_color(theme::muted()).child(match self.status_feed.peers.page.as_deref() {
+                    Some(id) => tr_shared("status_pc_title_of", &[("machine", &self.status_peer_label(id))]),
+                    None => shared("status_pc_title"),
+                }))
+                .when(self.status_page_live(), |el| el.child(div().ml_auto().flex().items_center().gap(px(6.)).text_size(px(11.5)).text_color(theme::muted())
                     .child(PulseDot::new("status-pc-live", 7., theme::success())).child(shared("status_pc_live"))));
             let label = now.rows.iter().map(|r| format!("{} {} · {}", r.name, r.memory, r.cpu)).collect::<Vec<_>>().join("; ");
             let rings = div().id("status-pc-rings").role(Role::Image).aria_label(format!("{} · {label}", shared("status_pc_rings")))
@@ -439,7 +448,16 @@ impl Hangar {
                     .child(div().whitespace_nowrap().child(r.cpu_text.clone())))
                 .child(div().w(px(COL_MEM)).flex_shrink_0().whitespace_nowrap().font_family(theme::MONO).text_size(px(12.)).child(r.memory_text.clone()))
                 .child(div().w(px(COL_AGE)).flex_shrink_0().whitespace_nowrap().text_color(theme::muted()).child(r.age_text.clone())))
-            .on_click(cx.listener(move |this, _, window, cx| this.status_table_open(name.clone(), window, cx)))
+            // A sessão de outra máquina não abre: este app pode não ter o servidor dela.
+            .when(self.status_feed.peers.page.is_none(), |el| el.on_click(cx.listener(move |this, _, window, cx| this.status_table_open(name.clone(), window, cx))))
+    }
+
+    /// O "ao vivo": desta máquina, a conexão aberta; de outra, o retrato dela ainda novo.
+    fn status_page_live(&self) -> bool {
+        match self.status_feed.peers.page.as_deref() {
+            None => self.status_live(),
+            Some(id) => matches!(self.status_feed.peers.reading(id, Instant::now()), super::peers::Reading::Ready(_)),
+        }
     }
 
     /// Clique na linha: a página fecha e a conversa abre, na máquina deste Status.

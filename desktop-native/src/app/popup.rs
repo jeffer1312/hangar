@@ -291,6 +291,8 @@ impl Hangar {
         let filling = card && !still && self.accounts.card_since.is_some_and(|at| at.elapsed() < motion::BAR_FILL.total());
         if visible < 1. || filling { motion::request_frame(window, cx); }
         let mut placement = Placement::Bottom;
+        // O de saúde ganha a largura do trilho das máquinas quando há mais de uma.
+        let health_wide = matches!(shown, Floating::Health) && self.health_wide();
         let (anchor, align, narrow, content) = match shown {
             Floating::WorktreeCleanup => ("topbar-worktree-cleanup".to_owned(), Align::End, true, self.render_worktree_cleanup_panel(cx)),
             Floating::Controls(open) => (open.anchor(), Align::End, true, self.render_ctl_panel_for(open, window, cx)),
@@ -330,10 +332,11 @@ impl Hangar {
         let trigger = anchor_bounds(&anchor)?;
         // O seletor de modelos tem trilho, lista e coluna de raciocínio lado a lado: mais largo que os outros.
         let picker = anchor == "ctl-model" || anchor == "new-chat-model";
-        let surface = chrome::popover(content?, narrow && !card && !picker && anchor != "machines-tray-toggle");
+        let surface = chrome::popover(content?, narrow && !card && !picker && !health_wide && anchor != "machines-tray-toggle");
         // O de contas é mais largo que os outros: o email inteiro e o reset semanal cabem na linha.
         let surface = if card { div().w(px(480.)).child(surface).into_any_element() }
             else if picker { div().w(px(720.)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
+            else if health_wide { div().w(px(380. + super::status::RAIL_WIDTH)).child(surface).into_any_element() }
             else if narrow { surface } else { div().w(trigger.size.width).child(surface).into_any_element() };
         let dismiss = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             this.close_popups();

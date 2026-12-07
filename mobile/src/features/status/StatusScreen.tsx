@@ -15,7 +15,9 @@ import { ActionButton } from './StatusParts';
 import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCard, MachinesCard, MemoryCard, OutsideCard, PcCard, ServerTiles,
   SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
 import { bandsOf, duration, memoryGroups } from './format';
-import { useStatus, type StatusFailure } from './useStatus';
+import { usePeerStatus, useStatus, type StatusFailure } from './useStatus';
+import { peerIds, peerSnap, railItems, railMachines } from './machines';
+import { MachineChips } from './MachineRail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const TARGETS: StatusAttentionTarget[] = ['server', 'exits', 'machines', 'sessions', 'slow', 'host', 'outside'];
@@ -26,21 +28,38 @@ export default function StatusScreen() {
   // A conexão só fica aberta com a tela em foco.
   const [focused, setFocused] = useState(false);
   useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
-  const { view, retry, serverId } = useStatus('screen', focused);
+  const { view, retry, serverId, server } = useStatus('screen', focused);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const router = useRouter();
   const scroll = useRef<ScrollView | null>(null);
+  // A máquina mostrada vem do pedido (`machine`): o painel do ícone abre direto nela, e as pílulas só trocam o pedido.
+  const { machine } = useLocalSearchParams<{ machine?: string }>();
+  const snap = view.kind === 'ok' ? view.snap : undefined;
+  const chosen = railMachines(snap)?.find((mc) => mc.id === machine && !mc.this_machine);
+  // As pílulas leem as outras leves a cada 30 s; a escolhida vem completa a cada 5 s.
+  const { peers: light } = usePeerStatus(server, peerIds(snap).filter((id) => id !== chosen?.id), { light: true, every: 30_000, active: focused });
+  const { peers: full, reload } = usePeerStatus(server, chosen?.state === 'ok' ? [chosen.id] : [], { light: false, every: 5_000, active: focused });
+  const items = snap ? railItems(snap, chosen ? { ...light, [chosen.id]: full[chosen.id] } : light) : null;
+  const remote = chosen ? items?.find((it) => it.id === chosen.id) : undefined;
+  const local = items?.find((it) => it.local);
+  const localId = local?.id;
+  const select = useCallback((id: string) => router.setParams({ machine: id === localId ? undefined : id }), [router, localId]);
+  const remoteSnap = remote ? peerSnap(full[remote.id], Date.now()) : undefined;
   return <Pagina scrollRef={scroll}>
     <Stack.Screen options={{ title: m.status_title() }} />
     {view.kind === 'none' ? <InfoNotice text={m.maquinas_vazio()} /> : <>
-      <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xs, marginBottom: -SPACE[2] }}>{view.label}</Text>
-      {view.kind === 'loading' ? <Loading /> : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
-        : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body snap={view.snap} scroll={scroll} serverId={serverId} />}
+      {items && local ? <MachineChips items={items} selected={remote?.id ?? local.id} onSelect={select} /> : null}
+      <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xs, marginBottom: -SPACE[2] }}>{remote?.label ?? view.label}</Text>
+      {remote ? remoteSnap ? <Body key={remote.id} snap={remoteSnap} scroll={scroll} machine={remote.label} />
+        : remote.unreachable ? <Unreachable label={remote.label} onRetry={remote.down ? undefined : () => reload(remote.id)} /> : <Loading />
+        : view.kind === 'loading' ? <Loading /> : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
+        : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body key="local" snap={view.snap} scroll={scroll} serverId={serverId} />}
     </>}
   </Pagina>;
 }
 
-function Body({ snap, scroll, serverId }: { snap: StatusSnapshot; scroll: RefObject<ScrollView | null>; serverId?: string }) {
+function Body({ snap, scroll, serverId, machine }: { snap: StatusSnapshot; scroll: RefObject<ScrollView | null>; serverId?: string; machine?: string }) {
   const header = useHeaderHeight();
   const router = useRouter();
   const wide = useWindowDimensions().width >= WIDE;
@@ -94,7 +113,7 @@ function Body({ snap, scroll, serverId }: { snap: StatusSnapshot; scroll: RefObj
   const cpuRow = wide && pc && snap.machines ? 'cpu' : undefined;
   // Servidor antigo (sem faixas ou sem a lista de sessões): os blocos de antes no lugar dos novos.
   // Sem memória total (mem_total 0) não há faixas: os blocos de antes.
-  const pcBlock = host && pc && bandsOf({ host, pc }) ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} />
+  const pcBlock = host && pc && bandsOf({ host, pc }) ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} machine={machine} {...at('exits', pcRow)} />
     : <>
       {snap.server ? <ServerTiles server={snap.server} onLayout={place('server', pcRow)} /> : null}
       {snap.exits || snap.update ? <DaysCard exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} /> : null}
@@ -159,6 +178,14 @@ function Failed({ label, failure, onRetry }: { label: string; failure: StatusFai
   return <StateCard tone={theme.tokens.status.warning} icon="TriangleAlert" title={m.status_error_title()} body={body}>
     <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} />
     <ActionButton icon="Copy" label={m.status_copy_detail()} onPress={copy} />
+  </StateCard>;
+}
+
+/** Outra máquina que não respondeu pela rota desta: o que fazer é com ela, não com o aparelho. */
+function Unreachable({ label, onRetry }: { label: string; onRetry?: () => void }) {
+  const c = useSettingsColors();
+  return <StateCard tone={c.muted} icon="X" title={m.mobile_status_machine_unreachable({ name: label })} body={m.mobile_status_machine_unreachable_body({ name: label })}>
+    {onRetry ? <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} /> : null}
   </StateCard>;
 }
 

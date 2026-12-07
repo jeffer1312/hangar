@@ -9,7 +9,8 @@ import { useTourAnchor } from '../tour/TourAnchor';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
 import { bandsOf, healthTitle } from './format';
-import { useStatus } from './useStatus';
+import { usePeerStatus, useStatus } from './useStatus';
+import { peerIds, railItems, remoteBad } from './machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Carregado na primeira abertura: o painel (e o teclado do AnchoredPanel) só nasce quando alguém o pede.
@@ -43,7 +44,7 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const { theme } = useUnistyles();
   // Tela coberta (conversa por cima da inicial): o ícone solta a conexão.
   const covered = useContext(WorkingMarkPaused);
-  const { view, retry, serverId } = useStatus('icon', !covered);
+  const { view, retry, serverId, server, live } = useStatus('icon', !covered);
   const anchor = useTourAnchor(tour ? 'health-icon' : null);
   const [node, setNode] = useState<View | null>(null);
   // A mesma função em todo retrato: uma nova faria o React soltar e prender a peça a cada leitura.
@@ -55,10 +56,18 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const snap = view.kind === 'ok' ? view.snap : undefined;
   const health = snap ? healthOf(snap) : undefined;
   const down = view.kind === 'down';
+  // As outras máquinas: a cada 10 s com o painel aberto, a cada 30 s com ele fechado, só enquanto o ícone lê o daqui.
+  const { peers, reload } = usePeerStatus(server, peerIds(snap), { light: true, every: open ? 10_000 : 30_000, active: !covered && !!live && !!snap });
+  const items = snap ? railItems(snap, peers) : null;
+  const elsewhere = remoteBad(items);
   const bands = snap && !down ? bandsOf(snap) : null;
-  const glow = down ? 'bad' : health?.glow ?? null;
-  const badge = down ? '!' : health && health.bad > 0 ? String(health.bad) : null;
-  const state = down ? m.status_dot_down() : health ? healthTitle(health) : '';
+  const glow = down || elsewhere > 0 ? 'bad' : health?.glow ?? null;
+  const bad = (health?.bad ?? 0) + elsewhere;
+  const badge = down ? '!' : bad > 0 ? String(bad) : null;
+  // Com problema noutra máquina, o leitor de tela diz em qual.
+  const where = elsewhere > 0 && items ? items.filter((it) => it.bad > 0)
+    .map((it) => (it.bad === 1 ? m.mobile_status_bad_at_one({ name: it.label }) : m.mobile_status_bad_at({ count: String(it.bad), name: it.label }))).join(', ') : '';
+  const state = down ? m.status_dot_down() : where || (health ? healthTitle(health) : '');
   return <>
     <Pressable
       ref={setRef}
@@ -77,7 +86,7 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
       </HealthGlyph>
     </Pressable>
     {opened ? <Suspense fallback={null}>
-      <HealthPanel open={open} anchor={node} view={view} serverId={serverId} onRetry={retry} onClose={() => setOpen(false)} onNavigate={onNavigate} />
+      <HealthPanel open={open} anchor={node} view={view} serverId={serverId} items={items} onRetry={retry} onReload={reload} onClose={() => setOpen(false)} onNavigate={onNavigate} />
     </Suspense> : null}
   </>;
 }
