@@ -12,11 +12,9 @@ vi.mock('expo-image', () => ({
 }));
 vi.mock('../features/attachments/LightboxModal', () => ({ LightboxModal: () => null }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../paraglide/messages', () => ({
-  anexos_nao_carregou: ({ nome }: { nome: string }) => `falhou:${nome}`,
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), anexos_nao_carregou: ({ nome }: { nome: string }) => `falhou:${nome}`,
   anexos_ver: ({ n }: { n: string }) => `ver:${n}`,
-  anexos_tocar: ({ nome }: { nome: string }) => `tocar:${nome}`,
-}));
+  anexos_tocar: ({ nome }: { nome: string }) => `tocar:${nome}` }));
 
 import { ImageThumb } from './ImageThumb';
 

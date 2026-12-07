@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Alert } from 'react-native';
 import { AntigravityTermos } from './AntigravityTermos';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const calls = vi.hoisted(() => ({
   start: vi.fn(), read: vi.fn(), answer: vi.fn(), cancel: vi.fn(), open: vi.fn(), toast: vi.fn(),

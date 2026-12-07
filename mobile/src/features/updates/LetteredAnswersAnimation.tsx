@@ -10,7 +10,7 @@ import { LetteredLine, LetteredSend } from '../../chat/LetteredLine';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `letras-clicaveis`, o mesmo do nativo: a resposta com duas perguntas, um toque na letra de cada uma, e
 // a resposta curta (`1A 2B`) aparece na caixa de mensagem e o "Enviar respostas" surge com as duas marcadas.

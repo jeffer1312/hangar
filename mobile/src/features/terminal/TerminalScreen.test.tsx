@@ -2,7 +2,7 @@
 import React, { act, useEffect, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { TerminalScreen } from './TerminalScreen';
 import TerminalRoute from '../../../app/s/[server]/[name]/terminal';
 import type { TerminalDomProps } from './TerminalDom';

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { kindOf, isPermission, questionParts, planChoiceKey, type PlanChoiceKey } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { haptic } from '../ui/haptics';
 import { Icon } from '../ui/Icon';

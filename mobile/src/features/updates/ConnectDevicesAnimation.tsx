@@ -12,7 +12,7 @@ import { MachineRow } from '../machines/MachineRows';
 import { legendProps } from '../connect/ConnectLegend';
 import { accountPhones, deviceLegend, machineLegend, testGroup } from '../connect/connectStore';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `aparelhos-do-connect`: as listas aparecem, a legenda do celular (cidade, uso, liberação) se destaca, a
 // linha dos aparelhos de teste é tocada e sai da lista.

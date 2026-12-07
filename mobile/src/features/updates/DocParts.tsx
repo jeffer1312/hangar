@@ -9,7 +9,7 @@ import { Notice } from '../machines/parts';
 import { Icon, isIconName, type IconName } from '../../ui/Icon';
 import { useSessions } from '../../stores/sessions';
 import type { DocState } from './docs';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export const kindLabel = (kind: UpdateNewsKind) =>
   kind === 'new' ? m.updates_history_kind_new() : kind === 'improvement' ? m.updates_history_kind_improvement() : m.updates_history_kind_fix();

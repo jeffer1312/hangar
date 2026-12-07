@@ -11,7 +11,7 @@ import { statusChips } from './statusChips';
 import { linhaStats, settingsLabel, usageWindows } from './usage';
 import { useAgyUsageWindows } from './useAgyUsageWindows';
 import { superficie } from '../theme/superficie';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 interface Props {
   serverId: string;

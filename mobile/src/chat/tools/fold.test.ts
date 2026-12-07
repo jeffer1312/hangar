@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { agruparConversa, toolGroupTitulo, type ChatEvent } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { callTarget, failedLabel, foldConversation, foldTitle } from './fold';
 
 const ev = (id: string, kind: ChatEvent['kind'], extra: Partial<ChatEvent> = {}): ChatEvent => ({ id, kind, ...extra });

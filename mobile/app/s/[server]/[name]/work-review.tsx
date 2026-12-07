@@ -7,7 +7,7 @@ import { Icon } from '../../../../src/ui/Icon';
 import { WorkingMarkPaused } from '../../../../src/ui/WorkingMark';
 import { WorkReviewSection } from '../../../../src/features/workReview/WorkReviewSection';
 import { VisualReviewSection } from '../../../../src/features/visual/VisualReviewSection';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Folha do celular aberta pelo chip da linha: a mesma revisão da aba Revisão do tablet, para decidir sem abrir a conversa. */
 export default function WorkReviewSheet() {

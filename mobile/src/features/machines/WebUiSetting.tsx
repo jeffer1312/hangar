@@ -3,7 +3,7 @@ import type { Server } from '@hangar/core';
 import { webUi } from './api';
 import { Notice, useMachineAction } from './parts';
 import { MachineGroup, MachineRow } from './MachineRows';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Só no app e no nativo: desligar pelo PWA desligaria a própria tela que a pessoa está usando.
 export function WebUiSetting({ server }: { server: Server }) {

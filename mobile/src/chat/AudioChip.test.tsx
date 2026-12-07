@@ -19,8 +19,7 @@ vi.mock('expo-audio', () => ({
 vi.mock('../features/attachments/mediaCache', () => ({ shareFile: h.share }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: h.toast, ok: () => {} } }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../paraglide/messages', () => ({
-  anexos_pausar: ({ nome }: { nome: string }) => `pause-${nome}`,
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), anexos_pausar: ({ nome }: { nome: string }) => `pause-${nome}`,
   anexos_tocar: ({ nome }: { nome: string }) => `play-${nome}`,
   attachment_share: ({ nome }: { nome: string }) => `share-${nome}`,
   anexos_baixar: ({ nome }: { nome: string }) => `download-${nome}`,
@@ -29,8 +28,7 @@ vi.mock('../paraglide/messages', () => ({
   file_card_failed: () => 'failed',
   visor_nao_carregou: () => 'audio-error',
   comum_carregando: () => 'loading',
-  board_remover_anexo: () => 'remove-attachment',
-}));
+  board_remover_anexo: () => 'remove-attachment' }));
 
 import { AudioChip } from './AudioChip';
 

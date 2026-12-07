@@ -32,7 +32,7 @@ import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectMachines } from './ConnectMachines';
 import { useAnchors } from '../tour/anchors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const machine = (id: string): Server => ({ id, label: id, baseUrl: `https://${id}.acme.hangar.dev.br`, token: 't', credential: 'device', deviceId: `dev-${id}` });

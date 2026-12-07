@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('../paraglide/messages', () => ({ native_thinking: () => 'Raciocinio', pensamento_abrir: () => 'abrir' }));
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), native_thinking: () => 'Raciocinio', pensamento_abrir: () => 'abrir' }));
 vi.mock('../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => createElement('i', { 'data-icon': name }) }));
 vi.mock('./AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {} }) }));
 vi.mock('react-native-enriched-markdown', () => ({

@@ -16,7 +16,7 @@ import { useAparencia } from '../stores/aparencia';
 import { orderRanks } from '../features/sessions/manualOrder';
 import { buildSessionSections, HIDDEN_SECTION_ID, sessionGroupKey } from '../features/sessions/sessionSections';
 import { setHiddenSectionOpen, useHiddenSectionOpen } from '../features/sessions/hiddenSectionPref';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Trocar de sessão sem voltar pra lista. `replace` e não `push`: empilhar chats faria o voltar
 // percorrer a fila de sessões visitadas em vez de sair do chat.

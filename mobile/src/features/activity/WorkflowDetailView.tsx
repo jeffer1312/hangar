@@ -3,7 +3,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { WorkflowDetail } from '@hangar/core';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 interface Props {
   detail: WorkflowDetail | null;

@@ -1,7 +1,7 @@
 import { Box, ConfigRow, ServerConfigPage } from '../../src/features/config/ServerConfigParts';
 import { useServerConfig } from '../../src/features/config/serverConfig';
 import { MediaCacheSection } from '../../src/features/attachments/MediaCacheSection';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function Attachments() {
   const cfg = useServerConfig();

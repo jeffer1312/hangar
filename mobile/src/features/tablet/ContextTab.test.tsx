@@ -3,11 +3,11 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AggSession, Server, StateEvent } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { ContextTab } from './ContextTab';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const state = vi.hoisted(() => ({ statusLine: null as string | null, stateEvent: null as StateEvent | null, rows: [] as AggSession[] }));
 const servers = vi.hoisted(() => ({ ready: true, servers: [

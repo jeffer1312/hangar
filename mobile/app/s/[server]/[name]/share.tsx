@@ -8,7 +8,7 @@ import { useServers } from '../../../../src/stores/servers';
 import { SharePanel } from '../../../../src/features/share/SharePanel';
 import { Screen } from '../../../../src/ui/Screen';
 import { HeaderBack, useGlassHeader } from '../../../../src/ui/glassHeader';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // iOS: o painel rola por baixo do cabeçalho de vidro (`automatic` no ScrollView dele) e cuida dos
 // recuos de cima e de baixo. Android: a tela começa abaixo do cabeçalho.

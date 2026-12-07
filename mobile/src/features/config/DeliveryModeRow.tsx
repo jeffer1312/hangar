@@ -3,7 +3,7 @@ import { useDeliveryMode, useQueueDelivery } from '../../chat/useQueueDelivery';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
 import { PickerRow } from '../dream/rows';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O modo é do aparelho; o Jev depende do servidor, e aqui vale o ativo.
 export function DeliveryModeRow() {

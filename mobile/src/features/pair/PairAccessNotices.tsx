@@ -5,7 +5,7 @@ import { useSessions } from '../../stores/sessions';
 import { toast } from '../../ui/Toast';
 import { notify } from '../../ui/notify';
 import { openSession } from '../worktrees/worktreeUi';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const pairRows = (rows: AggSession[]) => rows.filter((r) => r.outside || r.pair_externals || r.pair_external);
 

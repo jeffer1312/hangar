@@ -9,7 +9,7 @@ import { Glass } from '../ui/Glass';
 import { MultilineInput } from '../ui/MultilineInput';
 import { RecordingWave } from '../ui/RecordingWave';
 import { Icon } from '../ui/Icon';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../ui/haptics';
 import { useTourAnchor } from '../features/tour/TourAnchor';
 import { reportTourAction } from '../features/tour/anchors';

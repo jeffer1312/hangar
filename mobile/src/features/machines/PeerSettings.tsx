@@ -7,7 +7,7 @@ import { InfoNotice } from '../config/InfoNotice';
 import { Pill } from '../config/PageHeader';
 import { enablePeer, ensureActive, measureDirections, normalizeUrl, readIdentifier, readPeers, reason, registerPeer, removePeer, type Directions, type Peer } from './api';
 import { DirectionsNotice, Notice, styles, useMachineAction } from './parts';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function PeerSettings({ server }: { server: Server }) {
   const saved = useServers((s) => s.servers);

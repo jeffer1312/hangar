@@ -6,7 +6,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { RecordingStatus } from 'expo-audio';
 import { configureDiag, type EventoDiag } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const environment = vi.hoisted(() => ({ os: 'android', version: 35, runtime: 'native-3' }));
 vi.mock('expo-updates', () => ({ get runtimeVersion() { return environment.runtime; } }));

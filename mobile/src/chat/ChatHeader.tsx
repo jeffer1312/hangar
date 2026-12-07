@@ -2,7 +2,7 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
 import { cwdParts, rotuloEstado, sessionHeaderDescription, type State, type ThemeTokens } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../features/tour/TourAnchor';
 import { Icon } from '../ui/Icon';
 import { EdgeButton } from '../ui/EdgeButton';

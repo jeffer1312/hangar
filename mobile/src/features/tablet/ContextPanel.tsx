@@ -16,7 +16,7 @@ import { useVisual } from '../visual/store';
 import { VisualReviewSection, hasVisualPairs } from '../visual/VisualReviewSection';
 import { ContextTab } from './ContextTab';
 import { usePanelTabRequest, type PanelTab } from './panelTab';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { serverId: string; name: string; focused: boolean; onPick?: (session: AggSession) => void };
 const tabs: { value: PanelTab; label: () => string }[] = [

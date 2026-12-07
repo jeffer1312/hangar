@@ -3,7 +3,7 @@ import { useFocusEffect } from 'expo-router';
 import { errorClass, getArrivedNews, getManual, getNewsHistory, intlLocale, registrarDiag, type Manual, type NewsHistory, type Server, type UpdateNewsPlatforms } from '@hangar/core';
 import { prefs } from '../../stores/prefs';
 import { markShownNews, markSeen, updateDeviceId } from './pending';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** O celular mostra o que é dele e o que vale para todos, como a folha do que chegou. */
 export const forPhone = (p: UpdateNewsPlatforms) => p === 'mobile' || p === 'all';

@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router';
 import { Sheet } from '../ui/Sheet';
 import { PortsSheet } from './PortsSheet';
 import { Icon, type IconName } from '../ui/Icon';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { isEmptyBand } from '@hangar/core';
 import { chatStore } from '../stores/chat';

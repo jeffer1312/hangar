@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CliproxyDeteccao, Motor, Server } from '@hangar/core';
-import { overwriteGetLocale } from '../../paraglide/runtime';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { EngineEditor } from './EngineEditor';
 
 const calls = vi.hoisted(() => ({ put: vi.fn(), detect: vi.fn() }));

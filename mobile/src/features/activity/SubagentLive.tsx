@@ -6,7 +6,7 @@ import { codexSubagentState, formatElapsed, getSubagent, mensagemDeErro, prepend
 import type { CodexSubagents, Server, SubagentRun } from '@hangar/core';
 import { MessageList } from '../../chat/MessageList';
 import { WorkingLine } from '../../chat/LiveWork';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
 import { Icon } from '../../ui/Icon';
 import { ActivityTimeout, useActivityRequest } from './useActivityRequest';

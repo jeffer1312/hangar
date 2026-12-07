@@ -14,7 +14,7 @@ import { Icon } from '../../src/ui/Icon';
 import { Chip } from '../../src/ui/Chip';
 import { ProviderGlyph } from '../../src/ui/ProviderGlyph';
 import { useServers } from '../../src/stores/servers';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const PROVIDERS = ['claude', 'codex', 'pi', 'kimi', 'omp'] as const;
 const PROVIDER_NAME: Record<string, string> = { claude: 'Claude', codex: 'Codex', pi: 'Pi', kimi: 'Kimi', omp: 'OMP' };

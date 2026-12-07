@@ -15,7 +15,7 @@ import { INK, RADIUS, SPACE } from '../../theme/scale';
 import { Block, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, bandParts, shade, useBandColors, useSeriesColors, type HourColumn } from './StatusParts';
 import { attentionText, BANDS, bandName, bandsOf, bytes, duration, exitDetail, exitKindText, isHot, num, partName, pct, platformName, processName,
   sessionRows, since, stateText, updateLines, when, type MemoryGroup, type SessionFilter, type SessionSort } from './format';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type Place = { flash?: boolean; onLayout?: (y: number) => void };
 

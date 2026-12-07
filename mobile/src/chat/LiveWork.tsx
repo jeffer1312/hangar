@@ -5,7 +5,7 @@ import { formatElapsed, type AgentRun, type ChatEvent, type CodexCommand } from 
 import { WorkingMark } from '../ui/WorkingMark';
 import { Icon } from '../ui/Icon';
 import { superficie } from '../theme/superficie';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { workingLabel } from './liveWork';
 import { agentIdentities, agentModel, matchAgentSubagent } from '../features/activity/agentModel';
 import { useAgentSubagents, type AgentSubagents } from '../features/activity/useAgentSubagents';

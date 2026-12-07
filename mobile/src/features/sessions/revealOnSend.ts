@@ -1,6 +1,6 @@
 import { ActionSheetIOS, Alert, Platform } from 'react-native';
 import { errorText, groupShowTargets, showSession } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { toast } from '../../ui/Toast';

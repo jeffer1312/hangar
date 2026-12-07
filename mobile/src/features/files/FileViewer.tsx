@@ -7,7 +7,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import type { TextSelectionMenuConfig } from 'react-native-enriched-markdown';
 import type { FileContent, PathDiff, Server } from '@hangar/core';
 import { fileKind, fileUrlNative, fileAuthHeader, mensagemDeErro } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { EditDiff } from '../../chat/tools/EditDiff';
 import { PdfReader } from '../attachments/DocumentViewer';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';

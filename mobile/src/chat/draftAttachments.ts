@@ -1,6 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import type { DraftAttachment } from '../stores/drafts';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 let sequence = 0;
 const attachmentDirectory = () => new Directory(Paths.document, 'draft-attachments');

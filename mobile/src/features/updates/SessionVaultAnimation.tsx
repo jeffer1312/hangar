@@ -5,7 +5,7 @@ import { ComposerBox } from '../../chat/ComposerField';
 import { RequestNotice } from '../requests/ownerRequests';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `pedido-na-sessao`: o agente pede uma senha, a faixa do pedido aparece no chat dele, acima da caixa
 // de mensagem; respondido, a faixa sai e o agente segue.

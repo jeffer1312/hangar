@@ -66,7 +66,7 @@ vi.mock('../../ui/Toast', () => ({ toast: { erro: h.toast, ok: () => {} } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../theme/superficie', () => ({ superficie: () => '#eee' }));
 // Cada chave devolve o próprio nome, com os parâmetros depois de ":".
-vi.mock('../../paraglide/messages', () => Object.fromEntries(
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries(
   ('comum_carregando anexos_erro_listar anexos_nenhum lista_tentar_novamente composer_transcrever_de_novo '
     + 'sessao_expirada chat_servidor_removido composer_falha_transcricao file_card_empty file_card_no_app file_card_missing '
     + 'file_card_failed file_card_open file_card_download file_card_downloading anexos_ver anexos_tocar anexos_visualizar '
@@ -76,7 +76,7 @@ vi.mock('../../paraglide/messages', () => Object.fromEntries(
     + 'media_folder_uploads file_card_cancel media_again file_card_progress file_card_progress_unknown media_downloaded '
     + 'media_download_failed media_changed_during_download gallery_counter gallery_jump_not_found')
     .split(' ').map((k) => [k, (p?: Record<string, unknown>) => (p ? `${k}:${Object.values(p).join(',')}` : k)]),
-));
+) }));
 
 import AttachmentsScreen from '../../../app/s/[server]/[name]/attachments';
 import { useChatJump } from '../../stores/chatJump';

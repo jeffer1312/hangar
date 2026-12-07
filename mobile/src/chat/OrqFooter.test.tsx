@@ -11,11 +11,9 @@ vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   return { ...actual, Pressable: ({ accessibilityState, ...props }: Record<string, unknown>) => createElement(actual.Pressable, props) };
 });
-vi.mock('../paraglide/messages', () => ({
-  orq_talk_to_arbiter: () => 'orq_talk_to_arbiter',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), orq_talk_to_arbiter: () => 'orq_talk_to_arbiter',
   orq_row_badge: () => 'orq_row_badge',
-  orq_tab_title: () => 'orq_tab_title',
-}));
+  orq_tab_title: () => 'orq_tab_title' }));
 
 import { OrqFooter } from './OrqFooter';
 

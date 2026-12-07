@@ -19,7 +19,7 @@ import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { useNow } from '../../ui/useNow';
 import { MONO } from '../../theme/scale';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const SOURCE: Record<string, () => string> = {
   contact: m.whatsapp_draft_source_contact, push: m.whatsapp_draft_source_push, group: m.whatsapp_draft_source_group,

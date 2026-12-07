@@ -18,7 +18,7 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('sonner-native', () => ({ toast: vi.fn(), Toaster: () => null }));
 import { AddMachineSheet } from './AddMachineSheet';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 const owner = { id: 'add-owner', label: 'fixture-owner', baseUrl: 'https://owner.test', token: 'owner-secret' };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 let root: Root;

@@ -32,13 +32,11 @@ vi.mock('@legendapp/list/react-native', () => ({
     React.createElement('div', { 'data-testid': 'terminal-lines' }, data.map((item, index) =>
       React.createElement(React.Fragment, { key: index }, renderItem({ item })))),
 }));
-vi.mock('../../paraglide/messages', () => ({
-  term_carregar_mais: ({ n }: { n: number }) => `load-more-${n}`,
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), term_carregar_mais: ({ n }: { n: number }) => `load-more-${n}`,
   ...Object.fromEntries((
     'term_erro term_erro_enviar term_digitar term_texto_para term_enviar_sem_enter term_enviar_com_enter ' +
     'term_envia term_teclas_resgate term_resgate term_seta_cima term_seta_baixo'
-  ).split(' ').map((key) => [key, () => key])),
-}));
+  ).split(' ').map((key) => [key, () => key])) }));
 
 import { TerminalMirror } from './TerminalMirror';
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { deriveKeys, syncCrypto, toBase64 } from './syncCrypto';
 import { signInAtAddress } from './addressSignIn';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const HUB = 'https://hub.test';
 const PASSWORD = 'senha-certa';

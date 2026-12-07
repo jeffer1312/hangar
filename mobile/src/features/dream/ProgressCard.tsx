@@ -7,7 +7,7 @@ import { useSettingsColors } from '../config/colors';
 import { Icon } from '../../ui/Icon';
 import { useNow } from '../../ui/useNow';
 import { Pulse } from './rows';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Alvo de toque mínimo; o raio é a metade para o botão de uma linha sair em pílula.
 const BUTTON = 44;

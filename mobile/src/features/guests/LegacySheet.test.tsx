@@ -23,7 +23,7 @@ vi.mock('../login/syncCrypto', () => ({ syncCrypto: {} }));
 
 import { LegacySheet } from './LegacySheet';
 import { syncFailureText } from '../login/addressSignIn';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const casa: Server = { id: 'casa', label: 'fixture-casa', baseUrl: 'https://casa.test', token: 'owner-casa' };
 const lia = { user: 'lia.costa', password: 'fixture-lia-pw', seesOwner: false, ownerSees: true,

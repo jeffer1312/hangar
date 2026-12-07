@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Rect, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import { Aquecendo, DAY, cashFormatter, fetchCostsWeekForServer, friendlyCount, intlLocale, motivoDoServidor, shareText, spendRows, tokensText, weekPace, weekSeries, type CostsWeek, type CostsWeekAccount, type Server, type SpendKind } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';

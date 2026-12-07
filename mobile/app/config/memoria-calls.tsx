@@ -11,7 +11,7 @@ import { PlainRow, Pulse, TapRow } from '../../src/features/dream/rows';
 import { useDream } from '../../src/features/dream/useDream';
 import { useSettingsColors } from '../../src/features/config/colors';
 import { Icon } from '../../src/ui/Icon';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function MemoriaCalls() {
   const router = useRouter();

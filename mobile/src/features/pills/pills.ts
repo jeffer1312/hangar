@@ -1,4 +1,4 @@
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { StatusFields } from '@hangar/core';
 
 // Escolha otimista da linha do composer: vale até a statusline confirmar (modelo) ou para sempre

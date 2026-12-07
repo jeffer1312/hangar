@@ -5,7 +5,7 @@ import {
 } from '@hangar/core';
 import type { LiveVoiceAction, LiveVoiceHandlers, LiveVoiceScreen, LiveVoiceSettings, Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { setLiveVoiceAudioActive, useVoiceAudioState } from './audioSession';

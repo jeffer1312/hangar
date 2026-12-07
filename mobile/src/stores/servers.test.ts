@@ -645,7 +645,7 @@ describe('label no add', () => {
     await useServers.getState().load();
     const response = deferred<Response>();
     probe.mockReturnValueOnce(response.promise);
-    const m = await import('../paraglide/messages');
+    const m = await import('@hangar/core/src/paraglide/messages');
 
     const added = useServers.getState().add({ baseUrl: 'http://10.0.2.2:8765', token: 'abc' });
 
@@ -755,7 +755,7 @@ describe('label no add', () => {
 
   test.each(['resposta vazia', 'HTTP recusado', 'rede indisponível'])('identificação falha mantém rótulo neutro e mostra a causa: %s', async (failure) => {
     await useServers.getState().load();
-    const m = await import('../paraglide/messages');
+    const m = await import('@hangar/core/src/paraglide/messages');
     if (failure === 'HTTP recusado') probe.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'identity-refused' }), { status: 503 }));
     if (failure === 'rede indisponível') probe.mockRejectedValueOnce(new Error('identity-offline'));
 

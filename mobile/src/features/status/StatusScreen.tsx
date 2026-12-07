@@ -16,7 +16,7 @@ import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCar
   SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
 import { bandsOf, duration, memoryGroups } from './format';
 import { useStatus, type StatusFailure } from './useStatus';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const TARGETS: StatusAttentionTarget[] = ['server', 'exits', 'machines', 'sessions', 'slow', 'host', 'outside'];
 // Largura em que a tela passa a duas colunas (tablet).

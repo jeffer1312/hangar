@@ -9,7 +9,7 @@ import { useServers } from '../../stores/servers';
 import { EditDiff } from './EditDiff';
 import { toolIcon } from './toolIcon';
 import { ExitCodeLine } from './ExitCodeLine';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface ToolDetailHandle { abrir: (use: ChatEvent) => void }
 

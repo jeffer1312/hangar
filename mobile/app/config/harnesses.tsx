@@ -18,8 +18,8 @@ import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { ProviderGlyph } from '../../src/ui/ProviderGlyph';
 import { useServers } from '../../src/stores/servers';
 import { prefs } from '../../src/stores/prefs';
-import { getLocale } from '../../src/paraglide/runtime';
-import * as m from '../../src/paraglide/messages';
+import { getLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const CLAUDE_OPTIONS = [
   { key: 'claude_statusline_update', label: m.harness_claude_statusline_atualizar, help: m.harness_claude_statusline_ajuda },

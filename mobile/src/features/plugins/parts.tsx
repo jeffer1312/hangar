@@ -10,7 +10,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { useSessions } from '../../stores/sessions';
 import { usePlugins } from './store';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const EMPTY: never[] = [];
 

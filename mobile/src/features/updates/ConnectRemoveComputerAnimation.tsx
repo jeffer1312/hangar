@@ -12,7 +12,7 @@ import { MachineRow } from '../machines/MachineRows';
 import { MachineSheetHeading } from '../machines/parts';
 import { ComputerDetail } from '../connect/ComputerDetail';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `connect-remover-computador`: o toque no computador fora do ar abre o detalhe dele, Remover da conta é
 // tocado e o computador sai da lista "Seus computadores".

@@ -5,7 +5,7 @@ import {
 } from '@hangar/core';
 import type { IconName } from '../../ui/Icon';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Porta de `desktop-native/src/app/server_config.rs`: tipos de campo, a tabela FIELDS e o rascunho. */
 export type Kind =

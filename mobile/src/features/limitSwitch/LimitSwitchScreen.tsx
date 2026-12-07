@@ -22,7 +22,7 @@ import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const errorText = (cause: unknown) =>
   cause instanceof Error && cause.message ? cause.message : m.native_invalid_response();

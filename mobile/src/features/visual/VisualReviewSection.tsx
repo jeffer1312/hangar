@@ -9,7 +9,7 @@ import { toast } from '../../ui/Toast';
 import { VisualPairLine } from './VisualCard';
 import { LazyVisualCompareSheet } from './LazyCompareSheet';
 import { applyVisualListing, reloadVisual, useVisual, type VisualEntry } from './store';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Há o que mostrar na aba Revisão: algum par já tirado nesta sessão. */
 export const hasVisualPairs = (entry: VisualEntry) => (entry.listing?.pairs.length ?? 0) > 0;

@@ -11,7 +11,7 @@ import { RADIUS, SPACE } from '../../theme/scale';
 import { ActionButton, Legend, MiniSpark, RingArcs, useBandColors, useGlowColors } from './StatusParts';
 import { attentionText, BANDS, bandName, bytes, duration, healthTitle, num, pct, since, topSessions } from './format';
 import type { StatusView } from './useStatus';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const STATUS = '/config/status';
 

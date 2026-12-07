@@ -7,7 +7,7 @@ import { MultilineInput } from '../../ui/MultilineInput';
 import { haptic } from '../../ui/haptics';
 import { PatchLine } from './patch-line';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type LocalBranches = BranchInfo & { elsewhere?: Record<string, { path: string; main: boolean }> };
 type Identity = { cwd: string; jsonl: string | null; provider: SessionInfo['provider']; headless: boolean };

@@ -6,7 +6,7 @@ import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines
 import { Notice, useMachineAction } from '../machines/parts';
 import { useConnect } from './connectStore';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export const validCode = (code: string) => /^\d{6}$/.test(code.trim());
 

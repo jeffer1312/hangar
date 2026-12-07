@@ -10,8 +10,7 @@ const deliver = vi.hoisted(() => vi.fn());
 const share = vi.hoisted(() => vi.fn());
 vi.mock('../features/attachments/mediaCache', () => ({ deliverFile: deliver, shareFile: share }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../paraglide/messages', () => ({
-  file_card_open: () => 'open',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), file_card_open: () => 'open',
   file_card_download: () => 'download',
   file_card_downloading: () => 'downloading',
   file_card_saved: () => 'saved',
@@ -24,8 +23,7 @@ vi.mock('../paraglide/messages', () => ({
   file_card_progress: ({ pct, size }: { pct: string; size: string }) => `progress ${pct}% of ${size}`,
   file_card_progress_unknown: ({ size }: { size: string }) => `progress ${size}`,
   file_card_cancel: ({ nome }: { nome: string }) => `cancel ${nome}`,
-  attachment_share: ({ nome }: { nome: string }) => `share ${nome}`,
-}));
+  attachment_share: ({ nome }: { nome: string }) => `share ${nome}` }));
 
 import { FileCard } from './FileCard';
 

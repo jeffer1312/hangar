@@ -3,7 +3,7 @@ import { act, createElement, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Credencial, CodexResetOutcome, Server } from '@hangar/core';
-import { overwriteGetLocale } from '../../paraglide/runtime';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { AccountReset, ResetFeedback } from './CodexReset';
 
 const calls = vi.hoisted(() => ({ consume: vi.fn() }));

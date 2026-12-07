@@ -5,7 +5,7 @@ import { useDitado, type RecordingStop } from '../ditado/useDitado';
 import { failureCode, recordTiming, stageClock } from '../ditado/clientTiming';
 import { dictationStyleStore } from '../ditado/ditadoEstiloStore';
 import { useHandsFree } from '../../stores/handsFree';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Ditado antes de a sessão existir: o servidor só transcreve e limpa (rota sem sessão), e o texto
 // entra no campo. Falhou, o áudio fica na memória para "transcrever de novo".

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { defaultRowLayout, parseRowLayout, registrarDiag, type RowLayout, type RowPiece, type RowView, type RowViewLayout } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const KEY = 'rowLayout';
 

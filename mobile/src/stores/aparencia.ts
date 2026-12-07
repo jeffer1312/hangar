@@ -374,7 +374,7 @@ export const useAparencia = create<Aparencia>((set, get) => {
         material({ imagemUri: destino, fundo: 'image' }, () => { prefs.set(K_IMAGEM, destino); prefs.set(K_FUNDO, 'image'); });
       } catch {
         // Imports tardios: o store roda em teste de node, e Toast + mensagens arrastam a UI inteira.
-        const [{ toast }, m] = await Promise.all([import('../ui/Toast'), import('../paraglide/messages')]);
+        const [{ toast }, m] = await Promise.all([import('../ui/Toast'), import('@hangar/core/src/paraglide/messages')]);
         toast.erro(m.aparencia_fundo_erro_copia());
       }
     },

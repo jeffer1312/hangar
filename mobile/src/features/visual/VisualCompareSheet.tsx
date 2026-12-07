@@ -15,7 +15,7 @@ import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { SwipeCompare } from '../workReview/CompareCurtain';
 import { applyVisualPair, useVisualStore, visualKey } from './store';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type VisualMode = 'side' | 'swipe' | 'onion' | 'diff';
 const MODES: { v: VisualMode; label: () => string }[] = [

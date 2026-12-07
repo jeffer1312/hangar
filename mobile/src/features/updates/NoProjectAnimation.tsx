@@ -5,7 +5,7 @@ import { ComposerBox } from '../../chat/ComposerField';
 import { QuietPill } from '../create/QuietPill';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `sem-projeto`: o toque em "Sem projeto" acende a pílula; a pasta vira "Sem projeto" e o botão sai.
 const CYCLE = 6;

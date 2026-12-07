@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
 import { getLimits, resetsIn } from '@hangar/core';
 import type { SessionLimits, RateLimitWindow } from '@hangar/core';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../../../src/theme/superficie';
 import { useServers } from '../../../../src/stores/servers';
 

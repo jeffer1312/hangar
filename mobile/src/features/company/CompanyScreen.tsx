@@ -26,7 +26,7 @@ import { useSettingsColors } from '../config/colors';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { formatMemberLabel, isConnectUnlinkedError, orgErrorText, suggestSlugFromName } from './helpers';
 
 type LoadState =

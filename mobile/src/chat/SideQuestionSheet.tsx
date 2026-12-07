@@ -8,7 +8,7 @@ import { Sheet } from '../ui/Sheet';
 import { mkMarkdownStyle } from './AssistantBubble';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Pergunta lateral (`/btw`): responde com o contexto da conversa sem entrar nela nem interromper.
 // `question` vem do composer e dispara sozinha ao abrir; vazia, só abre o campo.

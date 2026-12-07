@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getCodexPermissions, setCodexPermission } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 
 export interface ApprovalMode {

@@ -3,7 +3,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { CommandInfo } from '@hangar/core';
 import { commandDescription } from './CommandSheet';
 import { superficie } from '../theme/superficie';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Sugestões acima do campo enquanto a linha é só `/nome`: no fluxo, nunca atrás do teclado.
 export function SlashSuggest({ matches, onPick, error, onRetry }: {

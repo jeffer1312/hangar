@@ -10,7 +10,7 @@ import { SectionCard } from '../config/SectionCard';
 import { LoginField, LoginSubmit } from '../login/LoginFields';
 import { LoginHeader } from '../login/LoginHeader';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `entrar-pelo-connect`: a conta se digita letra a letra, a senha entra, o Entrar é tocado e a lista
 // "Suas máquinas" aparece com as ligadas já marcadas.

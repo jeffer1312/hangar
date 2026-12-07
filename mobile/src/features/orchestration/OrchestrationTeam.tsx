@@ -12,7 +12,7 @@ import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const NO_LIVE: AggSession[] = [];
 const serverKey = (server: Server) => JSON.stringify([server.id, server.baseUrl, server.token]);

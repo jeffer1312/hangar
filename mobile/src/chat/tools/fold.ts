@@ -1,5 +1,5 @@
 import { toolGroupTitulo, toolPhase, type ChatEvent, type HtmlPageRef, type ItemConversa, type Task } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Linha da lista do chat no layout do nativo: mensagem, ou um trecho de trabalho (raciocínios e
 // chamadas seguidas) dobrado numa linha só.

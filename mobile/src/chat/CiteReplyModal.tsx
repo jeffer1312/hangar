@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { codeLabel, elementLabel, withContextRefComment } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMutedMarkdownStyle } from './AssistantBubble';
 import { addContextRef } from '../stores/contextRefs';
 import { closeCiteDialog, useCiteDialog, type CiteRequest } from '../stores/citeDialog';

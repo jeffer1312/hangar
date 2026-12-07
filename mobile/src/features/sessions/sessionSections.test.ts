@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { groupGlobal, type AggSession } from '@hangar/core';
 import { buildSessionSections, groupLooks, HIDDEN_SECTION_ID } from './sessionSections';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const nb = { serverId: 'nb', serverLabel: 'notebook', serverColor: '#000' };
 const vm = { serverId: 'vm', serverLabel: 'delphi', serverColor: '#111' };

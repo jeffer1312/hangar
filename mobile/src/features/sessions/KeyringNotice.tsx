@@ -5,7 +5,7 @@ import { formataErro, unlockKeyringForServer, type Server } from '@hangar/core';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O aviso some sozinho quando o evento `keyring` da lista chega destrancado.
 export function KeyringNotice({ server }: { server: Server }) {

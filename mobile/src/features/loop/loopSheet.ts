@@ -1,5 +1,5 @@
 import type { LoopState } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const FINAL = new Set<LoopState['status']>(['done', 'stopped', 'exhausted', 'failed']);
 

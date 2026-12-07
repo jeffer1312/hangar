@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppState } from 'react-native';
 import { configureApi, _limparEsfriamentoParaTestes, type OrqExecucao, type OrqPanel, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { OrchestrationHistory } from './OrchestrationHistory';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

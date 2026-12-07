@@ -78,8 +78,8 @@ vi.mock('./PageHeader', () => {
       createElement('header', null, title, ...(actions ?? []).map((a) => createElement(Pill, { key: a.label, ...a }))),
   };
 });
-vi.mock('../../paraglide/messages', async original => ({
-  ...await original<typeof import('../../paraglide/messages')>(),
+vi.mock('@hangar/core/src/paraglide/messages', async original => ({
+  ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
   contas_modelos_titulo: () => 'Contas e modelos',
   contas_descricao: () => 'credenciais',
   contas_secao_claude_leg: () => 'leg assinaturas',
@@ -110,7 +110,7 @@ vi.mock('../../paraglide/messages', async original => ({
 
 import { motivoLoginIndisponivel, type Credencial } from '@hangar/core';
 import Contas from '../../../app/config/contas';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 describe('contas Codex', () => {
   beforeEach(() => {

@@ -3,7 +3,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { CREATE_SESSION_PROVIDERS, providerName, type Provider } from '@hangar/core';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Probe = Record<string, { disponivel: boolean; motivo?: string | null }>;
 

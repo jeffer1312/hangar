@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Sheet } from '../ui/Sheet';
 import type { FixPreview } from '../features/notices/api';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** `preview` fica depois de fechar: o conteúdo não some antes de a folha descer. */
 export function NoticeFixSheet({ open, preview, busy, error, onConfirm, onClose }: {

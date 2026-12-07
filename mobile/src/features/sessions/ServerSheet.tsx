@@ -4,7 +4,7 @@ import { useRouter } from 'expo-router';
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { ownServers, useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Trocar a máquina ativa (é ela quem responde às ações da lista) e chegar no pareamento.
 // Controlada por `open`, não por ref: é o `Sheet` que sabe reclamar quando present()/dismiss()

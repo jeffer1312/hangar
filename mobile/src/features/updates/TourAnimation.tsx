@@ -8,7 +8,7 @@ import { SessionSettingsControl } from '../../chat/SessionSettings';
 import { TourBalloon, tourText } from '../tour/TourBalloon';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 
 // Roteiro do `tour-no-celular`: o balão aponta o + do compositor e depois a pílula do modelo, como na conversa.

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InviteRedeemResult, Server } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const boundary = vi.hoisted(() => ({ vault: new Map<string, string>(), readFailure: false }));
 const vault = boundary.vault;
