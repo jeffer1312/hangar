@@ -257,7 +257,7 @@ pub(crate) fn read_history(st: &AppState, path: &Path, provider: AgentProvider, 
 }
 
 pub(crate) fn is_message(ev: &ChatEvent) -> bool {
-    matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty())
+    matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty())
 }
 
 /// `tail_events` fora do Claude: a janela de 256 KB cresce ×8 até juntar `n` mensagens.

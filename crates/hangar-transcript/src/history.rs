@@ -128,14 +128,14 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
         false,
         n,
         true,
-        |ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty()),
+        |ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()),
     )?;
     if let Some(queue) = &req.queue {
         merge_queue(queue, &mut parsed)?;
     }
     sort_items(&mut parsed.items);
     let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, _, ev)| ev)
-        .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty()))
+        .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
         .collect();
     msgs.drain(..msgs.len().saturating_sub(n));
     Ok(msgs)

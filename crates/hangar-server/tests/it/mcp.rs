@@ -2366,7 +2366,10 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
             "type": "assistant",
             "uuid": format!("lt-{i}"),
             "timestamp": "2026-10-02T10:00:02.000Z",
-            "message": {"role": "assistant", "content": [{"type": "tool_use", "id": format!("tu-{i}"), "name": "Read", "input": {"file_path": "/tmp/x"}}]}
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "\n\n"},
+                {"type": "tool_use", "id": format!("tu-{i}"), "name": "Read", "input": {"file_path": "/tmp/x"}}
+            ]}
         }));
     }
     std::fs::write(
@@ -2381,7 +2384,9 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
     std::fs::write(
         local_arch_dir.join(format!("{local_sid}.jsonl")),
         [
+            json!({"type": "user", "uuid": "u0", "timestamp": "2026-10-02T09:59:00.000Z", "message": {"role": "user", "content": "mensagem antiga 0"}}),
             json!({"type": "user", "uuid": "u1", "timestamp": "2026-10-02T10:00:00.000Z", "message": {"role": "user", "content": "oi arquivo local"}}),
+            json!({"type": "assistant", "uuid": "a-ws", "timestamp": "2026-10-02T10:00:03.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "   \n\n  "}]}}),
             json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-10-02T10:00:05.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "resposta arquivada local"}]}}),
         ]
         .iter()
@@ -2456,7 +2461,8 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
     assert_eq!(codex_arch["structuredContent"]["provider"], "codex");
     assert_eq!(codex_arch["structuredContent"]["messages"][0]["text"], "sessão codex fora dos 100 recentes");
 
-    // 7. Rota direta `/api/archive/-/{sid}/history` (project="-") resolve a conversa Claude sem depender de `/recent`.
+    // 7. Rota direta `/api/archive/-/{sid}/history` (project="-") resolve a conversa Claude sem depender de `/recent`,
+    //    e tanto a rota quanto `session_read` ignoram mensagens só de espaço sem mascarar `truncated: true`.
     let direct_arch = client()
         .get(format!("http://{}/api/archive/-/{local_sid}/history?tail=5", s.addr))
         .bearer_auth(OWNER)
@@ -2465,7 +2471,16 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
         .unwrap();
     assert_eq!(direct_arch.status(), 200);
     let direct_events: Value = direct_arch.json().await.unwrap();
-    assert_eq!(direct_events.as_array().unwrap()[1]["text"], "resposta arquivada local");
+    assert_eq!(direct_events.as_array().unwrap().len(), 3, "{direct_events}");
+    assert_eq!(direct_events.as_array().unwrap()[2]["text"], "resposta arquivada local");
+
+    let local_arch_read = mcp.call("session_read", json!({"alvo": local_sid, "limit": 2, "provider": "claude"})).await;
+    assert!(!failed(&local_arch_read), "{local_arch_read}");
+    let lar = &local_arch_read["structuredContent"];
+    assert_eq!((&lar["live"], &lar["truncated"]), (&json!(false), &json!(true)), "{lar}");
+    assert!(lar.get("total_messages").is_none(), "{lar}");
+    assert_eq!(lar["messages"].as_array().unwrap().len(), 2, "{lar}");
+    assert_eq!(lar["messages"][1]["text"], "resposta arquivada local");
 
     // 8. Sessão compartilhada (convite ativo) é recusada em ambas as tools.
     s.state.share.as_ref().unwrap().store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();

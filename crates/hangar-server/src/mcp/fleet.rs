@@ -359,9 +359,12 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
     if (200..300).contains(&archive_status) {
         let events: Vec<ChatEvent> = serde_json::from_value(archive_body)
             .map_err(|e| format!("session_read: histórico arquivado de '{alvo}' ilegível ({e})"))?;
-        // A rota de arquivo foi consultada com `tail = limit + 1`: mais de `limit` mensagens prova corte por quantidade.
-        let (messages, window_messages, truncated) = select_messages(&events, limit, max_chars);
-        let archive_has_more = window_messages > limit;
+        // A rota de arquivo foi consultada com `tail = limit + 1`: mais de `limit` mensagens (ou eventos brutos
+        // retornados por um peer antigo que ainda incluia blocos só de espaço) prova corte por quantidade.
+        let raw_hit_cap = events.len() > limit;
+        let (messages, window_messages, select_truncated) = select_messages(&events, limit, max_chars);
+        let archive_has_more = window_messages > limit || raw_hit_cap;
+        let truncated = select_truncated || archive_has_more;
 
         if !voice {
             shared_guard::ensure_unshared(&tools.st, &tools.api, &me, shared_guard::FLEET).await?;

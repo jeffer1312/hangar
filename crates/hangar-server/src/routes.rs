@@ -1850,8 +1850,12 @@ fn native_history_limit(raw: &str) -> Result<Option<usize>, ()> {
 }
 
 fn invalid_history_limit(raw: String, headers: &axum::http::HeaderMap) -> Response {
+    invalid_query_param("limit", raw, headers)
+}
+
+fn invalid_query_param(param: &str, raw: String, headers: &axum::http::HeaderMap) -> Response {
     let mut response = crate::session_write::json_response(StatusCode::UNPROCESSABLE_ENTITY, serde_json::json!({"detail":[{
-        "type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":raw
+        "type":"int_parsing","loc":["query",param],"msg":"Input should be a valid integer, unable to parse string as an integer","input":raw
     }]}));
     cors(headers, response.headers_mut());
     response
@@ -2001,14 +2005,14 @@ pub(crate) async fn peek(
         None => 12usize,
         Some(raw) => match raw.trim().parse::<usize>() {
             Ok(n) if n > 0 => n.min(50),
-            _ => return invalid_history_limit(raw, req.headers()),
+            _ => return invalid_query_param("tail", raw, req.headers()),
         },
     };
     let max_chars = match auth::query_param(req.uri().query(), "max_chars") {
         None => None,
         Some(raw) => match raw.trim().parse::<usize>() {
             Ok(n) if n > 0 => Some(n.min(40_000)),
-            _ => return invalid_history_limit(raw, req.headers()),
+            _ => return invalid_query_param("max_chars", raw, req.headers()),
         },
     };
     let Ok(info) = st.info(&name).await else {
