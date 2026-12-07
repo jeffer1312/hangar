@@ -40,6 +40,7 @@ const RESERVED_HTTP_HEADERS: [&str; 5] = [
 enum Route {
     Collection,
     Catalog,
+    AgentServers,
     OAuthCallback,
     Approval(String),
     Item(String),
@@ -53,7 +54,9 @@ impl Route {
     fn accepts(&self, method: &Method) -> bool {
         match self {
             Self::Collection => matches!(*method, Method::GET | Method::POST),
-            Self::Catalog | Self::OAuthCallback | Self::Tools(_) => *method == Method::GET,
+            Self::Catalog | Self::AgentServers | Self::OAuthCallback | Self::Tools(_) => {
+                *method == Method::GET
+            }
             Self::Approval(_) => matches!(*method, Method::POST | Method::DELETE),
             Self::Item(_) => matches!(*method, Method::PATCH | Method::DELETE),
             Self::OAuthStart(_) | Self::OAuthOpenOnDesktop(_) | Self::Test(_) => {
@@ -80,6 +83,7 @@ fn classify_path(path: &str) -> Option<Route> {
     match segs.as_slice() {
         ["api", "integrations"] => Some(Route::Collection),
         ["api", "integrations", "catalog"] => Some(Route::Catalog),
+        ["api", "integrations", "catalog", "agents"] => Some(Route::AgentServers),
         ["api", "integrations", "oauth", "callback"] => Some(Route::OAuthCallback),
         ["api", "integrations", "approvals", id] if !id.is_empty() => {
             Some(Route::Approval((*id).to_owned()))
@@ -192,6 +196,7 @@ async fn reply(state: &AppState, peer: Option<SocketAddr>, request: Request) -> 
         (Method::GET, Route::Catalog) => {
             json_response(StatusCode::OK, json!({"presets": hangar_integrations::catalog_for_port(state.integrations.local_port())}))
         }
+        (Method::GET, Route::AgentServers) => list_agent_servers(state).await,
         (Method::GET, Route::Collection) => list_integrations(state).await,
         (Method::POST, Route::Collection) => create_integration(state, request).await,
         (Method::PATCH, Route::Item(id)) => patch_integration(state, &id, request).await,
@@ -537,6 +542,29 @@ async fn list_integrations(state: &AppState) -> Response {
         views.push(build_view(cfg, secrets.as_ref(), last_err));
     }
     json_response(StatusCode::OK, json!({"integrations": views}))
+}
+
+/// Os MCPs que os agentes carregam da própria configuração, para a tela oferecer copiar.
+async fn list_agent_servers(state: &AppState) -> Response {
+    let existing = match state.integrations.registry.list() {
+        Ok(list) => list,
+        Err(err) => return registry_error(err),
+    };
+    let accounts = state.accounts.clone();
+    let scan = tokio::task::spawn_blocking(move || {
+        let files = super::agent_files::agent_config_files(&accounts);
+        hangar_integrations::agent_import::sorted(hangar_integrations::agent_import::scan(&files, &existing))
+    })
+    .await;
+    match scan {
+        Ok(scan) => json_response(StatusCode::OK, json!(scan)),
+        Err(_) => detail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "integration_agent_scan_failed",
+            "a leitura das configurações dos agentes parou no meio",
+            json!({}),
+        ),
+    }
 }
 
 async fn load_google_credentials(
@@ -1654,6 +1682,16 @@ fn client_error(state: &AppState, id: &str, err: ClientError) -> Response {
         }
         ClientError::Registry(e) => registry_error(e),
         ClientError::Secrets(e) => secret_store_error(e),
+        ClientError::MissingVariable(name) => {
+            let msg = ClientError::MissingVariable(name.clone()).to_string();
+            state.integrations.record_error(id, msg.clone());
+            detail(
+                StatusCode::FAILED_DEPENDENCY,
+                "integration_missing_variable",
+                &msg,
+                json!({"variable": name}),
+            )
+        }
     }
 }
 

@@ -3,6 +3,8 @@
 import { integrationsFetchForServer } from './api';
 import type { LanInfo, Server } from './servers';
 import * as m from './paraglide/messages';
+import { providerName } from './format';
+import type { SessionInfo } from './types';
 
 // `oauth_dcr_or_bearer` só chega de servidor anterior ao preset por token.
 export type PresetAuthKind = 'none' | 'bearer' | 'oauth_dcr' | 'oauth_manual_client' | 'oauth_dcr_or_bearer';
@@ -155,6 +157,79 @@ export interface IntegrationApprovalRequest {
 
 export interface IntegrationApprovalEvent {
   requests: IntegrationApprovalRequest[];
+}
+
+/** Agente cuja configuração o servidor lê à procura de MCPs (`/api/integrations/catalog/agents`). */
+export type AgentMcpAgent = 'claude' | 'codex' | 'antigravity' | 'pi' | 'omp' | 'kimi';
+
+/** Variável ou cabeçalho como a integração guardaria; `to_enter` chega sem valor e a pessoa digita de novo. */
+export interface AgentMcpValue {
+  name: string;
+  value: string;
+  to_enter: boolean;
+}
+
+export type AgentMcpTransport =
+  | { kind: 'local_stdio'; command: string[]; cwd?: string | null; env: AgentMcpValue[] }
+  | {
+    kind: 'remote_http';
+    url: string;
+    headers: AgentMcpValue[];
+    bearer?: AgentMcpValue | null;
+    oauth_client_id?: string | null;
+    oauth: boolean;
+  };
+
+export interface AgentMcpSource {
+  agent: AgentMcpAgent;
+  account: string;
+  file: string;
+  project?: string | null;
+  disabled?: boolean;
+}
+
+/** Um MCP achado nos agentes, uma vez só mesmo repetido em vários arquivos. */
+export interface AgentMcpServer {
+  name: string;
+  suggested_id: string;
+  transport?: AgentMcpTransport | null;
+  unsupported?: string | null;
+  dropped: string[];
+  sources: AgentMcpSource[];
+  added_as?: string | null;
+}
+
+export interface AgentMcpUnreadable {
+  agent: AgentMcpAgent;
+  account: string;
+  file: string;
+  reason: 'invalid' | 'unreadable';
+}
+
+export interface AgentMcpScan {
+  servers: AgentMcpServer[];
+  unreadable: AgentMcpUnreadable[];
+}
+
+/** Valores iniciais do formulário "Adicionar customizada" para um MCP achado nos agentes. */
+export interface AgentMcpEditorDraft {
+  id: string;
+  name: string;
+  transport: 'remote_http' | 'local_stdio';
+  url: string;
+  command: string[];
+  cwd: string;
+  /** Variáveis (local) ou cabeçalhos extras (remota), na ordem do agente. */
+  values: AgentMcpValue[];
+  auth: IntegrationAuthConfig['kind'];
+  bearer: AgentMcpValue | null;
+  clientId: string;
+  /** O agente entrava por OAuth: o login dele não vem e o Hangar entra de novo. */
+  oauthAgain: boolean;
+  /** Nota pronta do topo do formulário. */
+  from: string;
+  /** Linha pronta dos ajustes que ficam de fora; vazia quando não há. */
+  dropped: string;
 }
 
 const MAX_URL_BYTES = 2048;
@@ -494,6 +569,102 @@ export function parseIntegrationApprovalEvent(raw: string): IntegrationApprovalE
       reason: r.reason,
       expires_at: r.expires_at,
     })),
+  };
+}
+
+const AGENT_ORDER: readonly AgentMcpAgent[] = ['claude', 'codex', 'antigravity', 'pi', 'omp', 'kimi'];
+/** Nome de produto do agente (o mesmo das linhas de sessão); agente que este cliente não conhece aparece como veio. */
+export const agentMcpAgentName = (agent: string): string =>
+  (AGENT_ORDER as readonly string[]).includes(agent) ? providerName(agent as SessionInfo['provider']) : agent;
+
+/** Só vai ao formulário o que tem transporte que o Hangar fala e ainda não está nas Integrações. */
+export const canAddAgentMcpServer = (s: AgentMcpServer): boolean => !!s.transport && !s.unsupported && !s.added_as;
+
+/** Endereço da linha: a URL, ou o comando juntado com espaço. */
+export function agentMcpAddress(s: AgentMcpServer): string {
+  const t = s.transport;
+  if (!t) return '';
+  return t.kind === 'remote_http' ? t.url : t.command.join(' ');
+}
+
+/** Origem resumida, como "Claude, Codex · 6 arquivos"; com um arquivo só, sem a contagem. */
+export function agentMcpSourcesSummary(s: Pick<AgentMcpServer, 'sources'>): string {
+  const present = new Set<string>(s.sources.map((src) => src.agent));
+  const known = AGENT_ORDER.filter((a) => present.has(a));
+  const unknown = [...present].filter((a) => !(AGENT_ORDER as readonly string[]).includes(a));
+  const agents = [...known, ...unknown].map(agentMcpAgentName).join(', ');
+  const files = new Set(s.sources.map((src) => src.file)).size;
+  return files > 1 ? `${agents} · ${m.integrations_found_files({ n: files })}` : agents;
+}
+
+const withoutValueToEnter = (v: AgentMcpValue): AgentMcpValue => (v.to_enter && v.value ? { ...v, value: '' } : v);
+
+/**
+ * Preenche o formulário de criação com o MCP achado. A ordem da autenticação segue o contrato:
+ * token, depois client ID manual, depois OAuth automático; sem nada disso, sem autenticação.
+ */
+export function agentMcpEditorDraft(s: AgentMcpServer): AgentMcpEditorDraft | null {
+  const t = s.transport;
+  if (!t || s.unsupported) return null;
+  const base = {
+    id: s.suggested_id,
+    name: s.name,
+    from: m.integrations_found_from_note({ from: agentMcpSourcesSummary(s) }),
+    dropped: s.dropped.length > 0 ? m.integrations_found_dropped({ settings: s.dropped.join(', ') }) : '',
+  };
+  if (t.kind === 'local_stdio') {
+    return {
+      ...base,
+      transport: 'local_stdio',
+      url: '',
+      command: t.command,
+      cwd: t.cwd ?? '',
+      values: t.env.map(withoutValueToEnter),
+      auth: 'none',
+      bearer: null,
+      clientId: '',
+      oauthAgain: false,
+    };
+  }
+  const clientId = t.oauth_client_id?.trim() ?? '';
+  const auth: IntegrationAuthConfig['kind'] = t.bearer
+    ? 'bearer'
+    : clientId
+      ? 'oauth_manual_client'
+      : t.oauth ? 'oauth_dcr' : 'none';
+  return {
+    ...base,
+    transport: 'remote_http',
+    url: t.url,
+    command: [],
+    cwd: '',
+    values: t.headers.map(withoutValueToEnter),
+    auth,
+    bearer: t.bearer ? withoutValueToEnter(t.bearer) : null,
+    clientId,
+    oauthAgain: auth === 'oauth_dcr',
+  };
+}
+
+/** Releitura devolve o mesmo objeto para o servidor que não mudou: a linha dele não redesenha. */
+export function keepSameAgentMcpScan(prev: AgentMcpScan | null, next: AgentMcpScan): AgentMcpScan {
+  if (!prev) return next;
+  const old = new Map(prev.servers.map((s) => [s.suggested_id, s]));
+  const servers = next.servers.map((s) => {
+    const kept = old.get(s.suggested_id);
+    return kept && JSON.stringify(kept) === JSON.stringify(s) ? kept : s;
+  });
+  const sameServers = servers.length === prev.servers.length && servers.every((s, i) => s === prev.servers[i]);
+  const sameUnreadable = JSON.stringify(prev.unreadable) === JSON.stringify(next.unreadable);
+  if (sameServers && sameUnreadable) return prev;
+  return { servers, unreadable: sameUnreadable ? prev.unreadable : next.unreadable };
+}
+
+export async function listAgentMcpServers(s: Server): Promise<AgentMcpScan> {
+  const res = await integrationsFetchForServer<Partial<AgentMcpScan>>(s, '/api/integrations/catalog/agents', undefined, READ_MS);
+  return {
+    servers: Array.isArray(res?.servers) ? res.servers : [],
+    unreadable: Array.isArray(res?.unreadable) ? res.unreadable : [],
   };
 }
 

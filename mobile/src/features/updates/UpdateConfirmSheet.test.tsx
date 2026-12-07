@@ -26,6 +26,7 @@ vi.mock('./VisualScreensAnimation', () => ({ VisualScreensAnimation: () => null 
 vi.mock('./VisualCardDismissAnimation', () => ({ VisualCardDismissAnimation: () => null }));
 vi.mock('./MachineMoveAnimation', () => ({ MachineMoveAnimation: () => null }));
 vi.mock('./MachineRailAnimation', () => ({ MachineRailAnimation: () => null }));
+vi.mock('./AgentMcpsAnimation', () => ({ AgentMcpsAnimation: () => null }));
 vi.mock('./ScheduledSessionAnimation', () => ({ ScheduledSessionAnimation: () => null }));
 vi.mock('./ScheduledMachinesAnimation', () => ({ ScheduledMachinesAnimation: () => null }));
 vi.mock('./RowLayoutAnimation', () => ({ RowLayoutAnimation: () => null }));
