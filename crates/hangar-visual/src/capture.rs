@@ -20,12 +20,17 @@ pub trait Browser: Send + Sync {
     fn announce(&self, name: &str);
 }
 
-/// Para animações, transições, rolagem suave e o cursor piscando, e devolve a rolagem.
-const FREEZE: &str = "(()=>{const id='hangar-visual-freeze';if(!document.getElementById(id)){const s=document.createElement('style');s.id=id;\
-s.textContent='*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';\
-document.documentElement.appendChild(s)}return JSON.stringify({x:scrollX,y:scrollY})})()";
-/// Devolve à página as animações e o cursor depois do print: ela continua sendo a da pessoa.
-const UNFREEZE: &str = "document.getElementById('hangar-visual-freeze')?.remove()";
+/// Para animações, transições, rolagem suave, cursor piscando e o selo de dev do Next.js (inclusive no shadow DOM do
+/// `<nextjs-portal>`, preservando diálogos de erro em tela cheia), e devolve a rolagem.
+const FREEZE: &str = "(()=>{const id='hangar-visual-freeze',hide='#__next-build-watcher,[data-nextjs-toast],[data-next-badge-root],[data-next-badge]{display:none!important}',\
+css='*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}'+hide,\
+put=(box,root,text)=>{if(!box||!root||root.getElementById(id))return;const s=document.createElement('style');s.id=id;s.textContent=text;box.appendChild(s)};\
+put(document.documentElement,document,css);\
+for(const p of document.querySelectorAll('nextjs-portal'))put(p.shadowRoot,p.shadowRoot,hide);\
+return JSON.stringify({x:scrollX,y:scrollY})})()";
+/// Devolve à página as animações, o cursor e o selo de dev depois do print: ela continua sendo a da pessoa.
+const UNFREEZE: &str = "(()=>{const id='hangar-visual-freeze';document.getElementById(id)?.remove();\
+for(const p of document.querySelectorAll('nextjs-portal'))p.shadowRoot?.getElementById(id)?.remove()})()";
 /// Fontes carregadas e um respiro. Sem quadro de animação: aba escondida não desenha quadros e a espera não acabaria.
 const SETTLE: &str = "new Promise(r=>(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>setTimeout(r,400))).then(()=>true)";
 
