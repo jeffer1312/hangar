@@ -3,6 +3,38 @@
 Decisões medidas, com data e número. O `CLAUDE.md` carrega a regra;
 a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 
+## Continuar a sessão em outra máquina (06/12/2026)
+
+Pedido #788. Uma sessão aberta muda para outra máquina do dono levando a conversa, a branch, os commits
+locais, o stage, as mudanças e os arquivos novos, pelo canal dos peers; nada é publicado no remoto do git.
+Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
+
+- **Decisões do dono.** (1) Conversa inteira onde dá, resumo no resto. (2) A worktree do Hangar na origem
+  sai depois da confirmação; a branch fica; a pasta principal nunca é apagada. (3) Grupo, pai e filhas
+  ligadas vão junto. (4) A worktree sai mesmo com ignorados dentro (`.env`, banco local), listados na
+  prévia antes do "Continuar lá".
+- **Medição (06/12, entrada "Conversa levada para outra máquina" em harnesses.md).** Claude e Codex
+  retomam inteiros noutra conta e noutro cwd (o Codex com o cwd passado explícito); o Pi em outra pasta
+  retoma pelo `pi --fork <arquivo> --session-id <novo>`, e a sessão passa a seguir o id novo; omp e Kimi
+  só com o mesmo caminho absoluto, senão resumo; Antigravity sempre resumo. O `file-history` do Claude não
+  vai: com outro cwd o `/rewind` pula o código de qualquer jeito.
+- **Pacote do git.** Um `git bundle` com a ref `refs/hangar/machine-move/<id>` de dois commits de retrato
+  (índice e pasta, com os arquivos novos), `--not --remotes=origin`; a origem não muda (refs, índice,
+  pasta e stash). B importa sempre numa worktree nova, confere HEAD, índice e pasta, e desfaz só o que
+  criou, gravando cada efeito antes de fazê-lo (`on_effect`). O `origin` do manifesto sai sem credencial.
+  Recusados na v1: merge/rebase em andamento, submódulo, LFS, sparse, repositório sem `origin` buscado,
+  pacote acima de 100 MiB. Crate `hangar-machine-move`.
+- **Duas fases.** Registro durável dos dois lados (`~/.hangar/machine-moves/`), fase gravada antes de
+  cada chamada à outra máquina, rotas de B repetíveis pelo id. Com registro entre `parked` e
+  `closing_source`, nada revive a sessão em A (`machine_move/guard.rs`); a recuperação roda antes do
+  restore; B sem resposta nunca vale como desfeito; depois de `opened` em B só se anda para frente.
+- **Envio.** O pacote vai em fluxo do disco, com prazo pelo tamanho, rede local e endereço salvo antes
+  do Connect.
+- **Grupo.** `OutboxItem::Move` aplicado pela dona como o rename; dona antiga recusa já no `checking`;
+  ida e volta (A→B→A) resolvida pelo `since` e pelo 409 `group_move_pending`.
+- **Fora da v1.** `.env`, dependências, banco local e servidores rodando; LFS; várias sessões de uma vez;
+  sessão de convidado.
+
 ## Empresa no Hangar Connect (05/12/2026)
 
 - **Regra.** A empresa reúne contas do Hangar Connect com visibilidade mínima: o diretório exibe
@@ -167,8 +199,8 @@ a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 - **Filha ligada entre máquinas.** Com `link`, a ligação é feita pela máquina do pai depois da
   abertura lá; o vínculo, o retorno e o `interrupt` estão em
   [Sessão filha ligada a quem a abriu](#sessão-filha-ligada-a-quem-a-abriu).
-- **Fora do escopo.** Mover sessão já aberta, favoritos de projeto e levar `.env`, dependências e
-  banco local junto.
+- **Fora do escopo.** Favoritos de projeto e levar `.env`, dependências e banco local junto. Mover sessão
+  já aberta é a [continuação em outra máquina](#continuar-a-sessão-em-outra-máquina-06122026).
 - **Emenda de 28/11/2026: sessões abertas e a pasta na Nova conversa.** Em uso, nenhuma sessão saiu
   do notebook: com 30 abertas, só 2 trabalhavam e a memória livre estava em 56%, então ele seguia
   dentro dos três limites; e a Nova conversa pedia a sugestão com `cwd: "~"`, só ao abrir e sem trocar

@@ -310,6 +310,8 @@ impl OutboxSend for Sender {
                     (owner, reqwest::Method::POST, format!("/api/groups/{}/ops", segment(gid)),
                         json!({"op": "outside", "protocol": PROTOCOL, "origin": origin, "link": link, "outside": outside}))
                 }
+                OutboxItem::Move { owner, gid, member, from, to, .. } => (owner, reqwest::Method::POST, format!("/api/groups/{}/ops", segment(gid)),
+                    json!({"op": "move", "protocol": PROTOCOL, "origin": from, "member": member, "to": to})),
             };
             self.peers.call_group(server, method, &path, Some(&body)).await.map(drop)
         })
@@ -376,6 +378,8 @@ fn reply(Refusal(status, body): Refusal) -> Response { json_response(status, bod
 pub(super) async fn get_record(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let m = match Machine::take(st, peer, req).await { Ok(m) => m, Err(r) => return r };
     let (dir, gid, me, with_tag) = (m.groups.dir(), m.gid.clone(), m.me(), m.wants_tag());
+    // `with=move`: a sondagem de quem vai mudar uma sessão de máquina; a subida não pede e recebe o de sempre.
+    let with_move = m.parts.uri.query().is_some_and(|q| q.split('&').any(|p| p == "with=move"));
     // Id trocado: "inexistente" faria a participante achar que o grupo acabou.
     let found = blocking(move || identity_ok(&dir, &me).map(|()| {
         let record = dir.record(&gid).map(|r| (r, if with_tag { readable_tag(&dir, &gid) } else { None }));
@@ -387,6 +391,7 @@ pub(super) async fn get_record(State(st): State<Arc<AppState>>, ConnectInfo(peer
         Ok(Ok((Ok((Some(record), tag)), me))) if record.owner == me => {
             let mut body = serde_json::to_value(GroupRecord { links: BTreeMap::new(), ..record }).unwrap_or_default();
             if with_tag { body["tag"] = json!(tag); }
+            if with_move { body["move"] = json!(true); }
             Ok(body)
         }
         Ok(Ok((Ok(_), _))) => Err(missing(&m.gid)),
@@ -434,6 +439,7 @@ enum OpsBody {
     Outside { protocol: u32, #[serde(rename = "origin")] _origin: String, link: bool, outside: OutsideRef },
     Leave { protocol: u32, origin: String, member: String },
     Rename { protocol: u32, origin: String, from: String, to: String },
+    Move { protocol: u32, origin: String, member: String, to: String },
     Message { protocol: u32, origin: String, sender: String, text: String, #[serde(default)] notice: String, #[serde(default)] from_outside: bool },
 }
 
@@ -457,6 +463,7 @@ pub(super) async fn ops(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
         }
         OpsBody::Leave { protocol, origin, member } if protocol == PROTOCOL => super::fed_exit::leave_op(&m.st, &m.groups, &m.gid, &origin, &member).await,
         OpsBody::Rename { protocol, origin, from, to } if protocol == PROTOCOL => super::fed_exit::rename_op(&m.st, &m.groups, &m.gid, &origin, &from, &to).await,
+        OpsBody::Move { protocol, origin, member, to } if protocol == PROTOCOL => super::fed_exit::move_op(&m.st, &m.groups, &m.gid, &origin, &member, &to).await,
         OpsBody::Message { protocol, origin, sender, text, notice, from_outside } if protocol == PROTOCOL && notice.len() <= 64 =>
             super::fed_notice::owner_message(&m.st, &m.groups, &m.gid, super::fed_notice::Notice::new(origin, sender, text, notice, from_outside)).await,
         _ => return m.invalid(),
@@ -1086,7 +1093,7 @@ pub async fn local_apply(st: &Arc<AppState>, groups: &Arc<GroupService>, gid: &s
     if let Some(from) = body.convert_from_legacy.clone() { return super::convert::accept(groups, gid, body, from).await; }
     let fed = of(st, groups).await?;
     // Leitura antecipada só para conferir as sessões na lista; quem vale é a da fila sob o lock.
-    let (renamed, leaving) = fed.outbox.moves_for(&body.owner, gid);
+    let (renamed, leaving, _) = pending(&fed.outbox, gid, &body);
     let joining = moved(&body.joining, &renamed, &leaving);
     let harness = if joining.is_empty() || body.dissolved { BTreeMap::new() } else {
         providers(st, &joining).await.map_err(|failed| Refusal(StatusCode::SERVICE_UNAVAILABLE, json!({"detail": failed})))?
@@ -1098,8 +1105,10 @@ pub async fn local_apply(st: &Arc<AppState>, groups: &Arc<GroupService>, gid: &s
         let (dir, me, gid, outbox, outside) = (dir.clone(), me.clone(), gid.to_owned(), fed.outbox.clone(), outside.clone());
         groups.locked(blocking(move || {
             // Renomear e sair que entraram na fila até agora vencem o envio.
-            let (renamed, leaving) = outbox.moves_for(&body.owner, &gid);
+            let (renamed, leaving, returning) = pending(&outbox, &gid, &body);
             let joining = moved(&body.joining, &renamed, &leaving);
+            // Antes dos sidecars: falha depois disso volta no reenvio da dona, já sem o `Move` velho.
+            if !returning.is_empty() { outbox.drop_moves(&body.owner, &gid, &returning).map_err(store_refusal)?; }
             apply_push(&dir, &me, &gid, &body, &renamed, &leaving, &joining, &harness, &outside)
         })).await??
     };
@@ -1122,6 +1131,18 @@ pub async fn local_apply(st: &Arc<AppState>, groups: &Arc<GroupService>, gid: &s
         super::fed_exit::tell_dropped(&st, &dropped).await;
     });
     Ok(reply)
+}
+
+/// Renomear, sair e mudar de máquina pendentes aqui, vistos por um envio da dona. A mudança pendente
+/// vale como saída, salvo quando o envio traz a sessão de volta (`joining` numa versão depois da que esta
+/// máquina via ao pedir a mudança): esses voltam em `returning`, e o `Move` velho deles sai da fila.
+fn pending(outbox: &Outbox, gid: &str, body: &PushBody) -> (HashMap<String, String>, HashSet<String>, Vec<String>) {
+    let (renamed, mut leaving) = outbox.moves_for(&body.owner, gid);
+    let mut returning = Vec::new();
+    for (member, since) in outbox.moved_away(&body.owner, gid) {
+        if body.version > since && body.joining.contains(&member) { returning.push(member); } else { leaving.insert(member); }
+    }
+    (renamed, leaving, returning)
 }
 
 fn moved(names: &[String], renamed: &HashMap<String, String>, leaving: &HashSet<String>) -> Vec<String> {

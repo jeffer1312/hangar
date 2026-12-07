@@ -74,6 +74,8 @@ pub const WEBHOOKS: &str = "settings-webhooks";
 pub const VISUAL_SCREENS: &str = "visual-screens";
 /// O primeiro cartão de mod da aba Contexto que abre a tela grande.
 pub const CONTEXT_CARD: &str = "context-card";
+/// A fase da mudança de máquina na linha da sessão; só existe enquanto uma sessão muda de máquina.
+pub const MACHINE_MOVE: &str = "session-machine-move";
 
 /// A galeria de temas da Aparência.
 pub const THEMES_GALLERY: &str = "settings-themes";
@@ -81,7 +83,7 @@ pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, COMPANY, WEBHOOKS, CONTEXT_CARD, VISUAL_SCREENS, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS];
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

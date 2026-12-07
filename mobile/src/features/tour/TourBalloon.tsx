@@ -35,6 +35,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'company-invites': return { title: m.native_tour_tip_company_invites_title(), body: m.mobile_tour_tip_company_invites_body() };
     case 'pair-access': return { title: m.native_tour_tip_pair_access_title(), body: m.mobile_tour_tip_pair_access_body() };
     case 'webhooks': return { title: m.mobile_tour_tip_webhooks_title(), body: m.mobile_tour_tip_webhooks_body() };
+    case 'session-machine-move': return { title: m.machine_move_tip_title(), body: m.machine_move_tip_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }

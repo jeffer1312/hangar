@@ -139,6 +139,10 @@ pub struct Resolved {
     /// A conversa que já existe e esta abertura retoma (Arquivo, `/resume`, restore); `None` = nova.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// Pi vindo de outra máquina noutra pasta: `(arquivo da conversa posto aqui, id novo)`; sem `resume`, a
+    /// sessão nasce pelo `--fork` dele.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork: Option<(String, String)>,
     /// A mesma sessão voltando depois do reboot: o grupo, a fila, o `then` e o par do nome são dela e ficam.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub restore: bool,
@@ -506,7 +510,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         .then(|| account_mode(spec.account.config_dir(), facts).unwrap_or(PermissionMode::BypassPermissions));
     // Só a abertura do dono muda o provedor lembrado.
     Ok(Resolved { spec, warnings, provider_source, initial_prompt: request.initial_prompt.clone(), remember_provider: request.remember_provider && !guest,
-        previous_non_plan, resume: None, restore: false })
+        previous_non_plan, resume: None, fork: None, restore: false })
 }
 
 /// `session_defaults.choose_provider`.

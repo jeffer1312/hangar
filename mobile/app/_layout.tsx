@@ -266,6 +266,7 @@ export default function Layout() {
             ? { presentation: 'card', headerShown: true }
             : sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/account" options={sheetOptions} />
+          <Stack.Screen name="s/[server]/[name]/machine-move" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/terminal" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/attachments" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/codex-limits" options={sheetOptions} />
