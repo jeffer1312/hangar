@@ -5,6 +5,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 ## Regras vigentes
 
+- **A tarefa `hangar-backend` abre em `~\.hangar`, nunca numa pasta de versão.** O `Start-HangarTask`
+  troca, re-registrando o XML, a pasta que não existe ou fica em `~\.hangar\versions`/`current`; com a
+  troca recusada e a pasta de pé, avisa e inicia. Ver
+  [Tarefa do backend com a pasta de trabalho apagada](#tarefa-do-backend-com-a-pasta-de-trabalho-apagada-pelo-pacote-sem-o-python-07122026).
 - **Windows roda psmux, não tmux** — e ele aceita comando que não executa. O que a doc do tmux
   diz que falha, aqui às vezes "funciona" errado: `%N` endereça a sessão errada, `kill-session`
   com `=` não mata, `rename-session` sobrescreve em vez de recusar, `list-clients` inventa tty,
@@ -1452,7 +1456,7 @@ antes de iniciá-la e, quando ela não existe ou fica dentro de `~\.hangar\versi
 (pasta de versão: a limpeza das versões a apaga e o logon seguinte falharia), troca-a por `~\.hangar` re-registrando o XML (o mesmo
 caminho do `Suspender-Recuperacao`), com uma linha `hangar-tarefa:` que o atualizador leva ao
 diário. `~\.hangar` e não a raiz recebida: o reinício passa a pasta real da versão, que a limpeza de
-versões apaga. Sem `~\.hangar`, ou com a troca recusada (tarefa com dono Administradores), o início falha dizendo qual
-pasta falta. O `install.ps1` em modo pacote também registra a tarefa em `~\.hangar`. O
+versões apaga. Sem `~\.hangar`, ou com a troca recusada (tarefa com dono Administradores) e a pasta inexistente, o
+início falha dizendo qual pasta falta; recusada com a pasta de pé, só avisa e inicia. O `install.ps1` em modo pacote também registra a tarefa em `~\.hangar`. O
 `scripts/test-windows-tasks-reais.ps1` reproduz o `0x8007010B` no Agendador real e prova a tarefa
 rodando na pasta trocada.
