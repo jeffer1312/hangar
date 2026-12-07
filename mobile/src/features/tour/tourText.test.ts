@@ -64,6 +64,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('session-machine-move')).toEqual({ title: m.machine_move_tip_title(), body: m.machine_move_tip_body() });
   });
 
+  it('a das máquinas aponta as pílulas do Status', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'status-machines', anchor: 'status-machines', need: 'none', screen: 'settings' });
+    expect(tourText('status-machines')).toEqual({ title: m.mobile_tour_tip_status_machines_title(), body: m.mobile_tour_tip_status_machines_body() });
+  });
+
   it('a das integrações achadas aponta a seção nas Integrações e fala de trazer os MCPs dos agentes', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' });
     expect(tourText('integrations-found')).toEqual({

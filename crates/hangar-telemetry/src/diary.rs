@@ -33,7 +33,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "rota.descoberta_falhou", "rota.escolhida", "rota.falhou", "rota.ouvinte_falhou", "servidor.checagem_falhou",
     "servidor.parado", "servidor.voltou", "servidores.cofre_falhou", "sse.abrir", "sse.caiu", "sse.conectou",
     "sse.mudo", "sse.quadro_falhou", "sse.reconectando", "sse.retentativa", "sse.voltou", "status.evento_invalido",
-    "status.leitura_falhou", "sync.cofre_ilegivel", "sync.cofre_sem_blob", "sync.falhou", "sync.pedido", "tela.ver",
+    "status.leitura_falhou", "status.peer_failed", "sync.cofre_ilegivel", "sync.cofre_sem_blob", "sync.falhou", "sync.pedido", "tela.ver",
     "telemetry.doc_open_failed", "telemetry.read_failed", "tour.sync_failed", "update.arrived_absent", "update.arrived_failed",
     "update.arrived_seen_failed", "update_all.identity_failed", "update_all.notes_failed", "update_all.search_failed",
     "voice.cleanup_failed", "voice.stop_failed", "voz.peers_falhou", "work_review.asset_failed",
@@ -48,7 +48,8 @@ const CLIENT_READS: &[(&str, &str, &str)] = &[
     ("GET", "/api/sessions/{name}/events", "session.events"), ("GET", "/api/sessions/events", "sessions.events"),
     ("POST", "/api/sessions/{name}/input", "session.input"), ("POST", "/api/sessions", "session.create"),
     ("POST", "/api/sessions/{name}/upload", SESSION_UPLOAD_FEATURE), ("POST", "/api/transcribe", "transcribe"),
-    ("GET", "/api/me", "me"), ("GET", "/api/status", "status"), ("GET", "/api/update/arrived", "update.arrived"),
+    ("GET", "/api/me", "me"), ("GET", "/api/status", "status"), ("GET", "/api/status/peer/{id}", "status.peer"),
+    ("GET", "/api/update/arrived", "update.arrived"),
 ];
 const SCREENS: &[&str] = &["chat", "lista", "sessions", "settings", "machines", "servers", "login", "board", "canvas", "archive", "search", "status", "mobile", "desktop", "celular",
     "anexos", "conversa", "integrations", "servidores", "work_review"];

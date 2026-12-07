@@ -72,6 +72,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
             | "/api/search" | "/api/search/context" | "/api/port-tunnel" | "/api/browser-host") {
             return true;
         }
+        if path.strip_prefix("/api/status/peer/").is_some_and(|id| !id.is_empty() && !id.contains('/')) { return true; }
         let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);
         // `term`: o painel e toda recusa do aperto de mão são do Rust, em todas as portas.
         if matches!(tail, Some("history" | "events" | "artifacts" | "cost" | "term" | "nav-remoto" | "models" | "limits" | "commands" | "codex-permissions" | "conta" | "pane" | "permission-modes")) || tail.is_some_and(|t| t.starts_with("pages/")) {
@@ -217,7 +218,8 @@ mod tests {
         assert!(get("/api/sessions/a/git/log") && get("/api/worktrees"), "Git e worktrees vêm dos matches");
         assert!(get("/api/sessions/a/pages/p1") && get("/api/sessions/a/pages/p1/shot") && !get("/api/sessions/a/pages"));
         assert!(rust_route(&Method::POST, "/api/mermaid") && !get("/api/mermaid"));
-        assert!(get("/api/status") && get("/api/status/events"), "a tela Status é só do Rust");
+        assert!(get("/api/status") && get("/api/status/events") && get("/api/status/peer/notebook"), "a tela Status é só do Rust");
+        assert!(!get("/api/status/peer/") && !get("/api/status/peer/a/b"));
         assert!(rust_route(&Method::POST, "/api/sessions/a/input") && rust_route(&Method::DELETE, "/api/sessions/a/queue/e1")
             && !rust_route(&Method::POST, "/api/sessions/a/queue/e1") && rust_route(&Method::POST, "/api/sessions/a/queue/e1/steer")
             && rust_route(&Method::PATCH, "/api/sessions/a/queue/e1") && get("/api/cotas") && rust_route(&Method::POST, "/api/worktrees/create"));

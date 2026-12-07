@@ -7082,3 +7082,29 @@ novo entre servidor e app: o laço já existia para o `appearance.json`.
 
 **Cor do sistema.** Linux: `org.freedesktop.appearance accent-color` do portal; sem ela, `AccentColor` do
 `kdeglobals` e o `accent-color` do GNOME. Windows: `AccentColor` do DWM, depois `ColorizationColor`. Relida a cada 30 s.
+### Status das outras máquinas: trilho no popover (07/12/2026)
+
+Mock escolhido pelo dono em 07/12/2026 (#793), entre quatro formas de trocar a máquina (abas, seletor, setas e
+trilho): o popover de saúde ganha um trilho na esquerda, um item por máquina do bloco `machines`, com os anéis e o
+número vermelho de cada uma; tocar troca o popover inteiro para aquela máquina, no mesmo formato. A tela de Status
+ganha a mesma escolha no topo.
+
+- **O servidor local repassa o retrato** (`GET /api/status/peer/{id}`, `?light=1` repassado, só do dono). Nem o
+  nativo nem o Expo sabem qual servidor deles é cada máquina: o id do bloco `machines` é a chave do `peers.json`,
+  e o `id` do servidor no cliente é local. Pelo servidor o pedido usa o `PeerClient` (rede local, Connect, endereço
+  salvo), e máquina que o cliente nunca cadastrou também aparece. 404 `status_peer_unknown` = fora do
+  `peers.json`; 502 `status_peer_unreachable`/`status_peer_refused` = fora do ar, recusou ou sem a tela.
+- **Quem puxa é o cliente, nunca o produtor.** O produtor de uma máquina buscando o das outras faria cada uma manter
+  a outra ligada para sempre (assinante cruzado), contra "produtor só com assinante". O cliente pede com o ícone
+  ativo: a cada 10 s com o popover aberto, 25 s fechado (para o número; abaixo dos 30 s em que o produtor de lá para sem
+  assinante, senão cada pedido o religaria do zero), 5 s com a tela aberta naquela máquina. O repasse espera até 25 s:
+  o primeiro retrato de uma máquina com o produtor parado leva até o FIRST_WAIT dela, e o prazo comum do `PeerClient` (8 s)
+  cortaria antes. Retrato que volta dizendo ser desta máquina (`peers.json` em loopback) é recusado com
+  `status_peer_identity`, para não somar os problemas daqui em dobro. Custo:
+  enquanto um app está aberto, o produtor de cada máquina ligada fica de pé, como o desta.
+- **O número do ícone soma os problemas sérios das outras máquinas**; os anéis seguem sendo desta. Retrato de outra
+  máquina com mais de 90 s não conta.
+- **Na outra máquina nada age**: sem reiniciar, atualizar, corrigir com agente nem limpar sobras, e as sessões que mais
+  gastam não abrem a conversa (o cliente pode não conhecer aquele servidor).
+
+
