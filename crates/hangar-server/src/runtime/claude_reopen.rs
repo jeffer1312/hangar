@@ -38,6 +38,8 @@ const EFFORTS:[&str;5] = ["low","medium","high","xhigh","max"];
 const EXIT_WAIT:Duration = Duration::from_secs(15);
 /// Quanto se espera o Claude reaberto subir. Máquina carregada leva minutos; passado isso, ele travou.
 pub(crate) const STARTUP_WAIT:Duration = Duration::from_secs(300);
+/// O Claude da reabertura saiu ou não subiu, e a tela dizia login recusado ou política da organização ilegível.
+pub const RELAUNCH_LOGIN_REFUSED:&str = "relaunch_login_refused";
 /// A vida nova que falhou e não saiu: nada volta por cima dela.
 const NEW_ALIVE:&str = "reopen_new_alive";
 
@@ -188,6 +190,61 @@ fn failed_terminal_pid(output: &MuxOutput) -> Result<Option<i64>, RuntimeError> 
         Some(1) if crate::list::mux::is_absence(&output.stderr) => Ok(None),
         _ => Err(cleanup_uncertain("o multiplexador não confirmou se o terminal saiu")),
     }
+}
+
+/// Liga ou desliga o `remain-on-exit` da janela da sessão; falhar só tira a tela do diagnóstico.
+async fn remain_on_exit(mux:&dyn crate::session_open::terminal::Mux,program:&str,window:&str,on:bool) {
+    let mut argv=vec![program.to_owned(),"set-option".into(),"-w".into()];
+    if !on { argv.push("-u".into()); }
+    argv.extend(["-t".into(),window.to_owned(),"remain-on-exit".into()]);
+    if on { argv.push("on".into()); }
+    let out=mux.run(argv).await;
+    if out.code!=Some(0) { tracing::warn!(code="reopen_remain_on_exit",on,"o multiplexador não confirmou o remain-on-exit da tentativa"); }
+}
+
+/// O Claude saiu: o pane morto (com `remain-on-exit`) ou a sessão do multiplexador que sumiu. Resposta que não
+/// prova nem um nem outro conta como vivo, e o prazo da subida decide.
+fn pane_exited(out:&MuxOutput) -> bool {
+    match out.code {
+        Some(0)=>out.stdout.starts_with('1'),
+        Some(1)=>crate::list::mux::is_absence(&out.stderr),
+        _=>false,
+    }
+}
+
+/// O erro da tentativa que não confirmou, com o que a tela dizia.
+fn start_failure(exited:bool,screen:Option<&str>) -> RuntimeError {
+    let (code,what)=match (screen.is_some_and(refuses_login),exited) {
+        (true,_)=>(RELAUNCH_LOGIN_REFUSED,"o Claude não subiu sem login válido"),
+        (false,true)=>("relaunch_exited","o Claude saiu antes de voltar na conversa"),
+        (false,false)=>("relaunch_confirmation","o Claude não voltou no terminal na conversa e no modo pedidos em 5 minutos"),
+    };
+    match screen {
+        Some(screen)=>refused(code,&format!("{what}; a tela dizia: {screen}")),
+        None=>refused(code,what),
+    }
+}
+
+/// A pasta de login da conta Claude da sessão; motor e outros provedores não têm login do Claude.
+fn login_dir(account:&Account,env:&crate::accounts::environment::AccountEnvironment) -> Option<PathBuf> {
+    match account {
+        Account::Default=>Some(env.claude_base.clone()),
+        Account::Claude { config_dir }=>Some(PathBuf::from(config_dir)),
+        _=>None,
+    }
+}
+
+/// A última linha com texto da tela, sem o aviso do tmux sobre o pane morto, em até 300 caracteres.
+fn last_screen_line(screen:&str) -> Option<String> {
+    let line=screen.lines().map(str::trim).rev().find(|line|!line.is_empty() && !line.starts_with("Pane is dead"))?;
+    Some(line.chars().take(300).collect())
+}
+
+/// A linha diz que o Claude ficou sem login ou não leu a política da organização, que depende dele.
+fn refuses_login(line:&str) -> bool {
+    let line=line.to_lowercase().replace('\u{2019}',"'");
+    ["not logged in","run /login","cannot be renewed","organization's settings or policy","oauth token has expired","invalid api key","authentication_error"]
+        .iter().any(|sign|line.contains(sign))
 }
 
 async fn wait_gone(lives:Vec<(i64,f64)>,limit:Duration) -> Result<(),RuntimeError> {
@@ -983,6 +1040,12 @@ impl RuntimeRegistry {
         if engine_source.is_some_and(|source| !source.matches(&current)) {
             return Err(ReopenFailure::refused(engine_source_changed()));
         }
+        // Sem login a CLI não lê a política e sai antes de qualquer turno: o acordar não abre nessa conta.
+        if change.reason==ChangeReason::ParkWake && let Some(dir)=login_dir(&current.spec.account,&self.codex_environment()) {
+            let now=crate::state::monitor::wall_now();
+            let over=tokio::task::spawn_blocking(move||crate::accounts::claude_refresh::login_facts(&dir).needs_login(now)).await.unwrap_or(false);
+            if over { return Err(ReopenFailure::refused(refused(super::gateway::WAKE_LOGIN_NEEDED,"o login da conta da sessão acabou; ela segue adormecida até o vigia de login trocar de conta"))); }
+        }
         // A vida nova só entrega o que tem até 15 min antes de nascer: o texto guardado no sono vem com ela.
         if let Some(meta)=meta.as_ref().filter(|meta|asleep_of(meta).is_some()) && let Some(key)=meta["key"].as_str() {
             self.restamp_asleep(key,meta["asleep"]["since"].as_f64().unwrap_or(0.0),false).await.map_err(ReopenFailure::refused)?;
@@ -1437,6 +1500,12 @@ impl RuntimeRegistry {
                     return Err(refused("reopen_terminal_spawn",&format!("o terminal não abriu: {}",error.stderr)));
                 }
                 let io=crate::terminal_input::ProcessIo::default();
+                let (mux,program)=(watcher.spawn_mux(),watcher.mux_program());
+                let session=crate::session_open::terminal::target(cfg!(windows),name);
+                let window=if cfg!(windows) {session.clone()} else {format!("{session}:")};
+                // O pane fica com a tela depois que o Claude sai, até esta tentativa fechá-lo: sem isso o motivo some com ele.
+                let keep_screen=!cfg!(windows);
+                if keep_screen { remain_on_exit(&mux,&program,&window,true).await; }
                 let deadline=tokio::time::Instant::now()+STARTUP_WAIT;
                 loop {
                     if let Some(Ok(()))=watcher.adopt_claude(self,name).await
@@ -1445,15 +1514,25 @@ impl RuntimeRegistry {
                         && super::lifecycle::permission_mode(&io,&target.binding).await.is_ok_and(|shown|shown==mode) {
                         let pid=i64::from(target.metadata.agent_pid);
                         let running=process_spec(pid,&next.key,name,next.cwd.clone(),0.0).map(|(spec,_)|identity(&env,&spec));
-                        if running.as_ref().is_ok_and(|running|*running==identity(&env,next)) {return Ok(());}
+                        if running.as_ref().is_ok_and(|running|*running==identity(&env,next)) {
+                            if keep_screen { remain_on_exit(&mux,&program,&window,false).await; }
+                            return Ok(());
+                        }
                         if running.is_ok() {
                             self.drop_failed_terminal(name,&next.key).await?;
                             return Err(refused("reopen_identity","o Claude reabriu com uma identidade diferente da escolhida (conta, motor ou Fast)"));
                         }
                     }
-                    if tokio::time::Instant::now()>=deadline {
+                    let exited=pane_exited(&mux.run(vec![program.clone(),"display-message".into(),"-p".into(),"-t".into(),session.clone(),"#{pane_dead}\t#{pane_dead_status}".into()]).await);
+                    if exited || tokio::time::Instant::now()>=deadline {
+                        let captured=mux.run(vec![program.clone(),"capture-pane".into(),"-p".into(),"-J".into(),"-t".into(),window.clone(),"-S".into(),"-60".into()]).await;
+                        let screen=(captured.code==Some(0)).then(||last_screen_line(&captured.stdout)).flatten()
+                            .map(|line|crate::diag_report::Scrubber::for_env(&env).scrub(&line).into_owned());
+                        self.put_start_screen(name,screen.clone());
                         self.drop_failed_terminal(name,&next.key).await?;
-                        return Err(refused("relaunch_confirmation","o Claude não voltou no terminal na conversa e no modo pedidos em 5 minutos"));
+                        let error=start_failure(exited,screen.as_deref());
+                        tracing::warn!(session=%name,code=%error.code,tela=screen.as_deref().unwrap_or_default(),"o Claude da reabertura não confirmou a subida");
+                        return Err(error);
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
@@ -1702,6 +1781,29 @@ mod tests {
         for output in [MuxOutput::default(), MuxOutput { code: Some(1), stderr: "unknown command".into(), ..Default::default() },
             MuxOutput { code: Some(0), ..Default::default() }] {
             assert_eq!(failed_terminal_pid(&output).unwrap_err().code, NEW_ALIVE);
+        }
+    }
+
+    const CODE_MODE:&str = "This session was started in Code Mode (experimental), which isn't available because Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed.";
+
+    #[test]
+    fn the_last_screen_line_skips_blanks_and_the_dead_pane_notice() {
+        let screen = format!("╭─ Claude Code\n\n{CODE_MODE}   \n\n\nPane is dead (status 1, Mon Dec  7 08:00:00 2026)\n\n");
+        assert_eq!(last_screen_line(&screen).as_deref(), Some(CODE_MODE));
+        assert_eq!(last_screen_line("\n  \n\n"), None);
+        let long = "x".repeat(500);
+        assert_eq!(last_screen_line(&long).map(|line| line.chars().count()), Some(300));
+    }
+
+    #[test]
+    fn a_line_without_login_or_policy_is_a_login_refusal() {
+        for line in [CODE_MODE, "Not logged in · Run /login", "Invalid API key · Please run /login",
+            "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+            "This login reached its time limit and cannot be renewed", "couldn’t read your organization’s settings or policy"] {
+            assert!(refuses_login(line), "{line}");
+        }
+        for line in ["Error: ENOENT: no such file or directory", "❯ ", "o teste de login passou"] {
+            assert!(!refuses_login(line), "{line}");
         }
     }
 

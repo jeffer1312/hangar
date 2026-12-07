@@ -190,6 +190,17 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   porque o Codex e o Antigravity a mandam nos pedidos ao agente. Sem ela, a recusa é
   `launch_cwd_missing`, definitiva. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
+- **O acordar não abre o Claude numa conta sem login, e a subida que não confirma guarda o que a tela dizia.**
+  Antes de acordar a sessão (`ParkWake`), a reabertura confere o login da conta no disco
+  (`LoginFacts::needs_login`). Login acabado: nada abre, a sessão segue adormecida com a fila, e a recusa
+  `wake_login_needed` vai ao vigia de login, que reabre na conta logada de mais folga ou avisa
+  `limit_switch_login_lost`. Na subida com terminal (`start_claude`), o pane fica com `remain-on-exit` até a
+  confirmação. Se o Claude sai antes, ou a sessão do multiplexador some, a tentativa desiste na hora
+  (`relaunch_exited`), sem esperar os 5 min. Antes de fechar a tentativa, a última linha da tela, passada pelo
+  `scrub`, vai ao log e ao campo `tela` do `sessao.acordada`. Se essa linha diz login recusado ou política da
+  organização ilegível, o código é `relaunch_login_refused`, e o acordar a manda ao vigia de login. Os dois
+  códigos gastam a conta como login recusado: refeito o login, ela volta. Ver
+  [acordar com o login vencido](#acordar-com-o-login-vencido-07122026).
 - **Claude com terminal segue o transcript que mudou de pasta.** `EnterWorktree` e `ExitWorktree`
   movem o `.jsonl` sem trocar a conversa. Com o arquivo do alvo ausente, a reconciliação do ator
   acha o novo pela pasta de `sessions/<pid>.json` e avisa o ator vivo; só sem esse registro a busca
@@ -1465,6 +1476,24 @@ Pi 0.84.2, agy 1.5.24, git 2.55.0.
   (o do cabeçalho).
 - **Não medido:** omp e Kimi Code (não instalados nesta máquina), Antigravity (só uma conta aqui;
   segue resumo) e o git do Windows (sem acesso à VM nesta medição).
+
+## Acordar com o login vencido (07/12/2026)
+
+Uma sessão Claude com terminal e Code Mode ligado, na conta padrão, estava adormecida. O login OAuth da
+conta tinha vencido sem poder ser renovado ("this login reached its time limit and cannot be renewed"), e o
+CLI tinha apagado `accessToken` e `refreshToken` do `.credentials.json`. A mensagem seguinte acordou a
+sessão: o pane abriu, e o Claude saiu sozinho em cerca de 2 s, com código 1 e a tela "This session was
+started in Code Mode (experimental), which isn't available because Claude Code couldn't read your
+organization's settings or policy". Sem login, o CLI não lê a política e desliga o Code Mode.
+
+O Hangar esperou 5 min no laço de confirmação, devolveu `relaunch_confirmation` e pôs a sessão de volta a
+dormir. Isso se repetiu 3 vezes, uma a cada mensagem. Com `remain-on-exit` desligado e o `exec claude` como
+processo do pane, a sessão do tmux sumiu junto com o Claude, e o motivo mostrado na tela se perdeu. O diário
+só guardou o código. O vigia de login nunca foi acionado, porque só recebia a recusa da API durante um turno,
+e aqui o Claude morria antes de qualquer turno.
+
+O Claude que morre dentro da janela de nascimento do `spawn` (500 ms no Linux) continua saindo como
+`reopen_terminal_spawn`, sem a tela: o `remain-on-exit` só é ligado depois que o `new-session` volta.
 
 ## Sessão sem terminal com a worktree apagada (04/12/2026)
 

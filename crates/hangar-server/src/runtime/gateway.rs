@@ -145,6 +145,8 @@ pub struct RuntimeRegistry {
     waking:std::sync::Mutex<BTreeMap<String,String>>,
     /// Sessões que receberam texto enquanto outra tinha a vaga: ao soltar, a vaga acorda de novo.
     rewake:std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// A última linha da tela do Claude que não confirmou a subida, por nome, até o acordar levá-la ao diário.
+    start_screens:std::sync::Mutex<BTreeMap<String,String>>,
 }
 
 /// A vaga de acordar de uma sessão (nome e chave), solta ao sair (também em pânico).
@@ -200,6 +202,8 @@ pub struct LimitHit {
 /// Sessão Claude cuja conta teve o login recusado pela API.
 #[derive(Debug)]
 pub struct AuthHit { pub name:String, pub account:Option<String>, pub code:String }
+/// O acordar achou o login da conta da sessão acabado no disco e não abriu nada.
+pub const WAKE_LOGIN_NEEDED:&str = "wake_login_needed";
 
 /// Intervalo mínimo entre duas reaberturas por entrega sem prova da mesma sessão: a que não resolveu
 /// não vira laço de processos mortos.
@@ -459,7 +463,7 @@ impl RuntimeRegistry {
         Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,terminal_pool:None,events:broadcast::channel(1024).0,
             policy:PolicyClient::new().with_preparation(preparation),instance,lifecycle:Mutex::new(BTreeMap::new()),revisions:Mutex::new(BTreeMap::new()),mods:None,plugin:None,ingress:Default::default(),
             respawn_base:Duration::from_secs(5),reconnect_waits:Default::default(),permissions:None,processes:Arc::new(crate::list::procs::SystemProcs::default()),live:Default::default(),codex_owned:Default::default(),hubs:std::sync::OnceLock::new(),self_ref:std::sync::OnceLock::new(),
-            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default() }
+            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default(),start_screens:Default::default() }
     }
     /// Prova de vida para o watchdog do systemd: o mapa das entradas não está preso por ninguém.
     pub async fn responsive(&self) {
@@ -732,6 +736,11 @@ impl RuntimeRegistry {
             meta.get("key").and_then(Value::as_str).filter(|key|!key.is_empty()).map(str::to_owned)
         }).await.ok().flatten()
     }
+    pub(super) fn put_start_screen(&self,name:&str,screen:Option<String>) {
+        let mut screens=self.start_screens.lock().unwrap_or_else(|e|e.into_inner());
+        match screen { Some(screen)=>{screens.insert(name.to_owned(),screen);}, None=>{screens.remove(name);} }
+    }
+    fn take_start_screen(&self,name:&str) -> Option<String> { self.start_screens.lock().unwrap_or_else(|e|e.into_inner()).remove(name) }
     /// Acordar em curso na sessão: a chave da fila dela.
     pub fn waking_key(&self,name:&str) -> Option<String> { self.waking.lock().unwrap_or_else(|e|e.into_inner()).get(name).cloned() }
     fn claim_waking(&self,name:&str,key:&str) -> bool {
@@ -777,6 +786,7 @@ impl RuntimeRegistry {
         tokio::spawn(async move {
             // Solta a vaga mesmo se a tarefa cair no meio: senão a sessão nunca mais acordaria.
             let slot = WakingSlot(registry.as_ref(),name.clone(),key);
+            registry.put_start_screen(&name,None);
             let (provider,result) = match registry.asleep(&name).await {
                 None=>("",Ok(false)),
                 Some(mark) if mark.provider=="claude"=>("claude",registry.wake_claude(&name,mark.wake_surface).await),
@@ -794,10 +804,19 @@ impl RuntimeRegistry {
                     json!({"evento":"sessao.acordada","nivel":"ok","sessao":name,"provider":provider})
                 },
                 Err(error)=>{
-                    // A pessoa mandou e o texto não foi entregue: a sessão mostra o erro, e a próxima mensagem tenta de novo.
-                    tracing::warn!(session=%name,code=%error.code,"a sessão adormecida não acordou");
-                    super::actor::mark_live_error(&registry.live_sender(&name),&error.code,&error.message);
-                    json!({"evento":"sessao.acordada","nivel":"erro","sessao":name,"provider":provider,"codigo":error.code})
+                    let screen=registry.take_start_screen(&name);
+                    tracing::warn!(session=%name,code=%error.code,tela=screen.as_deref().unwrap_or_default(),"a sessão adormecida não acordou");
+                    if provider=="claude" && matches!(error.code.as_str(),WAKE_LOGIN_NEEDED | super::claude_reopen::RELAUNCH_LOGIN_REFUSED) {
+                        // Login acabado não volta com outra mensagem: o vigia troca para a conta logada de mais folga ou avisa.
+                        let dir=match registry.claude_spec(&name).await { Some(Ok(spec))=>spec.account.config_dir().map(std::path::PathBuf::from), _=>None };
+                        registry.auth_failed(&name,dir,&error.code);
+                    } else {
+                        // A pessoa mandou e o texto não foi entregue: a sessão mostra o erro, e a próxima mensagem tenta de novo.
+                        super::actor::mark_live_error(&registry.live_sender(&name),&error.code,&error.message);
+                    }
+                    let mut event=json!({"evento":"sessao.acordada","nivel":"erro","sessao":name,"provider":provider,"codigo":error.code});
+                    if let Some(screen)=screen { event["tela"]=json!(screen); }
+                    event
                 },
             };
             crate::diag::record(crate::diag::diary_dir_in(&registry.policy.codex_environment()),vec![event],"acordar");

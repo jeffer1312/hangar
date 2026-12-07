@@ -53,6 +53,8 @@ case "$1" in
     pre=''; [ -f "$S.stubborn" ] && pre='trap "" TERM; ' && rm -f "$S.stubborn"
     # `$S.shell`: o `claude` roda este script (um comando no shell dele).
     run='exec -a claude sleep 120'; [ -f "$S.shell" ] && run="exec -a claude /bin/bash $S.shell"
+    # `$S.dies`: o `claude` sai sozinho com código 1 pouco depois de subir (login vencido), passada a janela de nascimento.
+    [ -f "$S.dies" ] && run="exec -a claude /bin/bash -c 'sleep 1.5; exit 1'"
     env -u CLAUDE_CONFIG_DIR "${{E[@]}}" bash -c "${{pre}}${{run}}" </dev/null >/dev/null 2>&1 &
     pid=$!; for i in $(seq 100); do tr '\0' ' ' < /proc/$pid/cmdline | grep -q '^claude ' && break; sleep 0.01; done
     echo "$4 $pid 1700000100" > "$S"
@@ -80,11 +82,14 @@ case "$1" in
       $'#{{session_name}}\t#{{pane_id}}\t#{{session_created}}') printf '%s\t%%7\t%s\n' "$NAME" "$BORN";;
       '#{{session_name}}'*) printf '%s\t%%7\t%s\t%s\t0\t0\t0\n' "$NAME" "$BORN" "$PID";;
       '#{{pane_pid}}'*) printf '%s\t%s\t%%7\t%s\n' "$PID" "$NAME" "$BORN";;
+      # Com `remain-on-exit`, o pane do processo que saiu fica morto, com a tela.
+      '#{{pane_dead}}'*) if [ -n "$(tr -d '\0' < /proc/$PID/cmdline 2>/dev/null)" ]; then printf '0\t\n'; else printf '1\t1\n'; fi;;
       # `MODS_FORMATS`: fora do modo de cópia, sem tela alternativa.
       '#{{mouse_sgr_flag}}'*) echo '0|0|0|160|45';;
       *) exit 1;;
     esac;;
   capture-pane) cat "$S.screen";;
+  set-option) echo "$@" >> "$S.options";;
   *) exit 1;;
 esac
 "#));
@@ -2052,4 +2057,67 @@ async fn writing_to_a_session_that_moved_says_where_it_went() {
     assert_eq!(body["detail"]["params"]["target"], "casa::s1");
     assert!(!fx.queue.join("runtime").exists(), "nenhuma fila nova");
     fx.finish();
+}
+
+
+/// A pasta da casa inteira: as linhas `sessao.acordada` que o diário gravou.
+fn wake_lines(dir:&std::path::Path) -> Vec<Value> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() { found.extend(wake_lines(&path)); continue; }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        found.extend(text.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok()).filter(|line|line["evento"]=="sessao.acordada"));
+    }
+    found
+}
+
+/// Login apagado pelo CLI no disco: o acordar não abre terminal, a sessão segue adormecida e a conta vai ao vigia
+/// de login, que troca para a conta logada de mais folga ou avisa.
+#[tokio::test]
+async fn a_wake_with_the_login_over_opens_nothing_and_goes_to_the_login_watch() {
+    let fx = fixture();
+    let key = "d1".repeat(16);
+    asleep_terminal(&fx,&key);
+    std::fs::write(fx.home.join(".claude/.credentials.json"),
+        json!({"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}).to_string()).unwrap();
+    let registry = fx.registry().await;
+    let (sink,mut refusals) = tokio::sync::mpsc::unbounded_channel();
+    registry.set_auth_sink(sink);
+    registry.wake("s1",&key);
+    let hit = tokio::time::timeout(Duration::from_secs(30),refusals.recv()).await.expect("a recusa chega ao vigia").unwrap();
+    assert_eq!((hit.name.as_str(),hit.code.as_str()),("s1","wake_login_needed"));
+    assert!(hit.account.as_deref().is_some_and(|dir|dir.ends_with(".claude")),"a conta da sessão: {:?}",hit.account);
+    until("o acordar terminou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
+    assert_eq!(fx.spawns(),0,"nenhum terminal");
+    let meta:Value = serde_json::from_slice(&std::fs::read(fx.sidecar_path("s1")).unwrap()).unwrap();
+    assert_eq!(meta["asleep"]["wake_surface"],"terminal","segue adormecida: {meta}");
+}
+
+/// O Claude que sai sozinho logo ao acordar: a tentativa desiste na hora (não espera os 5 min), a última linha da
+/// tela vai ao diário, o terminal fecha, a sessão volta a dormir, e a tela de política ilegível vai ao vigia de login.
+#[tokio::test]
+async fn a_claude_that_exits_on_wake_gives_up_at_once_and_keeps_what_the_screen_said() {
+    const CODE_MODE:&str = "This session was started in Code Mode (experimental), which isn't available because Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed.";
+    let fx = fixture();
+    let key = "d2".repeat(16);
+    asleep_terminal(&fx,&key);
+    std::fs::write(fx.state.with_extension("dies"),"").unwrap();
+    std::fs::write(fx.state.with_extension("next-screen"),format!("\n{CODE_MODE}\n\nPane is dead (status 1, Mon Dec  7 08:00:00 2026)\n")).unwrap();
+    let registry = fx.registry().await;
+    let (sink,mut refusals) = tokio::sync::mpsc::unbounded_channel();
+    registry.set_auth_sink(sink);
+    registry.wake("s1",&key);
+    let hit = tokio::time::timeout(Duration::from_secs(30),refusals.recv()).await.expect("desiste na hora e vai ao vigia").unwrap();
+    assert_eq!((hit.name.as_str(),hit.code.as_str()),("s1","relaunch_login_refused"));
+    until("o acordar terminou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
+    assert_eq!(fx.spawns(),1);
+    assert!(std::fs::read_to_string(fx.state.with_extension("options")).unwrap_or_default().contains("remain-on-exit on"),"a tela sobrevive ao processo");
+    assert!(!fx.state.exists(),"o terminal da tentativa fechou");
+    let meta:Value = serde_json::from_slice(&std::fs::read(fx.sidecar_path("s1")).unwrap()).unwrap();
+    assert_eq!(meta["asleep"]["wake_surface"],"terminal","volta a dormir: {meta}");
+    until("o diário gravou o acordar",||{let home=fx.home.clone();async move {!wake_lines(&home).is_empty()}}).await;
+    let line = wake_lines(&fx.home).pop().unwrap();
+    assert_eq!((line["nivel"].as_str(),line["codigo"].as_str()),(Some("erro"),Some("relaunch_login_refused")),"{line}");
+    assert_eq!(line["tela"].as_str(),Some(CODE_MODE),"{line}");
 }
