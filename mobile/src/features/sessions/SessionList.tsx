@@ -31,6 +31,7 @@ import {
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
+import { beginVisualRename } from '../visual/entries';
 import { HangarMark } from '../../ui/HangarMark';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
@@ -285,13 +286,16 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       setRenomeando(null);
       if (!s) return;
       comServidor(s, () => {
+        const finishVisualRename = beginVisualRename(s.serverId, s.name);
         // o backend sanitiza o nome — mostra o que ficou, não o que foi digitado
         renameSession(s.name, novo)
           .then((r) => {
             toast.ok(r.name);
             useAparencia.getState().renameInOrder(pickKey(s.serverId, s.name), pickKey(s.serverId, r.name));
+            finishVisualRename(r.name);
           })
-          .catch((e: unknown) => toast.erro(mensagemDe(e)));
+          .catch((e: unknown) => toast.erro(mensagemDe(e)))
+          .finally(() => finishVisualRename());
       });
     },
     [comServidor, renomeando],

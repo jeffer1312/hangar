@@ -58,6 +58,7 @@ import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
 import { CompanyConnectAnimation } from './CompanyConnectAnimation';
+import { VisualCardDismissAnimation } from './VisualCardDismissAnimation';
 import { VisualScreensAnimation } from './VisualScreensAnimation';
 import { CompanyInvitesBarAnimation } from './CompanyInvitesBarAnimation';
 import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
@@ -126,6 +127,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'ordem-manual': SessionOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
   'antes-e-depois-da-tela': VisualScreensAnimation,
+  'dispensar-cartao-visual': VisualCardDismissAnimation,
   'company-invites-bar': CompanyInvitesBarAnimation,
   'pair-access-level': PairAccessLevelAnimation,
   'webhooks-connect': WebhooksConnectAnimation,

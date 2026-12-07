@@ -179,5 +179,16 @@ describe('VisualTurnCard', () => {
   it('uma tela só usa o título no singular', () => {
     act(() => root.render(createElement(VisualTurnCard, { pairs: [first], serverId: 'srv', sessionName: 'sess', onOpen: vi.fn() })));
     expect(container.textContent).toContain(m.visual_card_title_one());
+    expect(button(m.visual_card_dismiss())).toBeUndefined();
+  });
+
+  it('botão dispensar chama onDismiss com os ids do cartão sem abrir a comparação', () => {
+    const onOpen = vi.fn();
+    const onDismiss = vi.fn();
+    act(() => root.render(createElement(VisualTurnCard, { pairs: [first, second], serverId: 'srv', sessionName: 'sess', onOpen, onDismiss })));
+    act(() => button(m.visual_card_dismiss())!.click());
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledWith(['a', 'b']);
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });
