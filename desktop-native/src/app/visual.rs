@@ -111,6 +111,15 @@ impl Panel {
             self.pending_rename = Some((old_key, new_key));
             return;
         }
+        if let Some((pending_old, pending_new)) = self.pending_rename.as_mut()
+            && *pending_new == old_key
+        {
+            if *pending_old == new_key {
+                self.pending_rename = None;
+            } else {
+                *pending_new = new_key.clone();
+            }
+        }
         let Some(ids) = self.dismissed.remove(&old_key) else { return };
         self.dismissed.entry(new_key.clone()).or_default().extend(ids);
         if self.owner.as_ref() == Some(&new_key) {
@@ -320,6 +329,8 @@ impl Hangar {
         for image in panel.images.retain(keep) { cx.drop_image(image, Some(window)); }
         panel.failed.retain(|key, _| keep(key));
         if let Some(owner) = &panel.owner
+            && !self.sidebar.renaming.contains(&super::sidebar::Target::new(&owner.0, &owner.1))
+            && panel.pending_rename.as_ref().is_none_or(|(old, _)| old != owner)
             && let Some(hidden) = panel.dismissed.get_mut(owner)
         {
             hidden.retain(|id| current.contains_key(id));
@@ -664,5 +675,31 @@ mod tests {
         assert!(!panel.dismissed.contains_key(&("srv".into(), "old".into())));
         let migrated = panel.dismissed.get(&("srv".into(), "new".into())).unwrap();
         assert!(migrated.contains("p1") && migrated.contains("p2"));
+    }
+
+    #[test]
+    fn chained_rename_before_owner_switch_routes_pending_dismissed_to_final_name() {
+        let mut panel = Panel::default();
+        panel.owner = Some(("srv".into(), "a".into()));
+        assert!(panel.dismiss(&["p1".into()]));
+
+        // A -> B antes de owner trocar; dispensa p2 sob A; depois B -> C ainda com owner == A.
+        panel.rename_dismissed("srv", "a", "b");
+        assert!(panel.dismiss(&["p2".into()]));
+        panel.rename_dismissed("srv", "b", "c");
+
+        panel.finish_pending_rename(&Some(("srv".into(), "c".into())));
+        assert!(!panel.dismissed.contains_key(&("srv".into(), "a".into())));
+        assert!(!panel.dismissed.contains_key(&("srv".into(), "b".into())));
+        let migrated = panel.dismissed.get(&("srv".into(), "c".into())).unwrap();
+        assert!(migrated.contains("p1") && migrated.contains("p2"));
+
+        // Ida e volta C -> D -> C enquanto owner ainda é C limpa pending_rename e mantém tudo em C.
+        panel.owner = Some(("srv".into(), "c".into()));
+        panel.rename_dismissed("srv", "c", "d");
+        panel.rename_dismissed("srv", "d", "c");
+        assert!(panel.pending_rename.is_none());
+        let kept = panel.dismissed.get(&("srv".into(), "c".into())).unwrap();
+        assert!(kept.contains("p1") && kept.contains("p2"));
     }
 }

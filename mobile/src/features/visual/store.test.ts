@@ -8,7 +8,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 vi.mock('../../stores/servers', () => ({ useServers: Object.assign(() => null, { getState: () => ({ servers: [] }) }) }));
 
-import { _resetVisualForTests, applyVisualListing, applyVisualPair, dismissVisualPairs, reloadVisual, renameVisualDismissed, useVisualStore, visualKey, watchVisual } from './store';
+import { _resetVisualForTests, applyVisualListing, applyVisualPair, beginVisualRename, dismissVisualPairs, reloadVisual, renameVisualDismissed, useVisualStore, visualKey, watchVisual } from './store';
 
 const server: Server = { id: 'srv', label: 'pc', baseUrl: 'http://pc:8765', token: 'tok' };
 const pair = (id: string, changed = 0.1) => parseVisualPair({ id, url: 'http://x/a', source: 'auto', created_at: 1, width: 10, height: 10,
@@ -118,5 +118,43 @@ describe('prints por sessão', () => {
     renameVisualDismissed('srv', 'old', 'new');
     expect(useVisualStore.getState().entries[visualKey('srv', 'old')]?.dismissed).toBeUndefined();
     expect(useVisualStore.getState().entries[visualKey('srv', 'new')]?.dismissed).toEqual(['b', 'c', 'a']);
+  });
+
+  it('protege dispensas contra releitura vazia durante renomeação em voo e migra no sucesso', async () => {
+    core.reply = [async () => listing(pair('a'), pair('b')), async () => listing()];
+    stops.push(watchVisual(server, 'old'));
+    await settle();
+    dismissVisualPairs('srv', 'old', ['a', 'b']);
+
+    const finish = beginVisualRename('srv', 'old');
+    reloadVisual('srv', 'old');
+    await settle();
+    // Pasta visual já movida no servidor devolve pairs: [], mas as dispensas permanecem até o rename concluir.
+    expect(useVisualStore.getState().entries[visualKey('srv', 'old')]?.dismissed).toEqual(['a', 'b']);
+
+    finish('new');
+    finish(); // idempotente (ex.: finally após then)
+    expect(useVisualStore.getState().entries[visualKey('srv', 'old')]?.dismissed).toBeUndefined();
+    expect(useVisualStore.getState().entries[visualKey('srv', 'new')]?.dismissed).toEqual(['a', 'b']);
+    expect(useVisualStore.getState().entries[visualKey('srv', 'new')]?.listing).toBeNull();
+  });
+
+  it('na falha da renomeação mantém as dispensas na origem e volta a podar em leituras seguintes', async () => {
+    core.reply = [async () => listing(pair('a')), async () => listing(), async () => listing()];
+    stops.push(watchVisual(server, 'old'));
+    await settle();
+    dismissVisualPairs('srv', 'old', ['a']);
+
+    const finish = beginVisualRename('srv', 'old');
+    reloadVisual('srv', 'old');
+    await settle();
+    expect(useVisualStore.getState().entries[visualKey('srv', 'old')]?.dismissed).toEqual(['a']);
+
+    finish();
+    expect(useVisualStore.getState().entries[visualKey('srv', 'old')]?.dismissed).toEqual(['a']);
+
+    reloadVisual('srv', 'old');
+    await settle();
+    expect(useVisualStore.getState().entries[visualKey('srv', 'old')]?.dismissed).toBeUndefined();
   });
 });

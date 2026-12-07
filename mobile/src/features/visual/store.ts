@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { errorText, getVisual, reuseVisualPairs, type Server, type VisualListing, type VisualPair } from '@hangar/core';
 import { useServers } from '../../stores/servers';
-import { EMPTY, renameVisualDismissed, useVisualStore, visualKey, type VisualEntry } from './entries';
+import { _resetVisualEntriesForTests, beginVisualRename, EMPTY, isVisualRenaming, renameVisualDismissed, useVisualStore, visualKey, type VisualEntry } from './entries';
 
-export { renameVisualDismissed, useVisualStore, visualKey, type VisualEntry };
+export { beginVisualRename, renameVisualDismissed, useVisualStore, visualKey, type VisualEntry };
 
 // Prints de antes e depois por sessão. Só lê com alguém mostrando (conversa aberta, aba Revisão): o SSE
 // `visual` e a reconexão do chat só pedem a releitura, e sessão sem tela não gasta pedido.
@@ -44,7 +44,8 @@ function load(key: string, name: string): void {
     if (stale()) { run.again = true; patch(key, { loading: false }); return; }
     const prev = useVisualStore.getState().entries[key];
     const pairs = reuseVisualPairs(prev?.listing?.pairs, listing.pairs);
-    patch(key, { listing: { ...listing, pairs }, dismissed: pruneDismissed(prev?.dismissed, pairs), error: null, loading: false });
+    const dismissed = isVisualRenaming(key) ? prev?.dismissed : pruneDismissed(prev?.dismissed, pairs);
+    patch(key, { listing: { ...listing, pairs }, dismissed, error: null, loading: false });
   }, (err: unknown) => {
     if (stale()) { run.again = true; patch(key, { loading: false }); return; }
     // Servidor sem a rota: nada a mostrar, e não é falha de quem olha.
@@ -80,8 +81,9 @@ export function applyVisualListing(serverId: string, name: string, listing: Visu
   const key = visualKey(serverId, name);
   const prev = useVisualStore.getState().entries[key];
   const pairs = reuseVisualPairs(prev?.listing?.pairs, listing.pairs);
+  const dismissed = isVisualRenaming(key) ? prev?.dismissed : pruneDismissed(prev?.dismissed, pairs);
   noteWrite(key);
-  patch(key, { listing: { ...listing, pairs }, dismissed: pruneDismissed(prev?.dismissed, pairs), error: null });
+  patch(key, { listing: { ...listing, pairs }, dismissed, error: null });
 }
 
 /** Esconde o cartão da conversa para estes pares sem mexer na lista da aba Revisão. */
@@ -120,5 +122,6 @@ export function _resetVisualForTests(): void {
   watchers.clear();
   inflight.clear();
   writes.clear();
+  _resetVisualEntriesForTests();
   useVisualStore.setState({ entries: {} });
 }
