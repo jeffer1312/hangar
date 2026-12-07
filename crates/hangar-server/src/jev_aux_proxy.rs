@@ -100,15 +100,15 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let kind = upstream.headers().get(header::CONTENT_TYPE).cloned();
     let streaming = kind.as_ref().and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/event-stream"));
     let mut response = if streaming && status.is_success() {
-        let scan = Arc::new(Mutex::new(usage::StreamScan::default()));
-        let feed = scan.clone();
+        let tally = Arc::new(Mutex::new(Tally { scan: usage::StreamScan::default(), home, key, asked, done: false }));
+        let feed = tally.clone();
         let chunks = upstream.bytes_stream().inspect(move |chunk| {
-            if let (Ok(bytes), Ok(mut scan)) = (chunk, feed.lock()) { scan.feed(bytes); }
+            if let (Ok(bytes), Ok(mut tally)) = (chunk, feed.lock()) { tally.scan.feed(bytes); }
         });
-        // Só depois do último pedaço; cliente que larga o stream no meio deixa a chamada sem soma.
+        // No fim, antes de o corpo terminar; o cliente que larga o stream antes deixa a soma para o `Drop`.
         let end = futures_util::stream::once(async move {
-            let done = scan.lock().ok().map(|mut scan| std::mem::take(&mut *scan)).and_then(|scan| scan.finish(asked.as_deref()));
-            if let Some((model, counts)) = done { record(home, key, model, counts).await; }
+            let done = tally.lock().ok().and_then(|mut tally| tally.take());
+            if let Some((home, key, model, counts)) = done { record(home, key, model, counts).await; }
             Ok::<_, reqwest::Error>(bytes::Bytes::new())
         });
         Response::new(Body::from_stream(chunks.chain(end)))
@@ -126,6 +126,33 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     if let Some(kind) = kind { response.headers_mut().insert(header::CONTENT_TYPE, kind); }
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+/// A soma de um stream: gravada uma vez, no fim ou quando o corpo é descartado antes dele.
+struct Tally {
+    scan: usage::StreamScan,
+    home: PathBuf,
+    key: String,
+    asked: Option<String>,
+    done: bool,
+}
+
+impl Tally {
+    fn take(&mut self) -> Option<(PathBuf, String, String, usage::Counts)> {
+        if std::mem::replace(&mut self.done, true) { return None; }
+        let (model, counts) = std::mem::take(&mut self.scan).finish(self.asked.as_deref())?;
+        Some((self.home.clone(), self.key.clone(), model, counts))
+    }
+}
+
+impl Drop for Tally {
+    fn drop(&mut self) {
+        if let Some((home, key, model, counts)) = self.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(record(home, key, model, counts));
+        }
+    }
 }
 
 async fn read_capped(mut upstream: reqwest::Response) -> Result<bytes::Bytes, String> {
