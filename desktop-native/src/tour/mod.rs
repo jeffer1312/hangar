@@ -12,6 +12,10 @@ use state::{Outcome, Seen, Switch};
 /// Quanto dura a comemoração de um passo feito antes do próximo balão.
 pub const CELEBRATION: Duration = Duration::from_millis(1300);
 
+/// Quanto a dica de dentro de um painel suspenso fica à vista para fechar o painel valer o "Entendi". Os instantes do tour
+/// são o relógio de quem chama (`Duration` desde uma origem fixa): o teste passa os dele.
+pub const POPUP_TIP_READ: Duration = Duration::from_secs(1);
+
 /// O que segura qualquer balão: diálogo aberto por cima (conexão, primeira execução, novidades), janela escondida na
 /// bandeja, ou o que já foi visto ainda não lido. `popup`: o painel suspenso aberto, com as peças de dentro dele; só a
 /// dica de uma delas aparece, por cima dele.
@@ -112,12 +116,14 @@ pub struct Tour {
     pub read_failed: bool,
     /// O balão do último desenho, fora da comemoração: o Esc o fecha pelo teclado.
     pub shown: Option<(String, Kind)>,
+    /// A dica de dentro do painel suspenso aberto na tela, e desde quando.
+    popup_tip: Option<(String, Duration)>,
 }
 
 impl Tour {
     pub fn new(seen: Seen) -> Self {
         Self { seen, steps: Vec::new(), current: None, done_any: false, celebrated: None, tips: VecDeque::new(), news: None,
-            server_read: false, keep_open: false, last_target: None, generation: 0, read_failed: false, shown: None }
+            server_read: false, keep_open: false, last_target: None, generation: 0, read_failed: false, shown: None, popup_tip: None }
     }
 
     /// O Esc no balão vale o botão que só fecha: "Ver depois", "Entendi" ou "Fechar".
@@ -155,7 +161,8 @@ impl Tour {
         Some((self.seen.clone(), self.generation))
     }
 
-    /// Um balão por vez: a novidade que a pessoa pediu, a comemoração, o passo do tour, e só depois a dica.
+    /// Um balão por vez: a novidade que a pessoa pediu, a comemoração, o passo do tour, e só depois a dica. Com um painel
+    /// suspenso aberto, só a dica de uma peça dele, mesmo no meio do tour.
     pub fn next_surface(&self, gate: &Gate) -> Option<Surface> {
         if !gate.free() { return None; }
         // O painel suspenso fica abaixo do balão e cobre o resto: por cima dele só cabe a dica de uma peça de dentro dele.
@@ -256,7 +263,12 @@ impl Tour {
     }
 
     /// O balão deste quadro foi desenhado.
-    pub fn showing(&mut self, kind: Kind) { if kind == Kind::Tour { self.keep_open = true; } }
+    pub fn showing(&mut self, surface: &Surface, now: Duration) {
+        if surface.kind == Kind::Tour { self.keep_open = true; }
+        let popup = surface.kind == Kind::Tip && anchors::in_popup(&surface.anchor);
+        if !popup { self.popup_tip = None; }
+        else if self.popup_tip.as_ref().is_none_or(|(id, _)| *id != surface.id) { self.popup_tip = Some((surface.id.clone(), now)); }
+    }
 
     /// "Ver o tour de novo": zera só o tour, as dicas ficam; quem chama refaz os passos (`set_steps`). Diz se o visto mudou.
     pub fn restart(&mut self) -> bool {
@@ -264,7 +276,7 @@ impl Tour {
         self.seen.tour.take().is_some()
     }
 
-    /// Dica que ainda não foi vista entra na fila; espera o tour acabar.
+    /// Dica que ainda não foi vista entra na fila; espera o tour acabar, salvo a de dentro de um painel suspenso aberto.
     pub fn offer_tip(&mut self, tip: Note) {
         if !self.may_offer(&tip.id) { return; }
         self.tips.push_back(tip);
@@ -293,15 +305,12 @@ impl Tour {
         true
     }
 
-    /// O painel suspenso fechou com a dica de uma peça dele à vista no quadro anterior (`shown`): fechar vale o "Entendi",
-    /// porque sem o painel a peça não existe e a dica voltaria a cada abertura. Diz se o visto mudou.
-    pub fn popup_closed(&mut self, gate: &Gate) -> bool {
-        let Some((id, Kind::Tip)) = &self.shown else { return false };
-        let Some(tip) = self.tips.iter().find(|tip| tip.id == *id) else { return false };
-        let anchor = tip.anchor.as_str();
-        if !anchors::in_popup(anchor) || gate.popup.is_some_and(|inside| inside.contains(&anchor)) { return false; }
-        let id = id.clone();
-        self.choose(&id, Choice::TipOk)
+    /// O painel suspenso fechou: com a dica de uma peça dele na tela por `POPUP_TIP_READ`, fechar vale o "Entendi", porque
+    /// sem o painel a peça não existe e a dica voltaria a cada abertura. Diz se o visto mudou.
+    pub fn popup_closed(&mut self, now: Duration) -> bool {
+        let Some((id, since)) = self.popup_tip.take() else { return false };
+        let on_screen = self.shown.as_ref().is_some_and(|(shown, kind)| *kind == Kind::Tip && *shown == id);
+        on_screen && now.saturating_sub(since) >= POPUP_TIP_READ && self.choose(&id, Choice::TipOk)
     }
 
     /// "Mostrar no app" de uma novidade: aparece na hora, por cima do tour.
@@ -349,11 +358,15 @@ mod tests {
         let mut tour = Tour::with_steps(Seen::default(), steps());
         tour.offer_tip(tip("fila"));
         tour.offer_tip(machines_tip());
-        assert_eq!(tour.next_surface(&HEALTH_OPEN).map(|s| s.id), Some("health-machines".to_owned()),
-            "com o popover aberto, a dica de dentro dele passa na frente do tour e das outras dicas");
-        tour.shown = Some(("health-machines".to_owned(), Kind::Tip));
-        assert!(!tour.popup_closed(&HEALTH_OPEN), "popover ainda aberto: a dica fica");
-        assert!(tour.popup_closed(&FREE), "fechar o popover com a dica à vista vale o Entendi");
+        let surface = tour.next_surface(&HEALTH_OPEN).unwrap();
+        assert_eq!(surface.id, "health-machines", "com o popover aberto, a dica de dentro dele passa na frente do tour e das outras dicas");
+        let at = Duration::from_secs(10);
+        let draw = |tour: &mut Tour| { tour.showing(&surface, at); tour.shown = Some((surface.id.clone(), Kind::Tip)); };
+        draw(&mut tour);
+        assert!(!tour.popup_closed(at + POPUP_TIP_READ / 2), "aberto e fechado logo: a dica não foi lida e volta");
+        assert_eq!(tour.next_surface(&HEALTH_OPEN).map(|s| s.id), Some("health-machines".to_owned()));
+        draw(&mut tour);
+        assert!(tour.popup_closed(at + POPUP_TIP_READ), "fechar o popover depois de ver a dica vale o Entendi");
         assert!(tour.seen.tips.contains("health-machines"));
         assert!(!tour.may_offer("health-machines"), "não volta ao abrir o popover de novo");
         assert_eq!(tour.next_surface(&HEALTH_OPEN), None);
@@ -526,7 +539,7 @@ mod tests {
         assert_eq!(waiting.next_surface(&FREE), None);
 
         let mut on_screen = Tour::with_steps(Seen::default(), steps());
-        on_screen.showing(on_screen.next_surface(&FREE).unwrap().kind);
+        on_screen.showing(&on_screen.next_surface(&FREE).unwrap(), Duration::ZERO);
         on_screen.absorb(done());
         assert_eq!(on_screen.next_surface(&FREE).unwrap().id, "new");
 

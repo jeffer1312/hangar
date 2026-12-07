@@ -51,8 +51,10 @@ fn place(target: Bounds<Pixels>, viewport: Size<Pixels>) -> Placed {
     let center = f32::from(target.center().x);
     let left = (center - width / 2.).min(vw - width - MARGIN).max(MARGIN);
     let arrow_x = (center - left - ARROW_W / 2.).clamp(16., width - 16. - ARROW_W);
-    // Peça alta perto do pé da janela: o balão sobe por cima dela em vez de sair da janela.
-    if below { Placed { left, width, top: Some((bottom + GAP).min(vh - EST_HEIGHT - MARGIN).max(MARGIN)), bottom: None, arrow_x } }
+    let mut under = bottom + GAP;
+    // Peça mais alta que o balão perto do pé da janela: ele sobe sobre a metade de baixo dela em vez de sair da janela.
+    if bottom - top > EST_HEIGHT { under = under.min(vh - EST_HEIGHT - MARGIN).max(f32::from(target.center().y)); }
+    if below { Placed { left, width, top: Some(under), bottom: None, arrow_x } }
     else { Placed { left, width, top: None, bottom: Some(vh - top + GAP), arrow_x } }
 }
 
@@ -337,6 +339,9 @@ mod tests {
         let rail = place(at(10., 50., 70., 540.), size(px(760.), px(740.)));
         let top = rail.top.expect("peça no alto: o balão fica abaixo dela");
         assert!(top + EST_HEIGHT + MARGIN <= 740., "o balão inteiro cabe na janela; topo em {top}");
+        assert!(top >= 50. + 540. / 2., "cobre no máximo a metade de baixo do trilho; topo em {top}");
+        let small = place(at(100., 100., 30., 30.), size(px(800.), px(300.)));
+        assert_eq!(small.top, Some(130. + GAP), "peça baixa nunca fica coberta pelo balão");
     }
 
     #[test]

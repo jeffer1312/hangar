@@ -1519,7 +1519,8 @@ novidades.
   Por cima do painel, o balão (que bloqueia o clique na área dele) impedia escolher a conta no
   passo do anel; o pulso sem fim redesenhava a raiz a 20 quadros por segundo com a pessoa longe.
   Exceção: a dica de uma peça de dentro do painel (`tour::anchors::in_popup`, hoje o trilho de máquinas do popover
-  de saúde) só aparece com ele aberto, por cima dele, e fechar o painel com ela à vista vale o "Entendi". Bloqueada
+  de saúde) só aparece com ele aberto, por cima dele, e fechar o painel depois de ela ficar um segundo à vista vale o
+  "Entendi" (dado no fechamento, `close_popups`). Bloqueada
   com o painel aberto, ela só aparecia nos quadros da saída dele (a peça ainda desenhada), piscava a cada fechamento
   e nunca podia ser dispensada (07/12/2026).
 - **O visto é junção que nunca desfaz** (`feito` > `pulado` > nada; dicas por união; o interruptor
