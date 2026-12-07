@@ -522,7 +522,7 @@ mod tests {
     fn automatic_viewport_masks_ignore_only_the_badge_and_merge_across_shots() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_owned());
-        // Print 200x100 (escala 2x sobre viewport CSS 100x50): só o canto inferior esquerdo mudou (selo "N 2 Issues" -> "N").
+        // Só o selo no canto inferior esquerdo mudou ("N 2 Issues" -> "N").
         let mut before_img = RgbaImage::from_pixel(200, 100, Rgba([255, 255, 255, 255]));
         let mut after_img = RgbaImage::from_pixel(200, 100, Rgba([255, 255, 255, 255]));
         for y in 76..96 { for x in 8..68 { before_img.put_pixel(x, y, Rgba([220, 40, 40, 255])); } }
