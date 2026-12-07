@@ -109,10 +109,13 @@ impl Forward {
 // Abortar o laço solta a escuta e o `JoinSet` dele, que aborta cada conexão viva.
 impl Drop for Forward { fn drop(&mut self) { if let Some(task) = &self.task { task.abort(); } } }
 
-/// Um por app; a chave é a identidade do servidor (`Api::identity`) e a porta remota. `closing` é a escuta recém-parada
-/// de cada chave, que só a abertura da mesma chave espera.
+type ForwardKey = (String, u16, Option<IpAddr>);
+
+/// Um por app; a chave é a identidade do servidor (`Api::identity`), a porta remota e o loopback pedido (`None` =
+/// automático para `localhost`, ou `Some(127.0.0.1)` / `Some(::1)`). `closing` é a escuta recém-parada de cada chave,
+/// que só a abertura da mesma chave espera.
 #[derive(Default)]
-pub struct PortForwards { forwards: HashMap<(String, u16), Forward>, closing: HashMap<(String, u16), JoinHandle<()>> }
+pub struct PortForwards { forwards: HashMap<ForwardKey, Forward>, closing: HashMap<ForwardKey, JoinHandle<()>> }
 
 /// Quanto a abertura espera a escuta de um encaminhamento recém-parado soltar a porta.
 const RELEASE: Duration = Duration::from_millis(200);
@@ -122,7 +125,12 @@ impl PortForwards {
     /// devolve a abertura que já existe, com `api` e `token` valendo para as próximas conexões dela. `token` é a senha
     /// do dono do servidor de `api`, como nos outros sockets.
     pub fn open(&mut self, runtime: &Handle, api: &Api, token: &str, port: u16) -> Opening {
-        let key = (api.identity(), port);
+        self.open_host(runtime, api, token, port, None)
+    }
+
+    /// Igual a [`Self::open`], preservando o loopback pedido (`127.0.0.1`, `::1` ou `None` para escolha automática).
+    pub fn open_host(&mut self, runtime: &Handle, api: &Api, token: &str, port: u16, host: Option<IpAddr>) -> Opening {
+        let key = (api.identity(), port, host);
         match self.forwards.get(&key) {
             // Escuta que morreu (runtime fechando, descritor) ou abertura que falhou: tenta de novo.
             Some(forward) if forward.task.as_ref().is_some_and(JoinHandle::is_finished) => { self.forwards.remove(&key); }
@@ -136,35 +144,39 @@ impl PortForwards {
         let (tx, status) = watch::channel(None);
         let error = Shared::default();
         let conn: Conn = Arc::new(Mutex::new((api.clone(), token.to_owned())));
-        let task = runtime.spawn(start(closing, conn.clone(), port, error.clone(), tx));
+        let task = runtime.spawn(start(closing, conn.clone(), port, host, error.clone(), tx));
         self.forwards.insert(key, Forward { status: status.clone(), error, conn, task: Some(task) });
         Opening(status)
     }
 
     pub fn close(&mut self, server: &str, port: u16) {
-        let key = (server.to_owned(), port);
-        let Some(mut forward) = self.forwards.remove(&key) else { return };
+        let keys: Vec<_> = self.forwards.keys().filter(|(id, p, _)| id == server && *p == port).cloned().collect();
+        if keys.is_empty() { return; }
         // As que já soltaram a porta não precisam ficar.
         self.closing.retain(|_, task| !task.is_finished());
-        if let Some(task) = forward.task.take() {
-            task.abort();
-            self.closing.insert(key, task);
+        for key in keys {
+            if let Some(mut forward) = self.forwards.remove(&key)
+                && let Some(task) = forward.task.take()
+            {
+                task.abort();
+                self.closing.insert(key, task);
+            }
         }
     }
 
-    /// Encaminhamentos já escutando de `server`, por porta remota.
+    /// Encaminhamentos já escutando de `server`, por porta remota (com o automático `None` antes de IP explícito).
     pub fn list(&self, server: &str) -> Vec<ForwardState> {
-        let mut list: Vec<_> = self.forwards.iter().filter(|((id, _), _)| id == server)
-            .filter_map(|((_, port), f)| Some(ForwardState { port: *port, local: f.local()?, error: *lock(&f.error) })).collect();
-        list.sort_by_key(|f| f.port);
-        list
+        let mut list: Vec<_> = self.forwards.iter().filter(|((id, _, _), _)| id == server)
+            .filter_map(|((_, port, host), f)| Some((*host, ForwardState { port: *port, local: f.local()?, error: *lock(&f.error) }))).collect();
+        list.sort_by_key(|(host, f)| (f.port, host.is_some(), f.local));
+        list.into_iter().map(|(_, f)| f).collect()
     }
 
     /// Portas remotas de `server` ainda abrindo.
     pub fn opening(&self, server: &str) -> Vec<u16> {
         self.forwards.iter()
-            .filter(|((id, _), f)| id == server && f.status.borrow().is_none() && !f.task.as_ref().is_some_and(JoinHandle::is_finished))
-            .map(|((_, port), _)| *port).collect()
+            .filter(|((id, _, _), f)| id == server && f.status.borrow().is_none() && !f.task.as_ref().is_some_and(JoinHandle::is_finished))
+            .map(|((_, port, _), _)| *port).collect()
     }
 }
 
@@ -173,7 +185,7 @@ fn lock(error: &Shared) -> std::sync::MutexGuard<'_, Option<ForwardError>> { err
 fn lock_conn(conn: &Conn) -> std::sync::MutexGuard<'_, (Api, String)> { conn.lock().unwrap_or_else(|e| e.into_inner()) }
 
 /// Sonda, porta livre e escuta, nesta ordem; o resultado vai a quem espera a abertura antes da escuta começar.
-async fn start(closing: Option<JoinHandle<()>>, conn: Conn, port: u16, error: Shared, tx: watch::Sender<Status>) {
+async fn start(closing: Option<JoinHandle<()>>, conn: Conn, port: u16, host: Option<IpAddr>, error: Shared, tx: watch::Sender<Status>) {
     // Parar e Encaminhar de novo: o abort solta a porta só quando o runtime roda a tarefa; sem esperar,
     // a porta pulava para a seguinte sem motivo.
     if let Some(task) = closing { let _ = timeout(RELEASE, task).await; }
@@ -188,7 +200,7 @@ async fn start(closing: Option<JoinHandle<()>>, conn: Conn, port: u16, error: Sh
     match opened {
         Ok((listener, local)) => {
             tx.send_replace(Some(Ok(local)));
-            listen(listener, conn, port, error).await;
+            listen(listener, conn, port, host, error).await;
         }
         Err(failure) => { tx.send_replace(Some(Err(failure))); }
     }
@@ -261,9 +273,9 @@ fn taken_here(port: u16) -> bool {
     })
 }
 
-async fn listen(listener: TcpListener, conn: Conn, port: u16, error: Shared) {
+async fn listen(listener: TcpListener, conn: Conn, port: u16, host: Option<IpAddr>, error: Shared) {
     let full = error.clone();
-    accept_capped(listener, |tcp| { let (api, token) = lock_conn(&conn).clone(); connection(tcp, api, token, port, error.clone()) },
+    accept_capped(listener, |tcp| { let (api, token) = lock_conn(&conn).clone(); connection(tcp, api, token, port, host, error.clone()) },
         move || *lock(&full) = Some(ForwardError::TooMany)).await
 }
 
@@ -314,9 +326,8 @@ fn tunnel_path(port: u16, host: Option<IpAddr>) -> String {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum End { Closed, Dropped, Local }
 
-async fn connection(tcp: TcpStream, api: Api, token: String, port: u16, error: Shared) {
-    // O encaminhamento é do `localhost` da lista: o servidor escolhe a família.
-    let socket = match tunnel(&api, &token, port, None).await {
+async fn connection(tcp: TcpStream, api: Api, token: String, port: u16, host: Option<IpAddr>, error: Shared) {
+    let socket = match tunnel(&api, &token, port, host).await {
         Ok(socket) => socket,
         Err(refused) => { *lock(&error) = Some(refused); return; }
     };
@@ -717,11 +728,56 @@ mod tests {
         let mut forwards = PortForwards::default();
         forwards.open(&Handle::current(), &api, "t", 3000);
         forwards.close(&server, 3000);
-        assert!(forwards.closing.contains_key(&(server.clone(), 3000)));
+        assert!(forwards.closing.contains_key(&(server.clone(), 3000, None)));
         forwards.open(&Handle::current(), &api, "t", 4000);
-        assert!(forwards.closing.contains_key(&(server.clone(), 3000)), "abrir outra porta não leva a espera da 3000");
+        assert!(forwards.closing.contains_key(&(server.clone(), 3000, None)), "abrir outra porta não leva a espera da 3000");
         forwards.open(&Handle::current(), &api, "t", 3000);
-        assert!(!forwards.closing.contains_key(&(server, 3000)), "reabrir a 3000 espera a escuta dela");
+        assert!(!forwards.closing.contains_key(&(server, 3000, None)), "reabrir a 3000 espera a escuta dela");
+    }
+
+    #[tokio::test]
+    async fn open_host_forwards_requested_loopback_host_and_separates_reuse_keys() {
+        let port = free_port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let addr = fake_server(port, move |mut socket, request| {
+            let record = record.clone();
+            async move {
+                respond(&mut socket, &request, 101, None).await;
+                while let Ok(frame) = ws::read_client_frame(&mut socket).await {
+                    if frame.opcode != 2 { break; }
+                    // Ignora sondas de `taken_here` que desconectam sem enviar dados.
+                    if frame.data == b"ping" {
+                        record.lock().unwrap().push(request.lines().next().unwrap_or_default().to_owned());
+                    }
+                    if server_frame(&mut socket, 2, &frame.data).await.is_err() { break; }
+                }
+            }
+        }).await;
+        let api = api(addr);
+        let mut forwards = PortForwards::default();
+        let v6 = Some(IpAddr::V6(Ipv6Addr::LOCALHOST));
+        let v4 = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+        let local_v6 = timeout(WAIT, forwards.open_host(&Handle::current(), &api, "t", port, v6).wait()).await.unwrap().unwrap().unwrap();
+        let local_v4 = timeout(WAIT, forwards.open_host(&Handle::current(), &api, "t", port, v4).wait()).await.unwrap().unwrap().unwrap();
+        let local_auto = timeout(WAIT, forwards.open_host(&Handle::current(), &api, "t", port, None).wait()).await.unwrap().unwrap().unwrap();
+        assert_ne!(local_v6, local_v4, "hosts diferentes não reutilizam a mesma escuta");
+        assert_ne!(local_v6, local_auto);
+        assert_ne!(local_v4, local_auto);
+        assert_eq!(timeout(WAIT, forwards.open_host(&Handle::current(), &api, "t", port, v6).wait()).await.unwrap().unwrap().unwrap(), local_v6);
+
+        for local in [local_v6, local_v4, local_auto] {
+            let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, local)).await.unwrap();
+            echoes(&mut client).await;
+        }
+        let lines = seen.lock().unwrap().clone();
+        assert!(lines[0].starts_with(&format!("GET /api/port-tunnel?port={port}&host=%3A%3A1&token=")), "{}", lines[0]);
+        assert!(lines[1].starts_with(&format!("GET /api/port-tunnel?port={port}&host=127.0.0.1&token=")), "{}", lines[1]);
+        assert!(lines[2].starts_with(&format!("GET /api/port-tunnel?port={port}&token=")), "{}", lines[2]);
+
+        forwards.close(&api.identity(), port);
+        assert!(forwards.list(&api.identity()).is_empty(), "close encerra todas as variantes de host da porta");
     }
 
     #[tokio::test]

@@ -716,19 +716,7 @@ impl BrowserPanel {
                 if this.update_in(cx, |this, _, cx| this.download_event(tab, item, cx)).is_err() { break; }
             }
         });
-        let address_focus = address.focus_handle(cx);
-        let subscriptions = [
-            cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event { this.submit(window, cx); }
-            }),
-            cx.on_focus(&address_focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.release_focus() }),
-            cx.on_blur(&address_focus, window, |this, window, cx| if std::mem::take(&mut this.address_stale) {
-                let url = this.page.url.clone().unwrap_or_default();
-                this.address.update(cx, |input, cx| input.set_value(url, window, cx));
-            }),
-            cx.on_focus(&focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(true) }),
-            cx.on_blur(&focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(false) }),
-        ];
+        let subscriptions = Self::wire_window_subscriptions(&address, &focus, window, cx);
         Self { key, tabs, agent_mark: None, window: window.window_handle(), #[cfg(not(target_os = "linux"))] starter: None, room, download_tx,
             #[cfg(not(target_os = "macos"))] _downloads: downloads,
             #[cfg(not(target_os = "macos"))] relayed: Rc::new(Cell::new(1)), #[cfg(not(target_os = "macos"))] screencast: RefCell::default(),
@@ -737,6 +725,55 @@ impl BrowserPanel {
             #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, detached: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
             #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(target_os = "linux")] cdp_clients: Default::default(), #[cfg(not(target_os = "macos"))] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
+    }
+
+    /// Registra os observadores do campo de endereço e de foco na `window`. Como o `sync_browser` pode atualizar a
+    /// entidade a partir da janela principal enquanto o painel está destacado, `PressEnter` e `on_blur` reencaminham
+    /// via `cx.defer` para `this.window` quando o callback chegar com outra janela.
+    fn wire_window_subscriptions(
+        address: &Entity<InputState>,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 5] {
+        let address_focus = address.focus_handle(cx);
+        [
+            cx.subscribe_in(address, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    let target = this.window;
+                    if target == window.window_handle() {
+                        this.submit(window, cx);
+                    } else {
+                        let entity = cx.weak_entity();
+                        cx.defer(move |cx| {
+                            let _ = target.update(cx, |_, actual_window, cx| {
+                                let _ = entity.update(cx, |this, cx| this.submit(actual_window, cx));
+                            });
+                        });
+                    }
+                }
+            }),
+            cx.on_focus(&address_focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.release_focus() }),
+            cx.on_blur(&address_focus, window, |this, window, cx| if std::mem::take(&mut this.address_stale) {
+                let target = this.window;
+                if target == window.window_handle() {
+                    let url = this.page.url.clone().unwrap_or_default();
+                    this.address.update(cx, |input, cx| input.set_value(url, window, cx));
+                } else {
+                    let entity = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = target.update(cx, |_, actual_window, cx| {
+                            let _ = entity.update(cx, |this, cx| {
+                                let url = this.page.url.clone().unwrap_or_default();
+                                this.address.update(cx, |input, cx| input.set_value(url, actual_window, cx));
+                            });
+                        });
+                    });
+                }
+            }),
+            cx.on_focus(focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(true) }),
+            cx.on_blur(focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(false) }),
+        ]
     }
 
     fn maybe_anchor(&self, el: Div, id: &'static str) -> Div {
@@ -764,20 +801,8 @@ impl BrowserPanel {
         if !dialog_value.is_empty() {
             dialog_input.update(cx, |input, cx| input.set_value(dialog_value, window, cx));
         }
-        let address_focus = address.focus_handle(cx);
         let focus = self.focus.clone();
-        self._subscriptions = [
-            cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event { this.submit(window, cx); }
-            }),
-            cx.on_focus(&address_focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.release_focus() }),
-            cx.on_blur(&address_focus, window, |this, window, cx| if std::mem::take(&mut this.address_stale) {
-                let url = this.page.url.clone().unwrap_or_default();
-                this.address.update(cx, |input, cx| input.set_value(url, window, cx));
-            }),
-            cx.on_focus(&focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(true) }),
-            cx.on_blur(&focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(false) }),
-        ];
+        self._subscriptions = Self::wire_window_subscriptions(&address, &focus, window, cx);
         self.address = address;
         self.dialog_input = dialog_input;
         self.window = window.window_handle();

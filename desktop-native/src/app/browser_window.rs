@@ -1,6 +1,6 @@
 //! Janela destacada do navegador (embutido no Linux e remoto em qualquer sistema) e abertura no
 //! navegador do sistema com túnel automático quando a sessão pertence a outra máquina.
-use std::{net::{IpAddr, Ipv4Addr}, time::Duration};
+use std::{net::{IpAddr, Ipv4Addr, Ipv6Addr}, time::Duration};
 
 use super::*;
 use super::ports_panel::{open_text, owner_server};
@@ -48,21 +48,26 @@ pub(crate) fn detached_placeholder_view(title: String, body: String, focus: Butt
 }
 
 /// Se `raw` for `http(s)://localhost:<porta>/...` (ou `127.0.0.1` / `[::1]` / `*.localhost`),
-/// devolve `(url_parseada, porta)` para abrir pelo túnel; endereços públicos devolvem `None`.
-pub(super) fn loopback_open_target(raw: &str) -> Option<(url::Url, u16)> {
+/// devolve `(url_parseada, porta, host_loopback)` para abrir pelo túnel; `host_loopback` é `None` para `localhost`
+/// (escolha automática do servidor) ou `Some(127.0.0.1)` / `Some(::1)` para IP explícito.
+pub(super) fn loopback_open_target(raw: &str) -> Option<(url::Url, u16, Option<IpAddr>)> {
     let url = url::Url::parse(raw.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") { return None; }
-    let is_loopback = match url.host()? {
+    let host = match url.host()? {
         url::Host::Domain(domain) => {
             let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-            domain == "localhost" || domain.ends_with(".localhost")
+            if domain == "localhost" || domain.ends_with(".localhost") {
+                None
+            } else {
+                return None;
+            }
         }
-        url::Host::Ipv4(ip) => ip.is_loopback(),
-        url::Host::Ipv6(ip) => ip.is_loopback(),
+        url::Host::Ipv4(ip) if ip.is_loopback() => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        url::Host::Ipv6(ip) if ip.is_loopback() => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        _ => return None,
     };
-    if !is_loopback { return None; }
     let port = url.port_or_known_default()?;
-    Some((url, port))
+    Some((url, port, host))
 }
 
 /// Substitui a porta pela porta local do túnel, normalizando hosts IP loopback (`[::1]`, `127.0.0.2`, …) para
@@ -110,14 +115,14 @@ impl Hangar {
             .then(|| self.machine_api(server))
             .flatten()
             .filter(|api| !api.is_loopback());
-        let (Some(api), Some((parsed, port))) = (remote_api, loopback_open_target(&url)) else {
+        let (Some(api), Some((parsed, port, host))) = (remote_api, loopback_open_target(&url)) else {
             return cx.open_url(&url);
         };
         // No Windows/macOS o navegador embutido local já navega na porta local encaminhada; o remoto mostra a porta de lá.
         if !from_remote_view && cfg!(not(target_os = "linux")) && already_forwarded_local(&self.ports.forwards.list(&api.identity()), port) {
             return cx.open_url(&url);
         }
-        let Some(opening) = self.forward_port_for(server, port, Some(key.to_owned()), false, cx) else {
+        let Some(opening) = self.forward_port_for(server, port, host, Some(key.to_owned()), false, cx) else {
             return cx.open_url(&url);
         };
         // Se o clique saiu de uma janela destacada, mostra eventual erro lá (caindo para a principal se fechou).
@@ -365,25 +370,25 @@ mod tests {
 
     #[test]
     fn loopback_open_target_accepts_loopback_and_ignores_public_or_non_http() {
-        let (url, port) = loopback_open_target("http://localhost:3000/app?tab=2#top").unwrap();
-        assert_eq!(port, 3000);
+        let (url, port, host) = loopback_open_target("http://localhost:3000/app?tab=2#top").unwrap();
+        assert_eq!((port, host), (3000, None));
         assert_eq!(replace_port(url, 41234), "http://localhost:41234/app?tab=2#top");
 
-        let (url, port) = loopback_open_target("http://127.0.0.1:5173/login").unwrap();
-        assert_eq!(port, 5173);
+        let (url, port, host) = loopback_open_target("http://127.0.0.1:5173/login").unwrap();
+        assert_eq!((port, host), (5173, Some(IpAddr::V4(Ipv4Addr::LOCALHOST))));
         assert_eq!(replace_port(url, 5174), "http://127.0.0.1:5174/login");
 
-        // PortForwards escuta em 127.0.0.1: [::1] e outros IPv4 loopback são normalizados para 127.0.0.1.
-        let (url, port) = loopback_open_target("http://[::1]:8080/api").unwrap();
-        assert_eq!(port, 8080);
+        // PortForwards escuta em 127.0.0.1 (a URL local normaliza para 127.0.0.1), mas preserva ::1 no túnel remoto.
+        let (url, port, host) = loopback_open_target("http://[::1]:8080/api").unwrap();
+        assert_eq!((port, host), (8080, Some(IpAddr::V6(Ipv6Addr::LOCALHOST))));
         assert_eq!(replace_port(url, 18080), "http://127.0.0.1:18080/api");
 
-        let (url, port) = loopback_open_target("http://127.0.0.2:8080/api").unwrap();
-        assert_eq!(port, 8080);
+        let (url, port, host) = loopback_open_target("http://127.0.0.2:8080/api").unwrap();
+        assert_eq!((port, host), (8080, Some(IpAddr::V4(Ipv4Addr::LOCALHOST))));
         assert_eq!(replace_port(url, 18080), "http://127.0.0.1:18080/api");
 
-        let (url, port) = loopback_open_target("http://app.localhost:4000/").unwrap();
-        assert_eq!(port, 4000);
+        let (url, port, host) = loopback_open_target("http://app.localhost:4000/").unwrap();
+        assert_eq!((port, host), (4000, None));
         assert_eq!(replace_port(url, 14000), "http://app.localhost:14000/");
 
         assert!(loopback_open_target("https://example.com/docs").is_none());

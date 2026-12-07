@@ -1,5 +1,6 @@
 //! Seção Portas da aba Contexto: os servidores que a sessão abriu, para abrir no navegador embutido, encaminhar a
 //! este computador ou mandar para fora pela prévia do Connect.
+use std::net::IpAddr;
 use super::*;
 use crate::port_forward::{ForwardError, OpenError, Opening, PortForwards};
 
@@ -139,12 +140,14 @@ impl Hangar {
         self.ports.origin.insert((server, port), session);
     }
 
-    /// Encaminha `port` da máquina `server` para este computador (usado pela aba Portas e pelo "Abrir no navegador do
-    /// sistema" de sessões remotas). Quando `record_same_machine` é `false`, `OpenError::SameMachine` não suja `failed`.
+    /// Encaminha `port` (e opcionalmente o loopback `host`) da máquina `server` para este computador (usado pela aba
+    /// Portas e pelo "Abrir no navegador do sistema" de sessões remotas). Quando `record_same_machine` é `false`,
+    /// `OpenError::SameMachine` não suja `failed`.
     pub(super) fn forward_port_for(
         &mut self,
         server: &str,
         port: u16,
+        host: Option<IpAddr>,
         session_key: Option<String>,
         record_same_machine: bool,
         cx: &mut Context<Self>,
@@ -158,7 +161,7 @@ impl Hangar {
         self.ports.failed.remove(&key);
         self.ports.failed.remove(&(String::new(), port));
         if let Some(session) = session_key { self.note_forward_origin(key.0.clone(), port, session); }
-        let opening = self.ports.forwards.open(self.runtime.handle(), &api, &token, port);
+        let opening = self.ports.forwards.open_host(self.runtime.handle(), &api, &token, port, host);
         let result = opening.clone();
         cx.spawn(async move |this, cx| {
             let result = result.wait().await;
@@ -179,7 +182,7 @@ impl Hangar {
     fn forward_port(&mut self, port: u16, cx: &mut Context<Self>) -> Option<Opening> {
         let server = self.open_server();
         let session = self.side_key();
-        self.forward_port_for(&server, port, session, true, cx)
+        self.forward_port_for(&server, port, None, session, true, cx)
     }
 
     /// Servidor desta máquina: a página direto; de outra, pelo encaminhamento até este computador.
