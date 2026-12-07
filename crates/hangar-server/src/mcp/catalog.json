@@ -1,7 +1,7 @@
 [
  {
   "name": "who_am_i",
-  "description": "Quem é esta sessão no Hangar (nome e por qual cabeçalho foi resolvida). Diagnóstico; equivale a `hangar-send` descobrindo a própria sessão.",
+  "description": "Quem é esta sessão no Hangar (nome e por qual cabeçalho foi resolvida); em sessões do dono também traz identidade desta máquina (`server_id`, `os`, `arch`, `label`, `notes`) e o resumo curto da frota (`fleet`) quando configurados. Diagnóstico; equivale a `hangar-send` descobrindo a própria sessão.",
   "inputSchema": {
    "properties": {},
    "title": "who_am_iArguments",
@@ -17,9 +17,34 @@
  },
  {
   "name": "sessions",
-  "description": "Lista as sessões vivas nesta máquina (nome, estado, cwd, provider). `voce: true` marca esta sessão; mesmo `grupo` = mesmo grupo de trabalho. `membros` são os outros do grupo, com `servidor::sessao` para quem está em outra máquina; `dona` é a máquina que guarda um grupo entre máquinas. `linked_by` é a sessão que abriu esta como filha ligada; `orphaned_from`, a que a abriu e já fechou (ela segue aberta, sem pai); `question` é a pergunta ou o menu aberto nela. Equivale a `hangar-send --list` sem os servidores remotos.",
+  "description": "Lista as sessões vivas em todas as máquinas online do dono por padrão (`all_machines: false` limita a esta máquina; `machine` filtra por uma máquina específica — id, `local` ou apelido como `workstation 2`). Em sessão de convidado lista apenas esta máquina. Cada item traz `name`, `target` (`name` local ou `servidor::name` remota — use `target` em `send`/`close_session`/`interrupt`), `server`, `state`, `cwd`, `branch`, `description`, `provider` e `headless`. `voce: true` marca esta sessão; mesmo `grupo` = mesmo grupo de trabalho. `membros` são os outros do grupo, com `servidor::sessao` para quem está em outra máquina; `dona` é a máquina que guarda um grupo entre máquinas. `linked_by` é a sessão que abriu esta como filha ligada; `orphaned_from`, a que a abriu e já fechou (ela segue aberta, sem pai); `question` é a pergunta ou o menu aberto nela.",
   "inputSchema": {
-   "properties": {},
+   "properties": {
+    "all_machines": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "All Machines"
+    },
+    "machine": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Machine"
+    }
+   },
    "title": "sessionsArguments",
    "type": "object"
   },
@@ -2097,7 +2122,7 @@
  },
  {
   "name": "continue_on_machine",
-  "description": "Esta sessão continua noutra máquina do dono (`machine`: o id da máquina, como em `servidor::sessao` da tool `sessions`): conversa, branch, commits locais e mudanças não commitadas vão juntos, e lá a sessão tem o mesmo nome. A mudança roda quando o turno atual terminar, sem pergunta; aqui a sessão fecha. Falhando, ela volta aqui como estava e o aviso diz a etapa. Recusa sessão de convidado, de orquestração e sessão compartilhada (convite, par de fora). Mesma rota do `hangar-send --continuar-em`.",
+  "description": "Esta sessão continua noutra máquina do dono (`machine`: o id da máquina, rótulo ou apelido da tool `machines`): conversa, branch, commits locais e mudanças não commitadas vão juntos, e lá a sessão tem o mesmo nome. A mudança roda quando o turno atual terminar, sem pergunta; aqui a sessão fecha. Falhando, ela volta aqui como estava e o aviso diz a etapa. Recusa sessão de convidado, de orquestração e sessão compartilhada (convite, par de fora). Mesma rota do `hangar-send --continuar-em`.",
   "inputSchema": {
    "properties": {
     "machine": {
@@ -2114,6 +2139,38 @@
   "outputSchema": {
    "additionalProperties": true,
    "title": "continue_on_machineDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "machines",
+  "description": "Lista todas as máquinas do dono (esta máquina e os peers do peers.json, incluindo ociosas e offline): `id`, `this_machine`, `online`, `latency_ms`, `os`, `arch`, `profile` (`label`, `aliases`, `notes`), carga (`cpu_pct`, `mem_available`, `mem_total`, `open`, `working`), `clone_dir`, `repos` (projetos e caminhos reais lá), `services` (serviços/portas de projects.json), `providers` e `capabilities`. Consulte ANTES de perguntar ao usuário em qual PC um projeto, serviço ou conversa está, ou antes de abrir/mover sessão. `query`: filtra por projeto, repo, serviço, porta, SO, rótulo, apelido ou nota (ex.: `acme-api`, `workstation 2`, `windows`). `refresh: true`: força leitura ao vivo ignorando o cache de 60 s. Só do dono.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Query"
+    },
+    "refresh": {
+     "default": false,
+     "title": "Refresh",
+     "type": "boolean"
+    }
+   },
+   "title": "machinesArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "machinesDictOutput",
    "type": "object"
   }
  }

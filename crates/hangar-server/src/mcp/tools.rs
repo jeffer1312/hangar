@@ -167,6 +167,24 @@ fn header(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionsArgs {
+    #[serde(default)]
+    all_machines: Option<bool>,
+    #[serde(default)]
+    machine: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MachinesArgs {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(Deserialize)]
 struct Send { alvo: String, texto: String, #[serde(default, rename = "tmux")] _tmux: bool }
 
 #[derive(Deserialize)]
@@ -491,6 +509,42 @@ fn close_target(alvo: &str, own_server: &str) -> Result<(Option<String>, String)
     })
 }
 
+fn format_session_row(s: &Value, server: Option<&str>, me: Option<&str>, is_local: bool) -> Value {
+    let name = s["name"].as_str().unwrap_or_default();
+    let target = match server.filter(|_| !is_local) {
+        Some(srv) => format!("{srv}::{name}"),
+        None => name.to_owned(),
+    };
+    let mut row = json!({
+        "name": name,
+        "target": target,
+        "state": s["state"],
+        "cwd": s["cwd"],
+        "provider": s["provider"],
+        "headless": s["headless"],
+        "voce": is_local && me == Some(name),
+        "grupo": s["pair_gid"],
+        // Membro de outra máquina vem como `servidor::sessao`; `dona` só em grupo entre máquinas.
+        "membros": s["pair_peers"],
+        "dona": s["pair_owner"],
+        // A filha ligada diz quem a abriu (ou de quem ficou sem, se ele fechou), e a pergunta aberta dela
+        // aparece sem abrir a conversa.
+        "linked_by": s["linked_by"],
+        "question": s["question"],
+        "orphaned_from": s["orphaned_from"],
+    });
+    if let Some(srv) = server.filter(|s| !s.is_empty()) {
+        row["server"] = json!(srv);
+    }
+    if let Some(desc) = s["description"].as_str().filter(|d| !d.is_empty()) {
+        row["description"] = json!(desc);
+    }
+    if let Some(branch) = s["branch"].as_str().filter(|b| !b.is_empty()) {
+        row["branch"] = json!(branch);
+    }
+    row
+}
+
 /// O `user-agent` que o diário grava como `cliente`.
 fn mcp_agent(caller: &str) -> String { format!("hangar-mcp (de {caller})") }
 
@@ -781,7 +835,8 @@ impl Tools {
         }
         let outcome = GUEST.scope(guest, async move { match name {
             "who_am_i" => self.who_am_i(headers).await,
-            "sessions" => self.sessions(headers).await,
+            "sessions" => match args(name, raw) { Ok(a) => self.sessions(headers, a).await, Err(e) => Err(e) },
+            "machines" => match args(name, raw) { Ok(a) => self.machines(headers, a).await, Err(e) => Err(e) },
             "send" => match args(name, raw) { Ok(a) => self.send(headers, a).await, Err(e) => Err(e) },
             "group" => match args(name, raw) { Ok(a) => self.group(headers, a).await, Err(e) => Err(e) },
             "pair" => match args(name, raw) { Ok(a) => self.pair(headers, a).await, Err(e) => Err(e) },
@@ -1045,34 +1100,183 @@ impl Tools {
 
     async fn who_am_i(&self, headers: &HeaderMap) -> Outcome {
         let (name, origin) = self.resolve(headers).await?;
-        Ok(dict(if origin == Origin::Voice {
-            json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})
-        } else {
-            json!({"name": name, "origem": origin.as_str()})
-        }))
+        if origin == Origin::Voice {
+            return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})));
+        }
+        let mut out = Map::from_iter([("name".into(), json!(name)), ("origem".into(), json!(origin.as_str()))]);
+        if acting_guest().is_none() {
+            let sid = self.st.current_server_id();
+            if !sid.is_empty() {
+                out.insert("server_id".into(), json!(sid));
+            }
+            let home = self.home();
+            let hangar_dir = home.join(".hangar");
+            if let Ok(Ok(profile)) = tokio::task::spawn_blocking(move || hangar_placement::profile::load_profile(&home)).await {
+                if let Some(label) = profile.label {
+                    out.insert("label".into(), json!(label));
+                }
+                if let Some(notes) = profile.notes {
+                    out.insert("notes".into(), json!(notes));
+                }
+            }
+            if let Some(summary) = self.st.fleet.cached(&hangar_dir).as_ref().and_then(crate::fleet::render_context_summary) {
+                out.insert("fleet".into(), json!(summary));
+            }
+            if out.contains_key("server_id") || out.contains_key("label") || out.contains_key("fleet") {
+                out.insert("os".into(), json!(std::env::consts::OS));
+                out.insert("arch".into(), json!(std::env::consts::ARCH));
+            }
+        }
+        Ok(dict(Value::Object(out)))
     }
 
-    async fn sessions(&self, headers: &HeaderMap) -> Outcome {
-        let me = self.caller(headers).await.ok().filter(|(_, voice)| !voice).map(|(name, _)| name);
-        let rows = self.ok(Method::GET, "/api/sessions", None).await?;
-        let mut rows: Vec<Value> = rows.as_array().cloned().unwrap_or_default();
-        // A rota é lida com o token do dono: a sessão de um convidado com login só vê o que ele alcança.
-        if let Some(name) = &me && let Some(guest) = self.login_guest_of(name).await? {
-            let store = self.st.login_guests.store.clone();
-            rows = tokio::task::spawn_blocking(move || guest_view(rows, |name, life| store.visible(Some(&guest), name, life))).await
-                .map_err(|_| "sessions_guests_unreadable: a leitura dos convidados foi interrompida".to_owned())?;
+    async fn machines(&self, headers: &HeaderMap, a: MachinesArgs) -> Outcome {
+        let _ = self.caller(headers).await?;
+        let snap = self.st.fleet.snapshot(&self.st, a.refresh).await;
+        let total = snap.machines.len();
+        let filtered = match a.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => crate::fleet::filter_machines(&snap.machines, q),
+            None => snap.machines,
+        };
+        Ok(dict(json!({
+            "this_machine": snap.local_id,
+            "updated_at": snap.updated_at,
+            "total": total,
+            "machines": filtered,
+        })))
+    }
+
+    async fn resolve_peer_or_local(&self, raw: &str) -> Result<Option<String>, String> {
+        match self.st.fleet.resolve_machine(&self.st, raw).await {
+            crate::fleet::ResolveResult::Local => Ok(None),
+            crate::fleet::ResolveResult::Peer(id) => Ok(Some(id)),
+            crate::fleet::ResolveResult::Ambiguous(ids) => Err(format!(
+                "máquina '{raw}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                ids.join(", ")
+            )),
+            crate::fleet::ResolveResult::NotFound => Err(format!(
+                "máquina '{raw}' não encontrada nos peers (tool `machines`)"
+            )),
         }
-        let rows: Vec<Value> = rows.iter().map(|s| json!({"name": s["name"], "state": s["state"],
-            "cwd": s["cwd"], "provider": s["provider"], "headless": s["headless"],
-            "voce": s["name"].as_str().is_some_and(|n| Some(n) == me.as_deref()), "grupo": s["pair_gid"],
-            // Membro de outra máquina vem como `servidor::sessao`; `dona` só em grupo entre máquinas.
-            "membros": s["pair_peers"], "dona": s["pair_owner"],
-            // A filha ligada diz quem a abriu (ou de quem ficou sem, se ele fechou), e a pergunta aberta dela
-            // aparece sem abrir a conversa.
-            "linked_by": s["linked_by"], "question": s["question"], "orphaned_from": s["orphaned_from"]})).collect();
-        let content = rows.iter().map(|r| ContentBlock::text(serde_json::to_string_pretty(r).unwrap_or_default())).collect();
+    }
+
+    async fn resolve_remote_peer_id(&self, raw: &str) -> Result<String, String> {
+        if self.st.peers.addressable().await.contains(raw) {
+            return Ok(raw.to_owned());
+        }
+        match self.st.fleet.resolve_machine(&self.st, raw).await {
+            crate::fleet::ResolveResult::Peer(id) => Ok(id),
+            crate::fleet::ResolveResult::Ambiguous(ids) => Err(format!(
+                "máquina '{raw}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                ids.join(", ")
+            )),
+            crate::fleet::ResolveResult::Local | crate::fleet::ResolveResult::NotFound => Ok(raw.to_owned()),
+        }
+    }
+
+    /// Traduz `cwd` curto (nome de repositório, ex.: `acme-api`) para o caminho real na máquina destino.
+    async fn resolve_remote_repo_cwd(&self, server: &str, cwd: &str) -> Option<String> {
+        let trimmed = cwd.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with('/')
+            || trimmed.starts_with('~')
+            || trimmed.starts_with('\\')
+            || (trimmed.len() >= 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':')
+        {
+            return None;
+        }
+        let snap = self.st.fleet.snapshot(&self.st, false).await;
+        let machine = snap.machines.iter().find(|m| m.id == server || m.server_id.as_deref() == Some(server))?;
+        let needle = trimmed.to_lowercase();
+        machine.repos.iter().find_map(|repo| {
+            let root_norm = repo.root.replace('\\', "/");
+            let leaf = root_norm.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_lowercase();
+            let proj = repo.project.0.to_lowercase();
+            let proj_leaf = proj.rsplit('/').next().unwrap_or_default();
+            (leaf == needle || proj == needle || proj_leaf == needle || proj.ends_with(&format!("/{needle}")))
+                .then(|| repo.root.clone())
+        })
+    }
+
+    async fn sessions(&self, headers: &HeaderMap, a: SessionsArgs) -> Outcome {
+        const REMOTE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
+        let me = self.caller(headers).await.ok().filter(|(_, voice)| !voice).map(|(name, _)| name);
+        let guest = match &me {
+            Some(name) => self.login_guest_of(name).await?,
+            None => None,
+        };
+        let requested_machine = a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        if guest.is_some()
+            && (a.all_machines == Some(true) || requested_machine.is_some_and(|m| !m.eq_ignore_ascii_case("local")))
+        {
+            return Err("erro_fora_do_convidado: a sessão de convidado só alcança esta máquina".into());
+        }
+        let own_server = self.st.current_server_id();
+        let own_label = (!own_server.is_empty()).then_some(own_server.as_str());
+
+        let (fetch_local, remote_peers): (bool, Vec<String>) = if guest.is_some() {
+            (true, Vec::new())
+        } else if let Some(machine) = requested_machine {
+            match self.resolve_peer_or_local(machine).await? {
+                None => (true, Vec::new()),
+                Some(peer_id) => (false, vec![peer_id]),
+            }
+        } else if a.all_machines == Some(false) {
+            (true, Vec::new())
+        } else {
+            let peers = self.st.peers.clone();
+            let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
+            let filtered = keys.into_iter().filter(|k| own_server.is_empty() || k != &own_server).collect();
+            (true, filtered)
+        };
+
+        let mut out_rows: Vec<Value> = Vec::new();
+        if fetch_local {
+            let rows = self.ok(Method::GET, "/api/sessions", None).await?;
+            let mut rows: Vec<Value> = rows.as_array().cloned().unwrap_or_default();
+            // A rota é lida com o token do dono: a sessão de um convidado com login só vê o que ele alcança.
+            if let Some(guest) = guest {
+                let store = self.st.login_guests.store.clone();
+                rows = tokio::task::spawn_blocking(move || guest_view(rows, |name, life| store.visible(Some(&guest), name, life))).await
+                    .map_err(|_| "sessions_guests_unreadable: a leitura dos convidados foi interrompida".to_owned())?;
+            }
+            for s in &rows {
+                out_rows.push(format_session_row(s, own_label, me.as_deref(), true));
+            }
+        }
+
+        if !remote_peers.is_empty() {
+            let single_explicit = requested_machine.is_some();
+            let calls = remote_peers.into_iter().map(|peer_id| {
+                let peers = self.st.peers.clone();
+                async move {
+                    let res = tokio::time::timeout(
+                        REMOTE_SESSIONS_TIMEOUT,
+                        peers.call(&peer_id, reqwest::Method::GET, "/api/sessions", None),
+                    )
+                    .await;
+                    (peer_id, res)
+                }
+            });
+            for (peer_id, res) in futures_util::future::join_all(calls).await {
+                match res {
+                    Ok(Ok(Some(Value::Array(items)))) => {
+                        for s in &items {
+                            out_rows.push(format_session_row(s, Some(peer_id.as_str()), None, false));
+                        }
+                    }
+                    Ok(Err(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
+                    Err(_) if single_explicit => {
+                        return Err(format!("{peer_id}: sem resposta em {} ms", REMOTE_SESSIONS_TIMEOUT.as_millis()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let content = out_rows.iter().map(|r| ContentBlock::text(serde_json::to_string_pretty(r).unwrap_or_default())).collect();
         let mut result = CallToolResult::success(content);
-        result.structured_content = Some(json!({"result": rows}));
+        result.structured_content = Some(json!({"result": out_rows}));
         Ok(result)
     }
 
@@ -1111,10 +1315,11 @@ impl Tools {
             }
         }
         if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
+        let resolved_server = self.resolve_remote_peer_id(server_id).await?;
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
-        match self.st.peers.call(server_id, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
+        match self.st.peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
-            Err(e) => Err(peer_failed(&e, server_id)),
+            Err(e) => Err(peer_failed(&e, &resolved_server)),
         }
     }
 
@@ -1159,7 +1364,18 @@ impl Tools {
         let (me, _) = self.caller(headers).await?;
         // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
         let own = self.st.current_server_id();
-        let server = a.server.take().filter(|s| !s.is_empty() && *s != own);
+        let server = match a.server.take().filter(|s| !s.is_empty() && *s != own) {
+            Some(raw) => match self.st.fleet.resolve_machine(&self.st, &raw).await {
+                crate::fleet::ResolveResult::Local => None,
+                crate::fleet::ResolveResult::Peer(id) => Some(id),
+                crate::fleet::ResolveResult::Ambiguous(ids) => return Err(format!(
+                    "máquina '{raw}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                    ids.join(", ")
+                )),
+                crate::fleet::ResolveResult::NotFound => Some(raw),
+            },
+            None => None,
+        };
         let (method, path, body) = theme_request(a)
             .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
         match server {
@@ -1179,9 +1395,47 @@ impl Tools {
         if let Some((server, name)) = remote_target(&a.nome)? {
             guest_stays_here()?;
             if a.machine.is_some() { fail("target_conflict"); return Err("use `servidor::nome` ou `machine`, não os dois".into()); }
+            let server = self.resolve_remote_peer_id(&server).await?;
             a.nome = name;
             // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
-            if a.link { a.machine = Some(server); } else { return remote_session(&self.st.peers, &server, a).await; }
+            if a.link {
+                a.machine = Some(server);
+            } else {
+                if let Some(cwd) = a.cwd.as_deref()
+                    && let Some(resolved_cwd) = self.resolve_remote_repo_cwd(&server, cwd).await
+                {
+                    a.cwd = Some(resolved_cwd);
+                }
+                return remote_session(&self.st.peers, &server, a).await;
+            }
+        }
+        if let Some(ref raw_machine) = a.machine.clone().filter(|m| !m.is_empty() && m != crate::placement::suggest::AUTO) {
+            guest_stays_here()?;
+            match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
+                crate::fleet::ResolveResult::Peer(id) => {
+                    if let Some(cwd) = a.cwd.as_deref()
+                        && let Some(resolved_cwd) = self.resolve_remote_repo_cwd(&id, cwd).await
+                    {
+                        a.cwd = Some(resolved_cwd);
+                    }
+                    a.machine = Some(id);
+                }
+                crate::fleet::ResolveResult::Local => {
+                    let local = self.st.current_server_id();
+                    if !local.is_empty() {
+                        a.machine = Some(local);
+                    } else {
+                        a.machine = None;
+                    }
+                }
+                crate::fleet::ResolveResult::Ambiguous(ids) => {
+                    return Err(format!(
+                        "máquina '{raw_machine}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                        ids.join(", ")
+                    ));
+                }
+                crate::fleet::ResolveResult::NotFound => {}
+            }
         }
         if let Some(sid) = a.resume.as_deref().filter(|s| !s.is_empty()) { return self.resume_session(sid, a.clone_for_resume()).await; }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
@@ -1210,6 +1464,7 @@ impl Tools {
         let (server, alvo) = close_target(alvo, &own)?;
         if let Some(server) = server {
             guest_stays_here()?;
+            let server = self.resolve_remote_peer_id(&server).await?;
             let caller = if own.is_empty() { me } else { format!("{own}::{me}") };
             return remote_close(&self.st.peers, &server, &alvo, &caller).await;
         }
@@ -1231,6 +1486,7 @@ impl Tools {
         let alvo = match remote_target(alvo)? {
             Some((server, name)) if server != sid => {
                 guest_stays_here()?;
+                let server = self.resolve_remote_peer_id(&server).await?;
                 if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra interromper filha noutra máquina".into()); }
                 // Lá é que o vínculo da filha é conferido.
                 let body = json!({"parent": format!("{sid}::{me}")});
@@ -1270,11 +1526,24 @@ impl Tools {
     async fn continue_on_machine(&self, headers: &HeaderMap, a: ContinueOnMachine) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
         if voice { fail("voice_needs_session"); return Err("a assistente de voz não é uma sessão: continue_on_machine muda a sessão que chama".into()); }
-        let machine = move_machine(&a.machine).inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
+        let raw_machine = move_machine(&a.machine).inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
         super::shared_guard::ensure_movable(&self.st, &me).await.map_err(|e| format!("{}: {}", e.code.unwrap_or_default(), e.msg))?;
+        let machine = match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
+            crate::fleet::ResolveResult::Peer(id) => id,
+            crate::fleet::ResolveResult::Local => {
+                return Err(format!("continue_on_machine: '{raw_machine}' já é esta máquina"));
+            }
+            crate::fleet::ResolveResult::Ambiguous(ids) => {
+                return Err(format!(
+                    "continue_on_machine: máquina '{raw_machine}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                    ids.join(", ")
+                ));
+            }
+            crate::fleet::ResolveResult::NotFound => raw_machine.to_owned(),
+        };
         let path = format!("/api/sessions/{}/move", segment(&me));
         let answer = self.answer(Some(&me), Method::POST, &path, Some(json!({"machine": machine})), coded).await?;
-        Ok(dict(move_started(&answer, machine, &me)))
+        Ok(dict(move_started(&answer, &machine, &me)))
     }
 
     /// `alvo` é filha ligada a `me`, pelo arquivo de grupo dela; senão a recusa com o código da tool.
@@ -2274,10 +2543,10 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 27] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 28] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
-            "org_members", "org_pair_request", "webhooks", "continue_on_machine"];
+            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
         }

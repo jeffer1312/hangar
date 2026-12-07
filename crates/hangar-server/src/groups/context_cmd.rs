@@ -35,20 +35,72 @@ fn context(pair_dir: &Path) -> Option<String> {
     Some(pyjson::dumps(&json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}), false))
 }
 
-/// O protocolo do grupo desta sessão em texto, para o hook de abertura de um agente; `harness` é o agente que
-/// o recebe (diz se ele tem o MCP). `None` fora de grupo ou em falha, já relatada.
+/// O protocolo do grupo desta sessão (e, para sessões privadas do dono, o resumo compacto da frota) em texto,
+/// para o hook de abertura de um agente; `harness` é o agente que o recebe (diz se ele tem o MCP).
 pub fn protocol_text(pair_dir: &Path, harness: &str) -> Option<String> {
     let me = session_name()?;
     let path = pair_dir.join(format!("{}.json", file_stem(&me)));
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => return failed("pair_context_sidecar_unreadable", format!("{}: {e}", path.display())),
+    let (group_text, has_external) = match std::fs::read_to_string(&path) {
+        Ok(raw) => match pyjson::loads_lossless(&raw) {
+            Some(Value::Object(sidecar)) => {
+                let external = sidecar_has_external(pair_dir, &me, &sidecar);
+                (protocol(pair_dir, &me, &sidecar, harness), external)
+            }
+            _ => (failed("pair_context_sidecar_unreadable", format!("{}: não é um objeto JSON", path.display())), true),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, external_registry_mentions(pair_dir, &me)),
+        Err(e) => (failed("pair_context_sidecar_unreadable", format!("{}: {e}", path.display())), true),
     };
-    let Some(Value::Object(sidecar)) = pyjson::loads_lossless(&raw) else {
-        return failed("pair_context_sidecar_unreadable", format!("{}: não é um objeto JSON", path.display()));
+    let fleet_text = if !has_external && is_owner_session(pair_dir, &me) {
+        fleet_summary_from_disk()
+    } else {
+        None
     };
-    protocol(pair_dir, &me, &sidecar, harness)
+    match (group_text, fleet_text) {
+        (Some(group), Some(fleet)) => Some(format!("{group}\n\n{fleet}")),
+        (Some(group), None) => Some(group),
+        (None, Some(fleet)) => Some(fleet),
+        (None, None) => None,
+    }
+}
+
+fn sidecar_has_external(pair_dir: &Path, me: &str, sidecar: &Map<String, Value>) -> bool {
+    if external_registry_mentions(pair_dir, me) {
+        return true;
+    }
+    let Some(parsed) = Sidecar::parse(me, sidecar) else {
+        return false;
+    };
+    !outside_of(pair_dir, me, &parsed.peers).is_empty()
+}
+
+/// Fail-closed: se `external_pairs.json` existe e está ilegível ou cita esta sessão, não injeta frota do dono.
+fn external_registry_mentions(pair_dir: &Path, me: &str) -> bool {
+    match std::fs::read_to_string(pair_dir.join("external_pairs.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Ok(raw) => pyjson::loads_lossless(&raw)
+            .and_then(|v| registered(&v, &[me]))
+            .map_or(true, |found| !found.is_empty()),
+        Err(_) => true,
+    }
+}
+
+/// Fail-closed: convidado com login (`guests.json`) nunca recebe resumo da frota do dono.
+fn is_owner_session(pair_dir: &Path, me: &str) -> bool {
+    let Some(claude_base) = pair_dir.parent() else {
+        return false;
+    };
+    match crate::session_open::server::read_guests(claude_base) {
+        Ok(Some(raw)) => raw["sessions"].get(me).is_none(),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+fn fleet_summary_from_disk() -> Option<String> {
+    let hangar_dir = std::env::home_dir()?.join(".hangar");
+    let snap = crate::fleet::load_snapshot(&hangar_dir)?;
+    crate::fleet::render_context_summary(&snap)
 }
 
 fn protocol(pair_dir: &Path, me: &str, d: &Map<String, Value>, harness: &str) -> Option<String> {
@@ -166,10 +218,17 @@ async fn tmux(args: &[&str]) -> Option<std::process::Output> {
 /// Sessão sem terminal: a chave do processo não muda no rename nem no /clear.
 fn headless_name() -> Option<String> {
     let key = std::env::var("CP_SESSION_KEY").ok().filter(|k| !k.is_empty())?;
-    let dir = std::env::home_dir()?.join(".hangar").join("claude-headless");
-    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        // Sidecar alheio em escrita ou corrompido não esconde o certo.
-        .filter_map(|p| serde_json::from_str::<Value>(&std::fs::read_to_string(p).ok()?).ok())
-        .find_map(|meta| (meta.get("key")?.as_str()? == key).then(|| meta.get("name")?.as_str().filter(|n| !n.is_empty()).map(str::to_owned)).flatten())
+    let hangar = std::env::home_dir()?.join(".hangar");
+    for folder in ["claude-headless", "codex-sessions", "antigravity-sessions"] {
+        let dir = hangar.join(folder);
+        let found = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            // Sidecar alheio em escrita ou corrompido não esconde o certo.
+            .filter_map(|p| serde_json::from_str::<Value>(&std::fs::read_to_string(p).ok()?).ok())
+            .find_map(|meta| (meta.get("key")?.as_str()? == key).then(|| meta.get("name")?.as_str().filter(|n| !n.is_empty()).map(str::to_owned)).flatten());
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }

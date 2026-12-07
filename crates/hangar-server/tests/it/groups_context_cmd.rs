@@ -187,3 +187,66 @@ fn pair_context_records_real_failures_in_the_diary() {
     assert_eq!(fed.rc, Some(0));
     assert!(!fed.stdout.is_empty() && fed.diary.contains("pair_context_fed_invalid"), "{}", fed.diary);
 }
+
+/// Resumo da frota no SessionStart (#812): sessão privada do dono recebe `[hangar: frota]` direto do disco;
+/// convidado com login (`guests.json`) e par externo (`external_pairs.json`) nunca recebem.
+#[test]
+fn pair_context_injects_fleet_summary_only_for_private_owner_sessions() {
+    let root = tempfile::Builder::new().prefix("grp-fleet-").tempdir().unwrap();
+    let claude = root.path().join("claude");
+    let pair = claude.join(".hangar-pair");
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&pair).unwrap();
+    std::fs::create_dir_all(home.join(".hangar/antigravity-sessions")).unwrap();
+    std::fs::write(
+        home.join(".hangar/antigravity-sessions/ag1.json"),
+        json!({"name": "a", "key": "k-agy"}).to_string(),
+    ).unwrap();
+    std::fs::write(
+        home.join(".hangar/fleet-snapshot.json"),
+        json!({
+            "updated_at": 1000,
+            "local_id": "laptop-main",
+            "machines": [
+                {"id": "laptop-main", "server_id": "laptop-main", "this_machine": true, "online": true, "os": "linux"},
+                {"id": "workstation-02", "server_id": "workstation-02", "this_machine": false, "online": true, "os": "windows",
+                 "profile": {"label": "Workstation 2", "notes": "Windows GPU"}, "open": 2}
+            ]
+        }).to_string(),
+    ).unwrap();
+
+    let run_hook = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_hangar-server"))
+            .arg("pair-context")
+            .arg(&pair)
+            .env_clear()
+            .env("HOME", &home)
+            .env("CP_SESSION_KEY", "k-agy")
+            .env("LANG", "C.UTF-8")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    // 1. Sessão privada do dono recebe o resumo da frota mesmo fora de grupo.
+    let owner_out = run_hook();
+    let owner_ctx = context(&owner_out);
+    assert!(owner_ctx.contains("[hangar: frota] Esta máquina: laptop-main (linux)"), "{owner_ctx}");
+    assert!(owner_ctx.contains("- workstation-02 [online, windows]"), "{owner_ctx}");
+
+    // 2. Convidado com login nunca recebe resumo da frota.
+    std::fs::write(
+        claude.join("guests.json"),
+        json!({"guests": [], "sessions": {"a": {"guest": "g1", "life": null}}}).to_string(),
+    ).unwrap();
+    assert_eq!(run_hook(), "", "convidado nunca recebe frota do dono");
+    std::fs::remove_file(claude.join("guests.json")).unwrap();
+
+    // 3. Par externo nunca recebe resumo da frota.
+    std::fs::write(
+        pair.join("external_pairs.json"),
+        json!([pair_record("a", "ana", "rev", "Ana")]).to_string(),
+    ).unwrap();
+    assert_eq!(run_hook(), "", "par externo nunca recebe frota do dono");
+}
