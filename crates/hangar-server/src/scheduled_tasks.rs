@@ -1,6 +1,7 @@
 //! Ligação do agendador com a identidade do dono e os serviços de sessão do servidor.
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use axum::body::to_bytes;
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -15,6 +16,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
+use hangar_api::session::{ScheduledMark, SessionRow};
+
+use crate::list::mux::Mux;
 use crate::login_guests::store::Guest;
 use crate::routes::AppState;
 use crate::session_open::{OpenCaller, SessionOpenRequest};
@@ -26,6 +30,8 @@ pub struct Service {
     dispatch: std::sync::OnceLock<DispatchHandle>,
     /// Se o despachante executa sozinho (`CP_AUTOMACOES`); vazio antes de ele nascer.
     automatic: std::sync::OnceLock<bool>,
+    /// Chave do spec → tarefa que abriu a sessão: lido dos specs na primeira lista e acrescido a cada abertura.
+    opened: Mutex<Option<Arc<HashMap<String, String>>>>,
 }
 impl Service {
     /// Costura para servidor isolado, sem inicializar produtores, sessões ou hooks da máquina.
@@ -40,6 +46,41 @@ impl Service {
             engine: OnceCell::new_with(Some(engine)),
             dispatch: std::sync::OnceLock::new(),
             automatic: std::sync::OnceLock::new(),
+            opened: Mutex::default(),
+        }
+    }
+
+    /// A última lista de tarefas que o motor leu; `None` antes de ele abrir.
+    pub(crate) fn published(&self) -> Option<Arc<Vec<Task>>> {
+        self.engine.get().map(|engine| engine.published())
+    }
+
+    fn remember_opened(&self, key: &str, task: &str) {
+        // Sem índice lido ainda, a primeira leitura acha o spec gravado.
+        if let Some(index) = self.opened.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+            Arc::make_mut(index).insert(key.to_owned(), task.to_owned());
+        }
+    }
+
+    async fn opened_index(&self, home: &std::path::Path) -> Arc<HashMap<String, String>> {
+        if let Some(index) = self.opened.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            return index;
+        }
+        let dir = crate::session_open::record::dir(home);
+        match tokio::task::spawn_blocking(move || scan_opened(&dir)).await {
+            Ok(Ok(index)) => {
+                let index = Arc::new(index);
+                *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = Some(index.clone());
+                index
+            }
+            // Leitura que falhou não fica guardada: a rodada seguinte lê de novo.
+            Ok(Err(error)) => {
+                if crate::warn_limit::allow(Some("scheduled.list"), "scheduled_specs_unreadable") {
+                    tracing::warn!(code = "scheduled_specs_unreadable", %error, "agendamento: os registros das sessões não se leram");
+                }
+                Arc::default()
+            }
+            Err(_) => Arc::default(),
         }
     }
 
@@ -132,6 +173,7 @@ pub async fn run_after_restoration(state: Arc<AppState>, restoration: crate::sta
     if state.scheduled_tasks.dispatch.set(handle).is_err() {
         return;
     }
+    state.list.set_scheduled(state.scheduled_tasks.clone());
     let _ = state.scheduled_tasks.automatic.set(automatic);
     dispatcher.run().await;
 }
@@ -218,67 +260,15 @@ impl Host for SessionHost {
                     {
                         return Err(missing_session());
                     }
-                    let home = state.accounts.env.home.clone();
-                    let lookup = name.clone();
-                    let recorded = tokio::task::spawn_blocking(move || {
-                        crate::session_open::record::live(&home, &lookup)
-                    })
-                    .await
-                    .map_err(|_| Error::unavailable())?
-                    .map_err(|_| Error::unavailable())?;
-                    let Some(runtime) = state.state.runtime.get() else {
-                        return Err(if recorded.is_some() {
-                            Error::unavailable()
-                        } else {
-                            missing_session()
-                        });
-                    };
-                    let route = if let Some(mark) = runtime.asleep(&name).await {
-                        crate::session_write::Write::Asleep(mark.key)
-                    } else {
-                        crate::session_write::route_write(
-                            runtime,
-                            &name,
-                            crate::session_write::WriteRoute::Input,
-                            state.write_gate_wait,
-                        )
-                        .await
-                    };
-                    let key = match route {
-                        crate::session_write::Write::Rust(_pass, target) => target.key,
-                        crate::session_write::Write::Asleep(key)
-                        | crate::session_write::Write::Opening(key) => key,
-                        crate::session_write::Write::Busy => return Err(changed_life()),
-                        crate::session_write::Write::Failed(_) => return Err(Error::unavailable()),
-                        _ => return Err(missing_session()),
-                    };
-                    if session_key
-                        .as_ref()
-                        .is_some_and(|expected| expected != &key)
-                        || recorded.as_ref().is_some_and(|spec| spec.key != key)
-                    {
-                        return Err(changed_life());
-                    }
-                    let conversation = match tokio::time::timeout(
-                        crate::locate::LOCATE_TIMEOUT,
-                        state.side.info(&name),
-                    )
-                    .await
-                    .unwrap_or(Err(crate::locate::InfoFailed("locate_timeout")))
-                    {
-                        Ok(info) => info.map(|info| info.session_key).filter(|id| !id.is_empty()),
-                        Err(_) => return Err(Error::unavailable()),
-                    };
-                    // Sem conversa achada (adormecida, abrindo) não há prova de troca: o vínculo gravado fica.
-                    if let (Some(expected), Some(current)) = (&expected_conversation, &conversation)
-                        && expected != current
-                    {
-                        return Err(changed_life());
-                    }
+                    // Vincula a vida que atende o nome agora: a de antes pode ter fechado, sido recriada ou trocado de conversa.
+                    let key = live_key(&state, &name).await?.ok_or_else(missing_session)?;
+                    let conversation = current_conversation(&state, &name).await?;
+                    // Sem conversa achada (adormecida, abrindo), fica a gravada da mesma vida.
+                    let kept = expected_conversation.filter(|_| session_key.as_deref() == Some(key.as_str()));
                     Ok(Target::Session {
                         name,
                         session_key: Some(key),
-                        conversation: conversation.or(expected_conversation),
+                        conversation: conversation.or(kept),
                     })
                 }
             }
@@ -331,14 +321,29 @@ impl Host for SessionHost {
                     session_key: Some(key),
                     conversation,
                 } => {
+                    let (name, current_key) = match follow(&state, guest.is_some(), name, key, conversation.as_deref()).await {
+                        Ok(found) => found,
+                        Err(outcome) => return outcome,
+                    };
+                    let name = &name;
+                    // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
                     let (status, body) = crate::session_write::input::write_bound_input(
                         &state,
                         name,
-                        key,
-                        conversation.as_deref(),
+                        &current_key,
+                        None,
                         &attempt.task.input.prompt,
                     )
                     .await;
+                    if status.is_success() {
+                        let kept = conversation.clone().filter(|_| current_key == *key);
+                        let followed = Target::Session {
+                            name: name.clone(),
+                            session_key: Some(current_key.clone()),
+                            conversation: current_conversation(&state, name).await.ok().flatten().or(kept),
+                        };
+                        rebind(&state, &attempt.task.id, attempt.task.input.target.clone(), followed).await;
+                    }
                     if body["uncertain"] == true {
                         failed(
                             "A entrada foi conservada, mas a entrega não foi confirmada. Confira a conversa antes de repetir.",
@@ -379,13 +384,17 @@ impl Host for SessionHost {
                         Ok(request) => request,
                         Err(error) => return failed(&error.message, false, None),
                     };
-                    request.name = Some(attempt.session_name.clone());
+                    // O nome da tarefa (com `-2`… em uso) e a branch com o nome decidido saem da resolução da abertura.
+                    request.name = None;
+                    request.name_base = Some(attempt.session_name.clone());
+                    request.scheduled_task = Some(attempt.task.id.clone());
                     request.initial_prompt = Some(attempt.task.input.prompt.clone());
                     request.remember_provider = false;
                     request.take_reserved_name = false;
                     if *worktree {
-                        request.branch = Some(attempt.session_name.clone());
+                        request.branch = None;
                         request.new_branch = true;
+                        request.branch_from_name = true;
                         request.base = base.clone();
                     }
                     let host = crate::session_open::server::ServerHost::new(state.clone()).await;
@@ -413,6 +422,7 @@ impl Host for SessionHost {
                     };
                     match crate::session_open::open::SCHEDULED_OPEN.scope((), decided).await {
                         crate::session_open::server::Decision::Opened(opened) => {
+                            state.scheduled_tasks.remember_opened(&opened.key, &attempt.task.id);
                             let name = opened.body["name"]
                                 .as_str()
                                 .unwrap_or(&attempt.session_name)
@@ -488,13 +498,160 @@ fn missing_session() -> Error {
         message: "A sessão de destino não existe mais.".into(),
     }
 }
-fn changed_life() -> Error {
+fn busy_session() -> Error {
     Error {
         status: 409,
-        code: "scheduled_session_changed",
-        message: "A sessão de destino foi encerrada, recriada ou começou outra conversa. Escolha o destino novamente."
-            .into(),
+        code: "scheduled_session_busy",
+        message: "A sessão de destino está ocupada com outra troca. Tente de novo em instantes.".into(),
     }
+}
+
+/// A chave da vida que atende `name` agora; `None` = não há sessão com esse nome.
+async fn live_key(state: &AppState, name: &str) -> Result<Option<String>, Error> {
+    let Some(runtime) = state.state.runtime.get() else {
+        let (home, lookup) = (state.accounts.env.home.clone(), name.to_owned());
+        let recorded = tokio::task::spawn_blocking(move || crate::session_open::record::live(&home, &lookup))
+            .await
+            .map_err(|_| Error::unavailable())?
+            .map_err(|_| Error::unavailable())?;
+        // Sessão gravada com o servidor ainda abrindo as sessões: indisponível, não inexistente.
+        return if recorded.is_some() { Err(Error::unavailable()) } else { Ok(None) };
+    };
+    let route = if let Some(mark) = runtime.asleep(name).await {
+        crate::session_write::Write::Asleep(mark.key)
+    } else {
+        crate::session_write::route_write(runtime, name, crate::session_write::WriteRoute::Input, state.write_gate_wait).await
+    };
+    match route {
+        crate::session_write::Write::Rust(_pass, target) => Ok(Some(target.key)),
+        crate::session_write::Write::Asleep(key) | crate::session_write::Write::Opening(key) => Ok(Some(key)),
+        crate::session_write::Write::Busy => Err(busy_session()),
+        crate::session_write::Write::Failed(_) => Err(Error::unavailable()),
+        _ => Ok(None),
+    }
+}
+
+/// A conversa que a sessão mostra agora; `None` quando não se acha (adormecida, abrindo).
+async fn current_conversation(state: &AppState, name: &str) -> Result<Option<String>, Error> {
+    match tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, state.side.info(name))
+        .await
+        .unwrap_or(Err(crate::locate::InfoFailed("locate_timeout")))
+    {
+        Ok(info) => Ok(info.map(|info| info.session_key).filter(|id| !id.is_empty())),
+        Err(_) => Err(Error::unavailable()),
+    }
+}
+
+/// Onde o pedido vai agora: a sessão com o nome gravado enquanto houver uma (outra conversa depois do
+/// `/clear` ou outra vida com o mesmo nome inclusive); sem ela, a da chave gravada que foi renomeada; sem
+/// nenhuma, a conversa gravada volta pelo Arquivo com o nome gravado. O convidado só alcança a do nome.
+pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, conversation: Option<&str>) -> Result<(String, String), Outcome> {
+    let not_sent = |error: Error| failed(&error.message, false, Some(name.to_owned()));
+    if let Some(found) = live_key(state, name).await.map_err(not_sent)? {
+        return Ok((name.to_owned(), found));
+    }
+    if guest {
+        return Err(failed(&missing_session().message, false, None));
+    }
+    let (home, lookup) = (state.accounts.env.home.clone(), key.to_owned());
+    // Registro ilegível ou ausente: sem renomeação conhecida, e a retomada usa só a conversa da tarefa.
+    let recorded = tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &lookup))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    if let Some(spec) = &recorded
+        && spec.name != name
+        && live_key(state, &spec.name).await.map_err(not_sent)?.as_deref() == Some(key)
+    {
+        return Ok((spec.name.clone(), key.to_owned()));
+    }
+    let Some(conversation) = conversation.map(str::to_owned).or_else(|| recorded.as_ref().and_then(|spec| spec.conversation.clone())) else {
+        return Err(failed(&missing_session().message, false, None));
+    };
+    let body = crate::session_open::archive::ArchiveBody {
+        provider: recorded.as_ref().map_or("claude", |spec| spec.provider.name()).to_owned(),
+        name: Some(name.to_owned()),
+        config_dir: recorded.as_ref().and_then(|spec| spec.account.config_dir()).map(str::to_owned),
+        headless: recorded.as_ref().map(|spec| spec.surface == crate::session_open::Surface::Headless),
+        ..Default::default()
+    };
+    if let Err(error) = crate::session_open::server::resume_archived(state, "-", &conversation, body).await {
+        return Err(refused(&error));
+    }
+    // Retomada que ainda não atende fica para a nova tentativa: nada foi enviado.
+    match live_key(state, name).await.map_err(not_sent)? {
+        Some(found) => Ok((name.to_owned(), found)),
+        None => Err(failed("A conversa foi retomada, mas a sessão ainda não recebe o pedido.", false, Some(name.to_owned()))),
+    }
+}
+
+/// O vínculo seguido passa a ser o gravado; falha aqui só deixa o antigo, que a próxima execução segue de novo.
+async fn rebind(state: &Arc<AppState>, id: &str, from: Target, to: Target) {
+    let saved = match state.scheduled_tasks.engine(state).await {
+        Ok(engine) => engine.rebind(id, from, to).await.map(|_| ()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = saved {
+        tracing::warn!(code = error.code, "vínculo seguido da tarefa agendada não gravado");
+    }
+}
+
+const OPENED_MARK: &[u8] = b"\"scheduled_task\"";
+
+/// Pasta ausente: nenhuma. Registro que não se lê fica de fora: a descrição e a reabertura já avisam dele.
+fn scan_opened(dir: &std::path::Path) -> std::io::Result<HashMap<String, String>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(error),
+    };
+    let mut found = HashMap::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_none_or(|x| x != "json") { continue; }
+        let Ok(bytes) = crate::runtime::queue::read_replaced(&path) else { continue };
+        if !bytes.windows(OPENED_MARK.len()).any(|w| w == OPENED_MARK) { continue; }
+        let Ok(spec) = serde_json::from_slice::<Value>(&bytes) else { continue };
+        if let (Some(key), Some(task)) = (spec["key"].as_str(), spec["scheduled_task"].as_str()) {
+            found.insert(key.to_owned(), task.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// A marca de agendamento de cada linha do dono: a conversa que a tarefa abriu (pelo spec) e a sessão em
+/// que ela manda (pelo nome). Lê a lista que o motor publicou, nunca o SQLite.
+pub(crate) async fn fill_rows(service: &Service, home: &std::path::Path, mux: &Mux, rows: &mut [SessionRow]) {
+    for row in rows.iter_mut() { row.scheduled = None; }
+    let Some(tasks) = service.published().filter(|tasks| !tasks.is_empty()) else { return };
+    let opened = if tasks.iter().any(|task| matches!(task.input.target, Target::New { .. })) {
+        service.opened_index(home).await
+    } else {
+        Arc::default()
+    };
+    for row in rows.iter_mut() {
+        let key = if opened.is_empty() { None } else { crate::session_description::row_key(mux, row).await };
+        row.scheduled = mark(&tasks, &row.name, key.as_deref(), &opened);
+    }
+}
+
+/// A tarefa que manda na sessão `name` ou que abriu a de chave `key`; com várias, a de próxima execução mais cedo.
+fn mark(tasks: &[Task], name: &str, key: Option<&str>, opened: &HashMap<String, String>) -> Option<ScheduledMark> {
+    let opener = key.and_then(|key| opened.get(key));
+    tasks
+        .iter()
+        .filter(|task| match &task.input.target {
+            Target::Session { name: target, .. } => target == name,
+            Target::New { .. } => opener == Some(&task.id),
+        })
+        .map(|task| ScheduledMark {
+            task: task.id.clone(),
+            name: task.input.name.clone(),
+            next_run_at: task.next_run_at.clone().filter(|_| task.input.enabled),
+        })
+        // Os instantes saem todos em UTC (`to_rfc3339`): o texto ordena como o tempo.
+        .min_by(|a, b| (a.next_run_at.is_none(), &a.next_run_at).cmp(&(b.next_run_at.is_none(), &b.next_run_at)))
 }
 fn error(error: Error) -> Response {
     hangar_core::http::json_response(
@@ -750,6 +907,31 @@ mod tests {
         let closed = crate::session_open::OpenError::new(500, "erro_criacao_sessao", "o dono da sessão não foi registrado")
             .with_params(json!({"session": "task-1", "cleanup": true}));
         assert_eq!(refused(&closed).session, None, "fechada, não há conversa a conferir");
+    }
+
+    fn task(id: &str, enabled: bool, next: Option<&str>, target: Value) -> Task {
+        serde_json::from_value(json!({"id": id, "revision": 1, "name": format!("Tarefa {id}"), "prompt": "Revise.",
+            "enabled": enabled, "schedule": {"kind": "interval", "minutes": 5}, "target": target, "next_run_at": next,
+            "last_run_at": null, "last_status": "never", "last_error": null, "last_session": null})).unwrap()
+    }
+
+    /// A linha marca a sessão em que a tarefa manda (pelo nome) e a conversa que ela abriu (pela chave do spec);
+    /// com várias, vale a de próxima execução mais cedo, e a desligada não diz próxima execução.
+    #[test]
+    fn the_row_mark_comes_from_the_target_name_or_the_opened_key() {
+        let new = json!({"kind": "new", "launch": {"cwd": "/w"}, "worktree": false});
+        let tasks = vec![
+            task("a", true, Some("2026-12-07T12:00:00+00:00"), json!({"kind": "session", "name": "s1", "session_key": "k1"})),
+            task("b", true, Some("2026-12-07T09:00:00+00:00"), json!({"kind": "session", "name": "s1", "session_key": "k1"})),
+            task("c", false, None, new.clone()),
+            task("d", true, Some("2026-12-07T10:00:00+00:00"), new),
+        ];
+        let opened: HashMap<String, String> = [("k-c".into(), "c".into()), ("k-gone".into(), "apagada".into())].into();
+        let marked = mark(&tasks, "s1", None, &opened).unwrap();
+        assert_eq!((marked.task.as_str(), marked.next_run_at.as_deref()), ("b", Some("2026-12-07T09:00:00+00:00")));
+        assert_eq!(mark(&tasks, "aberta", Some("k-c"), &opened), Some(ScheduledMark { task: "c".into(), name: "Tarefa c".into(), next_run_at: None }));
+        assert_eq!(mark(&tasks, "outra", Some("k-gone"), &opened), None, "tarefa que não existe mais não marca");
+        assert_eq!(mark(&tasks, "outra", None, &opened), None);
     }
 
     /// Cadastro ilegível não decide o alcance pelo `sees_owner`.

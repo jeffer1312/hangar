@@ -94,12 +94,37 @@ pub(super) fn label(id: SharedString, icon: IconName, text: String, look: row_la
 }
 
 
+/// Hora do selo de agendamento no fuso de `now`: só a hora no mesmo dia, dia e hora noutro; `None` sem próxima.
+pub(super) fn scheduled_time<Tz: chrono::TimeZone>(next: Option<&str>, now: &chrono::DateTime<Tz>) -> Option<String>
+where Tz::Offset: std::fmt::Display {
+    let at = chrono::DateTime::parse_from_rfc3339(next?).ok()?.with_timezone(&now.timezone());
+    Some(at.format(if at.date_naive() == now.date_naive() { "%H:%M" } else { "%d/%m %H:%M" }).to_string())
+}
+
+/// A dica e o texto lido do selo de agendamento, com a hora no fuso deste computador.
+pub(super) fn scheduled_text(mark: &api::dto::ScheduledMark) -> String {
+    match scheduled_time(mark.next_run_at.as_deref(), &chrono::Local::now()) {
+        Some(time) => tr_shared("scheduled_row_badge_next", &[("name", &mark.name), ("time", &time)]),
+        None => tr_shared("scheduled_row_badge", &[("name", &mark.name)]),
+    }
+}
+
+/// O selo de agendamento da linha e da aba: relógio e a próxima hora, no visual do selo "Adormecida".
+pub(crate) fn scheduled_badge(id: String, mark: &api::dto::ScheduledMark) -> Stateful<Div> {
+    let time = scheduled_time(mark.next_run_at.as_deref(), &chrono::Local::now());
+    let tip = scheduled_text(mark);
+    div().id(SharedString::from(id)).flex_shrink_0().flex().items_center().gap(px(3.)).px(px(5.)).py(px(1.)).rounded(px(6.))
+        .bg(theme::raised()).border_1().border_color(theme::border()).text_size(px(10.)).text_color(theme::muted())
+        .child(chrome::small_icon(IconName::Clock, 10., theme::muted())).children(time)
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+}
+
 /// Se a sessão tem o dado da peça: o editor avisa quando nenhuma aberta tem.
 pub(super) fn has_data(kind: ItemKind, s: &SessionInfo, multi: bool) -> bool {
     match kind {
         ItemKind::Number | ItemKind::Name | ItemKind::Spacer | ItemKind::Review => true,
         ItemKind::NoTerminal => s.headless,
-        ItemKind::Badges => s.asleep || s.orq() || s.shared || s.owner.is_some(),
+        ItemKind::Badges => s.asleep || s.orq() || s.shared || s.owner.is_some() || s.scheduled.is_some(),
         ItemKind::Group => s.pair_gid.is_some(),
         ItemKind::Questions => s.pending_questions > 0,
         ItemKind::Orphan => s.orphaned_from.is_some(),
@@ -315,6 +340,25 @@ mod tests {
 
     /// O visual que a linha recebe da lista: `ListFrame::member_look`, com o grupo da própria linha.
     fn member(s: &SessionInfo) -> Option<grouping::GroupLook> { s.pair_gid.is_some().then(|| grouping::GroupLook::own(s)) }
+
+    #[test]
+    fn scheduled_badge_time_is_the_hour_today_and_day_and_hour_on_another_day() {
+        let zone = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-06T22:00:00-03:00").unwrap().with_timezone(&zone);
+        assert_eq!(scheduled_time(Some("2026-12-06T23:30:00-03:00"), &now).as_deref(), Some("23:30"));
+        // Mesmo instante em UTC já é outro dia lá, mas a hora vale no fuso deste computador.
+        assert_eq!(scheduled_time(Some("2026-12-07T02:30:00Z"), &now).as_deref(), Some("23:30"));
+        assert_eq!(scheduled_time(Some("2026-12-07T12:00:00Z"), &now).as_deref(), Some("07/12 09:00"));
+        assert_eq!(scheduled_time(None, &now), None);
+        assert_eq!(scheduled_time(Some("amanhã"), &now), None);
+    }
+
+    #[test]
+    fn badges_piece_has_data_with_a_scheduled_mark() {
+        let mark = api::dto::ScheduledMark { task: "t1".into(), name: "Diária".into(), next_run_at: None };
+        assert!(!has_data(ItemKind::Badges, &SessionInfo::default(), false));
+        assert!(has_data(ItemKind::Badges, &SessionInfo { scheduled: Some(mark), ..Default::default() }, false));
+    }
 
     #[test]
     fn row_line_machine_uses_the_tag_name_icon_and_color() {

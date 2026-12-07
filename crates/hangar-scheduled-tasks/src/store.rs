@@ -273,7 +273,7 @@ impl Store {
                 Schedule::Once { .. } => None,
                 _ => scheduled(&task.input, now, zone)?,
             };
-            let session_name = format!("task-{}-{}", &task.id[..8], &id[..12]);
+            let session_name = hangar_session_open_policy::scheduled_base(&task.input.name);
             let previous_session = task.last_session.clone();
             task.last_session = Some(match &task.input.target {
                 Target::Session { name, .. } => name.clone(),
@@ -348,6 +348,22 @@ impl Store {
                 task.last_session = None;
             }
             task.attempt = None;
+            write(tx, &task)?;
+            Ok(true)
+        })
+    }
+
+    /// O vínculo que a execução seguiu (outra vida, outra conversa, outro nome). Só troca o destino que
+    /// ainda é `from`: a edição feita durante o envio vence. Não sobe a revisão, como a execução.
+    pub fn rebind(&self, id: &str, from: &Target, to: Target) -> Result<bool, Error> {
+        self.transaction(|tx| {
+            let mut task = read(tx, id)?;
+            if task.input.target != *from || !matches!(to, Target::Session { .. }) || task.input.target == to {
+                return Ok(false);
+            }
+            task.input.target = to;
+            crate::engine::unbind_clear(&mut task.input);
+            validate(&task.input)?;
             write(tx, &task)?;
             Ok(true)
         })

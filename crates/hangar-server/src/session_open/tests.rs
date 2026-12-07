@@ -155,6 +155,7 @@ fn reopen_keeps_what_the_change_does_not_name() {
         read_only: false, worktree: None, creator: None, created_at: 1.0, conversation: None,
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         auto_continue_off: false,
+        scheduled_task: None,
     };
     let change = SessionChange { reason: ChangeReason::Bypass, surface: None, account: None,
         permission_mode: Some(PermissionMode::BypassPermissions), model: None, effort: None, service_tier: None };
@@ -3466,6 +3467,24 @@ fn t4_remaining_restore_reuses_the_recorded_worktree_without_creating_it_again()
     assert!(argv.windows(2).any(|w| w == ["-e", format!("CP_SESSION_KEY={key}").as_str()]), "{argv:?}");
     assert!(argv.last().unwrap().contains(&format!("claude --resume {SID}")), "{argv:?}");
     assert!(raw["cleaned"].as_array().unwrap().is_empty());
+}
+
+/// A conversa nova da tarefa agendada leva o nome dela (`-2` quando em uso), a branch nova segue o nome
+/// decidido e o spec guarda a tarefa.
+#[test]
+fn a_scheduled_open_is_named_after_the_task() {
+    let fixture = fixture_named("create_worktree_new_branch");
+    let mut request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    (request.name, request.branch, request.branch_from_name) = (None, None, true);
+    request.name_base = Some(hangar_session_open_policy::scheduled_base("Revisão diária"));
+    request.scheduled_task = Some("t1".into());
+    let mut facts = FixtureFacts::of(&fixture);
+    facts.tmux.push(json!({"name": "revisao-diaria"}));
+    let resolved = resolve::resolve_open(&request, &OWNER, &facts).unwrap();
+    assert_eq!(resolved.spec.name, "revisao-diaria-2");
+    let worktree = resolved.spec.worktree.unwrap();
+    assert_eq!((worktree.branch.as_str(), worktree.new_branch), ("revisao-diaria-2", true));
+    assert_eq!((resolved.spec.scheduled_task.as_deref(), resolved.spec.name_auto), (Some("t1"), Some(false)));
 }
 
 /// Só o nome com a forma do da pasta é marcado como genérico, venha do servidor ou da tela (que manda

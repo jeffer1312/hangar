@@ -325,6 +325,17 @@ pub struct SessionRow {
     /// Portas TCP em LISTEN dos processos da sessão, por porta; só a lista do dono as leva.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<PortEntry>,
+    /// A tarefa agendada da sessão (a que a abriu ou a que manda nela); só a lista do dono a leva.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<ScheduledMark>,
+}
+
+/// A marca de agendamento da linha. `next_run_at` (RFC 3339) é `null` com a tarefa desligada ou sem próxima execução.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledMark {
+    pub task: String,
+    pub name: String,
+    pub next_run_at: Option<String>,
 }
 
 /// Um servidor da sessão: a porta e quem escuta nela (`process` = nome curto do executável).

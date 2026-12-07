@@ -26,6 +26,10 @@ pub const COMPOSER_GIT: &str = "composer-git";
 pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
 pub const LIMIT_SWITCH: &str = "settings-limit-switch";
 pub const SCHEDULED_TASKS: &str = "scheduled-tasks";
+/// O selo de relógio da linha ou aba de sessão de tarefa agendada (o da última desenhada).
+pub const SCHEDULED_BADGE: &str = "scheduled-badge";
+/// O filtro de máquina da tela Tarefas agendadas; só existe com mais de uma máquina.
+pub const SCHEDULED_MACHINES: &str = "scheduled-machine-filter";
 pub const PICK_ELEMENT: &str = "browser-pick";
 /// A faixa de abas do navegador da sessão.
 pub const BROWSER_TABS: &str = "browser-tabs";
@@ -78,7 +82,7 @@ pub const CONTEXT_CARD: &str = "context-card";
 /// A galeria de temas da Aparência.
 pub const THEMES_GALLERY: &str = "settings-themes";
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, TOPBAR_REVIEWS,
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, COMPANY, WEBHOOKS, CONTEXT_CARD, VISUAL_SCREENS, THEMES_GALLERY,
     TOPBAR_COMPANY_INVITES, PAIR_ACCESS];

@@ -351,3 +351,38 @@ fn storage_migration_keeps_old_tasks_as_the_owners() {
     let other = reopened.create_as(input(), Some("req-old"), Some("ana"), now, &Utc).unwrap_err();
     assert_eq!(other.code, "scheduled_request_conflict", "o pedido do dono não volta ao convidado");
 }
+
+/// A conversa nova leva o nome da tarefa saneado (minúsculas, sem acento, hífens, até 64 bytes); sem nada que sobre, `tarefa`.
+#[test]
+fn storage_new_conversation_is_named_after_the_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+    let now = at("2026-11-12T12:00:00Z");
+    for (name, expected) in [
+        ("Revisão diária do PR", "revisao-diaria-do-pr".to_owned()),
+        ("!!!", "tarefa".to_owned()),
+        (&"Relatório ".repeat(12), format!("{}rela", "relatorio-".repeat(6))),
+    ] {
+        let task = store.create(TaskInput { name: name.to_owned(), ..input() }, now, &Utc).unwrap();
+        let attempt = store.reserve(&task.id, now, &Utc, true).unwrap();
+        assert_eq!(attempt.session_name, expected, "{name}");
+        assert!(attempt.session_name.len() <= 64 && hangar_core::ids::valid_session_name(&attempt.session_name));
+    }
+}
+
+/// O destino de sessão segue a vida nova sem subir a revisão; a edição feita durante o envio vence.
+#[test]
+fn storage_rebind_follows_the_session_without_touching_the_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+    let now = at("2026-11-12T12:00:00Z");
+    let bound = Target::Session { name: "revisao".into(), session_key: Some("k-old".into()), conversation: Some("c-old".into()) };
+    let task = store.create(TaskInput { target: bound.clone(), ..input() }, now, &Utc).unwrap();
+    let followed = Target::Session { name: "revisao".into(), session_key: Some("k-new".into()), conversation: Some("c-new".into()) };
+    assert!(store.rebind(&task.id, &bound, followed.clone()).unwrap());
+    let row = store.get(&task.id).unwrap();
+    assert_eq!((row.input.target, row.revision), (followed.clone(), task.revision));
+    let other = Target::Session { name: "outra".into(), session_key: Some("k-x".into()), conversation: None };
+    assert!(!store.rebind(&task.id, &bound, other).unwrap(), "o destino já não é o que a execução leu");
+    assert_eq!(store.get(&task.id).unwrap().input.target, followed);
+}

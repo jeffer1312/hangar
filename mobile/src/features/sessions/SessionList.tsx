@@ -176,6 +176,10 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     onClose();
     router.push(`/s/${encodeURIComponent(s.serverId)}/${encodeURIComponent(s.name)}/work-review` as never);
   }, [router, onClose]);
+  const openScheduled = useCallback((s: AggSession) => {
+    onClose();
+    router.push(`/config/scheduled-tasks?server=${encodeURIComponent(s.serverId)}` as never);
+  }, [router, onClose]);
   // Convite fica de fora: o backend recusa worktrees ao convidado.
   const proprios = useMemo(() => new Set(servers.filter((x) => !x.invite).map((x) => x.id)), [servers]);
   // A folha fala com o servidor da linha, não com o ativo: não precisa trocar de servidor.
@@ -479,6 +483,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     }
     return null;
   }, [conversas, sections, proprios]);
+  // A dica do relógio aponta só a primeira linha de tarefa agendada desenhada.
+  const firstScheduled = useMemo(() => {
+    for (const s of sections) for (const r of s.data) if (r.scheduled) return pickKey(r.serverId, r.name);
+    return null;
+  }, [sections]);
   // O tour conta as linhas que esta lista desenha: as seções já trazem só o que aparece (grupo recolhido é a cabeça dele).
   const drawnRows = useMemo(() => sections.reduce((n, section) => n + section.data.length, 0), [sections]);
   useEffect(() => {
@@ -763,6 +772,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               onPair={proprios.has(item.serverId) || item.outside ? fazerPar : undefined}
               onHidden={proprios.has(item.serverId) && !item.outside ? toggleHidden : undefined}
               onAutoContinue={proprios.has(item.serverId) && !item.outside ? toggleAutoContinue : undefined}
+              onScheduled={proprios.has(item.serverId) && !item.outside ? openScheduled : undefined}
+              scheduledAnchor={home && key === firstScheduled}
               crossBadgeText={crossBadges.get(pickKey(item.serverId, item.name))?.text}
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
               inGroup={!!inGroup}

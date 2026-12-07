@@ -11,6 +11,9 @@ pub(in crate::app) struct Editor {
     pub(super) page: WeakEntity<TaskPage>,
     tx: async_channel::Sender<Envelope>,
     pub(super) connection: u64,
+    /// Máquina onde a tarefa roda (chave normalizada) e o nome dela; só a tarefa nova troca.
+    machine: String,
+    machine_name: String,
     pub(super) id: Option<String>,
     /// Tarefa nova: o mesmo pedido em cada nova tentativa, para uma criação sem resposta não virar duas tarefas.
     request_id: Option<String>,
@@ -41,6 +44,8 @@ impl Editor {
         page: WeakEntity<TaskPage>,
         tx: async_channel::Sender<Envelope>,
         connection: u64,
+        machine: String,
+        machine_name: String,
         task: Option<Task>,
         timezone: String,
         server_time: String,
@@ -127,6 +132,8 @@ impl Editor {
             page,
             tx,
             connection,
+            machine,
+            machine_name,
             id: task.as_ref().map(|t| t.id.clone()),
             request_id: task.is_none().then(crate::app::accounts::idempotency_key),
             revision: task.as_ref().map_or(0, |t| t.revision),
@@ -346,6 +353,92 @@ impl Editor {
             Input::new(input)
                 .disabled(self.saving)
                 .aria_label(t(key))
+                .into_any_element(),
+        )
+    }
+
+    /// Tarefa nova levada a outra máquina: o rascunho passa à página dela, e o destino, que era da anterior, recomeça.
+    fn set_machine(&mut self, page: Entity<TaskPage>, cx: &mut Context<Self>) {
+        if page.entity_id() == self.page.entity_id() || self.id.is_some() {
+            return;
+        }
+        let Some((api, connection, timezone, sessions, machine, name)) = ({
+            let state = page.read(cx);
+            state.snapshot.as_ref().map(|snapshot| {
+                (
+                    state.api.clone(),
+                    state.connection,
+                    snapshot.timezone.clone(),
+                    state.sessions.clone(),
+                    state.key.clone(),
+                    state.name.clone(),
+                )
+            })
+        }) else {
+            return;
+        };
+        let me = cx.entity();
+        let _ = self.page.update(cx, |old, _| {
+            if old.draft.as_ref().is_some_and(|draft| *draft == me) {
+                old.draft = None;
+            }
+        });
+        page.update(cx, |new, _| new.draft = Some(me));
+        self.page = page.downgrade();
+        (self.api, self.connection, self.timezone, self.sessions) = (api, connection, timezone, sessions);
+        (self.machine, self.machine_name) = (machine, name);
+        self.target = if self.target["kind"] == "session" {
+            json!({"kind":"session"})
+        } else {
+            json!({"kind":"new", "launch":{}, "worktree":false})
+        };
+        self.error = None;
+        cx.notify();
+    }
+
+    fn machine_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.id.is_some() {
+            return field(
+                "scheduled_machine",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().child(self.machine_name.clone()))
+                    .child(muted(t("scheduled_machine_fixed")))
+                    .into_any_element(),
+            );
+        }
+        let (editor, page, current) = (cx.entity().downgrade(), self.page.clone(), self.page.entity_id());
+        field(
+            "scheduled_machine",
+            Button::new("scheduled-machine")
+                .outline()
+                .w_full()
+                .icon(IconName::Monitor)
+                .disabled(self.saving || self.choosing)
+                .label(self.machine_name.clone())
+                .dropdown_caret(true)
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, cx| {
+                    let mut menu = sidebar::menu_style(menu);
+                    let host = page.upgrade().and_then(|page| page.read(cx).host.upgrade());
+                    let (Some(me), Some(host)) = (editor.upgrade(), host) else {
+                        return menu;
+                    };
+                    for (choice, name, icon, ready) in host.read(cx).scheduled_choices(&me, cx) {
+                        let (editor, checked) = (editor.clone(), choice.entity_id() == current);
+                        menu = menu.item(
+                            PopupMenuItem::new(name)
+                                .icon(icon)
+                                .checked(checked)
+                                .disabled(!ready)
+                                .on_click(move |_, _, cx| {
+                                    let _ = editor.update(cx, |this, cx| this.set_machine(choice.clone(), cx));
+                                }),
+                        );
+                    }
+                    menu
+                })
                 .into_any_element(),
         )
     }
@@ -582,6 +675,7 @@ impl Render for Editor {
             .flex()
             .flex_col()
             .gap_4()
+            .child(self.machine_picker(cx))
             .child(self.input(&self.name, "scheduled_name"))
             .child(field(
                 "scheduled_prompt",

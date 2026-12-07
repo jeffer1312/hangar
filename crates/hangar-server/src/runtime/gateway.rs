@@ -5436,7 +5436,7 @@ pub(crate) mod tests {
             worktree: None, creator: None, created_at: 1.0, conversation: None, name_auto: None,
             rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
             description: None, description_suggestion: None, description_auto_done: false,
-            hooks_off: false, auto_continue_off: false,
+            hooks_off: false, auto_continue_off: false, scheduled_task: None,
         };
         crate::session_open::record::write(home, &agy_spec).unwrap();
 

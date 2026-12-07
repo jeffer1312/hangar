@@ -98,6 +98,8 @@ export interface SessionInfo {
   hidden_from_list?: boolean;
   /** Sem processo vivo; acorda na próxima mensagem. O servidor só manda quando é `true`. */
   asleep?: boolean;
+  /** Tarefa agendada que abriu a sessão ou manda pedidos a ela; só na lista do dono. `next_run_at` nulo: tarefa sem próxima execução. */
+  scheduled?: { task: string; name: string; next_run_at: string | null } | null;
   /** Troca de agente pedida e ainda não concluída; o servidor só manda enquanto existe. */
   handoff?: SessionHandoff | null;
   /** Portas TCP em LISTEN dos processos da sessão, por porta; só na lista do dono, e ausente quando não há. */

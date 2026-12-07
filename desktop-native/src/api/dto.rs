@@ -215,6 +215,8 @@ pub struct SessionInfo {
     #[serde(default)] pub hidden_from_list: bool,
     /// Oculta e parada, com o processo fechado pelo servidor; a próxima mensagem a reabre na mesma conversa.
     #[serde(default)] pub asleep: bool,
+    /// Tarefa agendada que abriu esta sessão ou manda pedidos para ela; servidor antigo não manda.
+    #[serde(default)] pub scheduled: Option<ScheduledMark>,
     /// Troca de agente pedida pelo seletor de modelos, esperando o turno acabar, em curso ou que falhou.
     #[serde(default)] pub handoff: Option<hangar_api::session::Handoff>,
     /// Portas em LISTEN dos processos da sessão; só a lista do dono as traz.
@@ -247,6 +249,14 @@ pub struct SessionInfo {
     #[serde(default)] pub description_suggestion: Option<String>,
     /// Só no app: a linha é a sessão de outra pessoa posta dentro do grupo local; nunca vem do servidor.
     #[serde(skip)] pub outside: Option<OutsideMark>,
+}
+
+/// A marca de agendamento da linha; `next_run_at` (RFC 3339) vem nulo com a tarefa desligada.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ScheduledMark {
+    pub task: String,
+    pub name: String,
+    #[serde(default)] pub next_run_at: Option<String>,
 }
 
 /// A sessão de fora dentro do grupo: `own` é a chave do servidor próprio onde mora o par, e é lá que ele se desfaz.

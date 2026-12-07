@@ -34,11 +34,13 @@ pub struct Engine {
     clock: Arc<dyn Clock>,
     /// Acorda o despachante quando a lista muda: ele dorme até a próxima ocorrência.
     pub(crate) changed: tokio::sync::Notify,
+    /// A última lista lida, para quem não pode esperar o SQLite (a lista de sessões a cada rodada).
+    published: std::sync::RwLock<Arc<Vec<Task>>>,
 }
 
 impl Engine {
     pub fn new(store: Arc<Store>, timezone: Tz, host: Arc<dyn Host>, clock: Arc<dyn Clock>) -> Self {
-        Self { store, timezone, host, clock, changed: tokio::sync::Notify::new() }
+        Self { store, timezone, host, clock, changed: tokio::sync::Notify::new(), published: Default::default() }
     }
     pub fn now(&self) -> DateTime<Utc> {
         self.clock.now()
@@ -54,14 +56,28 @@ impl Engine {
             Error::unavailable()
         })?
     }
-    fn mutated<R>(&self, result: Result<R, Error>) -> Result<R, Error> {
+    async fn mutated<R>(&self, result: Result<R, Error>) -> Result<R, Error> {
         if result.is_ok() {
             self.changed.notify_one();
+            // Leitura que falha deixa a lista anterior: a próxima mudança relê.
+            let _ = self.list().await;
         }
         result
     }
     pub async fn list(&self) -> Result<Vec<Task>, Error> {
-        self.blocking(Store::list).await
+        let tasks = self.blocking(Store::list).await?;
+        *self.published.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(tasks.clone());
+        Ok(tasks)
+    }
+    /// A última lista lida, sem tocar o SQLite.
+    pub fn published(&self) -> Arc<Vec<Task>> {
+        self.published.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+    /// O destino de sessão que a execução seguiu passa a ser o gravado (`Store::rebind`).
+    pub async fn rebind(&self, id: &str, from: Target, to: Target) -> Result<bool, Error> {
+        let key = id.to_owned();
+        let saved = self.blocking(move |store| store.rebind(&key, &from, to)).await;
+        self.mutated(saved).await
     }
     pub async fn get(&self, id: &str) -> Result<Task, Error> {
         let key = id.to_owned();
@@ -86,7 +102,7 @@ impl Engine {
         let created = self
             .blocking(move |store| store.create_as(input, request_id.as_deref(), guest.as_deref(), now, &zone))
             .await;
-        self.mutated(created)
+        self.mutated(created).await
     }
     async fn prepare(&self, input: &mut TaskInput, guest: Option<&str>) -> Result<(), Error> {
         unbind_clear(input);
@@ -112,26 +128,26 @@ impl Engine {
         }
         let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
         let updated = self.blocking(move |store| store.update(&key, input, revision, now, &zone)).await;
-        self.mutated(updated)
+        self.mutated(updated).await
     }
     pub async fn set_enabled(&self, id: &str, enabled: bool, revision: u64) -> Result<Task, Error> {
         let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
         let saved = self.blocking(move |store| store.set_enabled(&key, enabled, revision, now, &zone)).await;
-        self.mutated(saved)
+        self.mutated(saved).await
     }
     pub async fn delete(&self, id: &str, revision: u64) -> Result<(), Error> {
         let key = id.to_owned();
         let deleted = self.blocking(move |store| store.delete(&key, revision)).await;
-        self.mutated(deleted)
+        self.mutated(deleted).await
     }
     pub async fn recover(&self) -> Result<(), Error> {
         let recovered = self.blocking(Store::recover).await;
-        self.mutated(recovered)
+        self.mutated(recovered).await
     }
     pub async fn reserve(&self, id: &str, manual: bool) -> Result<Attempt, Error> {
         let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
         let reserved = self.blocking(move |store| store.reserve(&key, now, &zone, manual)).await;
-        self.mutated(reserved)
+        self.mutated(reserved).await
     }
     pub async fn dispatch(&self, attempt: Attempt) -> bool {
         let outcome = match self.skipped(&attempt).await {
@@ -172,7 +188,7 @@ impl Engine {
             let (attempt, outcome, now) = (attempt.clone(), outcome.clone(), self.now());
             match self.blocking(move |store| store.finish(&attempt, outcome, now)).await {
                 Ok(saved) => {
-                    self.changed.notify_one();
+                    let _ = self.mutated(Ok(())).await;
                     return saved;
                 }
                 Err(error) => {
@@ -186,7 +202,7 @@ impl Engine {
 }
 
 /// O `/clear` agendado troca a conversa a cada execução: o vínculo fica só na vida da sessão.
-fn unbind_clear(input: &mut TaskInput) {
+pub(crate) fn unbind_clear(input: &mut TaskInput) {
     if input.prompt.split_whitespace().next() == Some("/clear")
         && let Target::Session { conversation, .. } = &mut input.target
     {

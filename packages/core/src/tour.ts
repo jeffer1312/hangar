@@ -107,6 +107,10 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' },
   // Webhooks pelo Hangar Connect: URL pública fixa para portas locais sem ngrok.
   { id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' },
+  // O relógio na linha parece só a hora: a dica diz que é a tarefa agendada e onde abri-la.
+  { id: 'scheduled-badge', anchor: 'scheduled-badge', need: 'none', screen: 'home' },
+  // O filtro de máquina só aparece com mais de uma máquina ligada.
+  { id: 'scheduled-machines', anchor: 'scheduled-machines', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

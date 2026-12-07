@@ -67,6 +67,15 @@ export function taskDateParts(instant: string, timezone: string): { date: string
   return { date: `${part('day')}/${part('month')}/${part('year')}`, time: `${part('hour')}:${part('minute')}` };
 }
 
+/** Hora curta da marca na linha: `HH:mm` no mesmo dia de `now`, senão `dd/MM HH:mm`; sem horário válido, `null`. */
+export function scheduledBadgeTime(nextRunAt: string | null | undefined, now = Date.now(), timezone?: string): string | null {
+  const at = nextRunAt ? Date.parse(nextRunAt) : NaN;
+  if (!Number.isFinite(at)) return null;
+  const tz = timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const next = taskDateParts(new Date(at).toISOString(), tz);
+  return next.date === taskDateParts(new Date(now).toISOString(), tz).date ? next.time : `${next.date.slice(0, 5)} ${next.time}`;
+}
+
 export function taskDateToInstant(date: string, time: string, timezone: string): string | null {
   const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(date);
   if (!match || !validTime(time)) return null;

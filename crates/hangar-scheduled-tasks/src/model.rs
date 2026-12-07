@@ -72,6 +72,7 @@ pub enum Status {
 pub struct Attempt {
     pub task: Task,
     pub id: String,
+    /// A base do nome da conversa nova: o nome da tarefa saneado; a abertura acrescenta `-2`… se estiver em uso.
     pub session_name: String,
     /// Pedida pelo "Executar agora": não é repetida nem pulada.
     pub manual: bool,

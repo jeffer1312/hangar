@@ -243,6 +243,15 @@ pub struct SessionOpenRequest {
     /// Só a sessão de conserto de hook que bloqueia liga; cliente nenhum pede.
     #[serde(skip)]
     pub disable_hooks: bool,
+    /// Fora do fio: a base do nome quando `name` falta, no lugar da pasta (a tarefa agendada dá a dela).
+    #[serde(skip)]
+    pub name_base: Option<String>,
+    /// Fora do fio: com `new_branch` e sem `branch`, a branch nova leva o nome decidido para a sessão.
+    #[serde(skip)]
+    pub branch_from_name: bool,
+    /// Fora do fio: a tarefa agendada que abre a sessão; vai ao spec.
+    #[serde(skip)]
+    pub scheduled_task: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool { !value }
@@ -403,6 +412,9 @@ pub struct SessionSpec {
     /// de abertura. Ausente = ligado.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_continue_off: bool,
+    /// A tarefa agendada que abriu a sessão: a lista marca a linha enquanto a tarefa existir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_task: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

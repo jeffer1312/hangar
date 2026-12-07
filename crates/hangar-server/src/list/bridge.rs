@@ -251,6 +251,8 @@ pub struct ListBridge {
     runtime: std::sync::OnceLock<Arc<dyn HeadlessSource>>,
     /// Convites: a marca "compartilhada" sai da loja do Rust; sem ela, nenhuma linha é marcada.
     shares: std::sync::OnceLock<Arc<crate::share::ShareState>>,
+    /// Tarefas agendadas: a marca da linha sai da lista que o motor publicou; sem ele, nenhuma linha é marcada.
+    scheduled: std::sync::OnceLock<Arc<crate::scheduled_tasks::Service>>,
     /// Listas do dono abertas no hub: o retrato pedido de fora manda a mesma contagem, senão a
     /// pergunta ao Python alternaria de chave e a presença do app mudaria a cada pedido.
     owner_clients: AtomicU32,
@@ -309,7 +311,7 @@ impl ListBridge {
         caches.classify.with(|c| c.hooks.set_demoted(demoted.clone()));
         let nav = Arc::new(crate::nav_requests::NavStore::load(env.dirs.as_ref().map(|d| d.home.as_path())));
         Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
-            shares: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
+            shares: std::sync::OnceLock::new(), scheduled: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
             discovery: tokio::sync::Mutex::new(None),
             snapshot: tokio::sync::Mutex::new(None), last_good: Mutex::default(), git_running: Arc::default(),
             git_slots: Arc::new(tokio::sync::Semaphore::new(GIT_SLOTS)), epoch: AtomicU64::new(0),
@@ -343,6 +345,10 @@ impl ListBridge {
     }
 
     /// Uma vez, na montagem do estado com `HANGAR_SHARES_FILE`.
+    pub fn set_scheduled(&self, service: Arc<crate::scheduled_tasks::Service>) {
+        let _ = self.scheduled.set(service);
+    }
+
     pub fn set_shares(&self, share: Arc<crate::share::ShareState>) {
         let _ = self.shares.set(share);
     }
@@ -688,6 +694,7 @@ impl ListBridge {
         crate::session_description::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed).await;
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
+        if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut changed).await; }
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
         super::current_tool::only_working(&mut changed);
@@ -874,6 +881,7 @@ impl ListBridge {
         crate::session_description::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows).await;
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
+        if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut rows).await; }
         self.project_plugins(&mut rows, &plugins);
         super::current_tool::only_working(&mut rows);
         public_problems(&mut rows);
