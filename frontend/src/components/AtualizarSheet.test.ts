@@ -571,48 +571,69 @@ describe('ciclo de vida', () => {
   it('mostra o tempo correndo na etapa', async () => {
     // O `npm ci --silent` não imprime NADA: sem relógio, a tela é idêntica a uma travada durante
     // o minuto inteiro em que ele roda.
-    const inicio = new Date(Date.now() - 75_000).toISOString();
-    vi.spyOn(api, 'getAtualizacao').mockResolvedValue(
-      base({ estado: { fase: 'rodando', passo: 4, total: 5,
-                       texto: 'Instalando dependências', etapa_inicio: inicio } }),
-    );
-    montar();
-    await tick();
-    await tick();
-    expect(document.body.textContent ?? '').toContain('1min 15s');
+    vi.useFakeTimers();
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.setSystemTime(fixedNow);
+    try {
+      const inicio = new Date(fixedNow - 75_000).toISOString();
+      vi.spyOn(api, 'getAtualizacao').mockResolvedValue(
+        base({ estado: { fase: 'rodando', passo: 4, total: 5,
+                         texto: 'Instalando dependências', etapa_inicio: inicio } }),
+      );
+      montar();
+      await tick();
+      await tick();
+      expect(document.body.textContent ?? '').toContain('1min 15s');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('não fecha enquanto está atualizando', async () => {
     // Fechar no meio não interrompe nada (o motor roda fora do navegador), mas some com a única
     // janela que mostra o que está acontecendo — e reabrir depois ninguém descobre sozinho.
-    const fechou = vi.fn();
-    vi.spyOn(api, 'getAtualizacao').mockResolvedValue(
-      base({ estado: { fase: 'rodando', passo: 3, total: 5, texto: 'x',
-                       ts: new Date().toISOString() } }),
-    );
-    montar({ onClose: fechou });
-    await tick();
-    await tick();
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await tick();
-    expect(fechou).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.setSystemTime(fixedNow);
+    try {
+      const fechou = vi.fn();
+      vi.spyOn(api, 'getAtualizacao').mockResolvedValue(
+        base({ estado: { fase: 'rodando', passo: 3, total: 5, texto: 'x',
+                         ts: new Date(fixedNow).toISOString() } }),
+      );
+      montar({ onClose: fechou });
+      await tick();
+      await tick();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await tick();
+      expect(fechou).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('estado congelado em "rodando" NÃO prende a caixa pra sempre', async () => {
     // O processo pode morrer sem escrever o desfecho (kill, queda de energia). Sem teto, a trava
     // deixaria um modal centrado permanentemente na tela — sem Escape, sem clique fora, sem ×.
-    const fechou = vi.fn();
-    vi.spyOn(api, 'getAtualizacao').mockResolvedValue(
-      base({ estado: { fase: 'rodando', passo: 3, total: 5, texto: 'x',
-                       ts: new Date(Date.now() - 30 * 60_000).toISOString() } }),
-    );
-    montar({ onClose: fechou });
-    await tick();
-    await tick();
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await tick();
-    expect(fechou).toHaveBeenCalled();
+    vi.useFakeTimers();
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.setSystemTime(fixedNow);
+    try {
+      const fechou = vi.fn();
+      vi.spyOn(api, 'getAtualizacao').mockResolvedValue(
+        base({ estado: { fase: 'rodando', passo: 3, total: 5, texto: 'x',
+                         ts: new Date(fixedNow - 30 * 60_000).toISOString() } }),
+      );
+      montar({ onClose: fechou });
+      await tick();
+      await tick();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await tick();
+      expect(fechou).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fecha normalmente quando NÃO está atualizando', async () => {

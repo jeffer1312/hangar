@@ -1421,6 +1421,51 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   vazio: o resultado sai do `toolUseResult`. Os aparelhos não sabem de Code Mode, só chamam o `REPL`
   de "Script". Ver [Code Mode](#code-mode-do-claude-code-script-entrega-e-página-20112026).
 
+## Conversa levada para outra máquina (06/12/2026)
+
+Medição da Task 1 do #788 numa máquina só: a troca de máquina foi simulada levando a conversa para
+outra conta (outra pasta de configuração) e para outro cwd absoluto. Conversas descartáveis, modelo
+mais barato, uma palavra-chave para conferir a memória. CLIs: Claude Code 2.1.337, Codex 0.172.0,
+Pi 0.84.2, agy 1.5.24, git 2.55.0.
+
+- **Claude, cwd diferente: inteira.** Copiado só o `<sid>.jsonl` para
+  `<outra conta>/projects/<cwd B codificado>/`; `claude --resume <sid>` (com `-p` e na TUI) achou
+  e lembrou a palavra. Com o arquivo deixado na pasta do cwd antigo, o `--resume` rodado no cwd
+  novo também achou (busca em todos os projetos) e continuou gravando lá.
+- **O prompt de sistema não prende o cwd antigo.** O 2.1.337 grava o prompt uma vez
+  (`--system-prompt-snapshot on`, padrão) e o ambiente como anexo `environment`; na retomada em
+  outro cwd a própria CLI acrescenta o lembrete "Environment update - Primary working directory:
+  <B> (was <A>)", e o modelo respondeu o cwd novo, com o snapshot ligado e desligado. Os caminhos
+  antigos ficam nas linhas velhas (`cwd`, `file_path` das ferramentas, bloco de ambiente gravado).
+- **Conta de origem no transcript não atrapalha.** O arquivo guarda `session-owner` (id da conta e
+  da organização) e o e-mail da conta de origem no contexto gravado; a retomada na outra conta
+  funcionou e passou a gravar o e-mail da conta nova ao lado.
+- **`/rewind` com cwd diferente volta só a conversa.** O `-p` não grava `file-history`; a TUI grava
+  `file-history-delta` com `trackingPath` relativo e `realParentDir` absoluto. Na outra pasta o
+  `/rewind` mostrou "Code changes unknown" e, ao restaurar o código, pulou o arquivo ("its
+  directory changed since the checkpoint") sem tocar nem em A nem em B. Levar `file-history/<sid>/`
+  não traz de volta o desfazer de código.
+- **Codex: inteira, com o cwd passado na retomada.** Rollout copiado para
+  `<outro CODEX_HOME>/sessions/AAAA/MM/DD/` com o mesmo nome, sem tocar no sqlite de lá, e em outra
+  conta ChatGPT (o `session_meta` traz `account_scoped: true` e a conta criadora; não impediu).
+  `codex exec resume <id>` achou e lembrou, mas rodou no cwd gravado, não no da pasta de onde foi
+  chamado; com `codex exec -C <B> resume <id>` rodou em B. A conta de destino criou sozinha a
+  linha em `threads` (cwd B, caminho do rollout copiado) e o histórico paginado
+  (`thread_history_1.sqlite`: `thread_turns` e `thread_history_projection_state`). O
+  `thread/resume` do app-server não foi chamado direto; rollout comprimido não havia para testar.
+- **Pi, mesmo caminho: inteira.** Basta o arquivo na pasta do cwd
+  (`sessions/--<cwd codificado>--/`) e `pi --session-id <id>`. Sem o arquivo lá, o `--session-id`
+  avisa "No project session found" e cria uma conversa nova com o mesmo id, vazia.
+- **Pi, caminho diferente: inteira pelo `--fork`.** Com a pasta antiga ausente,
+  `pi --session <arquivo>` no `-p` recusa ("Stored session working directory does not exist") e na
+  TUI abre a escolha "continue in current cwd / Cancel". `pi --fork <arquivo>` no cwd novo criou
+  outra conversa (id novo, cabeçalho com o cwd novo, `parentSession` apontando o arquivo copiado),
+  lembrou a palavra e o `pwd` da ferramenta saiu no cwd novo. Com o arquivo posto na pasta do cwd
+  novo e a pasta antiga existindo, o `--session-id` lembrou, mas o agente se declarou no cwd antigo
+  (o do cabeçalho).
+- **Não medido:** omp e Kimi Code (não instalados nesta máquina), Antigravity (só uma conta aqui;
+  segue resumo) e o git do Windows (sem acesso à VM nesta medição).
+
 ## Sessão sem terminal com a worktree apagada (04/12/2026)
 
 Uma sessão Claude sem terminal aberta com `branch` nasce com a pasta da worktree como cwd. Depois do

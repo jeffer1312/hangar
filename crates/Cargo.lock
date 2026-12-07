@@ -2280,6 +2280,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-machine-move"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hangar-archive-resume",
+ "hangar-conversation-transfer",
+ "hangar-core",
+ "hangar-session-open-policy",
+ "hangar-workspace",
+ "ring",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-managed-binary"
 version = "0.1.0"
 dependencies = [
@@ -2866,6 +2886,7 @@ dependencies = [
  "hangar-interactions",
  "hangar-limit-switch",
  "hangar-local-server",
+ "hangar-machine-move",
  "hangar-mcp-stdio",
  "hangar-mission",
  "hangar-mods",

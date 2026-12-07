@@ -3,6 +3,38 @@
 Decisões medidas, com data e número. O `CLAUDE.md` carrega a regra;
 a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 
+## Continuar a sessão em outra máquina (06/12/2026)
+
+Pedido #788. Uma sessão aberta muda para outra máquina do dono levando a conversa, a branch, os commits
+locais, o stage, as mudanças e os arquivos novos, pelo canal dos peers; nada é publicado no remoto do git.
+Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
+
+- **Decisões do dono.** (1) Conversa inteira onde dá, resumo no resto. (2) A worktree do Hangar na origem
+  sai depois da confirmação; a branch fica; a pasta principal nunca é apagada. (3) Grupo, pai e filhas
+  ligadas vão junto. (4) A worktree sai mesmo com ignorados dentro (`.env`, banco local), listados na
+  prévia antes do "Continuar lá".
+- **Medição (06/12, entrada "Conversa levada para outra máquina" em harnesses.md).** Claude e Codex
+  retomam inteiros noutra conta e noutro cwd (o Codex com o cwd passado explícito); o Pi em outra pasta
+  retoma pelo `pi --fork <arquivo> --session-id <novo>`, e a sessão passa a seguir o id novo; omp e Kimi
+  só com o mesmo caminho absoluto, senão resumo; Antigravity sempre resumo. O `file-history` do Claude não
+  vai: com outro cwd o `/rewind` pula o código de qualquer jeito.
+- **Pacote do git.** Um `git bundle` com a ref `refs/hangar/machine-move/<id>` de dois commits de retrato
+  (índice e pasta, com os arquivos novos), `--not --remotes=origin`; a origem não muda (refs, índice,
+  pasta e stash). B importa sempre numa worktree nova, confere HEAD, índice e pasta, e desfaz só o que
+  criou, gravando cada efeito antes de fazê-lo (`on_effect`). O `origin` do manifesto sai sem credencial.
+  Recusados na v1: merge/rebase em andamento, submódulo, LFS, sparse, repositório sem `origin` buscado,
+  pacote acima de 100 MiB. Crate `hangar-machine-move`.
+- **Duas fases.** Registro durável dos dois lados (`~/.hangar/machine-moves/`), fase gravada antes de
+  cada chamada à outra máquina, rotas de B repetíveis pelo id. Com registro entre `parked` e
+  `closing_source`, nada revive a sessão em A (`machine_move/guard.rs`); a recuperação roda antes do
+  restore; B sem resposta nunca vale como desfeito; depois de `opened` em B só se anda para frente.
+- **Envio.** O pacote vai em fluxo do disco, com prazo pelo tamanho, rede local e endereço salvo antes
+  do Connect.
+- **Grupo.** `OutboxItem::Move` aplicado pela dona como o rename; dona antiga recusa já no `checking`;
+  ida e volta (A→B→A) resolvida pelo `since` e pelo 409 `group_move_pending`.
+- **Fora da v1.** `.env`, dependências, banco local e servidores rodando; LFS; várias sessões de uma vez;
+  sessão de convidado.
+
 ## Empresa no Hangar Connect (05/12/2026)
 
 - **Regra.** A empresa reúne contas do Hangar Connect com visibilidade mínima: o diretório exibe
@@ -167,8 +199,8 @@ a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 - **Filha ligada entre máquinas.** Com `link`, a ligação é feita pela máquina do pai depois da
   abertura lá; o vínculo, o retorno e o `interrupt` estão em
   [Sessão filha ligada a quem a abriu](#sessão-filha-ligada-a-quem-a-abriu).
-- **Fora do escopo.** Mover sessão já aberta, favoritos de projeto e levar `.env`, dependências e
-  banco local junto.
+- **Fora do escopo.** Favoritos de projeto e levar `.env`, dependências e banco local junto. Mover sessão
+  já aberta é a [continuação em outra máquina](#continuar-a-sessão-em-outra-máquina-06122026).
 - **Emenda de 28/11/2026: sessões abertas e a pasta na Nova conversa.** Em uso, nenhuma sessão saiu
   do notebook: com 30 abertas, só 2 trabalhavam e a memória livre estava em 56%, então ele seguia
   dentro dos três limites; e a Nova conversa pedia a sugestão com `cwd: "~"`, só ao abrir e sem trocar
@@ -6999,7 +7031,9 @@ e na Revisão do celular.
   NotebookEdit chama `/api/plugin/visual` (`moment` `before`) antes da primeira edição do turno, com prazo de 12 s (sem resposta, a
   edição segue). O `classic.Stop` chama o depois, com prazo de 60 s, e devolve o relatório como `block`: o modelo
   continua o mesmo turno, lê a imagem da diferença e confere. Outro Stop só pede depois de nova edição, no máximo 3
-  avisos por turno; bloqueio de outro hook recebe o aviso junto, nunca é trocado. O servidor desiste do antes em 10 s
+  avisos por turno; bloqueio de outro hook recebe o aviso junto, nunca é trocado. Quando a captura automática dá 0%
+  (sem regiões mudadas), o par é descartado sem gravar, sem anunciar aos apps e sem bloquear o Stop; na tool
+  `visual_check`, o retorno de 0% é mantido. O servidor desiste do antes em 10 s
   (o plugin em 12 s): um antes tirado com a edição já aplicada mostraria 0%. O `turn.start` descarta o antes de um
   turno interrompido. O estilo que congela animações sai da página logo depois de cada print.
 - **Os prints seguem a sessão:** renomear move a pasta; fechar ou reaproveitar o nome apaga. Nome de pasta com
@@ -7007,7 +7041,11 @@ e na Revisão do celular.
 - **Página local** é `localhost`, `*.localhost`, loopback ou `0.0.0.0`, ou uma porta em que um processo da sessão
   escuta (aba Portas). Outra página não é fotografada sozinha.
 - **Diferença falsa.** Antes de cada print o servidor injeta um estilo que desliga animação, transição e cursor
-  piscando (o app não emula `prefers-reduced-motion`; seria um verbo novo no nativo). Depois do `reload` espera
+  piscando, e mede a posição do selo flutuante de dev do Next.js (`#__next-build-watcher`, `[data-nextjs-toast]`,
+  `[data-next-badge-root]` e `[data-next-badge]`, inclusive dentro do shadow DOM de `<nextjs-portal>`, sem tocar em
+  diálogos de erro em tela cheia) para gerar máscaras automáticas (unidas entre antes e depois, com folga para sombra)
+  ignoradas no cálculo da diferença — mantendo o selo visível em `before.png` e `after.png` (o app não emula
+  `prefers-reduced-motion`; seria um verbo novo no nativo). Depois do `reload` espera
   as fontes, dois quadros e 400 ms, e volta à rolagem do antes. Canal que difere até 24 (de 255) conta como igual;
   pixels mudados se juntam em células de 8 px, regiões a menos de 40 px viram uma (com 16 ou 32 px, uma tabela que só desceu
   virava uma caixa por palavra), e região com menos de 16 pixels

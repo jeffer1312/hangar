@@ -66,8 +66,16 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const livePages = chat.use((s) => (s.loading ? NO_LIVE_PAGES : s.livePages));
   // A conversa aberta lê os prints uma vez; o SSE `visual` do chat pede a releitura.
   const visual = useVisual(rest.serverId ?? '', rest.sessionName ?? '');
+  const visiblePairs = useMemo(() => {
+    const pairs = visual.listing?.pairs;
+    if (!pairs?.length) return NO_VISUAL_PAIRS;
+    if (!visual.dismissed?.length) return pairs;
+    const hidden = new Set(visual.dismissed);
+    const kept = pairs.filter((p) => !hidden.has(p.id));
+    return kept.length ? kept : NO_VISUAL_PAIRS;
+  }, [visual.listing?.pairs, visual.dismissed]);
   return <MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
-    visualPairs={visual.listing?.pairs ?? NO_VISUAL_PAIRS} />;
+    visualPairs={visiblePairs} />;
 }
 const MemoChatHeader = memo(ChatHeader);
 const MemoComposer = memo(Composer);

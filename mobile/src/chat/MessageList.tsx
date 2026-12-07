@@ -31,6 +31,7 @@ import { ConversationGallery, type ConversationGalleryHandle } from './Conversat
 import { GalleryContext } from './galleryContext';
 import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type VisualPair } from '@hangar/core';
 import { VisualTurnCard } from '../features/visual/VisualCard';
+import { dismissVisualPairs } from '../features/visual/store';
 import { LazyVisualCompareSheet } from '../features/visual/LazyCompareSheet';
 import { useAparencia } from '../stores/aparencia';
 import { TaskList } from './TaskList';
@@ -194,6 +195,9 @@ export function MessageList({
   const lastVisualId = useMemo(() => data.findLast((row) => row.type === 'visual')?.id ?? null, [data]);
   const [visualOpen, setVisualOpen] = useState<{ ids: string[]; index: number } | null>(null);
   const openVisual = useCallback((ids: string[], index: number) => setVisualOpen({ ids, index }), []);
+  const dismissVisual = useCallback((ids: string[]) => {
+    if (serverId && sessionName) dismissVisualPairs(serverId, sessionName, ids);
+  }, [serverId, sessionName]);
   const closeVisual = useCallback(() => setVisualOpen(null), []);
   const stepVisual = useCallback((index: number) => setVisualOpen((open) => (open ? { ...open, index } : open)), []);
   // Linha que chega com a conversa aberta entra esmaecendo, uma vez; a resposta que toma o lugar da
@@ -332,7 +336,7 @@ export function MessageList({
     switch (item.type) {
       case 'visual':
         return <VisualTurnCard pairs={item.pairs} serverId={serverId ?? ''} sessionName={sessionName ?? ''} onOpen={openVisual}
-          tour={item.id === lastVisualId} />;
+          onDismiss={dismissVisual} tour={item.id === lastVisualId} />;
       case 'fold':
         return <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
       case 'tasks':
@@ -376,7 +380,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, session?.headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, lastVisualId]);
+  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, session?.headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId]);
   const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);

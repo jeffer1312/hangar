@@ -434,6 +434,8 @@ impl Hangar {
             .or_else(|| doing.map(|text| (text, theme::muted())))
             .or_else(|| session.last_reply.as_deref().map(|r| (crate::conversation::one_line(r, 200), theme::muted())))
             .filter(|(text, _)| !text.trim().is_empty() && !compact);
+        // A fase da mudança de máquina no lugar da última linha, também na bandeja compacta.
+        let move_line = self.move_phase(session).map(|p| self.move_phase_line(&target, p, 11.5, cx));
         let row = div().id(SharedString::from(row_id)).relative().w_full().min_h(px(44.))
             .px(px(9.)).py(px(8.)).flex().items_start().gap(px(9.)).rounded(px(8.)).border_1().border_color(theme::border()).cursor_pointer()
             .when(on, |el| el.bg(theme::accent_dim()).border_color(theme::accent()))
@@ -472,7 +474,7 @@ impl Hangar {
                         .child(div().text_color(theme::danger()).child(format!("−{}", changed.1)))))
                     .when(!compact, |el| el.children(session.model.as_deref().filter(|m| !m.is_empty())
                         .map(|m| div().flex_shrink_0().child(crate::status::model_label(m))))))
-                .children(line.map(|(text, color)| div().min_w_0().truncate().text_size(px(11.5)).text_color(color).child(text))))
+                .children(move_line.or_else(|| line.map(|(text, color)| div().min_w_0().truncate().text_size(px(11.5)).text_color(color).child(text).into_any_element()))))
             .child(div().flex_shrink_0().flex().flex_col().items_center().gap(px(4.))
                 .when(!compact, |el| el.children(super::session_tabs::context_pct(session).map(|pct| chrome::ring_sized(Some(pct), 20., 18., 2.))))
                 .child(chrome::icon_button(SharedString::from(format!("machines-tray-menu-{}", target.id())), IconName::Ellipsis,

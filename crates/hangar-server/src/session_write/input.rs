@@ -328,25 +328,47 @@ enum InlineAction {
     ClearOnSuccess(String),
 }
 
+/// Sessões (nome e chave) sem dossiê pendente, lidas na geração guardada: o `/input` comum não abre uma thread
+/// para reler o índice. Qualquer gravação de transferência deste processo muda a geração e esvazia o conjunto.
+type InlineSlot = (std::path::PathBuf, String, String);
+static NO_INLINE: std::sync::LazyLock<std::sync::Mutex<(u64, std::collections::HashSet<InlineSlot>)>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn inline_slot(home: &std::path::Path, name: &str, key: &str) -> InlineSlot {
+    (home.to_owned(), name.to_owned(), key.to_owned())
+}
+
+fn known_without_inline(home: &std::path::Path, name: &str, key: &str) -> bool {
+    let generation = hangar_conversation_transfer::Store::generation();
+    let set = NO_INLINE.lock().unwrap_or_else(|e| e.into_inner());
+    set.0 == generation && set.1.contains(&inline_slot(home, name, key))
+}
+
+/// `read_at`: a geração de antes da leitura; gravação no meio deixa a ausência sem valer.
+fn remember_without_inline(home: &std::path::Path, name: &str, key: &str, read_at: u64) {
+    let mut set = NO_INLINE.lock().unwrap_or_else(|e| e.into_inner());
+    if set.0 != read_at {
+        if hangar_conversation_transfer::Store::generation() != read_at { return; }
+        *set = (read_at, Default::default());
+    }
+    set.1.insert(inline_slot(home, name, key));
+}
+
+/// `Err`: algum registro não pôde ser lido, e a ausência não é certa.
 fn find_inline_pending_id(
     home: &std::path::Path,
     name: &str,
     provider: &str,
     key: &str,
-) -> Option<String> {
-    if !matches!(provider, "antigravity" | "kimi") {
-        return None;
-    }
-    let base = home.join(".hangar/conversation-transfers");
-    let index_path = base.join("indexes").join(format!(
-        "session-{}.json",
-        crate::list::local_transfers::sha256_hex(name)
-    ));
-    let raw = crate::runtime::queue::read_replaced(&index_path).ok()?;
-    let ids: Vec<String> = serde_json::from_slice(&raw).ok()?;
-    let store = hangar_conversation_transfer::Store::new(base);
-    for id in ids.iter().rev() {
-        let Ok(Some(record)) = store.load(id) else { continue };
+) -> Result<Option<String>, ()> {
+    let store = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"));
+    let mut unread = false;
+    for id in store.session_ids(name).map_err(|_| ())?.iter().rev() {
+        let record = match store.load(id) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(_) => { unread = true; continue }
+        };
         if !matches!(
             record.phase,
             hangar_conversation_transfer::TransferPhase::Publishing
@@ -357,13 +379,13 @@ fn find_inline_pending_id(
         let Some(dest) = record.destination_meta.as_ref() else { continue };
         // Só a troca mais recente para este destino vale: o dossiê de uma visita anterior nunca é entregue depois.
         if dest["provider"].as_str() == Some(provider) && dest["key"].as_str() == Some(key) {
-            return record.inline_pending.is_some().then_some(record.id);
+            return Ok(record.inline_pending.is_some().then_some(record.id));
         }
     }
-    None
+    if unread { Err(()) } else { Ok(None) }
 }
 
-/// Aplica a entrega inline única para destinos Antigravity/Kimi:
+/// Aplica a entrega inline única (destinos Antigravity/Kimi e sessão que chegou de outra máquina):
 /// - `/clear` limpa `inline_pending` (descartando o contexto antigo) sem prefixar;
 /// - qualquer outro `/...` mantém `inline_pending` pendente sem prefixar;
 /// - primeira mensagem real consome atomicamente `inline_pending` e devolve `InlineClaim` para
@@ -375,8 +397,13 @@ fn prepare_inline_delivery(
     key: &str,
     text: &str,
 ) -> (String, Option<InlineAction>) {
-    let Some(transfer_id) = find_inline_pending_id(home, name, provider, key) else {
-        return (text.to_owned(), None);
+    let read_at = hangar_conversation_transfer::Store::generation();
+    let transfer_id = match find_inline_pending_id(home, name, provider, key) {
+        Ok(Some(id)) => id,
+        found => {
+            if found.is_ok() { remember_without_inline(home, name, key, read_at); }
+            return (text.to_owned(), None);
+        }
     };
     let store = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"));
     let trimmed = text.trim_start();
@@ -429,9 +456,7 @@ async fn prepare_inline_delivery_async(
     key: &str,
     text: &str,
 ) -> (String, Option<InlineAction>) {
-    if !matches!(provider, "antigravity" | "kimi") {
-        return (text.to_owned(), None);
-    }
+    if known_without_inline(home, name, key) { return (text.to_owned(), None); }
     let home = home.to_path_buf();
     let name = name.to_owned();
     let provider = provider.to_owned();
@@ -449,16 +474,16 @@ async fn prepare_opening_inline_delivery_async(
     key: &str,
     text: &str,
 ) -> (String, Option<InlineAction>) {
+    if known_without_inline(home, name, key) { return (text.to_owned(), None); }
     let home = home.to_path_buf();
     let name = name.to_owned();
     let key = key.to_owned();
     let owned_text = text.to_owned();
     let fallback = owned_text.clone();
     tokio::task::spawn_blocking(move || {
-        let provider = opening_provider(&home, &key).unwrap_or_default();
-        if !matches!(provider.as_str(), "antigravity" | "kimi") {
+        let Some(provider) = opening_provider(&home, &key) else {
             return (owned_text, None);
-        }
+        };
         prepare_inline_delivery(&home, &name, &provider, &key, &owned_text)
     })
     .await
@@ -1273,6 +1298,66 @@ mod broadcast_tests {
         let pair = format!("{{\"text\":\"{}udc00 e {}ud83d{}ude00 e {}{}ud83d\"}}", '\\', '\\', '\\', '\\', '\\');
         assert_eq!(parse_body(&Bytes::from(pair)), Some(("\u{FFFD} e \u{1F600} e \\ud83d".into(), false)));
         assert!(crate::session_write::table::body_ok(crate::session_write::table::WriteRoute::Steer, &b(r#"{"text":"\ud83d"}"#)));
+    }
+
+    #[test]
+    fn machine_move_envelope_goes_with_the_first_message_of_every_provider() {
+        use hangar_conversation_transfer::{MACHINE_MOVE_LIFE, Store, TransferPhase, TransferRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let note = "<hangar-handoff-context kind=\"machine_move\" move_id=\"m\">\nVeio de outra máquina\n</hangar-handoff-context>";
+        for (index, provider) in ["claude", "codex", "pi", "omp", "kimi", "antigravity"].into_iter().enumerate() {
+            let id = format!("{:08}-1111-4111-8111-111111111111", index + 1);
+            let (name, key) = (format!("sess-{provider}"), format!("key-{provider}"));
+            store.save(&TransferRecord {
+                id: id.clone(),
+                name: name.clone(),
+                source_life: format!("{MACHINE_MOVE_LIFE}{id}"),
+                phase: TransferPhase::Complete,
+                source: None,
+                origin_meta: json!({"provider": provider, "key": key}),
+                destination_meta: Some(json!({"provider": provider, "key": key})),
+                boundary: None,
+                error_code: None,
+                inline_pending: Some(note.into()),
+            }).unwrap();
+            let (first, claim) = prepare_inline_delivery(home, &name, provider, &key, "Continue");
+            assert_eq!(first, format!("{note}\n\nContinue"), "{provider}");
+            assert!(claim.is_some(), "{provider}");
+            assert_eq!(prepare_inline_delivery(home, &name, provider, &key, "Outra").0, "Outra", "{provider}: uma vez só");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_without_dossier_skips_the_index_until_this_process_writes_a_transfer() {
+        use hangar_conversation_transfer::{MACHINE_MOVE_LIFE, Store, TransferPhase, TransferRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let before = Store::generation();
+        assert_eq!(prepare_inline_delivery_async(home, "sess-cache", "pi", "key-cache", "Oi").await.0, "Oi");
+        assert!(known_without_inline(home, "sess-cache", "key-cache") || Store::generation() != before,
+            "sem gravação no meio, a ausência fica guardada");
+        let id = "55555555-5555-4555-8555-555555555555";
+        let note = "<hangar-handoff-context kind=\"machine_move\" move_id=\"m\">\nVeio de outra máquina\n</hangar-handoff-context>";
+        Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {
+            id: id.into(),
+            name: "sess-cache".into(),
+            source_life: format!("{MACHINE_MOVE_LIFE}{id}"),
+            phase: TransferPhase::Complete,
+            source: None,
+            origin_meta: json!({"provider": "pi", "key": "key-cache"}),
+            destination_meta: Some(json!({"provider": "pi", "key": "key-cache"})),
+            boundary: None,
+            error_code: None,
+            inline_pending: Some(note.into()),
+        }).unwrap();
+        assert!(!known_without_inline(home, "sess-cache", "key-cache"));
+        let (text, action) = prepare_inline_delivery_async(home, "sess-cache", "pi", "key-cache", "Oi").await;
+        assert_eq!(text, format!("{note}\n\nOi"));
+        assert!(action.is_some());
     }
 
     #[test]

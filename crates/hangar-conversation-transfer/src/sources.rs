@@ -14,6 +14,8 @@ pub enum SourceProvider {
     Antigravity,
     Codex,
     Kimi,
+    Pi,
+    Omp,
 }
 
 struct NormalizeState<'a> {
@@ -161,6 +163,8 @@ pub fn normalize_source(
         SourceProvider::Antigravity => normalize_antigravity(raw, session, cwd),
         SourceProvider::Codex => normalize_transcript(Provider::Codex, raw, session, cwd),
         SourceProvider::Kimi => normalize_transcript(Provider::Kimi, raw, session, cwd),
+        SourceProvider::Pi => normalize_transcript(Provider::Pi, raw, session, cwd),
+        SourceProvider::Omp => normalize_transcript(Provider::Omp, raw, session, cwd),
     }
 }
 
@@ -260,6 +264,26 @@ fn normalize_transcript(
     let mut parser = LineParser::new(provider);
     let mut state = NormalizeState::new(session, cwd);
     let mut offset = 0usize;
+    let mut last = Value::Null;
+    // Macro porque o tipo do evento é do hangar-api, que este crate não importa.
+    macro_rules! push {
+        ($row:expr, $event:expr) => {{
+            let event = $event;
+            state.push_event(
+                EventFields {
+                    kind: event.kind.as_str(),
+                    id: event.id.as_str(),
+                    text: event.text.as_deref(),
+                    tool_name: event.tool_name.as_deref(),
+                    tool_use_id: event.tool_use_id.as_deref(),
+                    tool_input: event.tool_input.as_ref(),
+                    result: event.result.as_deref(),
+                    is_error: event.is_error,
+                },
+                &resolve_timestamp($row, event.ts),
+            )?;
+        }};
+    }
     for line in raw.split_inclusive(|b| *b == b'\n') {
         let trimmed = line.strip_suffix(b"\n").unwrap_or(line);
         let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
@@ -270,23 +294,15 @@ fn normalize_transcript(
                 return Err(TransferError::new("session_transfer_invalid_source_schema"));
             }
             for event in parser.feed(trimmed, offset as u64) {
-                let timestamp = resolve_timestamp(&row, event.ts);
-                state.push_event(
-                    EventFields {
-                        kind: event.kind.as_str(),
-                        id: event.id.as_str(),
-                        text: event.text.as_deref(),
-                        tool_name: event.tool_name.as_deref(),
-                        tool_use_id: event.tool_use_id.as_deref(),
-                        tool_input: event.tool_input.as_ref(),
-                        result: event.result.as_deref(),
-                        is_error: event.is_error,
-                    },
-                    &timestamp,
-                )?;
+                push!(&row, event);
             }
+            last = row;
         }
         offset += line.len();
+    }
+    // O Pi segura a mensagem do usuário até a linha seguinte: o último pedido só sai aqui.
+    for event in parser.flush() {
+        push!(&last, event);
     }
     state.finish()
 }
@@ -522,6 +538,42 @@ mod tests {
                     .code,
                 "session_transfer_no_source_context"
             );
+        }
+    }
+
+    /// Formato real do Pi (o omp grava o mesmo), anonimizado.
+    #[test]
+    fn pi_and_omp_history_keeps_the_text_in_order_up_to_the_last_request() {
+        let raw = concat!(
+            "{\"type\":\"session\",\"version\":3,\"id\":\"s1\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/work/demo\"}\n",
+            "{\"type\":\"model_change\",\"id\":\"mc1\",\"parentId\":\"s1\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"provider\":\"demo-provider\",\"modelId\":\"demo-model-1\"}\n",
+            "{\"type\":\"message\",\"id\":\"n1\",\"parentId\":\"mc1\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"role\":\"user\",\"timestamp\":1767225602000,\"content\":[{\"type\":\"text\",\"text\":\"Confira o relatório\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"n2\",\"parentId\":\"n1\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"assistant\",\"timestamp\":1767225603000,\"content\":[{\"type\":\"thinking\",\"thinking\":\"raciocínio interno\"},{\"type\":\"text\",\"text\":\"Vou conferir\"},{\"type\":\"toolCall\",\"id\":\"call_1\",\"name\":\"bash\",\"arguments\":{\"command\":\"cat relatório.txt\"}}]}}\n",
+            "{\"type\":\"message\",\"id\":\"n3\",\"parentId\":\"n2\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"call_1\",\"toolName\":\"bash\",\"isError\":false,\"content\":[{\"type\":\"text\",\"text\":\"Total: 42\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"n4\",\"parentId\":\"n3\",\"timestamp\":\"2026-01-01T00:00:05.000Z\",\"message\":{\"role\":\"assistant\",\"timestamp\":1767225605000,\"content\":[{\"type\":\"text\",\"text\":\"O total é 42\"}]}}\n",
+            "{\"type\":\"message\",\"id\":\"n5\",\"parentId\":\"n4\",\"timestamp\":\"2026-01-01T00:00:06.000Z\",\"message\":{\"role\":\"user\",\"timestamp\":1767225606000,\"content\":[{\"type\":\"text\",\"text\":\"Agora some 8\"}]}}\n"
+        );
+        for provider in [SourceProvider::Pi, SourceProvider::Omp] {
+            let normalized = normalize_source(provider, raw.as_bytes(), "pi-1", "/project")
+                .expect("histórico Pi válido deve normalizar");
+            let rows: Vec<Value> = normalized
+                .split(|b| *b == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice(line).expect("linha JSONL normalizada"))
+                .collect();
+            assert_eq!(rows.len(), 6, "{provider:?}: o último pedido, sem resposta ainda, também vai");
+            assert_eq!(rows[0]["message"]["content"][0]["text"], "Confira o relatório");
+            assert_eq!(rows[1]["message"]["content"][0]["text"], "Vou conferir");
+            assert_eq!(rows[2]["message"]["content"][0]["type"], "tool_use");
+            assert_eq!(rows[3]["message"]["content"][0]["content"], "Total: 42");
+            assert_eq!(rows[4]["message"]["content"][0]["text"], "O total é 42");
+            assert_eq!(rows[5]["type"], "user");
+            assert_eq!(rows[5]["message"]["content"][0]["text"], "Agora some 8");
+            assert_eq!(rows[5]["parentUuid"], rows[4]["uuid"]);
+            assert!(rows.iter().all(|row| !row.to_string().contains("raciocínio interno")));
+            let header = crate::DossierHeader { cwd: "/project".into(), source_provider: "pi".into(), ..Default::default() };
+            let dossier = crate::portable_dossier(&normalized, &header, crate::DEFAULT_HISTORY_BUDGET).unwrap();
+            assert!(dossier.items.iter().any(|item| item.to_string().contains("Agora some 8")));
         }
     }
 }

@@ -557,7 +557,7 @@ fn native_question(id:&str)->String {
 #[cfg(unix)]
 fn process_terminal(root:&std::path::Path,source:bool,swap:bool)->(hangar_server::runtime::other_terminal::OtherTarget,hangar_server::runtime::other_terminal::ProcessOtherIo,std::path::PathBuf) {
     use hangar_server::runtime::other_terminal::{OtherOptions,ProcessOtherIo};
-    use std::{os::unix::fs::PermissionsExt,sync::Arc};
+    use std::sync::Arc;
     let mut target=adoption_target(root);
     std::fs::write(&target.transcript,native_question("question-a")).unwrap();
     if source {
@@ -569,7 +569,7 @@ fn process_terminal(root:&std::path::Path,source:bool,swap:bool)->(hangar_server
     let quote=|path:&std::path::Path|format!("'{}'",path.to_string_lossy().replace('\'',"'\\''"));
     let changing=if swap {format!("cp {} {}\n",quote(&replacement),quote(&target.transcript))}else{String::new()};
     let script=format!("#!/bin/sh\ncase \"$1\" in\ndisplay-message)\n{changing}printf '%s\\n' 'pi-a\t%1\t100\t123';;\nsend-keys) printf '%s\\n' effect >> {};;\n*) exit 1;;\nesac\n",quote(&marker));
-    std::fs::write(&program,script).unwrap();std::fs::set_permissions(&program,std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::write_executable(&program,script);
     target.binding.mux_argv=vec![program.to_string_lossy().into_owned()];
     let options=OtherOptions::new(hangar_server::terminal_control::TerminalPool::new(),hangar_server::provider_models::inbox::Store::new(),Arc::new(TerminalProcessView {cwd:root.into()}),Arc::new(hangar_server::interactions::InteractionStore::default()));
     let io=ProcessOtherIo::new(&target,&options);(target,io,marker)
@@ -610,12 +610,11 @@ async fn other_terminal_boundary_io_refuses_the_first_key_when_the_question_chan
 #[tokio::test]
 async fn other_terminal_boundary_io_readonly_retry_rechecks_the_guard_and_keeps_the_unguarded_transport() {
     use hangar_server::terminal_input::{ProcessIo,TerminalIo,CommandRequest,IoFailure};
-    use std::os::unix::fs::PermissionsExt;
     for guarded in [true,false] {
         let root=tempfile::tempdir().unwrap();let changed=root.path().join("changed");let written=root.path().join("written");let program=root.path().join("readonly-mux");
         let quote=|path:&std::path::Path|format!("'{}'",path.to_string_lossy().replace('\'',"'\\''"));
         let script=format!("#!/bin/sh\nif [ \"$2\" = '-c' ]; then printf effect > {}; exit 0; fi\nprintf changed > {}\nprintf '%s\\n' 'client is read-only' >&2\nexit 1\n",quote(&written),quote(&changed));
-        std::fs::write(&program,script).unwrap();std::fs::set_permissions(&program,std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::write_executable(&program,script);
         let request=CommandRequest {program:program.to_string_lossy().into_owned(),args:vec!["send-keys".into(),"-t".into(),"%1".into(),"Enter".into()],stdin:vec![]};
         let io=ProcessIo::default();
         let result=if guarded {io.command_guarded(request,move|| {let changed=changed.clone();Box::pin(async move {
@@ -642,7 +641,9 @@ fn partial_windows_terminal(root:&std::path::Path,refuse:bool)->(hangar_server::
     let status=if refuse {"exit 1"}else{":"};
     // A primeira conferência após a escrita ainda aceita a pergunta. A próxima prova já lê a nova.
     let script=format!("#!/bin/sh\ncase \"$1\" in\ndisplay-message)\ncase \"$5\" in\n*pane_pid*)\nif [ -f {} ]; then\nif [ -f {} ]; then cp {} {}; else printf checked > {}; fi\nfi\nprintf '%s\\n' 'pi-a\t%1\t100\t123';;\n*) printf '%s\\n' 'pi-a\t%1\t100';;\nesac;;\nsend-keys)\nfor argument in \"$@\"; do last=$argument; done\nprintf '%s\\n' \"$last\" >> {}\n{status};;\n*) exit 1;;\nesac\n",quote(&written),quote(&checked),quote(&replacement),quote(&target.transcript),quote(&checked),quote(&written));
-    std::fs::write(&target.binding.mux_argv[0],script).unwrap();
+    let program=root.join("partial-mux");
+    crate::write_executable(&program,script);
+    target.binding.mux_argv=vec![program.to_string_lossy().into_owned()];
     let options=OtherOptions::new(hangar_server::terminal_control::TerminalPool::new(),hangar_server::provider_models::inbox::Store::new(),Arc::new(TerminalProcessView {cwd:root.into()}),Arc::new(hangar_server::interactions::InteractionStore::default()));
     let io=ProcessOtherIo::new(&target,&options);(target,io,written)
 }

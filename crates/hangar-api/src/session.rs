@@ -57,6 +57,20 @@ pub struct Handoff {
     pub account: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// Mudança de máquina: o id da máquina de destino. Presente = não é troca de agente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_id: Option<String>,
+    /// A fase da mudança em A (`checking` … `failed`), em snake_case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_phase: Option<String>,
+    /// O que não voltou quando a mudança falhou.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_undone: Vec<String>,
+    /// A outra máquina não respondeu no `opening`: a sessão fica parada aqui.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncertain: bool,
 }
 
 /// Etiqueta do grupo da sessão: texto curto e chave de cor das etiquetas (`slate`…`violet`), nunca valor de cor.

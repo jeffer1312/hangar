@@ -45,9 +45,9 @@ async fn echo() -> (u16, Arc<AtomicUsize>) {
     (port, accepted)
 }
 
-/// Porta em que nada escuta: aberta e largada na hora.
+/// Porta em que nada escuta: porta 1 conferida por `refused_address`, sem corrida TOCTOU.
 fn closed_port() -> u16 {
-    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port()
+    crate::refused_address().port()
 }
 
 async fn owner_server() -> (Arc<Fake>, SocketAddr) {

@@ -2,7 +2,7 @@
 // Follow-up visual: com toggle externo (barra/rail), o DesktopSessionContext NÃO
 // pode ter botão duplicado (.ctx-fold) nem aba vertical central quando recolhido — o painel
 // simplesmente some. Sem toggle externo (sidebar expandida), a porta acessível do painel continua.
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, unmount, tick } from 'svelte';
 import DesktopSessionContext from './DesktopSessionContext.svelte';
 import { ctxPanel, LARGURA_MIN, LARGURA_ABERTO } from '../lib/ctxPanel.svelte';
@@ -59,6 +59,7 @@ beforeEach(() => {
   ctxPanel.largura = LARGURA_ABERTO; // idem: largura vive no modulo
   document.body.innerHTML = '';
 });
+afterEach(() => vi.useRealTimers());
 
 describe('DesktopSessionContext — toggle na barra (follow-up visual)', () => {
   it('toggleExterno: NENHUM .ctx-fold (nem no aberto) — sem botão duplicado', async () => {
@@ -277,21 +278,33 @@ describe('DesktopSessionContext — topo vivo e rodapé', () => {
   });
 
   it('parada: conta desde o último evento (last_activity é quando ela parou)', async () => {
-    const c = montarCom({ state: 'idle', session: { name: 's', state: 'idle', last_activity: Date.now() / 1000 - 600 } });
-    await tick();
-    expect(txt('.agora-linha')).toContain('parada há 10min');
-    unmount(c);
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(fixedNow);
+    const c = montarCom({ state: 'idle', session: { name: 's', state: 'idle', last_activity: fixedNow / 1000 - 600 } });
+    try {
+      await tick();
+      expect(txt('.agora-linha')).toContain('parada há 10min');
+    } finally {
+      unmount(c);
+    }
   });
 
   it('trabalhando não ganha relógio próprio: a duração do turno já está no header', async () => {
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(fixedNow);
     const c = montarCom({
       state: 'working',
-      session: { name: 's', state: 'working', last_activity: Date.now() / 1000 - 600 },
+      session: { name: 's', state: 'working', last_activity: fixedNow / 1000 - 600 },
     });
-    await tick();
-    expect(txt('.agora-linha')).not.toContain('parada');
-    expect(txt('.agora-linha')).not.toContain('10min');
-    unmount(c);
+    try {
+      await tick();
+      expect(txt('.agora-linha')).not.toContain('parada');
+      expect(txt('.agora-linha')).not.toContain('10min');
+    } finally {
+      unmount(c);
+    }
   });
 
   it('repositório mostra o tamanho do diff, não só que ele existe', async () => {

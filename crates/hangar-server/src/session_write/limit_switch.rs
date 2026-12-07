@@ -1383,7 +1383,8 @@ impl Host for Native {
         })
     }
     fn logged_in(&self,path:&str) -> bool { crate::accounts::claude_refresh::has_login(std::path::Path::new(path)) }
-    fn handoff_held(&self,name:&str) -> bool { self.runtime.handoff_held(name) }
+    // A mudança de máquina também segura: trocar de conta aqui reviveria a sessão que pode estar viva lá.
+    fn handoff_held(&self,name:&str) -> bool { self.runtime.handoff_held(name) || self.runtime.moving_away(name).is_some() }
     fn turn_auto_continued<'a>(&'a self,name:&'a str) -> BoxFuture<'a,Option<bool>> {
         Box::pin(async move {
             let spec_provider = self

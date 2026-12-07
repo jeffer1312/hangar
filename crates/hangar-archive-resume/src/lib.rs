@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod agent_paths;
+pub mod portable;
 
 pub use agent_paths::{kimi_home, omp_agent_dir};
 
@@ -140,7 +141,7 @@ pub fn header(path: &Path, lines: usize, field: impl Fn(&Value) -> Option<String
 
 fn mtime(path: &Path) -> std::time::SystemTime { path.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH) }
 
-fn text(value: &Value) -> Option<String> { value.as_str().filter(|s| !s.is_empty()).map(str::to_owned) }
+pub(crate) fn text(value: &Value) -> Option<String> { value.as_str().filter(|s| !s.is_empty()).map(str::to_owned) }
 
 /// `_pi_jsonl`: o mais novo `*/*_<id>.jsonl` da raiz do agente.
 fn pi_jsonl(root: &Path, sid: &str) -> Result<PathBuf, Miss> {
@@ -191,7 +192,7 @@ pub fn codex_owner<'a>(accounts: &'a [Account], rollout: &Path) -> Result<Option
 }
 
 /// Os rollouts `rollout-*-<id>.jsonl` da conta, nas duas raízes.
-fn codex_rollouts(home: &Path, sid: &str) -> Vec<PathBuf> {
+pub(crate) fn codex_rollouts(home: &Path, sid: &str) -> Vec<PathBuf> {
     fn walk(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -246,11 +247,14 @@ fn from_transfer(home: &Path, codex_home: &Path, thread: &str) -> bool {
 }
 
 /// A raiz das conversas do Pi ou do omp.
-pub fn agent_root(w: &Where, provider: AgentProvider) -> PathBuf {
+pub fn agent_root(w: &Where, provider: AgentProvider) -> PathBuf { sessions_root(w.home, w.env, provider, None) }
+
+/// A pasta das conversas do Pi, ou do omp no perfil dado.
+pub fn sessions_root(home: &Path, env: &BTreeMap<String, String>, provider: AgentProvider, omp_profile: Option<&str>) -> PathBuf {
     match provider {
-        AgentProvider::Pi => w.env.get("PI_CODING_AGENT_SESSION_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
-            .unwrap_or_else(|| w.home.join(".pi").join("agent").join("sessions")),
-        _ => omp_agent_dir(w.home, w.env, None).join("sessions"),
+        AgentProvider::Pi => env.get("PI_CODING_AGENT_SESSION_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".pi").join("agent").join("sessions")),
+        _ => omp_agent_dir(home, env, omp_profile).join("sessions"),
     }
 }
 
@@ -463,7 +467,7 @@ pub fn move_conversation(server_projects: &Path, project: &str, target: &str, si
     move_with(&|a, b| std::fs::rename(a, b), server_projects, project, target, sid, from, to)
 }
 
-fn move_with(rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>, server_projects: &Path, project: &str, target: &str, sid: &str, from: Option<&str>, to: Option<&str>)
+pub(crate) fn move_with(rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>, server_projects: &Path, project: &str, target: &str, sid: &str, from: Option<&str>, to: Option<&str>)
     -> Result<bool, OpenError> {
     let projects = |dir: Option<&str>| dir.map_or_else(|| server_projects.to_owned(), |d| Path::new(d).join("projects"));
     let (src, dst) = (projects(from).join(project), projects(to).join(target));

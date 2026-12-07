@@ -111,6 +111,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'scheduled-badge', anchor: 'scheduled-badge', need: 'none', screen: 'home' },
   // O filtro de máquina só aparece com mais de uma máquina ligada.
   { id: 'scheduled-machines', anchor: 'scheduled-machines', need: 'none', screen: 'settings' },
+  // Mudar de máquina mora no ⋯ da conversa: só aparece para quem tem outra máquina no app.
+  { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

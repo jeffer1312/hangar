@@ -114,12 +114,12 @@ async fn a_scheduled_read_of_a_replaced_life_lands_nowhere() {
     assert_eq!(last_ui(&mods)["shown_id"], "b");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn click_writes_and_waits_stay_in_their_life() {
     let (mods, _) = setup();
     mods.terminal_ui("t", view(&["a", "b"], Some("a")));
     // O `forget` encerra a espera na hora, sem gastar o prazo.
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let waiting = { let mods = mods.clone(); tokio::spawn(async move { mods.wait_pressed("t", 1, "a", "m", "k", Instant::now(), Duration::from_secs(3)).await }) };
     tokio::time::sleep(Duration::from_millis(30)).await;
     mods.forget("t", 1);
@@ -128,15 +128,16 @@ async fn click_writes_and_waits_stay_in_their_life() {
     // Reaberta (vida 2): a espera da vida 1 acaba logo e não vê o press nem a rolagem da nova.
     mods.attach_terminal("t", "proc-novo", 2, Arc::new(Probe::default()));
     mods.terminal_ui("t", view(&["a", "b"], Some("a")));
-    let started = Instant::now();
+    let since = Instant::now();
+    let started = tokio::time::Instant::now();
     mods.pressed("t", "a", None, "k");
     mods.scrolled("t", "a", 9);
-    assert!(!mods.wait_pressed("t", 1, "a", "m", "k", started, Duration::from_secs(3)).await);
+    assert!(!mods.wait_pressed("t", 1, "a", "m", "k", since, Duration::from_secs(3)).await);
     assert_eq!(mods.wait_scroll("t", 1, "a", 0, Duration::from_secs(3)).await, None);
     assert!(!mods.wait_pane_gone("t", 1, "a", Duration::from_secs(3)).await);
     assert_eq!(mods.last_scroll("t", 1, "a"), (0, None));
     assert!(started.elapsed() < Duration::from_secs(1), "nenhuma espera da vida 1 gasta o prazo");
-    assert!(mods.wait_pressed("t", 2, "a", "m", "k", started, Duration::from_millis(10)).await);
+    assert!(mods.wait_pressed("t", 2, "a", "m", "k", since, Duration::from_millis(10)).await);
     // O que o clique da vida 1 escreve não chega à 2.
     mods.set_screen_shown("t", 1, Some("b".into()));
     assert_eq!(last_ui(&mods)["shown_id"], "a");
@@ -148,7 +149,7 @@ async fn click_writes_and_waits_stay_in_their_life() {
     assert!(mods.terminal_view_in("t", 1).is_none() && mods.terminal_view_in("t", 2).is_some());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn presses_and_closed_panes_are_waited_for() {
     let (mods, _) = setup();
     mods.terminal_ui("t", view(&["a"], Some("a")));
@@ -156,7 +157,7 @@ async fn presses_and_closed_panes_are_waited_for() {
     let late = { let mods = mods.clone(); tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(50)).await; mods.pressed("t", "a", None, "k"); }) };
     assert!(mods.wait_pressed("t", 1, "a", "m", "k", since, Duration::from_secs(1)).await);
     late.await.unwrap();
-    assert!(!mods.wait_pressed("t", 1, "a", "m", "k", Instant::now(), Duration::from_millis(50)).await, "press antes do clique não conta");
+    assert!(!mods.wait_pressed("t", 1, "a", "m", "k", Instant::now() + Duration::from_millis(1), Duration::from_millis(50)).await, "press antes do clique não conta");
     let since = Instant::now();
     mods.pressed("t", "a", Some("outro"), "k");
     assert!(!mods.wait_pressed("t", 1, "a", "m", "k", since, Duration::from_millis(50)).await, "a mesma `key` de outro mod não conta");
@@ -186,7 +187,7 @@ async fn focus_target_rewrites_only_in_the_target_site_and_plugin() {
     assert!(!mods.focused("t", &attempt, "p", Some("m"), Some("x"), false));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn scroll_offsets_are_followed() {
     let (mods, _) = setup();
     assert_eq!(mods.last_scroll("t", 1, "p"), (0, None));
@@ -197,16 +198,19 @@ async fn scroll_offsets_are_followed() {
     assert_eq!(mods.wait_scroll("t", 1, "p", seq, Duration::from_millis(30)).await, None);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_click_window_covers_a_slow_click_and_the_copy_wakes_the_end() {
     let (mods, _) = setup();
+    let clock_now = Arc::new(std::sync::Mutex::new(Instant::now()));
+    let clock = clock_now.clone();
+    mods.set_clock(Arc::new(move || *clock.lock().unwrap()));
     let attempt = mods.begin_click("t", "a", "vitrine", "k");
-    tokio::time::sleep(Duration::from_millis(1600)).await;
+    *clock_now.lock().unwrap() += Duration::from_millis(1600);
     assert_eq!(mods.match_click("t", "a", None, "k").as_deref(), Some(attempt.as_str()), "com terminal o press pode vir depois da rolagem");
     assert!(!mods.click_copied("t", "outra", "texto"));
     let late = { let (mods, attempt) = (mods.clone(), attempt.clone());
         tokio::spawn(async move { tokio::time::sleep(Duration::from_millis(50)).await; assert!(mods.click_copied("t", &attempt, "texto")); }) };
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     assert_eq!(mods.finish_click("t", &attempt, Duration::from_secs(2)).await.0.as_deref(), Some("texto"));
     assert!(started.elapsed() < Duration::from_millis(500), "a cópia acorda o fim do clique em vez de esperar o prazo inteiro");
     late.await.unwrap();

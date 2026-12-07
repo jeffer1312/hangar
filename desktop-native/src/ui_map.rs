@@ -101,8 +101,8 @@ mod tests {
 
     #[test]
     fn map_sink_retries_after_write_failure_and_recovers() {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("hangar-ui-map-{}-{stamp}", std::process::id()));
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("map-dir");
         let path = dir.join("map.json");
         let mut sink = map_sink(Some((path.clone(), dir.join("map.json.tmp"))), false, std::io::sink());
         sink(&[]);
@@ -112,7 +112,6 @@ mod tests {
         sink(&[]);
         let map: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(map, json!({ "seq": 3, "elements": [] }));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

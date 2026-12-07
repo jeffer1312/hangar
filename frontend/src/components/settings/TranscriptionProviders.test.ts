@@ -108,13 +108,20 @@ describe('TranscriptionProviders', () => {
   });
 
   it('serviço sem cota mostra até quando espera', async () => {
-    vi.mocked(getTranscriptionProvidersStatus).mockResolvedValueOnce({ providers: [
-      { id: 'a', name: 'ElevenLabs', kind: 'elevenlabs', waiting_until: Date.now() / 1000 + 3600, reason: 'quota' },
-    ] });
-    const { alvo, app } = montar([ELEVEN]);
-    await flush();
-    expect(alvo.querySelector('.espera')?.textContent).toContain('quota');
-    unmount(app);
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(fixedNow);
+    try {
+      vi.mocked(getTranscriptionProvidersStatus).mockResolvedValueOnce({ providers: [
+        { id: 'a', name: 'ElevenLabs', kind: 'elevenlabs', waiting_until: fixedNow / 1000 + 3600, reason: 'quota' },
+      ] });
+      const { alvo, app } = montar([ELEVEN]);
+      await flush();
+      expect(alvo.querySelector('.espera')?.textContent).toContain('quota');
+      unmount(app);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('falha ao ler o estado aparece, não some', async () => {

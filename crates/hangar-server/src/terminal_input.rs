@@ -233,6 +233,26 @@ impl ProcessIo {
             Err(_) => None,
         }
     }
+    #[cfg(unix)]
+    async fn spawn_with_retry(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+        let mut attempt = 0u8;
+        loop {
+            match command.spawn() {
+                Ok(child) => return Ok(child),
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && attempt < 5 => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn spawn_with_retry(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+        command.spawn()
+    }
+
     async fn run(&self, request: CommandRequest) -> Result<(CommandOutput, Vec<u8>), IoFailure> {
         if let Some(done) = self.direct(&request).await { return done; }
         {
@@ -241,7 +261,7 @@ impl ProcessIo {
             command.args(request.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
             let mut tree=crate::terminal_process::CommandTree::configure(&mut command)
                 .map_err(|_|IoFailure {code:"command_containment",may_have_written:false})?;
-            let mut child = command.spawn()
+            let mut child = Self::spawn_with_retry(&mut command).await
                 .map_err(|_| IoFailure { code: "spawn_failed", may_have_written: false })?;
             if tree.attach(&child).is_err() {
                 crate::terminal_process::finish(&mut tree).await;

@@ -214,6 +214,22 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_move_phase_changes_the_signature_and_keeps_old_clients_reading() {
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "s"})).unwrap();
+        row.handoff = Some(hangar_api::session::Handoff { provider: "claude".into(), machine: Some("casa".into()), move_id: Some("m1".into()),
+            move_phase: Some("packed".into()), ..Default::default() });
+        let packed = list_sig(&[row.clone()]);
+        row.handoff.as_mut().unwrap().move_phase = Some("sent".into());
+        assert_ne!(packed, list_sig(&[row.clone()]));
+        let shown = serde_json::to_value(&row).unwrap()["handoff"].clone();
+        assert_eq!(shown["machine"], "casa");
+        assert_eq!(shown["move_phase"], "sent");
+        assert!(shown.get("not_undone").is_none() && shown.get("uncertain").is_none(), "vazio não vai ao JSON");
+        let old: hangar_api::session::Handoff = serde_json::from_value(json!({"state": "waiting", "provider": "codex", "account": "codex:a"})).unwrap();
+        assert!(old.machine.is_none(), "a troca de agente continua sem máquina");
+    }
+
+    #[test]
     fn the_signature_changes_when_auto_continue_off_changes() {
         let mut row: SessionRow = serde_json::from_value(json!({"name": "s"})).unwrap();
         let on = list_sig(&[row.clone()]);

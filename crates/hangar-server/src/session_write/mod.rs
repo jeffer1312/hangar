@@ -127,7 +127,8 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
         Write::Opening(key) => Err(input::opening_response(st, &name, &key, &parts.headers, &bytes).await),
         Write::Asleep(key) => Err(input::asleep_response(st, &name, &key, &parts.headers, &bytes).await),
         Write::Failed(error) => {
-            let mut response = detail(failed_status(&error), &error.code, &error.message, json!({}));
+            let params = if error.code == crate::machine_move::guard::MOVED { json!({"target": runtime.moved_to(&name)}) } else { json!({}) };
+            let mut response = detail(failed_status(&error), &error.code, &error.message, params);
             cors(&parts.headers, response.headers_mut());
             Err(response)
         }
@@ -179,7 +180,8 @@ pub(crate) async fn stranger(st: &AppState, peer: SocketAddr, req: Request, who:
 /// também, porque repetir não muda nada; o resto, 503.
 pub(crate) fn failed_status(error: &crate::runtime::protocol::RuntimeError) -> StatusCode {
     if error.code == crate::runtime::codex_relaunch::STARTING || error.code == crate::runtime::gateway::ASLEEP_WAKING || error.code=="other_terminal_starting"
-        || error.code == ROUTE_UNAVAILABLE || error.code == PROVIDER_UNKNOWN || error.code == "session_transfer_busy" { StatusCode::CONFLICT } else { StatusCode::SERVICE_UNAVAILABLE }
+        || error.code == ROUTE_UNAVAILABLE || error.code == PROVIDER_UNKNOWN || error.code == "session_transfer_busy"
+        || error.code == crate::machine_move::guard::BUSY || error.code == crate::machine_move::guard::MOVED { StatusCode::CONFLICT } else { StatusCode::SERVICE_UNAVAILABLE }
 }
 
 const ROUTE_UNAVAILABLE: &str = "session_route_unavailable";
@@ -204,7 +206,16 @@ pub(crate) async fn route_write(runtime: &RuntimeRegistry, name: &str, route: Wr
     let (pass_in, mut target) = match enter_then_find(runtime, name, wait).await {
         Err(GateClosed) => return Write::Busy,
         Ok(Some(found)) => found,
-        Ok(None) => match runtime.adopt_now(name).await {
+        // Já foi para outra máquina: fila nova aqui ninguém levaria.
+        Ok(None) => if let Some(target) = runtime.moved_to(name) {
+            return Write::Failed(RuntimeError::new(crate::machine_move::guard::MOVED, &format!("a sessão foi para {target}; escreva lá")));
+        // Parada para ir a outra máquina: o texto entra na fila dela e vai junto; o resto espera a mudança.
+        } else if let Some(key) = runtime.moving_away(name) {
+            return match key.filter(|_| route == WriteRoute::Input) {
+                Some(key) => Write::Asleep(key),
+                None => Write::Failed(crate::machine_move::guard::busy()),
+            };
+        } else { match runtime.adopt_now(name).await {
             None => return Write::Unowned,
             // Adormecida: o texto vai à fila da chave dela e o acordar já corre à parte; o resto espera.
             Some(Err(error)) if error.code == crate::runtime::gateway::ASLEEP_WAKING => {
@@ -232,7 +243,7 @@ pub(crate) async fn route_write(runtime: &RuntimeRegistry, name: &str, route: Wr
                 Ok(Some(found)) => found,
                 Ok(None) => return Write::Failed(RuntimeError::new("codex_terminal_unadopted", "o Codex com terminal foi adotado e fechou em seguida")),
             },
-        },
+        } },
     };
     let Some(provider) = Provider::from_str(&target.provider) else {
         return Write::Failed(RuntimeError::new(PROVIDER_UNKNOWN, "a sessão tem um agente que o servidor não conhece; nada foi enviado"));

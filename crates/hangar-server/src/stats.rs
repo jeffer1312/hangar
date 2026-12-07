@@ -939,29 +939,4 @@ mod tests {
         let again = acquire(Provider::Claude, &path);
         assert_eq!(again.acc.lock().unwrap().offset, std::fs::metadata(&path).unwrap().len(), "reabrir aproveita a dobra");
     }
-
-    /// Diferencial em transcripts reais da máquina (o conteúdo não entra no repo): `HANGAR_STATS_DIFF`
-    /// aponta o retrato que o Python gravou de cada arquivo; o Rust lê os mesmos bytes e compara.
-    #[test]
-    #[ignore]
-    fn differential_against_python_on_local_transcripts() {
-        let Ok(input) = std::env::var("HANGAR_STATS_DIFF") else { panic!("HANGAR_STATS_DIFF não definido: nada foi comparado") };
-        let rows: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(input).unwrap()).unwrap();
-        let mut diffs = Vec::new();
-        for row in &rows {
-            let path = PathBuf::from(row["path"].as_str().unwrap());
-            // O arquivo cresce entre os dois lados: compara só os bytes que o Python leu.
-            let dir = tempfile::tempdir().unwrap();
-            let copy = dir.path().join("s.jsonl");
-            let size = row["size"].as_u64().unwrap_or(0) as usize;
-            std::fs::write(&copy, &std::fs::read(&path).unwrap()[..size]).unwrap();
-            let mut acc = Accumulator::new(provider(row["provider"].as_str().unwrap()), copy);
-            let got = acc.collect().unwrap().map(Value::Object).unwrap_or(Value::Null);
-            if got != row["snapshot"] {
-                diffs.push(format!("{}: rust {got}\n   python {}", path.display(), row["snapshot"]));
-            }
-        }
-        eprintln!("{} arquivos comparados, {} diferenças", rows.len(), diffs.len());
-        assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    }
 }

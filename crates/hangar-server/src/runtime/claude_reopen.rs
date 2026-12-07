@@ -6,6 +6,7 @@
 //! código. O modo vem do spec e do que o Rust observou da sessão, nunca de uma leitura do rodapé feita na
 //! hora: sem modo conhecido, recusa.
 pub(crate) mod transfer;
+mod machine_move;
 
 use super::gateway::RuntimeRegistry;
 use super::protocol::RuntimeError;
@@ -42,7 +43,7 @@ const NEW_ALIVE:&str = "reopen_new_alive";
 
 /// Onde o encerramento da vida antiga parou: antes do processo sair (nada mudou), com ele vivo depois
 /// de pedido o fim (não se reabre por cima), ou depois de ele sair (a sessão volta pelo spec antigo).
-enum Stop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
+pub(crate) enum Stop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
 
 /// A vida que roda agora.
 enum Life {
@@ -937,7 +938,9 @@ impl RuntimeRegistry {
         let transfer=|| {
             // A troca de agente à espera também conta: a vida nova do Claude levaria a fila que ela segurou para o Codex.
             let open=self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home,name,None,None);
-            if open {Err(ReopenFailure::refused(RuntimeError::new("session_transfer_busy","a sessão está trocando de agente")))} else {Ok(())}
+            if open {return Err(ReopenFailure::refused(RuntimeError::new("session_transfer_busy","a sessão está trocando de agente")));}
+            if self.moving_away(name).is_some() {return Err(ReopenFailure::refused(crate::machine_move::guard::busy()));}
+            Ok(())
         };
         transfer()?;
         let _ingress = if provider_source.is_some() {

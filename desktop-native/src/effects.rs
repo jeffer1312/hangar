@@ -125,8 +125,8 @@ mod tests {
     use core::prelude::v1::test;
     #[test]
     fn shown_variant_tracks_only_effective_theme_changes() {
-        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("hangar-effects-{}-{nonce}.png", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("effect.png");
         RgbaImage::from_pixel(8, 8, Rgba([100, 150, 200, 255])).save(&path).unwrap();
         let ascii = load(&path, BackgroundEffect::Ascii, false).unwrap();
         assert!(shows(&ascii, BackgroundEffect::Ascii, false) && !shows(&ascii, BackgroundEffect::Ascii, true));
@@ -135,7 +135,6 @@ mod tests {
         assert!(!shows(&ascii, BackgroundEffect::Ascii, false), "o cache retém apenas a variante ativa");
         assert!(clear().is_some());
         assert!(!shows(&dither, BackgroundEffect::Dither, true));
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

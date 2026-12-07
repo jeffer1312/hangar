@@ -290,3 +290,16 @@ test('Adicionar descrição só aparece com a ação e a chama depois do fechame
   expect(onAddDescription).toHaveBeenCalledOnce();
   expect(boundary.push).not.toHaveBeenCalled();
 });
+
+test('mudar de máquina aparece só com outra máquina do dono no app e abre a folha da sessão', async () => {
+  const label = () => `[aria-label="${m.machine_move_menu()}"]`;
+  const alone = await render(own.id);
+  expect(alone.container.querySelector(label())).toBeNull();
+  useServers.setState({ servers: [own, guest, removed, { id: 'nb', label: 'notebook', baseUrl: 'http://nb.test:8765', token: 'nb-token' }] });
+  const { container, finishDismiss } = await render(own.id);
+  await act(async () => { container.querySelector<HTMLButtonElement>(label())!.click(); });
+  await finishDismiss();
+  expect(boundary.push).toHaveBeenCalledExactlyOnceWith('/s/own/conversation/machine-move');
+  const asGuest = await render(guest.id);
+  expect(asGuest.container.querySelector(label())).toBeNull();
+});

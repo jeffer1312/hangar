@@ -91,16 +91,19 @@ fn existing(target: &Path, origin: &str) -> Result<String, Refusal> {
     }
 }
 
-/// O mesmo repositório por https ou ssh; endereço sem host (pasta local) só por igualdade.
-fn same_repo(a: &str, b: &str) -> bool {
+/// O mesmo repositório por https ou ssh; endereço sem host (pasta local) pelo caminho, com ou sem `.git`.
+pub fn same_repo(a: &str, b: &str) -> bool {
     match (ProjectId::from_origin(a), ProjectId::from_origin(b)) {
         (Some(a), Some(b)) => a == b,
-        _ => a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/'),
+        _ => {
+            let bare = |s: &str| s.trim().trim_end_matches('/').trim_end_matches(".git").trim_end_matches('/').to_owned();
+            bare(a) == bare(b)
+        }
     }
 }
 
 /// O nome da pasta, como o `git clone` daria: o último trecho do endereço, sem `.git`.
-fn folder_name(origin: &str) -> Option<String> {
+pub fn folder_name(origin: &str) -> Option<String> {
     let path = origin.trim_end_matches(['/', '\\']);
     let path = path.strip_suffix(".git").unwrap_or(path);
     let name = path.rsplit(['/', '\\', ':']).next()?;
@@ -137,6 +140,8 @@ mod tests {
         assert!(same_repo("git@github.com:jeffer1312/hangar.git", "https://github.com/jeffer1312/hangar"));
         assert!(!same_repo("git@github.com:jeffer1312/hangar.git", "https://github.com/outro/hangar"));
         assert!(same_repo("/srv/remote.git/", "/srv/remote.git"));
+        assert!(same_repo("/srv/remote.git", "/srv/remote"), "o git acha a pasta local com ou sem .git");
+        assert!(!same_repo("/srv/remote.git", "/srv/outro.git"));
     }
 
     #[test]

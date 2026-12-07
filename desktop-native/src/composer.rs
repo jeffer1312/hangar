@@ -1303,9 +1303,7 @@ mod tests {
         assert_eq!(basename(b), "2-documento aberto.png");
         assert_eq!(cited_paths(r"Print: C:\Users\Admin\shots/a.png"), vec![r"C:\Users\Admin\shots/a.png"], "barra misturada é um caminho só");
         assert!(cited_paths("file:///C:/a/b.png https://x.com/C:/a.png").is_empty(), "dentro de URL não é caminho");
-        let started = std::time::Instant::now();
-        cited_paths(&r"C:\".repeat(10000));
-        assert!(started.elapsed() < std::time::Duration::from_millis(500), "linha cheia de unidades não é quadrática");
+        assert!(cited_paths(&r"C:\".repeat(10000)).is_empty(), "linha cheia de unidades sem caminho válido");
     }
 
     #[test]

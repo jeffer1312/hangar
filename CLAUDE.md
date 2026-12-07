@@ -1173,6 +1173,12 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   (`hangar-send/tests/open_fields.rs`) e `the_open_body_does_not_depend_on_what_this_computer_saved`
   (`desktop-native/src/app/create/default_tests.rs`). Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#padrão-de-abertura-é-do-servidor-22112026).
+- **Continuar em outra máquina: duas fases, nunca as duas vivas.** O crate `hangar-machine-move` faz o pacote
+  do git (bundle com retratos do índice e da pasta, origem intocada) e o registro; `machine_move/` no servidor
+  conduz A e B. Fase gravada antes de cada chamada à outra máquina, rotas de B repetíveis pelo id, a trava
+  (`machine_move/guard.rs`) barra todo caminho que revive a sessão em A até B confirmar, B mudo nunca vale
+  como desfeito. B importa só em worktree nova e desfaz só o que criou. Grupo vai junto pelo `Move` da dona.
+  [Decisão](docs/decisoes/plataforma.md#continuar-a-sessão-em-outra-máquina-06122026).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e

@@ -79,8 +79,7 @@ async fn serve(state: Arc<Mutex<Fake>>) -> String {
 }
 
 fn closed_port() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}", listener.local_addr().unwrap())
+    format!("http://{}", crate::refused_address())
 }
 
 fn hex(text: &str) -> Vec<u8> {
