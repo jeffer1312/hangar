@@ -500,7 +500,7 @@ describe('MCPs achados nos agentes', () => {
 
   it('origem resumida lista os agentes na ordem do produto e conta arquivos distintos', () => {
     expect(agentMcpSourcesSummary(found())).toBe(`Claude, Codex · ${m.integrations_found_files({ n: 3 })}`);
-    expect(agentMcpSourcesSummary({ sources: [{ agent: 'omp', account: 'default', file: '~/.omp/mcp.json' }] })).toBe('omp');
+    expect(agentMcpSourcesSummary({ sources: [{ agent: 'omp', account: 'default', file: '~/.omp/mcp.json' }] })).toBe('OMP');
   });
 
   it('local: comando, pasta e variáveis; a chave a digitar de novo chega vazia', () => {

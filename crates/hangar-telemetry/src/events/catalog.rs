@@ -468,6 +468,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/harness", "harness"), ("/api/harness/codex/hooks", "harness.codex.hooks"), ("/api/harness/codex/integracao", "harness.codex.integracao"),
     ("/api/harness/codex/opcoes", "harness.codex.opcoes"), ("/api/harness/instalar", "harness.instalar"),
     ("/api/health", "health"), ("/api/integrations/catalog", "integrations.catalog"),
+    ("/api/integrations/catalog/agents", "integrations.catalog.agents"),
     ("/api/jev/aux/cliproxy", "jev.aux.cliproxy"), ("/api/jev/aux/models", "jev.aux.models"),
     ("/api/jev/delivery", "jev.delivery"), ("/api/limit-switch/config", "limit_switch.config"), ("/api/manual", "manual"), ("/api/mermaid", "mermaid"),
     ("/api/mission", "mission"), ("/api/model-options", "model_options"), ("/api/news", "news"),

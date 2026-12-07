@@ -3,6 +3,8 @@
 import { integrationsFetchForServer } from './api';
 import type { LanInfo, Server } from './servers';
 import * as m from './paraglide/messages';
+import { providerName } from './format';
+import type { SessionInfo } from './types';
 
 // `oauth_dcr_or_bearer` só chega de servidor anterior ao preset por token.
 export type PresetAuthKind = 'none' | 'bearer' | 'oauth_dcr' | 'oauth_manual_client' | 'oauth_dcr_or_bearer';
@@ -571,18 +573,9 @@ export function parseIntegrationApprovalEvent(raw: string): IntegrationApprovalE
 }
 
 const AGENT_ORDER: readonly AgentMcpAgent[] = ['claude', 'codex', 'antigravity', 'pi', 'omp', 'kimi'];
-const AGENT_NAMES: Record<AgentMcpAgent, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-  pi: 'Pi',
-  omp: 'omp',
-  kimi: 'Kimi',
-};
-
-/** Nome de produto do agente; agente que este cliente não conhece aparece como veio. */
+/** Nome de produto do agente (o mesmo das linhas de sessão); agente que este cliente não conhece aparece como veio. */
 export const agentMcpAgentName = (agent: string): string =>
-  Object.prototype.hasOwnProperty.call(AGENT_NAMES, agent) ? AGENT_NAMES[agent as AgentMcpAgent] : agent;
+  (AGENT_ORDER as readonly string[]).includes(agent) ? providerName(agent as SessionInfo['provider']) : agent;
 
 /** Só vai ao formulário o que tem transporte que o Hangar fala e ainda não está nas Integrações. */
 export const canAddAgentMcpServer = (s: AgentMcpServer): boolean => !!s.transport && !s.unsupported && !s.added_as;
