@@ -1523,6 +1523,7 @@ impl RuntimeRegistry {
                             return Ok(());
                         }
                         if running.is_ok() {
+                            if keep_screen { remain_on_exit(&mux,&program,&window,false).await; }
                             self.drop_failed_terminal(name,&next.key).await?;
                             return Err(refused("reopen_identity","o Claude reabriu com uma identidade diferente da escolhida (conta, motor ou Fast)"));
                         }
@@ -1535,10 +1536,11 @@ impl RuntimeRegistry {
                         if keep_screen { remain_on_exit(&mux,&program,&window,false).await; }
                         let tail=if captured.code==Some(0) {screen_tail(&captured.stdout)} else {Vec::new()};
                         let known=tail.iter().find(|line|refuses_login(line) || policy_unread(line)).cloned();
-                        // A política ilegível só é login perdido com o login acabado no disco: sem isso pode ser a rede.
-                        let login_refused=tail.iter().any(|line|refuses_login(line))
-                            || (known.as_deref().is_some_and(policy_unread) && login_dir(&next.account,&env)
-                                .is_some_and(|dir|crate::accounts::claude_refresh::login_facts(&dir).needs_login(crate::state::monitor::wall_now())));
+                        // Com o Claude vivo a tela pode ser conversa, e a política ilegível pode ser a rede: os dois só valem
+                        // como login perdido com o login acabado no disco.
+                        let disk_over=||login_dir(&next.account,&env)
+                            .is_some_and(|dir|crate::accounts::claude_refresh::login_facts(&dir).needs_login(crate::state::monitor::wall_now()));
+                        let login_refused=(exited && tail.iter().any(|line|refuses_login(line))) || (known.is_some() && disk_over());
                         let scrubber=crate::diag_report::Scrubber::for_env(&env);
                         let clean=|line:&String|scrubber.scrub(line).into_owned();
                         let shown=known.as_ref().or(tail.first()).map(clean);

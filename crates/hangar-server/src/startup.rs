@@ -148,9 +148,13 @@ pub async fn prepare_sessions(env: crate::accounts::environment::AccountEnvironm
 
     // Fora do caminho da subida: nada nela depende da origem gravada.
     let home = env.home.clone();
-    tokio::task::spawn_blocking(move || {
-        let count = crate::session_open::record::fill_worktree_origins(&home);
-        if count > 0 { tracing::info!(count, "origem da worktree gravada nas sessões abertas antes do campo"); }
+    let filling = tokio::task::spawn_blocking(move || crate::session_open::record::fill_worktree_origins(&home));
+    tokio::spawn(async move {
+        match filling.await {
+            Ok(0) => {},
+            Ok(count) => tracing::info!(count, "origem da worktree gravada nas sessões abertas antes do campo"),
+            Err(error) => tracing::warn!(code = "worktree_origin_fill_failed", %error, "a passada da origem das worktrees caiu"),
+        }
     });
 
     if matches!(crate::config::Config::runtime_instance(), Ok(Some(_))) {
