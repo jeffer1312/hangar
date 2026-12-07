@@ -69,6 +69,7 @@ mod session_vault;
 mod telemetry_consent;
 mod tour;
 mod updates_manual;
+mod visual_card_dismiss;
 mod visual_screens;
 mod worktree_fresh;
 mod reviews;
@@ -179,6 +180,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "company-invites-bar" => Some(company_invites_bar::render),
         "pair-access-level" => Some(pair_access_level::render),
         "antes-e-depois-da-tela" => Some(visual_screens::render),
+        "dispensar-cartao-visual" => Some(visual_card_dismiss::render),
         "cartao-em-chips" => Some(context_chips::render),
         "temas-prontos" => Some(ready_themes::render),
         "webhooks-connect" => Some(webhooks_connect::render),
