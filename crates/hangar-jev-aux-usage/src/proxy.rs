@@ -3,14 +3,13 @@
 
 use subtle::ConstantTimeEq;
 
-/// O caminho que o proxy atende; quem chama acrescenta `/chat/completions` à base.
-pub const ROUTE: &str = "/api/jev/aux/proxy/chat/completions";
+/// A base do proxy no servidor; quem chama acrescenta `/chat/completions`.
 const BASE: &str = "/api/jev/aux/proxy";
 
 /// HMAC do token do servidor: trocar o token troca a senha, e ela não abre nenhuma outra rota.
 pub fn proxy_token(auth_token: &str) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, auth_token.as_bytes());
-    crate::hex(ring::hmac::sign(&key, b"hangar:jev-aux-proxy").as_ref())
+    ring::hmac::sign(&key, b"hangar:jev-aux-proxy").as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Servidor sem token não tem senha: nada confere.
@@ -67,7 +66,7 @@ mod tests {
     fn access_comes_from_the_listen_address_then_the_port_setting() {
         let env = |pairs: &'static [(&'static str, &'static str)]| move |key: &str| pairs.iter().find(|(k, _)| *k == key).map(|(_, v)| (*v).to_owned());
         let access = ProxyAccess::from_env(env(&[("CP_AUTH_TOKEN", "t"), ("HANGAR_SERVER_LISTEN", "0.0.0.0:9100"), ("CP_PORT", "9200")])).unwrap();
-        assert_eq!(access.chat_completions_url(), format!("http://127.0.0.1:9100{ROUTE}"));
+        assert_eq!(access.chat_completions_url(), "http://127.0.0.1:9100/api/jev/aux/proxy/chat/completions");
         assert_eq!(access.token, proxy_token("t"));
         assert_eq!(ProxyAccess::from_env(env(&[("CP_AUTH_TOKEN", "t"), ("CP_PORT", "9200")])).unwrap().base_url, "http://127.0.0.1:9200/api/jev/aux/proxy");
         assert_eq!(ProxyAccess::from_env(env(&[("CP_AUTH_TOKEN", "t")])).unwrap().base_url, "http://127.0.0.1:8765/api/jev/aux/proxy");

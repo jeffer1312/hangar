@@ -7113,6 +7113,7 @@ também na leitura, para o início não andar a cada `GET`. Falha ao gravar vai 
 O `LLM_PROXY_URL` que aponta para o proxy nunca é lido como auxiliar antigo na migração
 (`legacy_aux_typed`): leria a senha como chave e faria o proxy chamar a si mesmo.
 
-Fora desta entrega: o Codex sem terminal ainda recebe o `jev_texto_*` de antes da configuração única
-direto (`runtime/codex_launch.rs`), e essas chamadas não passam pelo proxy. As que caem para a sessão
-(#739) também não entram na soma.
+O Codex sem terminal e o Antigravity recebem o mesmo auxiliar pelo proxy (`jev_aux::session_env`, usado
+por `jev_pairs` e `codex_launch::jev_env`); o `JEV_TEXTO_*`/`JEV_AUX_*` que o ambiente do servidor trouxer
+sai antes, porque o `JEV_TEXTO_*` posto venceria o do proxy no `hangar-preview`. As chamadas que caem para
+a sessão (#739) não entram na soma.

@@ -3,10 +3,16 @@
 
 use serde_json::Value;
 
-use crate::{Counts, model_of, usage_of};
+use crate::{Counts, counts_of};
 
 /// Linha maior que isto não é um pedaço de `usage` (é texto do modelo): descartada sem crescer a memória.
 const MAX_LINE: usize = 1 << 20;
+
+#[derive(serde::Deserialize)]
+struct Chunk {
+    model: Option<String>,
+    usage: Option<Value>,
+}
 
 #[derive(Default)]
 pub struct StreamScan {
@@ -38,12 +44,14 @@ impl StreamScan {
 
     fn line(&mut self, line: &[u8]) {
         let Some(data) = line.strip_prefix(b"data:") else { return };
-        let Ok(chunk) = serde_json::from_slice::<Value>(data.trim_ascii()) else { return };
-        let model = model_of(&chunk, None);
-        if !model.is_empty() {
-            self.model = Some(model);
+        // Só os dois campos: o texto do modelo em cada pedaço é pulado sem ser copiado.
+        let Ok(chunk) = serde_json::from_slice::<Chunk>(data.trim_ascii()) else { return };
+        if let Some(model) = chunk.model.filter(|m| !m.trim().is_empty())
+            && self.model.as_deref() != Some(model.trim())
+        {
+            self.model = Some(model.trim().to_owned());
         }
-        if let Some(usage) = usage_of(&chunk) {
+        if let Some(usage) = chunk.usage.as_ref().and_then(counts_of) {
             self.usage = Some(usage);
         }
     }

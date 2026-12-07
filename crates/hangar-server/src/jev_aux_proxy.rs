@@ -6,13 +6,13 @@ use crate::routes::{AppState, cors, gate, pass};
 use crate::session_write::{detail_body, json_response};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::Response;
 use futures_util::StreamExt;
 use hangar_jev_aux_usage as usage;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,15 +27,24 @@ fn failure(status: StatusCode, code: &str, msg: &str) -> Response { json_respons
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 /// Endereço e chave gravados; sem endereço, o CLIProxy local, como o Computer Use já fazia.
-fn destination(claude_dir: &Path) -> Option<(reqwest::Url, String)> {
-    let (url, key) = crate::jev_aux::saved(claude_dir);
+fn destination(runtime: &Value) -> Option<(reqwest::Url, String)> {
+    let (url, key) = crate::jev_aux::saved_in(runtime);
     let url = if url.is_empty() { crate::jev_aux::CLIPROXY_URL.to_owned() } else { url };
     Some((crate::jev_aux::normalized(&url)?, key))
 }
 
-fn runtime(claude_dir: &Path) -> Value {
-    std::fs::read(claude_dir.join("runtime-config.json")).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).unwrap_or(Value::Null)
+/// Um cliente para todas as chamadas: as conexões ao provedor são reaproveitadas. Sem redirect: um 30x
+/// levaria a chave a outro host.
+fn client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| crate::http_client().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string()))
+        .as_ref().map_err(Clone::clone)
 }
+
+/// Do pedido só o modelo, a reserva quando a resposta não diz o dela; o resto (o print do Computer Use)
+/// não é copiado.
+#[derive(serde::Deserialize)]
+struct Asked { model: Option<String> }
 
 /// Grava antes de a resposta terminar, para quem lê o total logo depois já ver a chamada; falha vai ao log e
 /// nunca muda a resposta.
@@ -49,7 +58,6 @@ async fn record(home: PathBuf, key: String, model: String, counts: usage::Counts
 }
 
 pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    if req.method() != Method::POST { return StatusCode::METHOD_NOT_ALLOWED.into_response(); }
     let presented = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").trim().to_owned();
     if !usage::token_matches(&st.cfg.auth_token, &presented) {
@@ -58,11 +66,11 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let Ok(body) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else {
         return failure(StatusCode::PAYLOAD_TOO_LARGE, "erro_corpo_invalido", "corpo grande demais");
     };
-    let asked = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["model"].as_str().map(str::to_owned));
+    let asked = serde_json::from_slice::<Asked>(&body).ok().and_then(|asked| asked.model);
     let (claude_dir, home) = (st.accounts.env.claude_base.clone(), st.accounts.env.home.clone());
     let read = tokio::task::spawn_blocking(move || {
-        let config = runtime(&claude_dir);
-        (crate::jev_aux::session_helps(|k| config[k].clone()), destination(&claude_dir))
+        let config = crate::jev_aux::read_runtime(&claude_dir);
+        (crate::jev_aux::session_helps(|k| config[k].clone()), destination(&config))
     }).await;
     let (by_session, target) = match read { Ok(read) => read, Err(_) => return failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_proxy", "leitura da configuração falhou") };
     if by_session {
@@ -71,14 +79,13 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let Some((base, key)) = target else {
         return failure(StatusCode::BAD_GATEWAY, "erro_jev_aux_url", "o endereço do auxiliar não é http:// nem https://");
     };
-    // Sem redirect: um 30x levaria a chave a outro host.
-    let client = match crate::http_client().timeout(TIMEOUT).redirect(reqwest::redirect::Policy::none()).build() {
+    let client = match client() {
         Ok(client) => client,
-        Err(error) => return failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_proxy", &error.to_string()),
+        Err(error) => return failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_proxy", &error),
     };
     let mut url = base.clone();
     url.set_path(&format!("{}/chat/completions", base.path().trim_end_matches('/')));
-    let mut request = client.post(url).header(header::CONTENT_TYPE, "application/json").body(body);
+    let mut request = client.post(url).timeout(TIMEOUT).header(header::CONTENT_TYPE, "application/json").body(body);
     if !key.is_empty() { request = request.bearer_auth(&key); }
     let upstream = match request.send().await {
         Ok(upstream) => upstream,
@@ -88,14 +95,14 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let kind = upstream.headers().get(header::CONTENT_TYPE).cloned();
     let streaming = kind.as_ref().and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/event-stream"));
     let mut response = if streaming && status.is_success() {
-        let scan = Arc::new(Mutex::new(Some(usage::StreamScan::default())));
+        let scan = Arc::new(Mutex::new(usage::StreamScan::default()));
         let feed = scan.clone();
         let chunks = upstream.bytes_stream().inspect(move |chunk| {
-            if let (Ok(bytes), Ok(mut scan)) = (chunk, feed.lock()) && let Some(scan) = scan.as_mut() { scan.feed(bytes); }
+            if let (Ok(bytes), Ok(mut scan)) = (chunk, feed.lock()) { scan.feed(bytes); }
         });
         // Só depois do último pedaço; cliente que larga o stream no meio deixa a chamada sem soma.
         let end = futures_util::stream::once(async move {
-            let done = scan.lock().ok().and_then(|mut scan| scan.take()).and_then(|scan| scan.finish(asked.as_deref()));
+            let done = scan.lock().ok().map(|mut scan| std::mem::take(&mut *scan)).and_then(|scan| scan.finish(asked.as_deref()));
             if let Some((model, counts)) = done { record(home, key, model, counts).await; }
             Ok::<_, reqwest::Error>(bytes::Bytes::new())
         });
@@ -130,16 +137,16 @@ pub async fn usage_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     if !owner { return pass(&st, req, &fwd).await; }
     let (claude_dir, home) = (st.accounts.env.claude_base.clone(), st.accounts.env.home.clone());
     let read = tokio::task::spawn_blocking(move || {
-        let key = destination(&claude_dir).map(|(_, key)| key).unwrap_or_default();
+        let key = destination(&crate::jev_aux::read_runtime(&claude_dir)).map(|(_, key)| key).unwrap_or_default();
         usage::report(&home, &key, now())
     }).await;
     let mut resp = match read {
         Ok(Ok(report)) => json_response(StatusCode::OK, serde_json::to_value(report).unwrap_or(Value::Null)),
-        Ok(Err(error)) => {
-            tracing::warn!(code = "jev_aux_usage_unreadable", kind = ?error.kind(), "soma de tokens do auxiliar ilegível");
+        other => {
+            let kind = match other { Ok(Err(error)) => format!("{:?}", error.kind()), _ => "task".to_owned() };
+            tracing::warn!(code = "jev_aux_usage_unreadable", kind = %kind, "soma de tokens do auxiliar ilegível");
             failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_uso_ilegivel", "a soma de tokens do auxiliar não pôde ser lida")
         }
-        Err(_) => failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_uso_ilegivel", "a soma de tokens do auxiliar não pôde ser lida"),
     };
     cors(req.headers(), resp.headers_mut());
     resp

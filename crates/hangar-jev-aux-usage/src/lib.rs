@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use proxy::{ProxyAccess, ROUTE, is_proxy_url, proxy_token, token_matches};
+pub use proxy::{ProxyAccess, is_proxy_url, proxy_token, token_matches};
 pub use scan::StreamScan;
 
 /// Os quatro números de um modelo, como o provedor manda: `entrada` é o `prompt_tokens` cru (já inclui o cache lido).
@@ -37,7 +37,14 @@ impl Counts {
 /// O `usage` de uma resposta (ou do pedaço final do streaming). Provedor que não manda os campos de cache
 /// (a compatibilidade OpenAI da Anthropic) deixa o cache em 0.
 pub fn usage_of(response: &Value) -> Option<Counts> {
-    let usage = response.get("usage").filter(|u| u.is_object())?;
+    response.get("usage").and_then(counts_of)
+}
+
+/// Os números de um objeto `usage`; `null` (pedaço do streaming antes do fim) não é `usage`.
+pub(crate) fn counts_of(usage: &Value) -> Option<Counts> {
+    if !usage.is_object() {
+        return None;
+    }
     let number = |value: &Value| value.as_u64().unwrap_or(0);
     let details = &usage["prompt_tokens_details"];
     Some(Counts {
@@ -65,11 +72,7 @@ pub fn mask(key: &str) -> String {
 }
 
 fn fingerprint(key: &str) -> String {
-    hex(ring::digest::digest(&ring::digest::SHA256, key.trim().as_bytes()).as_ref())
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    hangar_core::ids::sha256_hex(key.trim().as_bytes())
 }
 
 /// O que `GET /api/jev/aux/uso` devolve, no formato combinado com a ferramenta que lê o total.
@@ -104,21 +107,25 @@ pub fn path(home: &Path) -> PathBuf {
 
 /// Soma uma resposta à chave `key`; chave diferente da gravada começa a contagem de novo em `now`.
 pub fn record(home: &Path, key: &str, model: &str, counts: Counts, now: u64) -> io::Result<()> {
-    update(home, key, now, |doc| doc.modelos.entry(model.to_owned()).or_default().add(counts)).map(drop)
+    update(home, key, now, |doc| {
+        doc.modelos.entry(model.to_owned()).or_default().add(counts);
+        true
+    })
+    .map(drop)
 }
 
 /// O total da chave `key`. Chave trocada desde a última soma zera e grava o novo início, para o início não
 /// andar a cada leitura.
 pub fn report(home: &Path, key: &str, now: u64) -> io::Result<Report> {
-    update(home, key, now, |_| ()).map(Doc::report)
+    update(home, key, now, |_| false).map(Doc::report)
 }
 
-fn update(home: &Path, key: &str, now: u64, change: impl FnOnce(&mut Doc)) -> io::Result<Doc> {
+/// `change` diz se mudou o documento; só então (ou com a chave trocada) ele é regravado.
+fn update(home: &Path, key: &str, now: u64, change: impl FnOnce(&mut Doc) -> bool) -> io::Result<Doc> {
     let path = path(home);
     std::fs::create_dir_all(path.parent().ok_or_else(|| io::Error::other("sem pasta"))?)?;
     // Chamadas em paralelo (navegador e Computer Use): a leitura e a gravação de cada uma não se intercalam.
-    let lock = std::fs::OpenOptions::new().read(true).append(true).create(true).open(path.with_extension("lock"))?;
-    lock.lock()?;
+    let _lock = hangar_core::fs::lock_file(&path.with_extension("lock"))?;
     let print = fingerprint(key);
     let mut doc = match hangar_core::fs::read_replaced(&path) {
         Ok(raw) => serde_json::from_slice::<Doc>(&raw).map_err(io::Error::other)?,
@@ -129,9 +136,7 @@ fn update(home: &Path, key: &str, now: u64, change: impl FnOnce(&mut Doc)) -> io
     if fresh {
         doc = Doc { chave: print, chave_mascara: mask(key), inicio_contagem: now, modelos: BTreeMap::new() };
     }
-    let before = serde_json::to_vec(&doc.modelos).map_err(io::Error::other)?;
-    change(&mut doc);
-    if fresh || serde_json::to_vec(&doc.modelos).map_err(io::Error::other)? != before {
+    if change(&mut doc) || fresh {
         let bytes = serde_json::to_vec(&doc).map_err(io::Error::other)?;
         hangar_core::fs::atomic_write(&path, &bytes)?;
     }
