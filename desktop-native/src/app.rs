@@ -11001,14 +11001,16 @@ impl Hangar {
     /// O balão da vez, preso à peça. Lido aqui, no desenho da raiz, a cada quadro: a âncora lida pede outro quadro quando
     /// a peça se move. Peça fora da tela: o balão espera, salvo a comemoração, que fica onde o balão estava.
     fn render_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.tour.shown = None;
         let gate = crate::tour::Gate {
-            // O painel do compositor fica abaixo do balão: com ele aberto, o balão o cobriria e roubaria o clique.
-            dialogs_open: self.connection_dialog || self.setup.is_some() || window.has_active_dialog(cx) || self.popup_open()
-                || self.search.open,
+            dialogs_open: self.connection_dialog || self.setup.is_some() || window.has_active_dialog(cx) || self.search.open,
+            // O painel do compositor fica abaixo do balão: com ele aberto, o balão o cobriria e roubaria o clique; só a dica de
+            // uma peça de dentro dele aparece.
+            popup: self.popup_tip_anchors(),
             window_visible: !self.window_tray.hidden,
             server_read: self.tour.server_read && self.api.is_some(),
         };
+        if self.tour.popup_closed(&gate) { self.save_tour(); }
+        self.tour.shown = None;
         self.plan_tour(cx);
         self.offer_root_tips();
         // Dica cuja peça não está na tela vai para o fim da fila: uma volta por quadro, no máximo.
@@ -11023,7 +11025,7 @@ impl Hangar {
             });
             match placed {
                 Some((anchor, bounds)) => { surface.anchor = anchor; break (surface, bounds); }
-                None if surface.kind == crate::tour::Kind::Tip && tries > 1 => { self.tour.defer_tip(); tries -= 1; }
+                None if surface.kind == crate::tour::Kind::Tip && tries > 1 => { self.tour.defer_tip(&surface.id); tries -= 1; }
                 None => return None,
             }
         };

@@ -1518,6 +1518,10 @@ novidades.
 - **O balão some com painel flutuante aberto e só pulsa por alguns segundos com a janela ativa.**
   Por cima do painel, o balão (que bloqueia o clique na área dele) impedia escolher a conta no
   passo do anel; o pulso sem fim redesenhava a raiz a 20 quadros por segundo com a pessoa longe.
+  Exceção: a dica de uma peça de dentro do painel (`tour::anchors::in_popup`, hoje o trilho de máquinas do popover
+  de saúde) só aparece com ele aberto, por cima dele, e fechar o painel com ela à vista vale o "Entendi". Bloqueada
+  com o painel aberto, ela só aparecia nos quadros da saída dele (a peça ainda desenhada), piscava a cada fechamento
+  e nunca podia ser dispensada (07/12/2026).
 - **O visto é junção que nunca desfaz** (`feito` > `pulado` > nada; dicas por união; o interruptor
   das dicas vale o de data mais recente), no app (`tour.json`) e em cada servidor
   (`/api/tour-progress`, só o Rust; pelo Connect a rota não existe e vale o local). O tour espera

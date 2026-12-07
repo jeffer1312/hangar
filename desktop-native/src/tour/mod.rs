@@ -13,9 +13,10 @@ use state::{Outcome, Seen, Switch};
 pub const CELEBRATION: Duration = Duration::from_millis(1300);
 
 /// O que segura qualquer balão: diálogo aberto por cima (conexão, primeira execução, novidades), janela escondida na
-/// bandeja, ou o que já foi visto ainda não lido.
+/// bandeja, ou o que já foi visto ainda não lido. `popup`: o painel suspenso aberto, com as peças de dentro dele; só a
+/// dica de uma delas aparece, por cima dele.
 #[derive(Clone, Copy, Debug)]
-pub struct Gate { pub dialogs_open: bool, pub window_visible: bool, pub server_read: bool }
+pub struct Gate { pub dialogs_open: bool, pub popup: Option<&'static [&'static str]>, pub window_visible: bool, pub server_read: bool }
 
 impl Gate {
     fn free(&self) -> bool { !self.dialogs_open && self.window_visible && self.server_read }
@@ -157,13 +158,23 @@ impl Tour {
     /// Um balão por vez: a novidade que a pessoa pediu, a comemoração, o passo do tour, e só depois a dica.
     pub fn next_surface(&self, gate: &Gate) -> Option<Surface> {
         if !gate.free() { return None; }
+        // O painel suspenso fica abaixo do balão e cobre o resto: por cima dele só cabe a dica de uma peça de dentro dele.
+        if let Some(inside) = gate.popup { return self.queued_tip(|anchor| inside.contains(&anchor)); }
         if let Some((news, done)) = &self.news && done.is_none_or(|at| at.elapsed() < CELEBRATION) {
             return Some(Surface { celebrating: *done, ..note(Kind::News, news) });
         }
         if let Some((step, at)) = self.celebrated.filter(|(_, at)| at.elapsed() < CELEBRATION) { return Some(self.step_surface(step, Some(at))); }
         if let Some(step) = self.current { return Some(self.step_surface(step, None)); }
+        // A dica de dentro de um painel suspenso só aparece com ele aberto: na saída dele a peça ainda é desenhada por alguns
+        // quadros, e o balão piscaria sem dar tempo de ser lido.
+        self.queued_tip(|anchor| !anchors::in_popup(anchor))
+    }
+
+    /// A primeira dica da fila cuja peça passa em `fits`.
+    fn queued_tip(&self, fits: impl Fn(&str) -> bool) -> Option<Surface> {
         // Desligadas noutro aparelho depois de entrar na fila: não aparecem.
-        self.tips.front().filter(|_| !self.seen.tips_off()).map(|tip| note(Kind::Tip, tip))
+        if self.seen.tips_off() { return None; }
+        self.tips.iter().find(|tip| fits(&tip.anchor)).map(|tip| note(Kind::Tip, tip))
     }
 
     fn step_surface(&self, index: usize, celebrating: Option<Instant>) -> Surface {
@@ -184,7 +195,12 @@ impl Tour {
     /// `id` é o do balão clicado: clique que chega depois de o balão mudar (duplo clique, ação que avançou o passo) não
     /// vale para o seguinte. Diz se o visto mudou e precisa ser gravado.
     pub fn choose(&mut self, id: &str, choice: Choice) -> bool {
-        if self.owner(choice) != Some(id) { return false; }
+        let owned = match choice {
+            // A dica clicada pode não ser a da frente: com um painel suspenso aberto aparece a de dentro dele.
+            Choice::TipOk | Choice::TipsOff => self.tips.iter().any(|tip| tip.id == id),
+            _ => self.owner(choice) == Some(id),
+        };
+        if !owned { return false; }
         match choice {
             Choice::Skip => self.advance(false),
             // Quem já conhece o app encerra de uma vez: não volta sozinho, só por "Ver o tour de novo".
@@ -195,10 +211,10 @@ impl Tour {
             }
             // Não grava: o tour volta na próxima abertura.
             Choice::Later => { self.current = None; self.celebrated = None; false }
-            Choice::TipOk => match self.tips.pop_front() {
-                Some(tip) => self.seen.tips.insert(tip.id),
-                None => false,
-            },
+            Choice::TipOk => {
+                self.tips.retain(|tip| tip.id != id);
+                self.seen.tips.insert(id.to_owned())
+            }
             Choice::TipsOff => {
                 self.tips.clear();
                 self.seen.tips_switch = Some(Switch::now(true));
@@ -268,9 +284,9 @@ impl Tour {
 
     pub fn queued_tips(&self) -> usize { self.tips.len() }
 
-    /// A dica da frente cuja peça não está na tela vai para o fim, para não segurar as outras.
-    pub fn defer_tip(&mut self) {
-        if let Some(tip) = self.tips.pop_front() { self.tips.push_back(tip); }
+    /// A dica cuja peça não está na tela vai para o fim, para não segurar as outras.
+    pub fn defer_tip(&mut self, id: &str) {
+        if let Some(at) = self.tips.iter().position(|tip| tip.id == id) && let Some(tip) = self.tips.remove(at) { self.tips.push_back(tip); }
     }
 
     /// O "Mostrar dicas" das Configurações. Diz se o visto mudou.
@@ -279,6 +295,15 @@ impl Tour {
         if !on { self.tips.clear(); }
         self.seen.tips_switch = Some(Switch::now(!on));
         true
+    }
+
+    /// O painel suspenso fechou com a dica de uma peça dele à vista no quadro anterior (`shown`): fechar vale o "Entendi",
+    /// porque sem o painel a peça não existe e a dica voltaria a cada abertura. Diz se o visto mudou.
+    pub fn popup_closed(&mut self, gate: &Gate) -> bool {
+        let Some((id, Kind::Tip)) = self.shown.clone() else { return false };
+        let open = |anchor: &str| gate.popup.is_some_and(|inside| inside.contains(&anchor));
+        let closed = self.tips.iter().any(|tip| tip.id == id && anchors::in_popup(&tip.anchor) && !open(&tip.anchor));
+        closed && self.choose(&id, Choice::TipOk)
     }
 
     /// "Mostrar no app" de uma novidade: aparece na hora, por cima do tour.
@@ -300,7 +325,8 @@ pub fn has_phone(devices: &serde_json::Value) -> bool {
 mod tests {
     use super::*;
 
-    const FREE: Gate = Gate { dialogs_open: false, window_visible: true, server_read: true };
+    const FREE: Gate = Gate { dialogs_open: false, popup: None, window_visible: true, server_read: true };
+    const HEALTH_OPEN: Gate = Gate { popup: Some(anchors::HEALTH_POPOVER), ..FREE };
 
     fn steps() -> Vec<Step> {
         ["new", "search", "menu"].map(|id| Step { id, anchor: anchors::COMPOSER, title_key: "tour_later", body_key: "tour_later" }).to_vec()
@@ -317,6 +343,43 @@ mod tests {
     }
 
     fn tip(id: &str) -> Note { Note { id: id.to_owned(), anchor: anchors::QUEUE_PANEL.to_owned(), title: "t".into(), body: "b".into() } }
+
+    fn machines_tip() -> Note { Note { anchor: anchors::HEALTH_MACHINES.to_owned(), ..tip("health-machines") } }
+
+    #[test]
+    fn popup_tip_shows_over_the_open_popup_and_closing_it_marks_the_tip_seen() {
+        let mut tour = Tour::with_steps(Seen::default(), steps());
+        tour.offer_tip(tip("fila"));
+        tour.offer_tip(machines_tip());
+        assert_eq!(tour.next_surface(&HEALTH_OPEN).map(|s| s.id), Some("health-machines".to_owned()),
+            "com o popover aberto, a dica de dentro dele passa na frente do tour e das outras dicas");
+        tour.shown = Some(("health-machines".to_owned(), Kind::Tip));
+        assert!(!tour.popup_closed(&HEALTH_OPEN), "popover ainda aberto: a dica fica");
+        assert!(tour.popup_closed(&FREE), "fechar o popover com a dica à vista vale o Entendi");
+        assert!(tour.seen.tips.contains("health-machines"));
+        assert!(!tour.may_offer("health-machines"), "não volta ao abrir o popover de novo");
+        assert_eq!(tour.next_surface(&HEALTH_OPEN), None);
+    }
+
+    #[test]
+    fn popup_tip_never_shows_with_the_popup_closed() {
+        let mut tour = Tour::new(Seen::default());
+        tour.offer_tip(machines_tip());
+        assert_eq!(tour.next_surface(&FREE), None, "na saída do popover a peça ainda existe: o balão piscaria");
+        tour.offer_tip(tip("fila"));
+        assert_eq!(tour.next_surface(&FREE).map(|s| s.id), Some("fila".to_owned()), "e não segura as outras dicas");
+        assert_eq!(tour.next_surface(&Gate { popup: Some(&[]), ..FREE }), None, "outro painel aberto segura todas");
+    }
+
+    #[test]
+    fn popup_tip_ok_marks_it_even_with_another_tip_ahead() {
+        let mut tour = Tour::new(Seen::default());
+        tour.offer_tip(tip("fila"));
+        tour.offer_tip(machines_tip());
+        assert!(tour.choose("health-machines", Choice::TipOk), "o Entendi vale para a dica clicada, não para a da frente");
+        assert!(!tour.may_offer("health-machines"));
+        assert_eq!(tour.next_surface(&FREE).map(|s| s.id), Some("fila".to_owned()));
+    }
 
     /// Clique no balão que está na vez.
     pub(crate) fn pick(tour: &mut Tour, choice: Choice) -> bool {
@@ -481,7 +544,7 @@ mod tests {
         let mut tour = Tour::new(Seen::default());
         tour.offer_tip(tip("fila"));
         tour.offer_tip(tip("citar"));
-        tour.defer_tip();
+        tour.defer_tip("fila");
         assert_eq!(tour.next_surface(&FREE).unwrap().id, "citar");
         assert!(pick(&mut tour, Choice::TipOk), "o Entendi vale para a que está na tela");
         assert_eq!(tour.next_surface(&FREE).unwrap().id, "fila");

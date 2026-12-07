@@ -51,7 +51,8 @@ fn place(target: Bounds<Pixels>, viewport: Size<Pixels>) -> Placed {
     let center = f32::from(target.center().x);
     let left = (center - width / 2.).min(vw - width - MARGIN).max(MARGIN);
     let arrow_x = (center - left - ARROW_W / 2.).clamp(16., width - 16. - ARROW_W);
-    if below { Placed { left, width, top: Some(bottom + GAP), bottom: None, arrow_x } }
+    // Peça alta perto do pé da janela (o trilho do popover de saúde): o balão sobe por cima dela em vez de sair da janela.
+    if below { Placed { left, width, top: Some((bottom + GAP).min(vh - EST_HEIGHT - MARGIN).max(MARGIN)), bottom: None, arrow_x } }
     else { Placed { left, width, top: None, bottom: Some(vh - top + GAP), arrow_x } }
 }
 
@@ -299,7 +300,7 @@ fn paint_confetti(b: Bounds<Pixels>, progress: f32, window: &mut Window) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ARROW_W, GAP, MARGIN, WIDTH, place};
+    use super::{ARROW_W, EST_HEIGHT, GAP, MARGIN, WIDTH, place};
     use gpui_kit::{Bounds, point, px, size};
 
     fn at(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> { Bounds::new(point(px(x), px(y)), size(px(w), px(h))) }
@@ -328,6 +329,14 @@ mod tests {
         let middle = place(at(590., 100., 20., 20.), viewport);
         assert_eq!(middle.left + middle.arrow_x + ARROW_W / 2., 600.);
         assert_eq!(middle.width, WIDTH);
+    }
+
+    #[test]
+    fn a_tall_piece_keeps_the_balloon_inside_a_short_window() {
+        // O trilho de máquinas do popover de saúde numa janela baixa: logo abaixo dele, os botões sairiam pela borda.
+        let rail = place(at(10., 50., 70., 540.), size(px(760.), px(740.)));
+        let top = rail.top.expect("peça no alto: o balão fica abaixo dela");
+        assert!(top + EST_HEIGHT + MARGIN <= 740., "o balão inteiro cabe na janela; topo em {top}");
     }
 
     #[test]

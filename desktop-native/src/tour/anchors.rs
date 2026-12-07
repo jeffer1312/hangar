@@ -74,6 +74,11 @@ pub const CREATE_AGY_ACCOUNT: &str = "create-agy-account";
 pub const HEALTH_ICON: &str = "hangar-health";
 /// O trilho das máquinas à esquerda do popover de saúde; só existe com duas máquinas ou mais.
 pub const HEALTH_MACHINES: &str = "hangar-health-machines";
+/// As peças de dentro do popover de saúde.
+pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
+
+/// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
+pub fn in_popup(id: &str) -> bool { HEALTH_POPOVER.contains(&id) }
 /// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
 pub const COMPANY: &str = "settings-company";
 /// A entrada Webhooks em Configurações (URLs públicas fixas pelo Hangar Connect e inspetor ao vivo).
