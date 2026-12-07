@@ -1,10 +1,10 @@
 ---
 name: hangar-preview
 description: |
-  Navegador embutido da sessão (`hangar-preview` / MCP `browser_*`). Use sempre para ver, ler,
-  clicar, testar, ler console ou tirar screenshot de página web (inclusive em subagente e mesmo sem
-  mencionar preview/navegador); vence agent-browser e ver-front. Não usar quando o `open` responder
-  que o app desktop está fechado (use agent-browser avisando uma vez), nem para gravar vídeo,
+  Navegador embutido da sessão (`hangar-preview` / MCP `browser_*` e `visual_check`). Use sempre para ver, ler,
+  clicar, testar, ler console, tirar screenshot ou comparar antes e depois de mudanças de front com diff de pixels
+  (inclusive em subagente e mesmo sem mencionar preview/navegador); vence agent-browser e ver-front. Não usar quando
+  o `open` responder que o app desktop está fechado (use agent-browser avisando uma vez), nem para gravar vídeo,
   múltiplos navegadores, navegador isolado ou túnel de porta do celular (PreviewSheet).
 allowed-tools: Bash(hangar-preview:*)
 ---
@@ -13,7 +13,7 @@ allowed-tools: Bash(hangar-preview:*)
 
 Com o MCP `hangar` na sessão, prefira as tools (sem Bash; `erro:` volta como erro da tool e `shot`
 retorna imagem + caminho): `browser_open`=`open`, `browser`=`<verbo>`, `browser_batch`=`batch`,
-`browser_goal`=`objetivo`, `browser_check`=`confere`. Prints de antes e depois de uma mudança de front, com a diferença: tool `visual_check` (`state` `before`, depois `after`); em sessão Claude o par sai sozinho no turno que edita com página local aberta, salvo com o interruptor da conversa desligado.
+`browser_goal`=`objetivo`, `browser_check`=`confere`, `visual_check` = comparação visual antes/depois com diff de pixels.
 
 No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transporte); `snapshot`,
 `text`, `console` e `network` vêm em várias linhas.
@@ -32,6 +32,10 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 - **`objetivo`** — sequência de várias ações numa tela desconhecida (Jev).
 - **`confere "<estado>"`** — verifica se a tela já mostra o estado (use antes do `shot` ou para
   confirmar uma ação; Jev).
+- **`visual_check`** (MCP) — comparação visual antes/depois com diff de pixels (`state: "before"`
+  **antes** de editar o front, `state: "after"` depois; `url` opcional). Use para abrir a tela antes
+  da edição, comparar várias telas, fixar um estado específico ou em agentes sem captura automática
+  (no Claude, uma página local já aberta também gera par automático no fim do turno).
 - **`batch`** — várias ações com refs já conhecidas (linhas no stdin; para no 1º erro; ignora
   vazias e `#`; `fill`, `type`, `eval` e `wait` tomam o resto da linha como 1 arg sem aspas).
 
