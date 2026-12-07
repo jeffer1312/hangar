@@ -956,15 +956,21 @@
  },
  {
   "name": "visual_check",
-  "description": "Prints de antes e depois de uma tela do navegador desta sessão, com a diferença de pixels. `state` `before`: antes de mudar o front, tira o print da página aberta (ou abre `url` e tira); chame uma vez por tela. `state` `after`: com a mudança feita, recarrega cada tela do antes (ou só `url`), tira o print no mesmo tamanho e rolagem e devolve quanto da tela mudou e a imagem da diferença (rosa = pixels mudados, caixas = regiões) para conferir se mudou só onde devia. Os pares aparecem na conversa e no painel do app. Em sessão Claude o par sai sozinho no turno que edita com página local aberta; use esta tool sem navegador aberto, para várias telas ou em outros agentes. `sessao`: só para a assistente de voz, que não é sessão: a sessão em nome de quem agir; quem é sessão age sempre como ela mesma.",
+  "description": "Antes de mudar um front, compare a tela antes e depois com diff de pixels. Chame `state=\"before\"` ANTES da edição (abre `url` se não houver navegador aberto; repita para cada tela) e `state=\"after\"` DEPOIS: recarrega cada tela na mesma rolagem e devolve o percentual mudado e `diff.png` (rosa = pixels mudados, caixas = regiões) para conferir regressão visual. Como `after` recarrega a página e restaura só a rolagem, serve para telas/URLs que sobrevivem ao reload (para estados transitórios como modais, use `browser` `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, editar sem chamar `visual_check` tira o par automaticamente no fim do turno; use esta tool para abrir a URL antes, comparar várias telas ou em outros agentes. `sessao`: só para a assistente de voz.",
   "inputSchema": {
    "properties": {
     "state": {
+     "description": "`before`: captura antes de editar o front; `after`: recarrega, compara e devolve o diff.",
+     "enum": [
+      "before",
+      "after"
+     ],
      "title": "State",
      "type": "string"
     },
     "url": {
      "default": null,
+     "description": "URL da tela (opcional: abre ou navega no `before`; filtra qual tela comparar no `after`).",
      "title": "Url",
      "anyOf": [
       {
