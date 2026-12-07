@@ -20,6 +20,7 @@ mod codex_activity;
 mod code_comments;
 mod compact_idle;
 mod context_chips;
+mod expanded_top_actions;
 mod composer_history;
 mod connect_approval;
 mod connect_devices;
@@ -192,6 +193,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "antes-e-depois-da-tela" => Some(visual_screens::render),
         "dispensar-cartao-visual" => Some(visual_card_dismiss::render),
         "cartao-em-chips" => Some(context_chips::render),
+        "botoes-da-tela-grande" => Some(expanded_top_actions::render),
         "temas-prontos" => Some(ready_themes::render),
         "webhooks-connect" => Some(webhooks_connect::render),
         "mcps-dos-agentes" => Some(agent_mcps::render),
