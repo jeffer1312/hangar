@@ -167,7 +167,7 @@ async fn run(home: &Path, phase: OutgoingPhase, a: &FakeA, b: &FakeB) -> Outgoin
     load(home, "m1").unwrap().unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_move_that_opens_there_closes_here_and_commits() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -182,7 +182,7 @@ async fn a_move_that_opens_there_closes_here_and_commits() {
     assert!(!guard::blocks(home.path(), NAME), "concluída, a trava sai");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_upload_that_fails_aborts_there_and_reopens_here() {
     let home = home();
     let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
@@ -194,7 +194,7 @@ async fn an_upload_that_fails_aborts_there_and_reopens_here() {
     assert!(b.called("/abort") && !b.called("/open"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_open_undone_there_reopens_here_with_the_stage_of_b() {
     let home = home();
     let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
@@ -206,7 +206,7 @@ async fn an_open_undone_there_reopens_here_with_the_stage_of_b() {
     assert!(!b.called("/commit"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_mute_b_while_opening_leaves_it_parked_here_and_never_reopens() {
     let home = home();
     let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
@@ -218,7 +218,7 @@ async fn a_mute_b_while_opening_leaves_it_parked_here_and_never_reopens() {
     assert!(guard::blocks(home.path(), NAME));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancel_while_waiting_never_parks() {
     let home = home();
     let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -229,7 +229,7 @@ async fn a_cancel_while_waiting_never_parks() {
     assert!(b.called("/abort"), "a reserva do nome em B sai");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stop_that_may_have_left_the_agent_alive_is_never_reopened_over() {
     let home = home();
     for (stopped, phase, reopens) in [(Stopped::No, OutgoingPhase::RolledBack, 0), (Stopped::Unsure, OutgoingPhase::Failed, 0),
@@ -243,7 +243,7 @@ async fn a_stop_that_may_have_left_the_agent_alive_is_never_reopened_over() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn recovery_does_what_the_table_says_for_each_phase() {
     use OutgoingPhase::*;
     for (phase, opens, end, reopens, aborts, commits) in [
@@ -272,7 +272,7 @@ async fn recovery_does_what_the_table_says_for_each_phase() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn back_here_needs_the_abort_of_b_or_force() {
     for (aborts, force, ok, reopens) in [(Aborts::Mute, false, false, 0), (Aborts::Mute, true, true, 1),
         (Aborts::Undone, false, true, 1), (Aborts::AlreadyOpened, true, false, 0)] {
@@ -340,7 +340,7 @@ fn a_new_session_with_the_name_releases_the_old_move() {
 }
 
 /// B abriu enquanto A o tinha por mudo: o "Voltar aqui" recebe já-aberta e termina a mudança aqui.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn back_after_b_opened_finishes_the_move_here() {
     let home = home();
     let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
@@ -355,7 +355,7 @@ async fn back_after_b_opened_finishes_the_move_here() {
 }
 
 /// B mudo além do prazo que depois responde: o reteste em segundo plano acha a sessão aberta lá.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_mute_b_is_asked_again_until_it_answers() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -368,7 +368,7 @@ async fn a_mute_b_is_asked_again_until_it_answers() {
 }
 
 /// A oferta que ficou sem resposta é desfeita lá: a reserva do nome não fica uma hora presa.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_offer_with_no_answer_is_withdrawn_there() {
     let home = home();
     let mut b = FakeB::new();
@@ -381,7 +381,7 @@ async fn an_offer_with_no_answer_is_withdrawn_there() {
 
 /// A escrita que chega enquanto A lê a fila no fechamento vai para B: a recusa com o destino vale antes da
 /// leitura, e a fila é relida antes de fechar.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_write_that_lands_while_closing_still_reaches_b() {
     let home = home();
     let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -392,7 +392,7 @@ async fn a_write_that_lands_while_closing_still_reaches_b() {
     assert_eq!(*a.moved_at_read.lock().unwrap(), Some(true), "a fila só é lida com a recusa já valendo");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_offer_is_renewed_right_before_parking_and_the_planned_folder_follows_it() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -401,7 +401,7 @@ async fn the_offer_is_renewed_right_before_parking_and_the_planned_folder_follow
     assert_eq!(done.cwd_there, "/b/renovada");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancel_that_lands_after_the_turn_ended_still_wins_over_parking() {
     let home = home();
     let (mut a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -411,7 +411,7 @@ async fn a_cancel_that_lands_after_the_turn_ended_still_wins_over_parking() {
     assert_eq!(a.count("park"), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_uncertain_open_there_is_as_unknown_as_a_mute_b() {
     let home = home();
     let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
@@ -431,7 +431,7 @@ async fn an_uncertain_open_there_is_as_unknown_as_a_mute_b() {
     assert_eq!(a.count("reopen"), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_open_that_did_not_start_there_reopens_here_only_with_the_abort_confirmed() {
     for (aborts, reopens) in [(Aborts::Undone, 1), (Aborts::Opening, 0), (Aborts::AlreadyOpened, 0), (Aborts::Mute, 0)] {
         let home = home();
@@ -445,7 +445,7 @@ async fn an_open_that_did_not_start_there_reopens_here_only_with_the_abort_confi
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn late_lines_saved_before_the_close_are_sent_again_after_a_restart() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -458,7 +458,7 @@ async fn late_lines_saved_before_the_close_are_sent_again_after_a_restart() {
     assert_eq!(load(home.path(), "m1").unwrap().unwrap().record.phase, OutgoingPhase::Complete);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_startup_reopens_here_before_talking_to_b() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -471,7 +471,7 @@ async fn the_startup_reopens_here_before_talking_to_b() {
 }
 
 /// B fora do ar na subida, com a mudança abrindo lá: ela volta à consulta em segundo plano, não fica esquecida.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_mute_b_after_a_restart_is_asked_again() {
     let home = home();
     let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
@@ -482,7 +482,7 @@ async fn a_mute_b_after_a_restart_is_asked_again() {
 }
 
 /// "Voltar aqui" forçado com a abertura incerta lá: B é avisado e solta o nome, sem apagar o que ficou.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_forced_back_over_an_uncertain_open_asks_b_to_let_go() {
     let home = home();
     let (a, mut b) = (FakeA::new(home.path()), FakeB::new());
@@ -496,7 +496,7 @@ async fn a_forced_back_over_an_uncertain_open_asks_b_to_let_go() {
 }
 
 /// omp e Kimi só levam a conversa inteira para a mesma pasta: a pasta de lá que mudou recusa antes de parar.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_omp_whose_folder_there_changed_fails_before_parking() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -510,7 +510,7 @@ async fn an_omp_whose_folder_there_changed_fails_before_parking() {
 }
 
 /// Repasse do que chegou depois que não chegou a B: a mudança segue fechando e repete até entregar.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_late_line_that_did_not_reach_b_is_sent_again() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
@@ -522,7 +522,7 @@ async fn a_late_line_that_did_not_reach_b_is_sent_again() {
 }
 
 /// O `commit` que B não confirmou é repetido: B não fica aberto com o pacote e o desfazer para sempre.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_commit_b_did_not_confirm_is_sent_again() {
     let home = home();
     let (a, b) = (FakeA::new(home.path()), FakeB::new());
