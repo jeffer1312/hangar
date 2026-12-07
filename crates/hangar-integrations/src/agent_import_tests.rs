@@ -26,7 +26,12 @@ fn claude_json_lists_user_and_project_servers_and_keeps_written_values_behind() 
     let servers = parse(ConfigFormat::ClaudeJson, text).unwrap();
     assert_eq!(servers.len(), 3);
     let rea = &servers.iter().find(|s| s.name == "rea").unwrap();
-    assert_eq!(rea.transport, stdio(&["node", "server.js"], vec![value("HOME_DIR", "${HOME}"), to_enter("REA_TOKEN")]));
+    let mut rea_transport = rea.transport.clone();
+    // A ordem das chaves segue o leitor JSON; o contrato é o conjunto.
+    if let Some(ImportDraft::LocalStdio { env, .. }) = rea_transport.as_mut() {
+        env.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    assert_eq!(rea_transport, stdio(&["node", "server.js"], vec![value("HOME_DIR", "${HOME}"), to_enter("REA_TOKEN")]));
     let figma = servers.iter().find(|s| s.name == "figma").unwrap();
     assert_eq!(figma.dropped, vec!["headersHelper".to_owned(), "timeout".to_owned()]);
     let tavily = servers.iter().find(|s| s.name == "tavily").unwrap();
