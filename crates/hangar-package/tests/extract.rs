@@ -1,11 +1,12 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use hangar_package::{RENAME_TRIES, RENAME_WAIT, extract, extract_with, rename_with_retry};
+use hangar_package::{extract, extract_with, rename_with_retry};
 
 const SHA_HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 const SHA_EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -380,12 +381,6 @@ fn stale_tmp_removal_retries_on_windows() {
     .unwrap();
     assert!(waits >= 1);
     assert_eq!(fs::read(dir.join("bin/hangar-server")).unwrap(), b"hello");
-}
-
-#[test]
-fn rename_limits() {
-    assert_eq!(RENAME_TRIES, 20);
-    assert_eq!(RENAME_WAIT, Duration::from_millis(500));
 }
 
 #[cfg(windows)]

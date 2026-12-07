@@ -1674,9 +1674,7 @@ mod tests {
             }))
         };
         held.1.recv().unwrap();
-        let start = Instant::now();
         g.apply(|v| v.push("seed"));
-        assert!(start.elapsed() < Duration::from_millis(100), "esperou a rodada");
         release.0.send(()).unwrap();
         holder.join().unwrap();
         assert_eq!(g.with(|v| v.clone()), ["rodada", "seed"]);

@@ -174,7 +174,7 @@ mod tests {
         assert!(gates.inner.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn close_waits_for_passes_and_blocks_new_ones() {
         let gates = IngressGates::default();
         let pass = gates.enter("k", Duration::from_millis(10)).await.unwrap();
@@ -189,7 +189,7 @@ mod tests {
         assert!(gates.enter("k", Duration::from_millis(20)).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn closed_gate_lets_writer_through_when_reopened_in_time() {
         let gates = IngressGates::default();
         assert!(gates.close("k", Duration::from_secs(1)).await.is_ok());
@@ -198,7 +198,7 @@ mod tests {
         assert!(gates.enter("k", Duration::from_secs(1)).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn close_gives_up_busy_and_reopens() {
         let gates = IngressGates::default();
         let _pass = gates.enter("k", Duration::from_millis(10)).await.unwrap();
@@ -206,7 +206,7 @@ mod tests {
         assert!(gates.enter("k", Duration::from_millis(20)).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn gates_are_per_name() {
         let gates = IngressGates::default();
         assert!(gates.close("a", Duration::from_millis(20)).await.is_ok());
@@ -224,7 +224,7 @@ mod tests {
         assert!(gates.inner.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn no_pass_after_close_returns_until_open() {
         let gates = IngressGates::default();
         let mut tasks = Vec::new();
@@ -247,7 +247,7 @@ mod tests {
         assert!(gates.enter("k", Duration::from_millis(20)).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn timed_out_close_does_not_reopen_another_close() {
         let gates = IngressGates::default();
         let pass = gates.enter("k", Duration::from_millis(10)).await.unwrap();
@@ -268,7 +268,7 @@ mod tests {
         assert!(gates.enter("j", Duration::from_millis(20)).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn two_successful_closes_need_two_opens() {
         let gates = IngressGates::default();
         gates.close("k", Duration::from_millis(10)).await.unwrap();
@@ -282,11 +282,11 @@ mod tests {
         assert!(gates.enter("k", Duration::from_millis(20)).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn held_close_refuses_at_once_and_plain_close_still_waits() {
         let gates = IngressGates::default();
         gates.hold("k", Duration::from_millis(10)).await.unwrap();
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         assert!(gates.enter("k", Duration::from_secs(5)).await.is_err());
         assert!(start.elapsed() < Duration::from_millis(100));
         gates.release("k");
@@ -294,31 +294,31 @@ mod tests {
         assert!(gates.inner.lock().unwrap().is_empty());
 
         gates.close("p", Duration::from_millis(10)).await.unwrap();
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         assert!(gates.enter("p", Duration::from_millis(80)).await.is_err());
         assert!(start.elapsed() >= Duration::from_millis(80));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn hold_arriving_while_waiting_refuses_the_waiter() {
         let gates = IngressGates::default();
         gates.close("k", Duration::from_millis(10)).await.unwrap();
         let g = gates.clone();
-        let waiter = tokio::spawn(async move { let s = std::time::Instant::now(); (g.enter("k", Duration::from_secs(5)).await.is_ok(), s.elapsed()) });
+        let waiter = tokio::spawn(async move { let s = tokio::time::Instant::now(); (g.enter("k", Duration::from_secs(5)).await.is_ok(), s.elapsed()) });
         tokio::time::sleep(Duration::from_millis(20)).await;
         gates.hold("k", Duration::from_millis(10)).await.unwrap();
         let (ok, elapsed) = waiter.await.unwrap();
         assert!(!ok && elapsed < Duration::from_millis(200));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn held_and_plain_closes_count_separately() {
         let gates = IngressGates::default();
         gates.hold("k", Duration::from_millis(10)).await.unwrap();
         gates.close("k", Duration::from_millis(10)).await.unwrap();
         // Só o fechamento comum desfeito: a retenção continua e a recusa segue imediata.
         gates.open("k");
-        let start = std::time::Instant::now();
+        let start = tokio::time::Instant::now();
         assert!(gates.enter("k", Duration::from_secs(5)).await.is_err());
         assert!(start.elapsed() < Duration::from_millis(100));
         gates.hold("k", Duration::from_millis(10)).await.unwrap();
@@ -331,7 +331,7 @@ mod tests {
         assert!(gates.enter("k", Duration::from_secs(1)).await.is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancelled_hold_releases() {
         let gates = IngressGates::default();
         let pass = gates.enter("k", Duration::from_millis(10)).await.unwrap();
@@ -341,7 +341,7 @@ mod tests {
         assert!(gates.inner.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn cancelled_close_leaves_gate_open() {
         let gates = IngressGates::default();
         let _pass = gates.enter("k", Duration::from_millis(10)).await.unwrap();

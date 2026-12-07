@@ -91,14 +91,9 @@ pub async fn machine(root: &Path, id: &str) -> Machine {
     Machine { addr, python, pair, root: root.to_path_buf(), state, share, changes, runtime, sink }
 }
 
-/// Endereço que recusa conexão: a máquina fora do ar. A porta fica presa por um socket sem
-/// `listen` até o fim do processo: solta, outro teste em paralelo a reutiliza e recebe os pedidos.
+/// Endereço que recusa conexão: porta 1 conferida uma vez por processo, sem socket solto nem pendurado no macOS.
 pub async fn closed_port() -> SocketAddr {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = socket.local_addr().unwrap();
-    std::mem::forget(socket);
-    addr
+    crate::refused_address()
 }
 
 pub fn peers(m: &Machine, others: &[(&str, SocketAddr)]) {

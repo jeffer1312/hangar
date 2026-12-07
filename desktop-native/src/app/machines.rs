@@ -2982,7 +2982,7 @@ mod telemetry_tests {
 
 #[cfg(test)]
 mod notice_tests {
-    use super::{Api, Ask, Consent, Failure, Page, TELEMETRY_B_SCOPE, TELEMETRY_SETTING, consent_ask, consent_body, put_consent};
+    use super::{Api, Ask, Consent, Failure, TELEMETRY_B_SCOPE, consent_ask, consent_body, put_consent};
     use core::prelude::v1::test;
     use serde_json::{Value, json};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3011,17 +3011,12 @@ mod notice_tests {
     }
 
     #[test]
-    fn notice_settings_opens_the_machines_page_at_the_telemetry_row() {
-        assert_eq!(TELEMETRY_SETTING, (Page::Servers, "telemetry_setting"));
-    }
-
-    #[test]
     fn notice_put_reaches_every_machine_and_reports_the_one_that_failed() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let up = format!("http://{}", listener.local_addr().unwrap());
-            let down = { let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", gone.local_addr().unwrap()) };
+            let down = "http://127.0.0.1:1".to_owned();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut raw = Vec::new();

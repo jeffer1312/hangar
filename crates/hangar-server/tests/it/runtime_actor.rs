@@ -1754,7 +1754,7 @@ for line in sys.stdin:
         registry.open_with_launch(target(dir.path(),&key,no_cano()),dir.path().into()).await.unwrap();
         until_ready(&registry,&key).await;
         let rx = registry.live("cx");
-        std::fs::remove_file(dir.path().join("cx.json")).unwrap();
+        hangar_server::runtime::codex_sidecar::locked(dir.path(),"cx",|path|std::fs::remove_file(path)).unwrap();
         std::fs::write(dir.path().join("die"),"").unwrap();
         let first = recorded(dir.path())[0].pid;
         until("o processo caiu",||!matches!(process::liveness(first,&key),process::Liveness::Ours)).await;
@@ -1770,14 +1770,19 @@ for line in sys.stdin:
             for cano in &canos { let _ = process::kill(cano,&key,dir.path()).await; }
             panic!("a parada vai ao diário; diário {codes:?}; subidas {:?}; canos {pids:?}",starts(dir.path()));
         }
-        tokio::time::sleep(base * 3).await;
+        let handle = registry.handle(&key,1).await.unwrap();
+        // Espera determinística pelo fim do laço do ator (sem sleep cego): depois de sair não pode subir outro cano.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while handle.snapshot().await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("o ator parou");
         // A subida recusada pode morrer antes de o `codex` falso anotar a partida: no máximo uma depois da queda.
         assert!(starts(dir.path()).len() <= 2,"uma subida só depois da queda: {:?}",starts(dir.path()));
         assert_eq!(gone(&fake),1);
         for cano in recorded(dir.path()).iter().skip(1) {
             assert!(!matches!(process::liveness(cano.pid,&key),process::Liveness::Ours),"o processo sem dono foi encerrado");
         }
-        let handle = registry.handle(&key,1).await.unwrap();
         assert!(handle.snapshot().await.is_err(),"o ator parou");
         let last = rx.borrow().clone().expect("o canal guarda o estado da parada");
         assert_eq!(last.public_state["problema"],"headless_caiu","o canal mostra a parada, não a subida: {}",last.public_state);
@@ -1812,8 +1817,13 @@ for line in sys.stdin:
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }).await.expect("a subida foi recusada");
-        tokio::time::sleep(base * 3).await;
         assert!(handle.snapshot().await.is_ok(),"o ator segue tentando");
+        // Restaura o sidecar válido sob a trava: prova determinística de que o ator continuou vivo e tentou de novo.
+        hangar_server::runtime::codex_sidecar::locked(dir.path(),"cx",|path| {
+            let meta = json!({"name":"cx","key":key,"provider":"codex","headless":true,"cwd":dir.path()});
+            std::fs::write(path,meta.to_string())
+        }).unwrap();
+        until_ready(&registry,&key).await;
         assert!(fake.diag().iter().all(|line|line["codigo"] != "codex_sidecar_gone"),"{:?}",fake.diag());
         cleanup(&registry,&key,dir.path()).await;
     }

@@ -141,23 +141,37 @@ describe('SessionsBar', () => {
     expect(container.querySelector(`[aria-label="${m.tablet_new_session()}"]`)).not.toBeNull();
   });
   it('máquina desligada há tempo não fica avisando, e a lista vazia diz que as máquinas estão fora', () => {
-    state.rows = [];
-    state.byServer = [{ server: { id: 'nb', label: 'Notebook', baseUrl: '', token: '' }, sessions: [], loaded: false,
-      error: 'offline', offlineSince: Date.now() - 3_600_000 }];
-    render('bottom');
-    expect(container.textContent).not.toContain(m.lista_servidor_offline({ label: 'Notebook' }));
-    expect(container.textContent).toContain(m.home_machines_offline());
-    expect(container.textContent).not.toContain(m.tablet_sessions_empty());
-    expect(container.querySelector('[role="alert"]')).toBeNull();
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      state.rows = [];
+      state.byServer = [{ server: { id: 'nb', label: 'Notebook', baseUrl: '', token: '' }, sessions: [], loaded: false,
+        error: 'offline', offlineSince: fixedNow - 3_600_000 }];
+      render('bottom');
+      expect(container.textContent).not.toContain(m.lista_servidor_offline({ label: 'Notebook' }));
+      expect(container.textContent).toContain(m.home_machines_offline());
+      expect(container.textContent).not.toContain(m.tablet_sessions_empty());
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('máquina que acabou de cair avisa em vermelho, sem o texto cinza de todas fora', () => {
-    state.rows = [];
-    state.byServer = [{ server: { id: 'nb', label: 'Notebook', baseUrl: '', token: '' }, sessions: [], loaded: false,
-      error: 'offline', offlineSince: Date.now() }];
-    render('bottom');
-    expect(container.textContent).toContain(m.lista_servidor_offline({ label: 'Notebook' }));
-    expect(container.textContent).not.toContain(m.home_machines_offline());
-    expect(container.textContent).not.toContain(m.tablet_sessions_empty());
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    try {
+      state.rows = [];
+      state.byServer = [{ server: { id: 'nb', label: 'Notebook', baseUrl: '', token: '' }, sessions: [], loaded: false,
+        error: 'offline', offlineSince: fixedNow }];
+      render('bottom');
+      expect(container.textContent).toContain(m.lista_servidor_offline({ label: 'Notebook' }));
+      expect(container.textContent).not.toContain(m.home_machines_offline());
+      expect(container.textContent).not.toContain(m.tablet_sessions_empty());
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it.each(['left', 'bottom', 'top'] as const)('%s troca a sessão pela identidade completa', placement => {
     state.rows = [session, { ...session, serverId: 'casa', serverLabel: 'Casa' }];

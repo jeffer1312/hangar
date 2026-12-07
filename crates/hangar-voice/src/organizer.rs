@@ -1780,7 +1780,9 @@ pub fn from_hangar(text: &str) -> bool {
 
 impl SpokenTurns {
     /// `item/started` ou `item/completed` (o Codex pode emitir a fala só no segundo): guarda o turno se o item é uma fala (não o `[RESULTADO DA SESSÃO` que nós mesmos mandamos).
-    pub fn item_started(&mut self, params: &Value) {
+    pub fn item_started(&mut self, params: &Value) { self.item_started_at(params, Instant::now()); }
+
+    pub fn item_started_at(&mut self, params: &Value, now: Instant) {
         let Some(text) = user_message_text(params) else { return };
         // O started pode vir sem o texto e o completed com ele: só o item com texto marca o turno como falado (vazio não
         // dá para saber se é nosso).
@@ -1806,7 +1808,7 @@ impl SpokenTurns {
         self.current = Some(turn.to_owned());
         // O trecho inteiro fica junto: a pergunta da voz que o 'sim' responde está nele.
         self.turns.insert(turn.to_owned(), Spoken { speech, recent: transcript_delta(&text).to_owned(), separated: separated.is_some(),
-            after: Vec::new(), at: Instant::now() });
+            after: Vec::new(), at: now });
     }
     /// Final do usuário (`transcript/done`): no trecho seguinte é fala velha. Conta como fala certa do turno delegado só dentro
     /// da janela da continuação (`STILL_SPEAKING_CAP` desde a delegação) e se não repete a fala anterior: a final atrasada
