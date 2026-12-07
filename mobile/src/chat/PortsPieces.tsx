@@ -11,9 +11,9 @@ import * as m from '@hangar/core/src/paraglide/messages';
 /** Uma porta da folha. `busy` é a porta que está abrindo; `onStop` mostra o "Parar servidor", e
  * `stopping` é a porta que está parando. `onLink` (com o túnel) mostra o "Link de fora" e faz o toque
  * abrir no app. */
-export function PortRow({ port: p, busy, failure, onPress, onStop, stopping = null, onLink }: {
+export function PortRow({ port: p, busy, failure, onPress, onStop, stopping = null, onLink, onWebhook }: {
   port: PortEntry; busy: number | null; failure: string | null; onPress: () => void; onStop?: () => void; stopping?: number | null;
-  onLink?: () => void;
+  onLink?: () => void; onWebhook?: () => void;
 }) {
   const { theme } = useUnistyles();
   const label = p.process ? `${p.port} · ${p.process}` : String(p.port);
@@ -44,6 +44,17 @@ export function PortRow({ port: p, busy, failure, onPress, onStop, stopping = nu
             accessibilityState={{ busy: opening, disabled: busy !== null }}
           >
             {opening ? <ActivityIndicator color={theme.tokens.text.muted} /> : <Icon name="Link" size={16} color={theme.tokens.text.muted} />}
+          </Pressable>
+        ) : null}
+        {onWebhook ? (
+          <Pressable
+            onPress={onWebhook}
+            disabled={busy !== null}
+            style={[styles.stop, busy !== null && !opening ? { opacity: 0.5 } : null]}
+            accessibilityRole="button"
+            accessibilityLabel={m.ports_webhook()}
+          >
+            <Icon name="Globe" size={16} color={theme.tokens.accent.base} />
           </Pressable>
         ) : null}
         {onStop ? (

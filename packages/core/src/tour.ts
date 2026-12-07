@@ -105,6 +105,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'company-invites', anchor: 'company-invites', need: 'none', screen: 'home' },
   // O selo do par parece só um rótulo: ninguém adivinha que tocar troca o acesso.
   { id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' },
+  // Webhooks pelo Hangar Connect: URL pública fixa para portas locais sem ngrok.
+  { id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

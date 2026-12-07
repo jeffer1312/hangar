@@ -39,11 +39,13 @@ pub(crate) fn linked() -> Linked {
         host: "pc1.acme.hangar.dev.br".into(),
         guest_host: "pc1--guest.acme.hangar.dev.br".into(),
         preview_host: "pc1--preview.acme.hangar.dev.br".into(),
+        hook_host: Some("pc1--hook.acme.hangar.dev.br".into()),
         frps_addr: "connect.hangar.dev.br:443".into(),
         frps_token: FRPS_TOKEN.into(),
         service_public_key: STANDARD.encode([7u8; 32]),
         guest_published: false,
         preview_published: false,
+        hook_published: false,
     }
 }
 
@@ -295,6 +297,7 @@ type = "https"
 localIP = "127.0.0.1"
 localPort = 18443
 customDomains = ["pc1.acme.hangar.dev.br"]
+transport.proxyProtocolVersion = "v2"
 "#));
     supervisor.stop().await;
 }
@@ -330,6 +333,13 @@ fn caddyfile_binds_loopback_and_disables_http_challenge() {
 \tauto_https disable_redirects
 \tstorage file_system \"/casa/.hangar/connect/caddy\"
 \tservers {
+\t\tlistener_wrappers {
+\t\t\tproxy_protocol {
+\t\t\t\tallow 127.0.0.1/32
+\t\t\t\tfallback_policy ignore
+\t\t\t}
+\t\t\ttls
+\t\t}
 \t\ttimeouts {
 \t\t\tread_header 10s
 \t\t\tread_body 1h

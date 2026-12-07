@@ -101,6 +101,7 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
         Some("--descricao") => description::run(&cx, &args[1..], out, err),
         Some("--empresa") => orgs::list(&cx, &args[1..], out, err),
         Some("--pedir-par") => orgs::pair_request(&cx, &args[1..], out, err),
+        Some("--webhooks") => webhooks::run(&cx, &args[1..], out, err),
         _ => message::run(&cx, args, out, err),
     }
 }
@@ -117,6 +118,7 @@ mod new;
 mod orgs;
 mod peer_reach;
 mod tasks;
+mod webhooks;
 pub use new::create_timeout;
 
 use http::Endpoint;
