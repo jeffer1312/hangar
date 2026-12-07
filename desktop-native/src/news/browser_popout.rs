@@ -10,7 +10,7 @@ const CYCLE: f32 = 7.2;
 const TRANSITIONS: [f32; 2] = [2.2, 5.2];
 /// Movimento reduzido: quadro parado com a janela destacada ao lado do painel.
 const STILL: usize = 1;
-/// Abaixo desta largura (miniatura de 160 px do "Atualizar?") desenha um único cartão sem colunas laterais fixas.
+/// Abaixo desta largura (miniatura do diálogo "Atualizar?") desenha um único cartão sem colunas laterais fixas.
 const COMPACT_BELOW: f32 = 360.;
 const COMPACT_HEIGHT: f32 = 104.;
 
