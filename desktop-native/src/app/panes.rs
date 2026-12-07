@@ -114,9 +114,16 @@ impl Panes {
 
 /// Só para medir: HANGAR_NATIVE_PANE_FRAMES=1 escreve no stderr cada desenho de área, com o tempo de montar a árvore dela
 /// (µs) e o instante do desenho (ms desde a primeira linha). Sem a variável, nada sai.
-fn count_frames() -> bool {
+pub(super) fn count_frames() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("HANGAR_NATIVE_PANE_FRAMES").is_some())
+}
+
+/// Uma linha da medição de `count_frames`: o nome do que foi desenhado, o tempo de montar e o instante.
+pub(super) fn log_frame(name: &str, started: Instant) {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let epoch = *EPOCH.get_or_init(|| started);
+    eprintln!("pane {name} {} {}", started.elapsed().as_micros(), started.duration_since(epoch).as_millis());
 }
 
 impl Render for Pane {
@@ -128,11 +135,7 @@ impl Render for Pane {
             this.panes.marks.borrow_mut().retain(|place| place.area != area);
             this.render_area(area, window, cx)
         });
-        if let Some(started) = started {
-            static EPOCH: OnceLock<Instant> = OnceLock::new();
-            let epoch = *EPOCH.get_or_init(|| started);
-            eprintln!("pane {area:?} {} {}", started.elapsed().as_micros(), started.duration_since(epoch).as_millis());
-        }
+        if let Some(started) = started { log_frame(&format!("{area:?}"), started); }
         // Depois do desenho: quem lê as âncoras durante ele ainda vê as do desenho anterior.
         super::popup::area_redrawn(area);
         super::popup::area_scope(area, element)
