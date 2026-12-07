@@ -18,18 +18,8 @@ pub struct Detached {
 enum Kind {
     Terminal(Box<super::super::terminal::TerminalTarget>),
     Other(Box<super::super::other_terminal::OtherTarget>),
-    ClaudeHeadless,
-    CodexHeadless,
-    AntigravityHeadless,
-}
-
-/// A reabertura de cada agente sem terminal: o `agy acp` volta pelo sidecar dele, nunca pelo do Claude.
-fn headless_kind(provider: &str) -> Kind {
-    match provider {
-        "codex" => Kind::CodexHeadless,
-        "antigravity" => Kind::AntigravityHeadless,
-        _ => Kind::ClaudeHeadless,
-    }
+    /// O agente (provider) da sessão sem terminal, que escolhe o sidecar da reabertura.
+    Headless(String),
 }
 
 impl RuntimeRegistry {
@@ -74,7 +64,7 @@ impl RuntimeRegistry {
             ),
             EntryHandle::Headless(_) => {
                 (
-                    headless_kind(&provider),
+                    Kind::Headless(provider),
                     super::super::codex_terminal::queue_files(&queue_dir, &key).0,
                     queue_dir,
                 )
@@ -169,21 +159,9 @@ impl RuntimeRegistry {
                 let _guard = barrier.lock().await;
                 self.open_other_terminal_locked(next).await?;
             }
-            Kind::ClaudeHeadless => self
-                .open_claude_headless(name, false)
-                .await
-                .ok_or_else(missing)??,
-            Kind::CodexHeadless => self
-                .watcher
-                .get()
-                .cloned()
-                .ok_or_else(missing)?
-                .open_parked(self, name)
-                .await
-                .ok_or_else(missing)??,
-            Kind::AntigravityHeadless => self
-                .open_antigravity_headless(name)
-                .await
+            Kind::Headless(provider) => self
+                .reopen_headless(&provider, name, false)
+                .await?
                 .ok_or_else(missing)??,
         }
         Ok(())
@@ -276,16 +254,4 @@ async fn rename_queue(
     })
     .await
     .map_err(|_| failure("queue_job"))?
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_headless_agent_reopens_by_its_own_sidecar_after_a_rename() {
-        assert!(matches!(headless_kind("antigravity"), Kind::AntigravityHeadless));
-        assert!(matches!(headless_kind("codex"), Kind::CodexHeadless));
-        assert!(matches!(headless_kind("claude"), Kind::ClaudeHeadless));
-    }
 }

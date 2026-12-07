@@ -172,10 +172,11 @@ pub(crate) async fn refresh_agy_quota(
     diag: Option<&crate::diag::DiagClient>,
 ) -> Option<hangar_antigravity::usage::Outcome> {
     use hangar_antigravity::usage::Outcome;
-    // Diário só quando a falha muda: a mesma falha volta a cada minuto enquanto a tela pede.
-    static LAST: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+    // Diário só quando a falha da conta muda: a mesma falha volta a cada minuto enquanto a tela pede.
+    static LAST: ProblemLog = std::sync::LazyLock::new(Default::default);
     let program = crate::cli_probe::resolve_program("agy", env)?;
     let home = env.home.clone();
+    let path = account.quota_path(&home);
     let process = match hangar_antigravity::env::cli_env(&account, &home, env.base.keys().cloned()) {
         Ok(process) => process,
         Err(error) => return Some(Outcome::Failed("agy_cli_home_failed", error.to_string())),
@@ -184,7 +185,7 @@ pub(crate) async fn refresh_agy_quota(
         .await
         .unwrap_or_else(|error| Outcome::Failed("agy_usage_task_failed", error.to_string()));
     let code = match &outcome { Outcome::Failed(code, _) => Some(*code), Outcome::Fresh => return Some(outcome), _ => None };
-    let changed = std::mem::replace(&mut *LAST.lock().unwrap_or_else(|p| p.into_inner()), code) != code;
+    let changed = problem_changed(&LAST, &path, code);
     if let (Outcome::Failed(code, detail), true) = (&outcome, changed) {
         tracing::warn!(code, %detail, "cota do Antigravity não lida pelo /usage");
         if let Some(diag) = diag {
@@ -192,6 +193,15 @@ pub(crate) async fn refresh_agy_quota(
         }
     }
     Some(outcome)
+}
+
+type ProblemLog = std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, &'static str>>>;
+
+/// Guarda o último problema de cada arquivo de cota; `true` quando ele mudou.
+fn problem_changed(log: &ProblemLog, path: &std::path::Path, code: Option<&'static str>) -> bool {
+    let mut last = log.lock().unwrap_or_else(|p| p.into_inner());
+    let before = match code { Some(code) => last.insert(path.to_owned(), code), None => last.remove(path) };
+    before != code
 }
 
 pub fn reading(state: &str, windows: Vec<Value>, reason: Option<&str>) -> Value {
@@ -349,13 +359,10 @@ impl AccountService {
     /// local, lido a cada pedido e fora do cache das cotas; sem leitura ainda, a conta fica sem cota.
     fn agy_quota(&self, account: &hangar_antigravity::Account) -> Option<Value> {
         // Diário só quando o problema da conta muda: a lista relê a cota a cada pedido.
-        static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, &'static str>>> =
-            std::sync::LazyLock::new(Default::default);
+        static LAST: ProblemLog = std::sync::LazyLock::new(Default::default);
         let path = account.quota_path(&self.env.home);
         let problem = |code: Option<&'static str>| {
-            let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-            let before = match code { Some(code) => last.insert(path.clone(), code), None => last.remove(&path) };
-            if before == code { return false; }
+            if !problem_changed(&LAST, &path, code) { return false; }
             if let (Some(code), Some(diag)) = (code, self.quotas.diag.get()) {
                 diag.report("rust.quota_sources_partial", "cotas:antigravity", code, "cota do Antigravity gravada não lida");
             }
@@ -385,11 +392,14 @@ impl AccountService {
         Some(value)
     }
 
-    /// O `/usage` de cada conta do `agy` já usada, antes da leitura: o Atualizar das telas (`force`) e a troca
-    /// por limite; espera no máximo `AGY_WAIT`, e o que passar disso aparece no pedido seguinte.
+    /// O `/usage` de cada conta do `agy` já usada, antes da leitura do Atualizar das telas (`force`); espera no
+    /// máximo `AGY_WAIT`, e o que passar disso aparece no pedido seguinte.
     pub async fn refresh_agy_on_request(&self, force: bool) {
-        let tasks: Vec<_> = hangar_antigravity::paths::known_accounts(&self.env.home).into_iter()
-            .filter(|account| account.data_dir(&self.env.home).is_dir())
+        self.refresh_agy_accounts(force, hangar_antigravity::paths::used_accounts(&self.env.home)).await;
+    }
+
+    pub async fn refresh_agy_accounts(&self, force: bool, accounts: Vec<hangar_antigravity::Account>) {
+        let tasks: Vec<_> = accounts.into_iter()
             .map(|account| {
                 let (env, diag) = (self.env.clone(), self.quotas.diag.get().cloned());
                 tokio::spawn(async move { refresh_agy_quota(&env, account, force, diag.as_ref()).await; })
@@ -469,8 +479,7 @@ impl AccountService {
                 "label":if account.is_default {"Codex"} else {&account.id},"provedor":"codex","ativa":false}),Origin::Account(Provider::Codex,account)));
         }
         // Cada conta do `agy` tem o arquivo de cota dela; conta ainda não usada não tem o que ler.
-        for agy in hangar_antigravity::paths::known_accounts(&self.env.home) {
-            if !agy.data_dir(&self.env.home).is_dir() { continue; }
+        for agy in hangar_antigravity::paths::used_accounts(&self.env.home) {
             let dir = crate::accounts::catalog::resolved(&agy.gemini_dir(&self.env.home));
             sources.push((json!({"id":format!("antigravity:{}", dir.to_string_lossy()),"label":crate::accounts::antigravity::label(&agy),
                 "provedor":"antigravity","ativa":false}), Origin::Antigravity(agy)));

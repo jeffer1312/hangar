@@ -6642,7 +6642,7 @@ sessão.
   (com registro no diário); carga inválida no `PUT` devolve `422` (`erro_corpo_invalido` ou
   `limit_switch_config_invalid`).
 - **Cota do Antigravity sob demanda e marcas de esgotamento:** antes de decidir a troca ao bater o limite,
-  o coordenador chama `refresh_agy_on_request(false)` para atualizar a leitura do Antigravity sem furar o
+  o coordenador chama `refresh_agy_accounts` só na conta padrão para atualizar a leitura do Antigravity sem furar o
   intervalo mínimo nem consultar o Google fora do `/usage`. `limit-spent.json` normaliza chaves por
   credencial (`claude:<path>`, `codex:<path>`, `antigravity:<path>`, `kimi:<provider>`), preservando
   chaves legadas do Claude.

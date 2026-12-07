@@ -669,12 +669,18 @@ impl RuntimeRegistry {
             EntryHandle::Terminal {target,..}=>Some(self.open_terminal(target).await.map(|_|())),
             EntryHandle::CodexTerminal {..}=>watcher()?.adopt_now(self,name).await,
             EntryHandle::OtherTerminal {..}=>self.adopt_other(name).await,
-            EntryHandle::Headless(_) if provider == "codex"=>watcher()?.open_parked(self,name).await,
-            EntryHandle::Headless(_) if provider == "antigravity"=>self.open_antigravity_headless(name).await,
-            EntryHandle::Headless(_)=>self.open_claude_headless(name,true).await,
+            EntryHandle::Headless(_)=>self.reopen_headless(&provider,name,true).await?,
         };
         reopened.ok_or_else(||failure("runtime_binding"))??;
         Ok(true)
+    }
+    /// Reabre a sessão sem terminal pelo sidecar do agente dela: o `agy acp` e o Codex nunca voltam pelo do Claude.
+    pub(super) async fn reopen_headless(&self,provider:&str,name:&str,launch:bool) -> Result<Option<Result<(),RuntimeError>>,RuntimeError> {
+        Ok(match provider {
+            "codex"=>self.watcher.get().cloned().ok_or_else(||failure("runtime_binding"))?.open_parked(self,name).await,
+            "antigravity"=>self.open_antigravity_headless(name).await,
+            _=>self.open_claude_headless(name,launch).await,
+        })
     }
     /// Liga a vigia do Codex com terminal: escrita sem ator adota na hora e encerrar passa por ela.
     pub fn bind_watcher(&self,watcher:Arc<super::codex_terminal::Watcher>) { let _ = self.watcher.set(watcher); self.watcher_pending.send_replace(false); }

@@ -91,8 +91,9 @@ pub fn signed_email(account: &Account, home: &Path) -> Option<String> {
         .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with("cli-") && name.ends_with(".log")))
         .filter_map(|entry| Some((entry.metadata().ok().filter(std::fs::Metadata::is_file)?.modified().ok()?, entry.path())))
         .max_by_key(|(modified, _)| *modified)?.1;
+    use std::io::Read;
     let mut text = String::new();
-    std::io::Read::read_to_string(&mut std::io::Read::take(std::fs::File::open(newest).ok()?, HEAD), &mut text).ok()?;
+    std::fs::File::open(newest).ok()?.take(HEAD).read_to_string(&mut text).ok()?;
     text.lines().rev().find_map(|line| {
         let email = line.split_once(MARK)?.1.split_whitespace().next()?;
         let valid = email.contains('@') && email.chars().all(|c| c.is_ascii_alphanumeric() || "@._%+-".contains(c));
