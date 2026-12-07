@@ -82,7 +82,20 @@ fn a_server_down_sent_nothing() {
 }
 
 #[test]
-fn nothing_is_sent_without_a_reply_outside_a_session_from_the_attached_client_or_to_another_machine() {
+fn remote_child_target_is_forwarded_to_local_child_answer_route() {
+    let server = FakeServer::start(vec![Route::new("POST", "/api/sessions/", 200, r#"{"ok": true, "maybe_sent": true}"#)]);
+    let home = Home::new(server.port, "");
+    let done = as_parent(&home, &["--responder", "lab::filha", "q9", "1"], &[]);
+    assert_eq!((done.code, done.stdout.as_str()), (0, "respondida: lab::filha\n"), "{}", done.stderr);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/api/sessions/lab%3A%3Afilha/child-answer");
+    let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(body, json!({"interaction_id": "q9", "replies": ["1"]}));
+}
+
+#[test]
+fn nothing_is_sent_without_a_reply_outside_a_session_from_the_attached_client_or_with_malformed_remote_target() {
     let server = FakeServer::start(vec![Route::new("*", "", 200, "{}")]);
     let home = Home::new(server.port, "");
     for args in [&["--responder", "f", "q1"][..], &["--responder", "f"], &["--responder"]] {
@@ -90,8 +103,11 @@ fn nothing_is_sent_without_a_reply_outside_a_session_from_the_attached_client_or
         assert_eq!(done.code, 2, "{args:?}");
         assert!(done.stderr.starts_with("uso: hangar-send --responder "), "{}", done.stderr);
     }
-    let remote = as_parent(&home, &["--responder", "lab::f", "q1", "1"], &[]);
-    assert_eq!((remote.code, remote.stderr.as_str()), (2, "erro: --responder só alcança filha desta máquina\n"));
+    for bad in ["::f", "lab::", "a::b::c"] {
+        let done = as_parent(&home, &["--responder", bad, "q1", "1"], &[]);
+        assert_eq!(done.code, 2, "{bad}: {}", done.stderr);
+        assert!(done.stderr.contains("nome inválido"), "{bad}: {}", done.stderr);
+    }
     let outside = home.run(&["--responder", "f", "q1", "1"], &[], &plain_host());
     assert_eq!((outside.code, outside.stderr.as_str()), (2, "erro: --responder roda dentro da sessão que abriu a filha\n"));
     // Só o cliente humano anexado diz o nome: palpite, não identidade.

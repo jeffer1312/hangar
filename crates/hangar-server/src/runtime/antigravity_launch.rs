@@ -63,7 +63,9 @@ pub fn launch_env(base:&AccountEnvironment,meta:&Value) -> Result<Launch,Runtime
     env.insert("HANGAR_CANO_KEY".into(),key.into());
     env.insert("HANGAR_CANO_OWNER".into(),base.home.to_string_lossy().into_owned());
     // O `mcp-stdio` repassa o HANGAR_JEV ao servidor; sem ele, browser_goal e browser_check recusam.
-    env.extend(super::codex_launch::jev_env(meta["jev"].as_bool() == Some(true),&super::codex_launch::runtime_config(base)));
+    for var in super::codex_launch::STALE_AUX_VARS { env.remove(var); }
+    let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key|base.base.get(key).cloned());
+    env.extend(super::codex_launch::jev_env(meta["jev"].as_bool() == Some(true),&super::codex_launch::runtime_config(base),proxy.as_ref()));
     Ok(Launch { program:argv(meta)?,env })
 }
 

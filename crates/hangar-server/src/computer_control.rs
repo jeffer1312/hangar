@@ -131,7 +131,7 @@ async fn blocking(
         // Outro pedido pode ter trocado o Jev antes da trava da escrita: a resposta leva o gravado.
         // A escrita já está no disco: releitura que falha não a torna erro, a resposta fica com o Jev lido antes.
         match RuntimeConfig::from_state(&st) {
-            Ok(config) => facts.jev = config.jev_env(),
+            Ok(config) => facts.jev = config.jev_shown(),
             Err(error) => tracing::warn!(code = "computer_control_jev_reread_failed", %error, "Computer Use: Jev não relido após a escrita"),
         }
         setup::state(&paths, &facts)
@@ -180,7 +180,7 @@ pub(crate) fn account_paths(accounts: &crate::accounts::AccountService) -> Resul
 fn facts(st: &AppState, config: &RuntimeConfig) -> setup::Facts {
     let env = &st.accounts.env;
     setup::Facts {
-        jev: config.jev_env(),
+        jev: config.jev_shown(),
         cliproxy_keys: crate::jev_aux::cliproxy_keys(&env.home),
         // A instalação do próprio Hangar fica fora do PATH: conta também a que o assistente instalou ou adotou.
         cliproxy_installed: crate::cli_probe::resolve_program("cli-proxy-api", env).is_some()

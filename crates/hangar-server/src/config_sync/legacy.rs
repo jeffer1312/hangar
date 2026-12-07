@@ -57,7 +57,8 @@ impl RuntimeConfig {
         let env=known.get("env").and_then(Value::as_object);
         let get=|key|text(env.and_then(|env|env.get(key)));
         let url=get("LLM_PROXY_URL");
-        let computer=if url.is_empty(){Map::new()}else{values(url,get("LLM_PROXY_KEY"),get("LLM_MODEL"),get("LLM_EFFORT"))};
+        // O proxy do servidor não é um auxiliar antigo: tomá-lo como tal faria o proxy chamar a si mesmo.
+        let computer=if url.is_empty()||hangar_jev_aux_usage::is_proxy_url(&url){Map::new()}else{values(url,get("LLM_PROXY_KEY"),get("LLM_MODEL"),get("LLM_EFFORT"))};
         if browser.is_empty(){return Ok(computer);}
         if computer.is_empty(){return Ok(browser);}
         let same=browser[AUX[0]]==computer[AUX[0]]&&browser[AUX[2]]==computer[AUX[2]]&&(!truthy(&browser[AUX[1]])||!truthy(&computer[AUX[1]])||browser[AUX[1]]==computer[AUX[1]]);

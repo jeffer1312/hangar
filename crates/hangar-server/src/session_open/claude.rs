@@ -78,42 +78,20 @@ fn option(runtime: &Value, env: &BTreeMap<String, String>, name: &str, default: 
 /// O portão de plugins de function hook (`claude_function_hooks`, nasce ligado).
 pub fn function_hooks(runtime: &Value, env: &BTreeMap<String, String>) -> bool { option(runtime, env, "claude_function_hooks", true) }
 
-/// `sem_chat_completions`: a base do endereço, sem o `/chat/completions`.
-fn without_chat_completions(url: &str) -> String {
-    let url = url.trim();
-    let (base, query) = url.split_once('?').map_or((url, None), |(b, q)| (b, Some(q)));
-    let base = base.trim_end_matches('/');
-    let base = base.strip_suffix("/chat/completions").unwrap_or(base);
-    match query { Some(q) => format!("{base}?{q}"), None => base.to_owned() }
-}
-
 /// `runtime_config.env_jev`, na ordem do Python: o marcador sempre; ligado, chave e destino, o
-/// modelo auxiliar e o comando de texto, relidos da configuração agora.
-pub fn jev_pairs(on: bool, runtime: &Value) -> Vec<(String, String)> {
+/// modelo auxiliar e o comando de texto, relidos da configuração agora. O auxiliar vai pelo proxy do
+/// servidor (`proxy`), que soma os tokens: a sessão recebe o endereço e a senha dele, nunca a chave.
+/// Sem como chegar ao proxy, a dúvida volta à sessão.
+pub fn jev_pairs(on: bool, runtime: &Value, proxy: Option<&hangar_jev_aux_usage::ProxyAccess>) -> Vec<(String, String)> {
     let mut out = vec![("HANGAR_JEV".to_owned(), (if on { "on" } else { "off" }).to_owned())];
     if !on { return out; }
     let text = |field: &str| runtime[field].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
     // O destino pela regra única do Rust (`codex_launch::jev_destination`), na ordem do Python.
-    let destination = crate::runtime::codex_launch::jev_env(true, runtime);
+    let destination = crate::runtime::codex_launch::jev_env(true, runtime, None);
     for key in ["TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL"] {
         if let Some(value) = destination.get(key) { out.push((key.into(), value.clone())); }
     }
-    let aux = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"];
-    let vars = ["JEV_AUX_BASE_URL", "JEV_AUX_API_KEY", "JEV_AUX_MODELO", "JEV_AUX_ESFORCO"];
-    let by_session = crate::jev_aux::session_helps(|key| runtime[key].clone());
-    if by_session { out.push(("JEV_AUX_MODE".into(), "session".into())); }
-    let values: Vec<Option<String>> = if by_session {
-        vec![None; 4]
-    } else if aux.iter().any(|field| runtime.get(field).is_some()) {
-        aux.iter().map(|field| text(field)).collect()
-    } else if let Some(base) = text("jev_texto_base_url") {
-        // ponytail: o auxiliar de antes da configuração única vem só do navegador; o do Computer
-        // Use (`LLM_*`) fica de fora até alguém o ter sem o `jev_aux_*` gravado.
-        vec![Some(without_chat_completions(&base)).filter(|v| !v.is_empty()), text("jev_texto_api_key"), text("jev_texto_modelo"), None]
-    } else {
-        vec![None; 4]
-    };
-    out.extend(vars.iter().zip(values).filter_map(|(var, value)| Some((var.to_string(), value?))));
+    out.extend(crate::jev_aux::session_env(runtime, proxy));
     if let Some(command) = text("jev_texto_cmd") { out.push(("JEV_TEXTO_CMD".into(), command)); }
     out
 }
@@ -220,7 +198,8 @@ pub fn pane(spec: &SessionSpec, sid: &str, ctx: &ClaudeContext) -> PaneSpec {
     if let Some(prefix) = ctx.read_only {
         command = super::terminal::sandboxed(prefix, &command, ctx.windows);
     }
-    let mut env = jev_pairs(spec.jev, ctx.runtime_config);
+    let proxy = ctx.bridge.and_then(|bridge| hangar_jev_aux_usage::ProxyAccess::new(bridge.port, &bridge.secret));
+    let mut env = jev_pairs(spec.jev, ctx.runtime_config, proxy.as_ref());
     env.push(("HANGAR_CLAUDE_SETTINGS".into(), ctx.settings.filter(|s| s.as_object().is_some_and(|o| !o.is_empty()))
         .map(Value::to_string).unwrap_or_default()));
     let hooks = function_hooks(ctx.runtime_config, ctx.server_env);
