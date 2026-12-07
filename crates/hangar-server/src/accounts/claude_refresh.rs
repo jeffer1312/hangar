@@ -303,6 +303,16 @@ fn local_time(at: f64) -> String {
 impl LoginFacts {
     pub fn dead(&self) -> bool { self.cleared || (self.stored == "arquivo" && !self.has_access && !self.has_refresh) }
 
+    /// O disco prova que o login acabou: o CLI o apagou, ou nem o acesso nem a renovação valem mais. Sem o
+    /// arquivo legível, e no macOS (chaveiro), nada se prova.
+    pub fn needs_login(&self, now: f64) -> bool {
+        if cfg!(target_os = "macos") || self.stored != "arquivo" { return false; }
+        if self.cleared { return true; }
+        // Sem token nenhum o arquivo não é de login OAuth (chave de API, Bedrock): nada a provar.
+        let live = |has: bool, until: Option<f64>| has && until.is_none_or(|at| at > now);
+        (self.has_access || self.has_refresh) && !(live(self.has_access, self.expires_at) || live(self.has_refresh, self.refresh_expires_at))
+    }
+
     /// Só texto e número: o diário descarta booleano e texto vazio.
     pub fn fields(&self) -> Value {
         let yes = |value: bool| if value { "sim" } else { "nao" };
@@ -747,6 +757,34 @@ mod tests {
         for (key, value) in live.telemetry(now).into_iter().chain(dead.telemetry(now)) {
             assert_eq!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT, key, &value).as_deref(), Some(value.as_str()), "{key}");
         }
+    }
+
+    /// Só o arquivo legível prova o login acabado: apagado pelo CLI, ou acesso e renovação vencidos.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn only_a_login_the_disk_shows_over_needs_a_new_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000.0;
+        let ms = |at: f64| at * 1000.0;
+        assert!(!login_facts(dir.path()).needs_login(now), "sem arquivo: o disco não prova nada");
+        let cases = [
+            (json!({"accessToken": "", "refreshToken": "", "expiresAt": 0, "refreshTokenExpiresAt": ms(now + 86400.0)}), true, "apagado pelo CLI"),
+            (json!({"accessToken": "a", "refreshToken": "r", "expiresAt": ms(now - 60.0), "refreshTokenExpiresAt": ms(now + 86400.0)}), false, "acesso vencido, renovação valendo"),
+            (json!({"accessToken": "a", "refreshToken": "r", "expiresAt": ms(now - 60.0)}), false, "renovação sem prazo"),
+            (json!({"accessToken": "a", "refreshToken": "r", "expiresAt": ms(now - 60.0), "refreshTokenExpiresAt": ms(now - 1.0)}), true, "renovação vencida"),
+            (json!({"accessToken": "a", "expiresAt": ms(now + 600.0)}), false, "acesso no prazo, sem renovação"),
+            (json!({"accessToken": "a", "expiresAt": ms(now - 600.0)}), true, "acesso vencido, sem renovação"),
+        ];
+        for (auth, needs, what) in cases {
+            fs::write(dir.path().join(".credentials.json"), json!({"claudeAiOauth": auth}).to_string()).unwrap();
+            assert_eq!(login_facts(dir.path()).needs_login(now), needs, "{what}");
+        }
+        for other in [json!({"mcpOAuth": {}}), json!({"claudeAiOauth": {}})] {
+            fs::write(dir.path().join(".credentials.json"), other.to_string()).unwrap();
+            assert!(!login_facts(dir.path()).needs_login(now), "sem login OAuth no arquivo: {other}");
+        }
+        fs::write(dir.path().join(".credentials.json"), "{").unwrap();
+        assert!(!login_facts(dir.path()).needs_login(now), "ilegível não prova nada");
     }
 
     #[test]
